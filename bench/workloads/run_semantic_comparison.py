@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Execute one frozen graph or relational comparison, without replacing a pool.
 
-Run only with authorization for this workload's first representative pair.
+Run only the authorized engines; --axiom-only never launches a control.
+--reuse-axiom binds completed candidate evidence and executes only RocksDB.
 --check-ready verifies the packet and reports capacity without opening a DB.
 The existing engine profile, service policy and 400-GiB headroom gate apply.
 """
@@ -128,8 +129,8 @@ def prepare_filesystem_parent(root):
     parent.mkdir(exist_ok=True)
 
 
-def retained_rocksdb(baseline, spec, configs):
-    """Bind a completed equivalent control; never launch it again."""
+def retained_native(baseline, spec, configs, native_engine):
+    """Bind completed equivalent native evidence; never launch it again."""
     prior_spec, prior_configs = verify_packet(baseline)
     require(prior_spec['workload'] == spec['workload'], 'baseline workload differs')
     # verify_packet already binds each namespace to its new packet's private
@@ -147,8 +148,8 @@ def retained_rocksdb(baseline, spec, configs):
                 'baseline workload parameters differ')
     receipt = baseline / 'comparison.json'
     state = json.loads(receipt.read_text())
-    output_name = 'rocksdb.jsonl'
-    if state['state'] != 'PASS':
+    output_name = native_engine + '.jsonl'
+    if state['state'] != 'PASS' and native_engine == 'rocksdb':
         receipt = baseline / 'comparison-resumed.json'
         state = json.loads(receipt.read_text())
         require(state['prior_comparison_sha256'] == digest(baseline / 'comparison.json'),
@@ -164,16 +165,29 @@ def retained_rocksdb(baseline, spec, configs):
             'rerun': False}
 
 
+def retained_rocksdb(baseline, spec, configs):
+    return retained_native(baseline, spec, configs, 'rocksdb')
+
+
+def retained_axiom(baseline, spec, configs):
+    return retained_native(baseline, spec, configs, 'axiom')
+
+
 def main(*, packet_verifier=None, control_verifier=None, result_validator=None,
          capacity_verifier=None, require_retained_control=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--packet', type=Path, required=True)
     parser.add_argument('--unit')
     parser.add_argument('--check-ready', action='store_true')
-    parser.add_argument('--reuse-rocksdb', type=Path,
+    execution = parser.add_mutually_exclusive_group()
+    execution.add_argument('--reuse-rocksdb', type=Path,
                         help='Completed equivalent comparison; execute only the Axiom candidate')
+    execution.add_argument('--reuse-axiom', type=Path,
+                           help='Completed equivalent Axiom candidate; execute only fresh RocksDB')
+    execution.add_argument('--axiom-only', action='store_true',
+                           help='Execute only Axiom; do not assert control equivalence')
     args = parser.parse_args()
-    require(not require_retained_control or args.reuse_rocksdb is not None,
+    require(not require_retained_control or args.reuse_rocksdb is not None or args.axiom_only,
             'this workload requires a retained control; no new control is authorized')
     verify = packet_verifier or verify_packet
     control = control_verifier or retained_rocksdb
@@ -181,18 +195,26 @@ def main(*, packet_verifier=None, control_verifier=None, result_validator=None,
     root = args.packet.resolve()
     spec, configs = verify(root)
     reference = control(args.reuse_rocksdb.resolve(), spec, configs) if args.reuse_rocksdb else None
+    candidate = retained_axiom(args.reuse_axiom.resolve(), spec, configs) if args.reuse_axiom else None
+    engines = ('rocksdb',) if candidate else ('axiom',) if reference or args.axiom_only else ('axiom', 'rocksdb')
+    mode = ('retained-axiom' if candidate else 'axiom-only' if args.axiom_only else
+            'retained-control' if reference else 'pair')
     if args.check_ready:
         print(json.dumps({'packet': str(root), 'qualification': 'PASS', 'workload': spec['workload'],
                           'capacity': check_capacity(root), 'database_opened': False,
-                          'retained_rocksdb': reference}, indent=2))
+                          'retained_rocksdb': reference, 'retained_axiom': candidate, 'execution_mode': mode,
+                          'executed_engines': engines}, indent=2))
         return
     require(args.unit, 'a tracked systemd unit is required')
     require(not (root / 'comparison.json').exists(), 'comparison already attempted; no automatic retry')
     state = {'state': 'RUNNING', 'unit': args.unit, 'service_pid': os.getpid(),
              'started_utc': utc(), 'workload': spec['workload'], 'steps': [],
+             'execution_mode': mode, 'executed_engines': engines,
              'pool_reformatted': False, 'retained_root_replaced': False}
     if reference:
         state['retained_rocksdb'] = reference
+    if candidate:
+        state['retained_axiom'] = candidate
     process, changed_permissions = None, False
 
     def tracked(status):
@@ -231,12 +253,20 @@ def main(*, packet_verifier=None, control_verifier=None, result_validator=None,
             identity_idle(spec)
             headroom = check_capacity(root)
             require(headroom['ready'], 'insufficient headroom: ' + json.dumps(headroom))
-            raw_headroom = raw_capacity(root, spec)
+            raw_headroom = raw_capacity(root, spec) if 'axiom' in engines else None
             if raw_headroom is not None:
                 save(root / 'raw-headroom.json', raw_headroom)
                 require(raw_headroom['ready'], 'insufficient raw headroom: ' + json.dumps(raw_headroom))
             tracked('RUNNING'); save(root / 'comparison.json', state)
-            for engine in (('axiom',) if reference else ('axiom', 'rocksdb')):
+            if candidate:
+                # Preserve native output verbatim; its original namespace and
+                # timestamps remain bound to the retained receipt and hashes.
+                require(digest(Path(candidate['output'])) == candidate['output_sha256'],
+                        'retained Axiom output changed before copy')
+                with Path(candidate['output']).open('rb') as data, (root / 'axiom.jsonl').open('xb') as copied:
+                    shutil.copyfileobj(data, copied)
+                save(root / 'axiom-validation.json', candidate['validation'])
+            for engine in engines:
                 identity_idle(spec)
                 require(check_capacity(root)['ready'], 'insufficient headroom before ' + engine)
                 if engine == 'axiom':

@@ -80,15 +80,17 @@ int main(int argc, char** argv) {
         for (auto it = dimensions.begin(); it != dimensions.end(); ++it)
             Require(config.at(it.key()) == it.value(), ("prior workload differs: " + it.key()).c_str());
         Require(mixed.json == config.at("mixed_profile"), "prior mixed protocol differs");
-        Require(attempts[0].size() == options.writers && attempts[1].size() == options.writers, "prior caller coverage missing");
+        const auto callers = mixed.Callers(options.writers);
+        Require(config.at("transaction_callers") == callers, "prior transaction pool differs");
+        Require(attempts[0].size() == callers && attempts[1].size() == callers, "prior caller coverage missing");
         uint64_t maximum = 0;
-        for (size_t i = 0; i < options.writers; ++i) {
+        for (size_t i = 0; i < callers; ++i) {
             Require(attempts[0][i] <= UINT64_MAX - attempts[1][i], "prior query sequence exhausted");
             maximum = std::max(maximum, attempts[0][i] + attempts[1][i]);
         }
         const uint64_t previous_base = complete.value("ordinal_base", uint64_t{0});
-        Require(maximum <= (UINT64_MAX - previous_base) / options.writers, "prior query sequence exhausted");
-        const uint64_t ordinal_base = previous_base + maximum * options.writers;
+        Require(maximum <= (UINT64_MAX - previous_base) / callers, "prior query sequence exhausted");
+        const uint64_t ordinal_base = previous_base + maximum * callers;
         const bool production = options.profile == "validated-production-v1";
         Json expected; uint64_t capacity = 0;
         if (production) {
@@ -111,6 +113,9 @@ int main(int argc, char** argv) {
             {"prior_totals", complete}, {"pid", getpid()}, {"db", options.path},
             {"diagnostic_seconds", options.seconds}, {"ordinal_base", ordinal_base},
             {"representative_acceptance", false}});
+#if defined(AXIOM_READ_STAGE_TIMING) && AXIOM_READ_STAGE_TIMING
+        diagnostic.update({{"elapsed_stage_timing", true}, {"elapsed_stage_scope", "StockLevel exclusive wall and thread CPU"}});
+#endif
         Emit(diagnostic);
         Totals totals{complete.at("new_orders"), complete.at("payments"), complete.at("payment_cents"), complete.at("delivered_orders")};
         std::unique_ptr<SemanticEngine> db;

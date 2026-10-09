@@ -28,10 +28,12 @@
 #include "compaction_executor.h"
 #include "compaction_route_pipeline.h"
 #include "uring_read.h"
+#include "read_stage_timing.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <iostream>
 #include <memory>
 #include <queue>
@@ -683,8 +685,27 @@ Database::ScanStats Database::GetScanStats() const {
     return s;
 }
 
-void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
-    if (n == 0) return;
+void Database::ReadScanPages(ScanPageRead* reads, size_t n,
+                             void (*prepare)(void*), void* context) {
+    AXIOM_READ_STAGE_SCOPE(page_stage, PageCacheAndDescriptors);
+    struct Preparation {
+        void (*function)(void*);
+        void* context;
+        std::exception_ptr failure;
+        static void Run(void* opaque) noexcept {
+            auto& work = *static_cast<Preparation*>(opaque);
+            if (!work.function) return;
+            const auto call = work.function;
+            work.function = nullptr;
+            try { call(work.context); }
+            catch (...) { work.failure = std::current_exception(); }
+        }
+    } preparation{prepare, context, {}};
+    if (n == 0) {
+        Preparation::Run(&preparation);
+        if (preparation.failure) std::rethrow_exception(preparation.failure);
+        return;
+    }
     struct Pin {
         FdCache::Key key;
         FdCache::Ent* ent = nullptr;
@@ -793,8 +814,10 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
         ssize_t moved = 0;
         uint64_t service_ns = 0;
         const auto issue_wave = [&] {
+            AXIOM_READ_STAGE_SCOPE(read_stage, RawExtentMapping);
             const auto service_begin = std::chrono::steady_clock::now();
-            UringRead::PreadBatch(issue.data(), issue.size());
+            UringRead::PreadBatchWithWork(issue.data(), issue.size(),
+                prepare ? Preparation::Run : nullptr, &preparation);
             service_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - service_begin).count());
@@ -841,6 +864,8 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             scan_stat_device_bytes_.fetch_add(static_cast<uint64_t>(moved),
                                              std::memory_order_relaxed);
     }
+    // Fully cached/failed-open waves have no submitted group to run this work.
+    Preparation::Run(&preparation);
     scan_stat_waves_.fetch_add(1, std::memory_order_relaxed);
     for (size_t i = 0; i < n; ++i) {
         ScanPageRead& r = reads[i];
@@ -875,6 +900,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
                 std::memory_order_relaxed);
         }
     }
+    if (preparation.failure) std::rethrow_exception(preparation.failure);
 }
 
 bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
@@ -1102,8 +1128,20 @@ Status Database::Scan(const ReadOptions& options, Slice start, size_t limit, Sca
 
 Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t count,
                           std::vector<uint8_t>* values, Status* statuses) {
+    if (count != 0 && !keys) return Status::InvalidArgument("null MultiGet array");
+    const MultiGetSource source{const_cast<Slice*>(keys),
+        +[](void* context, size_t begin, size_t n, Slice* output) {
+            std::copy_n(static_cast<const Slice*>(context) + begin, n, output);
+        }};
+    return MultiGet(options, count, values, statuses, source);
+}
+
+Status Database::MultiGet(const ReadOptions& options, size_t count,
+                          std::vector<uint8_t>* values, Status* statuses,
+                          const MultiGetSource& source) {
+    AXIOM_READ_STAGE_SCOPE(point_stage, ApiSetup);
     if (count == 0) return Status::OK();
-    if (!keys || !values || !statuses) return Status::InvalidArgument("null MultiGet array");
+    if (!source.prepare || !values || !statuses) return Status::InvalidArgument("null MultiGet array");
     Snapshot snapshot = options.snapshot;
     Status setup;
     if (snapshot && !OwnsSnapshot(snapshot))
@@ -1118,9 +1156,9 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
     }
     if (!setup.ok()) return setup;
     const uint64_t read_before = snapshot.read_before();
-    // Bound routing workspace and simultaneous I/O by caller concurrency,
-    // independently of both database population and the supplied array size.
-    constexpr size_t kBatchKeys = 64;
+    // One current I/O window and at most one CPU-only lookahead window. Both
+    // use the established ring window; no additional page slabs or requests.
+    constexpr size_t kBatchKeys = UringRead::BatchWindow();
     struct KeyRead {
         size_t output = 0;
         bool have = false;
@@ -1130,27 +1168,53 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
         std::vector<std::shared_ptr<const BucketMetadata>> candidates;
         size_t next = 0;
     };
-    ScanWorkspace& ws = Workspace();
-    for (size_t begin = 0; begin < count; begin += kBatchKeys) {
-        const size_t end = std::min(count, begin + kBatchKeys);
+    struct SetGuard {
+        absl::InlinedVector<MemtableSet*, 8> sets;
+        void Reset() { for (auto* set : sets) set->ReleaseReader(); sets.clear(); }
+        ~SetGuard() { Reset(); }
+    };
+    struct Window {
         std::array<KeyRead, kBatchKeys> work;
-        std::array<Slice, kBatchKeys> batch_keys;
+        std::array<Slice, kBatchKeys> input, keys;
+        size_t begin = 0, end = 0, n = 0;
+        bool ready = false;
+        void Reset() {
+            for (size_t i = 0; i < n; ++i) work[i] = KeyRead{};
+            n = 0; ready = false;
+        }
+    } first;
+    std::unique_ptr<Window> lookahead;
+    if (count > kBatchKeys) lookahead = std::make_unique<Window>();
+    auto prepare_window = [&](Window& window, size_t begin) {
+        AXIOM_READ_STAGE_SCOPE(preparation_stage, MemoryLookup);
+        window.begin = begin;
+        window.end = begin + std::min(kBatchKeys, count - begin);
+        window.ready = true; // Exceptions abort the call after its issued I/O drains.
+        const size_t end = window.end;
+        auto& work = window.work;
+        auto& batch_keys = window.keys;
+        // Preparation copies every memory value/range/sequence. No cursor
+        // borrows a memtable afterwards. Release its readers here so flush
+        // does not depend on completion of the current or lookahead disk I/O.
+        // The call's snapshot retains history; disk candidates have separate
+        // immutable physical-file leases through all their read/decode waves.
+        SetGuard memory;
+        auto& n = window.n;
         std::array<std::vector<uint16_t>, kBatchKeys> routes;
-        size_t n = 0;
+        {
+            AXIOM_READ_STAGE_SCOPE(key_stage, KeyEncoding);
+            source.prepare(source.context, begin, end - begin, window.input.data());
+        }
         for (size_t i = begin; i < end; ++i) {
             values[i].clear();
-            if (!keys[i].valid() || keys[i].size() > UINT32_MAX) {
+            if (!window.input[i - begin].valid() || window.input[i - begin].size() > UINT32_MAX) {
                 statuses[i] = Status::InvalidArgument("invalid MultiGet key"); continue;
             }
             statuses[i] = Status::NotFound();
             work[n].output = i;
-            batch_keys[n++] = keys[i];
+            batch_keys[n++] = window.input[i - begin];
         }
-        if (n == 0 || read_before == 0) continue;
-        struct SetGuard {
-            absl::InlinedVector<MemtableSet*, 8> sets;
-            ~SetGuard() { for (auto* set : sets) set->ReleaseReader(); }
-        } memory;
+        if (n == 0 || read_before == 0) return;
         {
             static thread_local HazardSlotDomain<MemtableSet>::Lease lease;
             auto& hazard = reader_hazards_.Acquire(lease).value;
@@ -1159,9 +1223,10 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
                 if (!set) break;
                 hazard.store(set, std::memory_order_release);
                 if (active_memtable_set_.load(std::memory_order_acquire) == set) {
+                    try { memory.sets.push_back(set); }
+                    catch (...) { hazard.store(nullptr, std::memory_order_release); throw; }
                     set->AddReader();
                     hazard.store(nullptr, std::memory_order_release);
-                    memory.sets.push_back(set);
                     break;
                 }
                 hazard.store(nullptr, std::memory_order_release);
@@ -1170,9 +1235,9 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
         {
             std::lock_guard<std::mutex> lock(flush_queue_mutex_);
             for (const auto& entry : flush_queue_) {
-                entry.first->AddReader(); memory.sets.push_back(entry.first);
+                memory.sets.push_back(entry.first); entry.first->AddReader();
             }
-            for (auto* set : flushing_sets_) { set->AddReader(); memory.sets.push_back(set); }
+            for (auto* set : flushing_sets_) { memory.sets.push_back(set); set->AddReader(); }
         }
         const auto include_range = [](KeyRead& key, std::optional<uint64_t> range) {
             if (range && (!key.range || *range > *key.range)) key.range = range;
@@ -1201,18 +1266,34 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
                 else for (const auto* table : set->GetMemtables()) probe(table);
             }
         }
-        {
+        // Match scalar Get's memory-winner shortcut. Capture all memory owners
+        // before loading the monotonic disk bound: a flush raises that bound
+        // before removing its immutable owner under flush_queue_mutex_. A
+        // winner at or above it dominates every disk point and range record.
+        // Merge winners still resolve their older base in ResolveMergeRead.
+        const uint64_t disk_upper_bound = published_record_max_seq_.load(std::memory_order_acquire);
+        std::array<Slice, kBatchKeys> routed_keys;
+        std::array<size_t, kBatchKeys> routed_indices;
+        size_t routed_count = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (work[i].have && work[i].sequence >= disk_upper_bound) continue;
+            routed_keys[routed_count] = batch_keys[i];
+            routed_indices[routed_count++] = i;
+        }
+        if (routed_count != 0) {
+            AXIOM_READ_STAGE_SCOPE(route_stage, RoutingAndLeases);
             std::shared_lock<std::shared_mutex> lifetime(routed_resolver_lifetime_mutex_);
             if (trlmap_authoritative_ && config_.trlmap_routed_reads)
-                trl_map_->GetBatch(batch_keys.data(), n, routes.data());
+                trl_map_->GetBatch(routed_keys.data(), routed_count, routes.data());
             absl::InlinedVector<uint16_t, 8> order;
-            for (size_t i = 0; i < n; ++i) {
+            for (size_t r = 0; r < routed_count; ++r) {
+                const size_t i = routed_indices[r];
                 auto& key = work[i];
                 bool unresolved = false;
                 order.clear();
                 if (trlmap_authoritative_ && config_.trlmap_routed_reads)
                     ResolveReadCandidates(reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
-                        batch_keys[i].size(), routes[i], order, unresolved);
+                        batch_keys[i].size(), routes[r], order, unresolved);
                 else for (const auto& bucket : GetBucketsByRecency())
                     order.push_back(static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket)));
                 if (unresolved) {
@@ -1235,6 +1316,21 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
                 }
             }
         }
+    };
+    struct NextPreparation {
+        decltype(prepare_window)* prepare;
+        Window* window;
+        size_t begin;
+    };
+    prepare_window(first, 0);
+    Window* current = &first;
+    Window* future = lookahead.get();
+    ScanWorkspace& ws = Workspace();
+    for (;;) {
+        AXIOM_READ_STAGE_SWITCH(point_stage, PointPlanning);
+        auto& work = current->work;
+        auto& batch_keys = current->keys;
+        const size_t n = read_before == 0 ? 0 : current->n;
         // One candidate per key per wave. Newer winners can suppress older
         // candidates before they consume any I/O. Leases span all waves.
         std::vector<RunCursor> cursors(n);
@@ -1244,6 +1340,7 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
         std::vector<ScanPageRead> reads;
         std::vector<size_t> request;
         for (;;) {
+            AXIOM_READ_STAGE_SWITCH(point_stage, PointPlanning);
             planned.clear(); reads.clear(); request.clear();
             for (size_t i = 0; i < n; ++i) {
                 auto& key = work[i];
@@ -1297,7 +1394,15 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
                 }
                 request.push_back(reads.size() - 1);
             }
-            ReadScanPages(reads.data(), reads.size());
+            if (future && !future->ready) {
+                const auto run = +[](void* opaque) {
+                    auto& work = *static_cast<NextPreparation*>(opaque);
+                    (*work.prepare)(*work.window, work.begin);
+                };
+                NextPreparation preparation{&prepare_window, future, current->end};
+                ReadScanPages(reads.data(), reads.size(), run, &preparation);
+            } else ReadScanPages(reads.data(), reads.size());
+            AXIOM_READ_STAGE_SWITCH(point_stage, PointDecode);
             for (size_t p = 0; p < planned.size(); ++p) {
                 const auto page = planned[p];
                 auto& cursor = cursors[page.key];
@@ -1351,12 +1456,21 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
                 statuses[key.output] = Status::OK();
                 if (key.type == RecordType::kMerge) {
                     uint64_t sequence;
-                    statuses[key.output] = ResolveMergeRead(read_before, keys[key.output],
+                    statuses[key.output] = ResolveMergeRead(read_before, batch_keys[i],
                         &values[key.output], &sequence);
                 }
             }
             else values[key.output].clear();
         }
+        {
+            AXIOM_READ_STAGE_SCOPE(finish_stage, ValueValidation);
+            if (source.finish) source.finish(source.context, current->begin, current->end - current->begin);
+        }
+        if (!future) break;
+        if (!future->ready) prepare_window(*future, current->end);
+        current->Reset();
+        std::swap(current, future);
+        if (current->end == count) future = nullptr;
     }
     return Status::OK();
 }
@@ -1383,6 +1497,8 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                         ScanBuffer& out, std::error_code& error, uint64_t read_before,
                         const ReadOptions* options, Slice prefix, size_t max_bytes,
                         bool reverse, bool exclusive_start, bool unbounded_start, ReadResolution* resolution) {
+    AXIOM_READ_STAGE_SCOPE(scan_stage, ScanLeases);
+    AXIOM_READ_STAGE_SCAN_CALL(limit);
     error = std::error_code{};
     if (resolution) { resolution->status = {}; resolution->sequence = kNoRecordSequence; }
     out.Clear();
@@ -1528,6 +1644,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     // Sequence authority travels with the physical view. The allocator may
     // already describe a later incarnation of this routing ID.
     for (RunCursor& c : runs) c.recency = c.metadata->published_max_seq;
+    AXIOM_READ_STAGE_SWITCH(scan_stage, ScanPagePlanning);
 
     // Only a marker newer than the source's entire sequence envelope may
     // justify skipping its records. Other sources (including newer point
@@ -1585,6 +1702,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
         c.offset = kPageBytes;
     }
     scan_stat_runs_.fetch_add(runs.size(), std::memory_order_relaxed);
+    AXIOM_READ_STAGE_SCAN_RUNS(runs.size());
 
     // Page-group size for a run: one page plus the run's expected share of the
     // records still wanted. Sizes a read only; never a correctness input.
@@ -1607,6 +1725,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     absl::InlinedVector<ScanPageRead, 16> wave;
     absl::InlinedVector<std::pair<uint32_t, int>, 16> wave_targets;  // (cursor, slab)
     auto issue_wave = [&](RunCursor* primary, size_t first) -> bool {
+        AXIOM_READ_STAGE_SCOPE(wave_stage, ScanPagePlanning);
         wave.clear();
         wave_targets.clear();
         for (uint32_t i = 0; i < runs.size(); ++i) {
@@ -1682,155 +1801,159 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     const uint64_t builds_before = Memtable::OrderIndexBuilds();
     size_t tail_slot = 0;
     const uint64_t start_prefix = Memtable::KeyPrefix(start_key, static_cast<uint32_t>(start_len));
-    for (MemtableSet* set : reader_guard.sets) {
-        // Immutable sets: one merged cursor for the whole set when available.
-        if (auto merged = set->MergedOrder(read_before == UINT64_MAX)) {
-            const std::vector<Memtable*>& shards = set->GetMemtables();
-            const MemtableSet::MergedEntry* lo = merged->entries.data();
-            const MemtableSet::MergedEntry* hi = lo + merged->entries.size();
-            if (reverse && !unbounded_start) {
-                hi = std::upper_bound(lo, hi, start,
-                    [&shards](const MemSpan& s, const MemtableSet::MergedEntry& e) {
-                        const auto* r = shards[e.shard]->RecordAtIndex(static_cast<size_t>(e.id) - 1);
-                        return MemSpanLess(s, MemSpan{r->key, r->key_len()});
-                    });
-            } else if (!reverse && start_len != 0) {
-                lo = std::lower_bound(
-                    lo, hi, start,
-                    [&shards, start_prefix](const MemtableSet::MergedEntry& e,
-                                            const MemSpan& s) {
-                        if (e.prefix != start_prefix) return e.prefix < start_prefix;
-                        const MemtableSlot* r =
-                            shards[e.shard]->RecordAtIndex(static_cast<size_t>(e.id) - 1);
-                        return MemSpanLess(MemSpan{r->key, r->key_len()}, s);
-                    });
-            }
-            if (lo != hi) {
-                MemCursor c;
-                c.merged = lo;
-                c.shards = &shards;
-                c.count = static_cast<uint32_t>(hi - lo);
-                c.pos = 0;
-                if (reverse) c.ReverseStart();
-                mem.push_back(c);
-            }
-            keep_merged.push_back(std::move(merged));
-            continue;
-        }
-        for (Memtable* mt : set->GetMemtables()) {
-            const size_t published = mt->PublishedRecordCount();
-            if (published == 0) continue;
-            std::shared_ptr<const Memtable::OrderIndexState> state =
-                mt->OrderIndex(published);
-            size_t indexed = 0;
-            if (state) {
-                indexed = state->indexed_records;
-                for (const Memtable::OrderRun& run : state->runs) {
-                    const Memtable::OrderEntry* lo = run.entries.get();
-                    const Memtable::OrderEntry* hi = lo + run.count;
-                    if (reverse && !unbounded_start) {
-                        hi = std::upper_bound(lo, hi, start,
-                            [mt](const MemSpan& s, const Memtable::OrderEntry& e) {
-                                const auto* r = mt->RecordAtIndex(static_cast<size_t>(e.id) - 1);
-                                return MemSpanLess(s, MemSpan{r->key, r->key_len()});
-                            });
-                    } else if (!reverse && start_len != 0) {
-                        lo = std::lower_bound(
-                            lo, hi, start,
-                            [mt, start_prefix](const Memtable::OrderEntry& e,
-                                               const MemSpan& s) {
-                                return mt->EntryKeyBelow(e, start_prefix, s);
-                            });
-                    }
-                    if (lo == hi) continue;
+    auto prepare_memory = [&] {
+        AXIOM_READ_STAGE_SCOPE(memory_stage, ScanMemoryViews);
+        for (MemtableSet* set : reader_guard.sets) {
+            // Immutable sets: one merged cursor for the whole set when available.
+            if (auto merged = set->MergedOrder(read_before == UINT64_MAX)) {
+                const std::vector<Memtable*>& shards = set->GetMemtables();
+                const MemtableSet::MergedEntry* lo = merged->entries.data();
+                const MemtableSet::MergedEntry* hi = lo + merged->entries.size();
+                if (reverse && !unbounded_start) {
+                    hi = std::upper_bound(lo, hi, start,
+                        [&shards](const MemSpan& s, const MemtableSet::MergedEntry& e) {
+                            const auto* r = shards[e.shard]->RecordAtIndex(static_cast<size_t>(e.id) - 1);
+                            return MemSpanLess(s, MemSpan{r->key, r->key_len()});
+                        });
+                } else if (!reverse && start_len != 0) {
+                    lo = std::lower_bound(
+                        lo, hi, start,
+                        [&shards, start_prefix](const MemtableSet::MergedEntry& e,
+                                                const MemSpan& s) {
+                            if (e.prefix != start_prefix) return e.prefix < start_prefix;
+                            const MemtableSlot* r =
+                                shards[e.shard]->RecordAtIndex(static_cast<size_t>(e.id) - 1);
+                            return MemSpanLess(MemSpan{r->key, r->key_len()}, s);
+                        });
+                }
+                if (lo != hi) {
                     MemCursor c;
-                    c.memtable = mt;
-                    c.entries = lo;
+                    c.merged = lo;
+                    c.shards = &shards;
                     c.count = static_cast<uint32_t>(hi - lo);
                     c.pos = 0;
                     if (reverse) c.ReverseStart();
                     mem.push_back(c);
                 }
-                keep_states.push_back(std::move(state));
+                keep_merged.push_back(std::move(merged));
+                continue;
             }
-            if (indexed < published) {
-                // Records published since the last build: a linear filter,
-                // normally a handful because every scan extends the index.
-                // This cursor can contribute at most `limit` records, so keep
-                // only the `limit` smallest matching entries in a bounded
-                // max-heap while walking. The first scans after a load see
-                // whole shards unindexed; materialising every match there
-                // (~47K entries per shard) was the 714 MB arena RSS peak at
-                // 100M. Bounded selection never allocates beyond `limit`.
-                std::vector<Memtable::OrderEntry>& tail = ws.Tail(tail_slot++);
-                MemCursor order;
-                order.memtable = mt;
-                order.reverse = reverse;
-                if (options) {
-                    const auto& end = reverse ? options->iterate_lower_bound : options->iterate_upper_bound;
-                    if (end) {
-                        order.end_bound = &*end;
-                        order.end_prefix = Memtable::KeyPrefix(
-                            reinterpret_cast<const uint8_t*>(end->data()), static_cast<uint32_t>(end->size()));
+            for (Memtable* mt : set->GetMemtables()) {
+                const size_t published = mt->PublishedRecordCount();
+                if (published == 0) continue;
+                std::shared_ptr<const Memtable::OrderIndexState> state =
+                    mt->OrderIndex(published);
+                size_t indexed = 0;
+                if (state) {
+                    indexed = state->indexed_records;
+                    for (const Memtable::OrderRun& run : state->runs) {
+                        const Memtable::OrderEntry* lo = run.entries.get();
+                        const Memtable::OrderEntry* hi = lo + run.count;
+                        if (reverse && !unbounded_start) {
+                            hi = std::upper_bound(lo, hi, start,
+                                [mt](const MemSpan& s, const Memtable::OrderEntry& e) {
+                                    const auto* r = mt->RecordAtIndex(static_cast<size_t>(e.id) - 1);
+                                    return MemSpanLess(s, MemSpan{r->key, r->key_len()});
+                                });
+                        } else if (!reverse && start_len != 0) {
+                            lo = std::lower_bound(
+                                lo, hi, start,
+                                [mt, start_prefix](const Memtable::OrderEntry& e,
+                                                   const MemSpan& s) {
+                                    return mt->EntryKeyBelow(e, start_prefix, s);
+                                });
+                        }
+                        if (lo == hi) continue;
+                        MemCursor c;
+                        c.memtable = mt;
+                        c.entries = lo;
+                        c.count = static_cast<uint32_t>(hi - lo);
+                        c.pos = 0;
+                        if (reverse) c.ReverseStart();
+                        mem.push_back(c);
                     }
+                    keep_states.push_back(std::move(state));
                 }
-                const size_t tail_limit = resolution && resolution->exact_key ?
-                    kSlabBytes / sizeof(Memtable::OrderEntry) :
-                    std::min(limit, kSlabBytes / sizeof(Memtable::OrderEntry));
-                const auto less = [&order](const Memtable::OrderEntry& a,
-                                       const Memtable::OrderEntry& b) {
-                    return order.TailLess(a, b);
-                };
-                for (size_t idx = indexed; idx < published; ++idx) {
-                    if (read_before != UINT64_MAX &&
-                        mt->Sequence(*mt->RecordAtIndex(idx)) >= read_before) continue;
-                    const Memtable::OrderEntry e = mt->EntryFor(idx);
-                    // Reject the end of the requested interval before heap
-                    // selection. Narrow iterators otherwise sort a slab of
-                    // unrelated records from every shard on every refill.
-                    if (!order.TailWithinEnd(e)) continue;
-                    if (reverse && !unbounded_start) {
-                        const auto* r = mt->RecordAtIndex(idx);
-                        if (MemSpanLess(start, MemSpan{r->key, r->key_len()})) continue;
-                    } else if (!reverse && start_len != 0 && mt->EntryKeyBelow(e, start_prefix, start))
-                        continue;
-                    ++tail_candidates;
-                    if (tail.size() < tail_limit) {
-                        tail.push_back(e);
-                        std::push_heap(tail.begin(), tail.end(), less);
-                    } else if (less(e, tail.front())) {
-                        std::pop_heap(tail.begin(), tail.end(), less);
-                        tail.back() = e;
-                        std::push_heap(tail.begin(), tail.end(), less);
+                if (indexed < published) {
+                    // Records published since the last build: a linear filter,
+                    // normally a handful because every scan extends the index.
+                    // This cursor can contribute at most `limit` records, so keep
+                    // only the `limit` smallest matching entries in a bounded
+                    // max-heap while walking. The first scans after a load see
+                    // whole shards unindexed; materialising every match there
+                    // (~47K entries per shard) was the 714 MB arena RSS peak at
+                    // 100M. Bounded selection never allocates beyond `limit`.
+                    std::vector<Memtable::OrderEntry>& tail = ws.Tail(tail_slot++);
+                    MemCursor order;
+                    order.memtable = mt;
+                    order.reverse = reverse;
+                    if (options) {
+                        const auto& end = reverse ? options->iterate_lower_bound : options->iterate_upper_bound;
+                        if (end) {
+                            order.end_bound = &*end;
+                            order.end_prefix = Memtable::KeyPrefix(
+                                reinterpret_cast<const uint8_t*>(end->data()), static_cast<uint32_t>(end->size()));
+                        }
                     }
-                }
-                tail_records += published - indexed;
-                if (!tail.empty()) {
-                    std::sort_heap(tail.begin(), tail.end(), less);
-                    MemCursor c = order;
-                    c.entries = tail.data();
-                    c.tail_slot = tail_slot - 1;
-                    c.tail_begin = indexed;
-                    c.tail_end = published;
-                    c.tail_capacity = tail_limit;
-                    c.read_before = read_before;
-                    c.reverse = reverse;
-                    c.count = static_cast<uint32_t>(tail.size());
-                    c.pos = 0;
-                    mem.push_back(c);
+                    const size_t tail_limit = resolution && resolution->exact_key ?
+                        kSlabBytes / sizeof(Memtable::OrderEntry) :
+                        std::min(limit, kSlabBytes / sizeof(Memtable::OrderEntry));
+                    const auto less = [&order](const Memtable::OrderEntry& a,
+                                           const Memtable::OrderEntry& b) {
+                        return order.TailLess(a, b);
+                    };
+                    for (size_t idx = indexed; idx < published; ++idx) {
+                        if (read_before != UINT64_MAX &&
+                            mt->Sequence(*mt->RecordAtIndex(idx)) >= read_before) continue;
+                        const Memtable::OrderEntry e = mt->EntryFor(idx);
+                        // Reject the end of the requested interval before heap
+                        // selection. Narrow iterators otherwise sort a slab of
+                        // unrelated records from every shard on every refill.
+                        if (!order.TailWithinEnd(e)) continue;
+                        if (reverse && !unbounded_start) {
+                            const auto* r = mt->RecordAtIndex(idx);
+                            if (MemSpanLess(start, MemSpan{r->key, r->key_len()})) continue;
+                        } else if (!reverse && start_len != 0 && mt->EntryKeyBelow(e, start_prefix, start))
+                            continue;
+                        ++tail_candidates;
+                        if (tail.size() < tail_limit) {
+                            tail.push_back(e);
+                            std::push_heap(tail.begin(), tail.end(), less);
+                        } else if (less(e, tail.front())) {
+                            std::pop_heap(tail.begin(), tail.end(), less);
+                            tail.back() = e;
+                            std::push_heap(tail.begin(), tail.end(), less);
+                        }
+                    }
+                    tail_records += published - indexed;
+                    if (!tail.empty()) {
+                        std::sort_heap(tail.begin(), tail.end(), less);
+                        MemCursor c = order;
+                        c.entries = tail.data();
+                        c.tail_slot = tail_slot - 1;
+                        c.tail_begin = indexed;
+                        c.tail_end = published;
+                        c.tail_capacity = tail_limit;
+                        c.read_before = read_before;
+                        c.reverse = reverse;
+                        c.count = static_cast<uint32_t>(tail.size());
+                        c.pos = 0;
+                        mem.push_back(c);
+                    }
                 }
             }
         }
-    }
-    scan_stat_memtable_cursors_.fetch_add(mem.size(), std::memory_order_relaxed);
-    scan_stat_tail_records_.fetch_add(tail_records, std::memory_order_relaxed);
-    scan_stat_index_builds_.fetch_add(Memtable::OrderIndexBuilds() - builds_before,
-                                      std::memory_order_relaxed);
+        scan_stat_memtable_cursors_.fetch_add(mem.size(), std::memory_order_relaxed);
+        scan_stat_tail_records_.fetch_add(tail_records, std::memory_order_relaxed);
+        scan_stat_index_builds_.fetch_add(Memtable::OrderIndexBuilds() - builds_before,
+                                          std::memory_order_relaxed);
+    };
 
     // ── 5. Prime active runs together; covered sources stay I/O-free. ──
     // Reused at the first coverage boundary to activate ALL deferred sources
     // in one batch, rather than serializing a separate round trip per source.
-    const auto initial_wave = [&] {
+    const auto initial_wave = [&](bool overlap_memory = false) {
+        AXIOM_READ_STAGE_SCOPE(wave_stage, ScanPagePlanning);
         wave.clear();
         wave_targets.clear();
         for (uint32_t i = 0; i < runs.size(); ++i) {
@@ -1849,7 +1972,9 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
             wave.push_back(r);
             wave_targets.push_back({i, 1});
         }
-        ReadScanPages(wave.data(), wave.size());
+        ReadScanPages(wave.data(), wave.size(), overlap_memory ? +[](void* context) {
+            (*static_cast<decltype(prepare_memory)*>(context))();
+        } : nullptr, overlap_memory ? &prepare_memory : nullptr);
         for (size_t k = 0; k < wave.size(); ++k) {
             RunCursor& c = runs[wave_targets[k].first];
             const ScanPageRead& r = wave[k];
@@ -1861,7 +1986,11 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
             c.pages_read += got;
         }
     };
-    initial_wave();
+    // Sources were captured before submission. Their ordered views/tails use
+    // separate CPU buffers, so no visibility or lifetime rule requires waiting
+    // for their construction before issuing the first independent disk reads.
+    initial_wave(true);
+    AXIOM_READ_STAGE_SWITCH(scan_stage, ScanPositionAndMerge);
 
     std::vector<uint8_t> range_seek_key;
     const auto advance_source = [&](RunCursor& c) {

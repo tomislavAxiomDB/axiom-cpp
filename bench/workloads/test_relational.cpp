@@ -1,5 +1,6 @@
 #include "semantic_engine.h"
 #include "relational_operations.h"
+#include <array>
 #include <map>
 #include <unistd.h>
 
@@ -112,6 +113,47 @@ void Cases(SemanticEngine& db, const rel::Shape& shape, Model& model) {
     Check(first->Commit()); first.reset(); Require(second->Commit().IsBusy(), "conflicting order allocator committed twice");
     Check(second->Rollback()); second.reset(); ModelNewOrder(model, shape, 5, 1); CheckModel(db, model);
 }
+void UpdateReadAdapter(SemanticEngine& db, const Model& model) {
+    // This read-only transaction must validate GetForUpdate dependencies even
+    // when it writes neither the existing key nor the absent key.
+    const auto existing = model.begin();
+    const std::string absent = "adapter-absent";
+    for (bool missing : {false, true}) {
+        auto tx = db.BeginTransaction();
+        const std::array<axiom::Slice, 3> keys{existing->first, absent, existing->first};
+        std::array<std::vector<uint8_t>, 3> values; std::array<axiom::Status, 3> statuses;
+        Check(tx->MultiGetForUpdate(keys.data(), keys.size(), values.data(), statuses.data()));
+        Require(statuses[0].ok() && statuses[1].IsNotFound() && statuses[2].ok() &&
+                values[0] == values[2] && values[1].empty(), "adapter update batch presence mismatch");
+        Check(db.Put(missing ? absent : existing->first, missing ? "inserted" : existing->second));
+        Require(tx->Commit().IsBusy(), "adapter update batch lost existing/absent validation");
+        Check(tx->Rollback());
+    }
+    auto cleanup = db.BeginTransaction(); Check(cleanup->Delete(absent)); Check(cleanup->Commit());
+    auto tx = db.BeginTransaction(); Check(tx->Put(existing->first, "")); Check(tx->Put(absent, "private"));
+    const std::array<axiom::Slice, 4> keys{existing->first, absent, axiom::Slice(nullptr, 1), absent};
+    std::array<std::vector<uint8_t>, 4> values; std::array<axiom::Status, 4> statuses;
+    Check(tx->MultiGetForUpdate(keys.data(), keys.size(), values.data(), statuses.data()));
+    Require(statuses[0].ok() && values[0].empty() && statuses[1].ok() &&
+            std::string(values[1].begin(), values[1].end()) == "private" && values[1] == values[3] &&
+            statuses[2].IsInvalidArgument() && values[2].empty(), "adapter update batch private/error isolation mismatch");
+    Check(tx->Rollback()); CheckModel(db, model);
+}
+void RepeatedStockKeys(const std::string& root) {
+    rel::Shape shape{1, 1, 1, 2, 1, 2, 1, 128}; shape.Validate();
+    auto model = Initial(shape); const auto path = root + "/all-items";
+    auto settings = SemanticEngine::BuildSettings(path, {}, false);
+    SemanticEngine db(path, settings, true);
+    for (const auto& [key, value] : model) Check(db.Put(key, value));
+    // At items == lines, each order touches every stock key. The second order
+    // in one transaction must see the first order's private batched updates.
+    auto tx = db.BeginTransaction(); rel::Operations operations(*tx, shape); uint64_t order = 0;
+    for (uint64_t expected : {2u, 3u}) {
+        Check(operations.NewOrderTxn(1, 1, 1, &order)); Require(order == expected, "private district sequence mismatch");
+        ModelNewOrder(model, shape, expected, 1);
+    }
+    Check(tx->Commit()); tx.reset(); CheckModel(db, model); db.Flush(); db.Close();
+}
 }
 
 int main() {
@@ -128,12 +170,14 @@ int main() {
             for (uint64_t ordinal = 0; ordinal < shape.records; ++ordinal) {
                 const auto [key, value] = shape.Initial(ordinal); Check(db.Put(key, value));
             }
-            CheckModel(db, model); Cases(db, shape, model); db.Flush(); CheckModel(db, model); db.Close();
+            CheckModel(db, model); UpdateReadAdapter(db, model); Cases(db, shape, model);
+            db.Flush(); CheckModel(db, model); db.Close();
         }
         SemanticEngine::RequireExisting(settings);
         {
             SemanticEngine db(path, settings, true); CheckModel(db, model); db.Close();
         }
+        RepeatedStockKeys(root);
         std::filesystem::remove_all(root);
         std::cout << "PASS table/index model, five transaction types, snapshot, rollback, conflicts and reopen\n";
         return 0;

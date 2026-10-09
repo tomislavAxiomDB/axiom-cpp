@@ -69,9 +69,10 @@ struct Latency {
         count += other.count; total += other.total; maximum = std::max(maximum, other.maximum);
         for (size_t i = 0; i < bins.size(); ++i) bins[i] += other.bins[i];
     }
-    Json Report() const {
-        if (!count) return {{"count", 0}};
-        const uint64_t rank = static_cast<uint64_t>((__uint128_t{count} * 99 + 99) / 100);
+    uint64_t PercentileUpper(uint64_t numerator, uint64_t denominator) const {
+        if (!count) return 0;
+        const uint64_t rank = static_cast<uint64_t>(
+            (__uint128_t{count} * numerator + denominator - 1) / denominator);
         uint64_t seen = 0, upper = 0;
         for (size_t i = 0; i < bins.size(); ++i) {
             seen += bins[i];
@@ -81,8 +82,16 @@ struct Latency {
                 base + ((i % 32 + 1) * base + 31) / 32 - 1, UINT64_MAX));
             break;
         }
+        return upper;
+    }
+    Json Report() const {
+        if (!count) return {{"count", 0}};
         return {{"count", count}, {"mean_us", static_cast<double>(total / count / 1000)},
-                {"max_us", maximum / 1000.0}, {"p99_upper_us", upper / 1000.0}};
+                {"max_us", maximum / 1000.0},
+                {"p50_upper_us", PercentileUpper(50, 100) / 1000.0},
+                {"p95_upper_us", PercentileUpper(95, 100) / 1000.0},
+                {"p99_upper_us", PercentileUpper(99, 100) / 1000.0},
+                {"p999_upper_us", PercentileUpper(999, 1000) / 1000.0}};
     }
 };
 } // namespace

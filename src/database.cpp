@@ -3992,6 +3992,7 @@ bool Database::ReadBucketPage(
     ssize_t* bytes_read_out,
     bool check_valid
 ) {
+    AXIOM_READ_STAGE_SCOPE(page_stage, PageCacheAndDescriptors);
     // Check if page index is within bounds
     if (page_index >= metadata.num_pages()) {
         std::cerr << "Invalid page index: " << page_index << " (line " << __LINE__ << ")" << std::endl;
@@ -4064,6 +4065,7 @@ bool Database::ReadBucketPage(
         // including Database::Get's signature, which is the constraint. Default OFF
         // (AXIOM_URING_READ), and the disabled path calls ::pread directly, so one
         // binary serves both arms of an A/B.
+        AXIOM_READ_STAGE_SCOPE(read_stage, ReadCompletionWait);
         bytes_read = UringRead::Enabled()
             ? UringRead::Pread(ent->fd, aligned_buffer, 4096,
                                static_cast<off_t>(page_offset_in_sstable * 4096))

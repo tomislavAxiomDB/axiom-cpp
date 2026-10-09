@@ -61,6 +61,7 @@ struct DatabaseDeleteTestPeer {
             count += db.trl_map_->GetLevelPackedEntryCount(level.levelIdx);
         return count;
     }
+    static bool Authoritative(Database& db) { return db.trlmap_authoritative_; }
     static auto Reserve(Database& db, WriteSequenceDomain::Lease& lease) {
         return db.write_sequences_.Reserve(db.next_sequence_number_, lease);
     }
@@ -666,6 +667,7 @@ void BottomReclamation(const std::string& path, bool keep_live, bool outside_old
         axiom::Database db(config);
         Check(db, expected, 32);
         check_alias(db);
+        Require(Peer::Authoritative(db), "routing replay incomplete after bottom reclamation");
         if (!outside_older)
             Require(Peer::Routes(db) == expected.size(), "deleted witness replayed");
         const Bytes key = Key(0);

@@ -50,11 +50,23 @@ private:
     // detail, never a lock/conflict identity: equality compares the full key.
     using Keys = std::unordered_map<Key, OwnerId, KeyHash, KeyEqual>;
     using Ranges = std::list<Range>;
+    struct HeldKey {
+        const Keys::value_type* key;
+        // Empty while indexed; Release extracts into this already allocated
+        // descriptor so neither allocation nor destruction extends its lock.
+        Keys::node_type retired;
+    };
     struct Owner {
         // Node pointers survive unordered_map rehash; iterators do not.
-        std::vector<const Keys::value_type*> keys;
+        std::vector<HeldKey> keys;
         std::vector<Ranges::iterator> ranges;
         std::set<OwnerId> waiting_for;
+    };
+    using Owners = std::map<OwnerId, Owner>;
+    struct Prepared {
+        Keys keys;
+        Ranges ranges;
+        Owners::node_type owner;
     };
 public:
     OwnerId Register() {
@@ -77,13 +89,19 @@ public:
         return AcquireImpl(*id, true, requests, count, timeout, no_wait);
     }
     void Release(OwnerId id) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto owner = owners_.find(id);
-        if (owner == owners_.end()) return;
-        for (auto key : owner->second.keys) keys_.erase(key->first);
-        for (auto range : owner->second.ranges) ranges_.erase(range);
-        owners_.erase(owner);
+        Owners::node_type retired;
+        Ranges ranges;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto owner = owners_.find(id);
+            if (owner == owners_.end()) return;
+            for (auto& held : owner->second.keys) held.retired = keys_.extract(held.key->first);
+            for (auto range : owner->second.ranges) ranges.splice(ranges.end(), ranges_, range);
+            retired = owners_.extract(owner);
+        }
         changed_.notify_all();
+        // Key strings, nodes, owner descriptors and range nodes are reclaimed
+        // after independent owners can acquire the bookkeeping mutex again.
     }
     void Close() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -112,12 +130,32 @@ private:
         const auto room = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::time_point::max() - now);
         const auto deadline = timeout >= room ? std::chrono::steady_clock::time_point::max() : now + timeout;
+        // Own all caller bytes and allocate transferable nodes before touching
+        // shared ownership. Prepared outlives lock, including failure cleanup.
+        Prepared prepared;
+        try {
+            for (size_t i = 0; i < count; ++i) {
+                const auto& request = requests[i];
+                if (request.range)
+                    prepared.ranges.push_back({request.first.ToString(), request.end.ToString(), 0});
+                else prepared.keys.try_emplace(Key::Copy(request.first), 0);
+            }
+            if (create) {
+                Owners owner;
+                const auto entry = owner.try_emplace(0).first;
+                entry->second.keys.reserve(prepared.keys.size());
+                entry->second.ranges.reserve(prepared.ranges.size());
+                prepared.owner = owner.extract(entry);
+            }
+        } catch (const std::bad_alloc&) {
+            return Status::Busy("transaction lock preparation failed");
+        }
         std::unique_lock<std::mutex> lock(mutex_);
         if (create) {
             if (closed_ || next_ == UINT64_MAX)
                 return Status::ShutdownInProgress("transaction lock owner unavailable");
-            try { owners_.try_emplace(next_); }
-            catch (const std::bad_alloc&) { return Status::Busy("transaction owner allocation failed"); }
+            prepared.owner.key() = next_;
+            owners_.insert(std::move(prepared.owner));
             id = next_++;
         }
         const auto acquire = [&]() -> Status {
@@ -148,7 +186,7 @@ private:
                             if (overlap && range.owner != id) state.waiting_for.insert(range.owner);
                         }
                     }
-                    if (state.waiting_for.empty()) return Install(id, state, requests, count);
+                    if (state.waiting_for.empty()) return Install(id, state, prepared);
                     if (no_wait) { state.waiting_for.clear(); return Status::Busy("transaction owns a conflicting lock"); }
                     if (Cycle(id)) { state.waiting_for.clear(); return Status::Aborted("transaction deadlock detected"); }
                     if (std::chrono::steady_clock::now() >= deadline) {
@@ -164,7 +202,7 @@ private:
         if (create && !result.ok()) {
             // A new owner had no earlier locks; Install rolls back partial
             // acquisition before returning failure. No failed owner escapes.
-            owners_.erase(id);
+            prepared.owner = owners_.extract(id);
             id = 0;
         }
         return result;
@@ -181,26 +219,43 @@ private:
         }
         return false;
     }
-    Status Install(OwnerId id, Owner& owner, const Request* requests, size_t count) {
+    Status Install(OwnerId id, Owner& owner, Prepared& prepared) {
         const size_t old_keys = owner.keys.size(), old_ranges = owner.ranges.size();
         try {
-            // Reserve only this request's descriptors. Allocation failure must
-            // never leave a partially acquired batch of locks behind.
-            owner.keys.reserve(old_keys + count); owner.ranges.reserve(old_ranges + count);
-            for (size_t i = 0; i < count; ++i) {
-                const auto& request = requests[i];
-                if (request.range) {
-                    ranges_.push_back({request.first.ToString(), request.end.ToString(), id});
-                    owner.ranges.push_back(std::prev(ranges_.end()));
-                } else {
-                    const auto inserted = keys_.emplace(Key::Copy(request.first), id);
-                    if (inserted.second) owner.keys.push_back(&*inserted.first);
+            // Temporary owners already have descriptor capacity. Persistent
+            // owners can grow here; global index rehash also remains protected.
+            owner.keys.reserve(old_keys + prepared.keys.size());
+            owner.ranges.reserve(old_ranges + prepared.ranges.size());
+            for (auto it = prepared.keys.begin(); it != prepared.keys.end();) {
+                if (keys_.find(it->first) != keys_.end()) { ++it; continue; } // Reentrant ownership.
+                auto node = prepared.keys.extract(it++);
+                node.mapped() = id;
+                try {
+                    const auto inserted = keys_.insert(std::move(node));
+                    owner.keys.push_back({&*inserted.position, {}});
+                } catch (const std::bad_alloc&) {
+                    // The staging index retains its original buckets. Returning
+                    // an extracted node cannot exceed its prepared load factor.
+                    if (node) prepared.keys.insert(std::move(node));
+                    throw;
                 }
+            }
+            while (!prepared.ranges.empty()) {
+                const auto range = prepared.ranges.begin();
+                range->owner = id;
+                ranges_.splice(ranges_.end(), prepared.ranges, range);
+                owner.ranges.push_back(range);
             }
             return Status::OK();
         } catch (const std::bad_alloc&) {
-            while (owner.keys.size() != old_keys) { keys_.erase(owner.keys.back()->first); owner.keys.pop_back(); }
-            while (owner.ranges.size() != old_ranges) { ranges_.erase(owner.ranges.back()); owner.ranges.pop_back(); }
+            while (owner.keys.size() != old_keys) {
+                prepared.keys.insert(keys_.extract(owner.keys.back().key->first));
+                owner.keys.pop_back();
+            }
+            while (owner.ranges.size() != old_ranges) {
+                prepared.ranges.splice(prepared.ranges.end(), ranges_, owner.ranges.back());
+                owner.ranges.pop_back();
+            }
             return Status::Busy("transaction lock allocation failed");
         }
     }
@@ -210,6 +265,6 @@ private:
     bool closed_ = false;
     Keys keys_;
     Ranges ranges_;
-    std::map<OwnerId, Owner> owners_;
+    Owners owners_;
 };
 } // namespace axiom

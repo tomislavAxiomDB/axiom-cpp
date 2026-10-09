@@ -191,6 +191,34 @@ void CheckReplay(const std::string& directory, bool derive_geometry, bool wide =
     Require(corrupt.GetLevelPackedEntryCount(0) == 0 && corrupt.GetLevelPackedEntryCount(1) == 0,
             "invalid replay published partial bulk routes");
 }
+
+void BoundBottomReplay(const std::filesystem::path& root) {
+    for (uint64_t count : {uint64_t{0}, uint64_t{1}}) {
+        const auto directory = root / ("bound-bottom-" + std::to_string(count));
+        io::Mount mount(directory.string(), io::Options{});
+        io::fs::create_directories(directory);
+        kRecords = count;
+        WriteRun(directory.string(), 5, 50);
+        axiom::RunGeneration generation{5, 4, 50, 50, {{6, 50, 50}}};
+        Require(!axiom::SaveRunGeneration(directory.string(), generation), "cannot save bottom binding");
+        const std::vector<axiom::TRLMap::LevelConfig> levels{{12, 8, 0, 4, 4}};
+        {
+            axiom::TRLMap map(levels, 1, directory.string(), false);
+            Require(map.ReplaySucceeded(), "valid zero-bit bottom binding rejected");
+            Require(map.GetLevelPackedEntryCount(0) == count, "bound bottom route count changed");
+            if (count) {
+                const auto routes = map.GetByHash(Hash(0));
+                Require(std::find(routes.begin(), routes.end(), 4) != routes.end(),
+                        "bound bottom lost its stable routing identity");
+            }
+        }
+        generation.route_value = 7;
+        Require(!axiom::SaveRunGeneration(directory.string(), generation), "cannot save invalid binding fixture");
+        axiom::TRLMap invalid(levels, 1, directory.string(), false);
+        Require(!invalid.ReplaySucceeded() && invalid.GetLevelPackedEntryCount(0) == 0,
+                "out-of-layout bottom binding accepted or published partial routes");
+    }
+}
 }
 
 int main(int argc, char** argv) {
@@ -199,6 +227,11 @@ int main(int argc, char** argv) {
     if (!root) return 1;
     try {
         ::setenv("AXIOM_TRLMAP_VALIDATE", "1", 1);
+        if (argc == 2 && std::string(argv[1]) == "--bound-bottom") {
+            BoundBottomReplay(root);
+            std::cout << "PASS empty/live zero-bit bottom binding and invalid binding refusal\n";
+            return 0;
+        }
         const bool reuse_only = argc == 2 && std::string(argv[1]) == "--reuse-only";
         const bool parallel_input = argc == 2 && std::string(argv[1]) == "--parallel-input";
         Require(argc == 1 || reuse_only || parallel_input, "unknown replay fixture argument");

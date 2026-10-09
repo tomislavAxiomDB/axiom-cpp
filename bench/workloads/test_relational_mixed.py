@@ -24,6 +24,19 @@ class MixedValidationTests(unittest.TestCase):
     def test_native_fixture_passes(self):
         self.assertEqual(self.check()['status'], 'PASS')
 
+    def test_declared_transaction_pool_must_match(self):
+        def change(rows):
+            config = next(r for r in rows if r['event'] == 'config')
+            config['mixed_profile']['transaction_callers'] = config['transaction_callers'] + 1
+        with self.assertRaisesRegex(ValueError, 'transaction pool differs'):
+            self.check(change)
+
+    def test_invalid_declared_transaction_pool(self):
+        for value in (0, -1, True, 1.5):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'invalid declared'):
+                self.check(lambda rows: next(r for r in rows if r['event'] == 'config')
+                           ['mixed_profile'].update(transaction_callers=value))
+
     def test_warmup_outcomes_cannot_be_discarded(self):
         def change(rows):
             done = rows[-1]

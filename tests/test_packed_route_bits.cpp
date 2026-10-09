@@ -7,7 +7,77 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+namespace {
+bool CheckRunEndSelection() {
+    // Independent bit-by-bit masks and oracle: dense, sparse and absent
+    // continuations, changing word phase, exact/partial tails and underruns.
+    for (uint32_t bpe = 1; bpe <= 73; ++bpe) {
+        std::vector<uint64_t> masks(bpe / std::gcd(bpe, 64u));
+        for (size_t word = 0; word < masks.size(); ++word)
+            for (unsigned bit = 0; bit < 64; ++bit)
+                if ((word * 64 + bit) % bpe == 0)
+                    masks[word] |= UINT64_C(1) << bit;
+        for (uint32_t count : {0u, 1u, 2u, 9u, 63u, 64u, 65u, 129u, 257u}) {
+            for (unsigned pattern = 0; pattern < 3; ++pattern) {
+                // Padding deliberately contains ones. Selection must stop at
+                // the valid bit extent rather than discover a padded runend.
+                std::vector<uint8_t> data((size_t{count} * bpe + 7) / 8, 0xff);
+                uint32_t total = 0;
+                for (uint32_t entry = 0; entry < count; ++entry) {
+                    const bool end = pattern == 0 ||
+                        (pattern == 1 && (entry % 7 == 0 || entry + 1 == count));
+                    const size_t bit = size_t{entry} * bpe;
+                    const auto mask = static_cast<uint8_t>(1u << (bit % 8));
+                    if (!end) data[bit / 8] &= static_cast<uint8_t>(~mask);
+                    total += end;
+                }
+                for (uint32_t wanted = 0; wanted <= total + 1; ++wanted) {
+                    uint32_t seen = 0, expected = 0;
+                    while (expected < count && seen < wanted) {
+                        const size_t bit = size_t{expected++} * bpe;
+                        seen += (data[bit / 8] >> (bit % 8)) & 1u;
+                    }
+                    const auto actual = axiom::detail::FindPackedRouteRunEnd(
+                        data.data(), count, bpe, wanted, masks.data(), masks.size());
+                    if (actual != expected) {
+                        std::cerr << "runend selection mismatch bpe=" << bpe
+                                  << " count=" << count << " wanted=" << wanted << '\n';
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    // A partial final machine word ends at an inaccessible page boundary.
+    const long page = ::sysconf(_SC_PAGESIZE);
+    if (page <= 0) return false;
+    auto* memory = static_cast<uint8_t*>(::mmap(nullptr, 2 * page,
+        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    if (memory == MAP_FAILED) return false;
+    if (::mprotect(memory + page, page, PROT_NONE) != 0) return false;
+    for (uint32_t bpe = 1; bpe <= 73; ++bpe) {
+        std::vector<uint64_t> masks(bpe / std::gcd(bpe, 64u));
+        for (size_t word = 0; word < masks.size(); ++word)
+            for (unsigned bit = 0; bit < 64; ++bit)
+                if ((word * 64 + bit) % bpe == 0)
+                    masks[word] |= UINT64_C(1) << bit;
+        constexpr uint32_t count = 9;
+        const size_t bytes = (size_t{count} * bpe + 7) / 8;
+        auto* data = memory + page - bytes;
+        std::memset(data, 0xff, bytes);
+        for (uint32_t wanted = 0; wanted <= count + 1; ++wanted)
+            if (axiom::detail::FindPackedRouteRunEnd(
+                    data, count, bpe, wanted, masks.data(), masks.size()) !=
+                std::min(wanted, count)) return false;
+    }
+    if (::munmap(memory, 2 * page) != 0) return false;
+    return axiom::detail::FindPackedRouteRunEnd(nullptr, 0, 0, 1, nullptr, 0) == 0 &&
+           axiom::detail::FindPackedRouteRunEnd(nullptr, 1, 0, 0, nullptr, 0) == 0;
+}
+} // namespace
+
 int main() {
+    if (!CheckRunEndSelection()) return 1;
     uint64_t random = UINT64_C(0x91fc54a8b26713de);
     // Prefix caching must preserve (prefix, original index) order exactly,
     // including duplicate prefixes, zero/one-entry runs, and the comparator

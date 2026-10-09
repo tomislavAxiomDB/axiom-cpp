@@ -83,15 +83,59 @@ public:
     };
     class Transaction {
     public:
-        Transaction(rocksdb::OptimisticTransactionDB& db, bool fill_cache) : fill_cache_(fill_cache) {
+        Transaction(rocksdb::OptimisticTransactionDB& db, bool fill_cache)
+            : fill_cache_(fill_cache), family_(db.DefaultColumnFamily()) {
             rocksdb::OptimisticTransactionOptions options; options.set_snapshot = true;
             txn_.reset(db.BeginTransaction(Writes(), options));
         }
         axiom::Status Get(axiom::Slice key, std::vector<uint8_t>* value) {
             std::string bytes; const auto status = txn_->Get(Reads(), Bytes(key), &bytes); return Copy(status, bytes, value);
         }
+        axiom::Status MultiGet(const axiom::Slice* keys, size_t count,
+                               std::vector<uint8_t>* values, axiom::Status* statuses) {
+            if (count == 0) return {};
+            if (!keys || !values || !statuses) return axiom::Status::InvalidArgument("null transaction MultiGet array");
+            std::vector<rocksdb::Slice> native;
+            std::vector<size_t> indices;
+            native.reserve(count); indices.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                values[i].clear();
+                statuses[i] = axiom::Status::InvalidArgument("invalid transaction key");
+                if (keys[i].valid()) { native.push_back(Bytes(keys[i])); indices.push_back(i); }
+            }
+            if (native.empty()) return {};
+            std::vector<rocksdb::PinnableSlice> pinned(native.size());
+            std::vector<rocksdb::Status> results(native.size());
+            // Native batched overload, with the same snapshot/cache/options as
+            // repeated Get. Do not replace this with an adapter-side Get loop.
+            txn_->MultiGet(Reads(), family_, native.size(), native.data(), pinned.data(), results.data());
+            for (size_t j = 0; j < native.size(); ++j) {
+                const auto i = indices[j]; statuses[i] = Convert(results[j]);
+                if (statuses[i].ok()) values[i].assign(pinned[j].data(), pinned[j].data() + pinned[j].size());
+            }
+            return {};
+        }
         axiom::Status GetForUpdate(axiom::Slice key, std::vector<uint8_t>* value) {
             std::string bytes; const auto status = txn_->GetForUpdate(Reads(), Bytes(key), &bytes); return Copy(status, bytes, value);
+        }
+        axiom::Status MultiGetForUpdate(const axiom::Slice* keys, size_t count,
+                                        std::vector<uint8_t>* values, axiom::Status* statuses) {
+            if (count == 0) return {};
+            if (!keys || !values || !statuses) return axiom::Status::InvalidArgument("null transaction MultiGet array");
+            // The native null-output overload registers each update read's
+            // snapshot validation without performing its I/O. Then use the
+            // same native grouped read as MultiGet, including private writes.
+            for (size_t i = 0; i < count; ++i) {
+                if (!keys[i].valid()) continue;
+                const auto status = txn_->GetForUpdate(Reads(), Bytes(keys[i]),
+                                                       static_cast<std::string*>(nullptr));
+                if (!status.ok()) {
+                    const auto failure = Convert(status);
+                    for (size_t j = 0; j < count; ++j) { values[j].clear(); statuses[j] = failure; }
+                    return failure;
+                }
+            }
+            return MultiGet(keys, count, values, statuses);
         }
         axiom::Status Put(axiom::Slice key, axiom::Slice value) { return Convert(txn_->Put(Bytes(key), Bytes(value))); }
         axiom::Status Delete(axiom::Slice key) { return Convert(txn_->Delete(Bytes(key))); }
@@ -106,6 +150,7 @@ public:
             rocksdb::ReadOptions read; read.snapshot = txn_->GetSnapshot(); read.fill_cache = fill_cache_; return read;
         }
         bool fill_cache_;
+        rocksdb::ColumnFamilyHandle* family_;
         std::unique_ptr<rocksdb::Transaction> txn_;
     };
     std::unique_ptr<Transaction> BeginTransaction() {

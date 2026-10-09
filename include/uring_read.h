@@ -47,6 +47,7 @@
 // fd/buffer/offset. A missing ring must never turn into a missing key.
 #include <liburing.h>
 #include "storage_io.h"
+#include "read_stage_timing.h"
 
 #include <cerrno>
 #include <array>
@@ -61,7 +62,11 @@
 namespace axiom {
 
 class UringRead {
+    friend struct UringReadTestPeer;
 public:
+    // Reuse the established submission window for callers' bounded workspaces.
+    // This exposes the existing depth; it does not add another batch setting.
+    static constexpr size_t BatchWindow() { return kRingDepth; }
     static bool Enabled() {
         static const bool on = [] {
             const char* e = std::getenv("AXIOM_URING_READ");
@@ -87,6 +92,18 @@ public:
         off_t off = 0;
         ssize_t result = -1;   // pread(2) semantics; errno-negative on failure
     };
+private:
+    struct OverlapWork {
+        void (*function)(void*) noexcept = nullptr;
+        void* context = nullptr;
+        void Run() noexcept {
+            if (!function) return;
+            const auto call = function;
+            function = nullptr;
+            call(context);
+        }
+    };
+public:
     static bool BatchEnabled() {
         static const bool on = [] {
             const char* e = std::getenv("AXIOM_SCAN_URING");
@@ -95,9 +112,19 @@ public:
         return on;
     }
     static void PreadBatch(Request* reqs, size_t n) {
+        PreadBatchWithWork(reqs, n, nullptr, nullptr);
+    }
+    // Execute independent CPU preparation once after the first actual submit,
+    // before waiting for its completions. The callback must not use this
+    // thread's ring or throw. All requests still drain before this returns;
+    // fallback/empty batches execute the work once without promising overlap.
+    static void PreadBatchWithWork(Request* reqs, size_t n,
+                                  void (*function)(void*) noexcept, void* context) {
+        AXIOM_READ_STAGE_SCOPE(extent_stage, RawExtentMapping);
+        OverlapWork work{function, context};
         bool pooled = false;
         for (size_t i = 0; i < n; ++i) pooled |= storage::IsPoolFd(reqs[i].fd);
-        if (!pooled) { PreadBatchNative(reqs, n); return; }
+        if (!pooled) { PreadBatchNativeImpl(reqs, n, work); return; }
         // Keep the same bounded ring depth and batch concurrency. Logical
         // requests crossing fragmented extents continue in subsequent waves;
         // never pass virtual fds or logical offsets to the kernel.
@@ -126,7 +153,7 @@ public:
                     pieces[active++] = {extent.fd, static_cast<char*>(q.buf) + done[i], extent.bytes, extent.offset, -1};
                 }
                 if (!active) break;
-                PreadBatchNative(pieces.data(), active);
+                PreadBatchNativeImpl(pieces.data(), active, work);
                 for (size_t piece = 0; piece < active; ++piece) {
                     const size_t i = owners[piece]; auto& q = reqs[base + i];
                     const auto result = pieces[piece].result;
@@ -138,17 +165,28 @@ public:
                 }
             }
         }
+        work.Run();
     }
     static void PreadBatchNative(Request* reqs, size_t n) {
-        if (n == 0) return;
+        OverlapWork work;
+        PreadBatchNativeImpl(reqs, n, work);
+    }
+private:
+    static void PreadBatchNativeImpl(Request* reqs, size_t n, OverlapWork& work) {
+        AXIOM_READ_STAGE_SCOPE(native_stage, ReadSubmission);
+        if (n == 0) { work.Run(); return; }
         Ring& r = Tl();
         if (!BatchEnabled() || !r.ok) {
+            AXIOM_READ_STAGE_BATCH_ISSUED(reqs, n, false);
+            AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
+            work.Run();
             for (size_t i = 0; i < n; ++i)
                 reqs[i].result = axiom::storage::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
             return;
         }
         size_t issued = 0;
         while (issued < n) {
+            AXIOM_READ_STAGE_SWITCH(native_stage, ReadSubmission);
             // One ring-depth group at a time; a scan touching more runs than
             // the depth simply takes several submissions.
             const uint64_t seq = ++r.batch_seq;
@@ -162,7 +200,10 @@ public:
                 ++group;
             }
             if (group == 0) {
+                AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued, 1, false);
+                AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
                 // Ring full or unavailable: finish this one synchronously.
+                work.Run();
                 Request& q = reqs[issued];
                 q.result = axiom::storage::pread(q.fd, q.buf, q.len, q.off);
                 ++issued;
@@ -173,18 +214,25 @@ public:
                 // groups), so the prepared-but-unsubmitted SQEs are discarded
                 // with the ring and the group is served synchronously.
                 ResetRing(r);
+                AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued, group, false);
+                AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
+                work.Run();
                 for (size_t i = 0; i < group; ++i) {
                     Request& q = reqs[issued + i];
                     q.result = axiom::storage::pread(q.fd, q.buf, q.len, q.off);
                 }
                 issued += group;
                 if (!r.ok) {
+                    AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued, n - issued, false);
                     for (size_t i = issued; i < n; ++i)
                         reqs[i].result = axiom::storage::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
                     return;
                 }
                 continue;
             }
+            AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued, group, true);
+            AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
+            work.Run();
             // HARVEST EXACTLY THIS GROUP. Every completion we submitted is
             // taken off the ring before this returns, whatever it takes: a
             // request that returns early would leave completions queued, and
@@ -213,6 +261,7 @@ public:
         }
     }
 
+public:
     // pread(2)-identical contract.
     static ssize_t Pread(int fd, void* buf, size_t len, off_t off) {
         if (!storage::IsPoolFd(fd)) return PreadNative(fd, buf, len, off);
@@ -233,23 +282,26 @@ public:
         return static_cast<ssize_t>(done);
     }
     static ssize_t PreadNative(int fd, void* buf, size_t len, off_t off) {
+        AXIOM_READ_STAGE_SCOPE(native_stage, ReadSubmission);
         Ring& r = Tl();
-        if (!r.ok) return axiom::storage::pread(fd, buf, len, off);
+        if (!r.ok) { AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait); return axiom::storage::pread(fd, buf, len, off); }
 
         io_uring_sqe* sqe = io_uring_get_sqe(&r.ring);
-        if (sqe == nullptr) return axiom::storage::pread(fd, buf, len, off);
+        if (sqe == nullptr) { AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait); return axiom::storage::pread(fd, buf, len, off); }
         const uint64_t seq = ++r.batch_seq;
         io_uring_prep_read(sqe, fd, buf, static_cast<unsigned>(len), off);
         io_uring_sqe_set_data64(sqe, Tag(seq, 0));
 
         if (!SubmitAll(r, 1)) {
             ResetRing(r);
+            AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
             return axiom::storage::pread(fd, buf, len, off);
         }
 
         // The completion is ours and MUST be consumed before returning: the
         // buffer belongs to the caller and the ring must be empty for the next
         // read on this thread (same invariant as PreadBatch).
+        AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
         io_uring_cqe* cqe = nullptr;
         Harvest(r, &cqe);
         const uint64_t data = io_uring_cqe_get_data64(cqe);

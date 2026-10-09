@@ -10,6 +10,8 @@
 #include "database_identity.h"
 #include "options_file.h"
 #include "db_options.h"
+#include "uring_read.h"
+#include "read_stage_timing.h"
 #include <cmath>
 #include <nlohmann/json.hpp>
 
@@ -513,33 +515,43 @@ Status DB::MultiGet(const ReadOptions& options, const ColumnFamilyHandle* const*
         for (size_t i = 0; i < count; ++i) { values[i].clear(); statuses[i] = setup; }
         return setup;
     }
-    for (size_t begin = 0; begin < count;) {
-        const size_t n = std::min(size_t{64}, count - begin);
-        std::array<std::string, 64> encoded;
-        std::array<Slice, 64> internal;
-        std::array<Status, 64> validation;
+    constexpr size_t window = UringRead::BatchWindow();
+    struct EncodedWindow {
+        std::array<std::string, window> encoded;
+        std::array<Status, window> validation;
+    } first;
+    std::unique_ptr<EncodedWindow> next;
+    if (count > window) next = std::make_unique<EncodedWindow>();
+    auto prepare = [&](size_t begin, size_t n, Slice* internal) {
+        auto& batch = (begin / window) % 2 ? *next : first;
         for (size_t i = 0; i < n; ++i) {
             const auto* family = families ? families[begin + i] : &default_;
-            validation[i] = family ? impl_->Family(*family, family->owner_.lock()) :
+            batch.validation[i] = family ? impl_->Family(*family, family->owner_.lock()) :
                 Status::InvalidArgument("null column family");
-            if (validation[i].ok()) validation[i] = EncodeKey(family->id(), keys[begin + i], &encoded[i]);
-            internal[i] = validation[i].ok() ? Slice(encoded[i]) : Slice(nullptr, 1);
+            if (batch.validation[i].ok())
+                batch.validation[i] = EncodeKey(family->id(), keys[begin + i], &batch.encoded[i]);
+            internal[i] = batch.validation[i].ok() ? Slice(batch.encoded[i]) : Slice(nullptr, 1);
         }
-        const auto status = impl_->engine->MultiGet(read, internal.data(), n, values + begin, statuses + begin);
+    };
+    auto finish = [&](size_t begin, size_t n) {
+        auto& batch = (begin / window) % 2 ? *next : first;
         for (size_t i = 0; i < n; ++i) {
-            if (!validation[i].ok()) statuses[begin + i] = validation[i];
+            if (!batch.validation[i].ok()) statuses[begin + i] = batch.validation[i];
             else if (statuses[begin + i].ok()) {
                 const auto* family = families ? families[begin + i] : &default_;
                 statuses[begin + i] = impl_->Unwrap(family->id(), read.snapshot, values + begin + i);
             }
         }
-        if (!status.ok()) {
-            for (size_t i = begin + n; i < count; ++i) { values[i].clear(); statuses[i] = status; }
-            return status;
-        }
-        begin += n;
-    }
-    return Status::OK();
+    };
+    struct SourceContext { decltype(prepare)* prepare_window; decltype(finish)* finish_window; } context{&prepare, &finish};
+    const Database::MultiGetSource source{&context,
+        +[](void* opaque, size_t begin, size_t n, Slice* internal) {
+            (*static_cast<SourceContext*>(opaque)->prepare_window)(begin, n, internal);
+        },
+        +[](void* opaque, size_t begin, size_t n) {
+            (*static_cast<SourceContext*>(opaque)->finish_window)(begin, n);
+        }};
+    return impl_->engine->MultiGet(read, count, values, statuses, source);
 }
 
 std::unique_ptr<Iterator> DB::NewIterator(const ReadOptions& options) { return NewIterator(options, default_); }
@@ -974,6 +986,168 @@ Status Transaction::Get(Slice key, std::vector<uint8_t>* value) { return Get(imp
 Status Transaction::Get(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value) { return Read(family, key, value, false); }
 Status Transaction::GetForUpdate(Slice key, std::vector<uint8_t>* value) { return GetForUpdate(impl_->default_family, key, value); }
 Status Transaction::GetForUpdate(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value) { return Read(family, key, value, true); }
+
+Status Transaction::MultiGet(const Slice* keys, size_t count,
+                             std::vector<uint8_t>* values, Status* statuses) {
+    return MultiGet(nullptr, keys, count, values, statuses);
+}
+Status Transaction::MultiGet(const ColumnFamilyHandle* const* families,
+                             const Slice* keys, size_t count,
+                             std::vector<uint8_t>* values, Status* statuses) {
+    return ReadMany(families, keys, count, values, statuses, false);
+}
+Status Transaction::MultiGetForUpdate(const Slice* keys, size_t count,
+                                      std::vector<uint8_t>* values, Status* statuses) {
+    return MultiGetForUpdate(nullptr, keys, count, values, statuses);
+}
+Status Transaction::MultiGetForUpdate(const ColumnFamilyHandle* const* families,
+                                      const Slice* keys, size_t count,
+                                      std::vector<uint8_t>* values, Status* statuses) {
+    return ReadMany(families, keys, count, values, statuses, true);
+}
+Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
+                             const Slice* keys, size_t count,
+                             std::vector<uint8_t>* values, Status* statuses, bool for_update) {
+    AXIOM_READ_STAGE_SCOPE(api_stage, ApiSetup);
+    if (count == 0) return Status::OK();
+    if (!keys || !values || !statuses) return Status::InvalidArgument("null transaction MultiGet array");
+    const auto fail = [&](Status status) {
+        for (size_t i = 0; i < count; ++i) { values[i].clear(); statuses[i] = status; }
+        return status;
+    };
+    try {
+        // As in Get, hold family/DB lifetime across the read. The transaction
+        // snapshot fixes versions. Update reads retain the same validation and
+        // pessimistic key ownership as GetForUpdate; ordinary serializable
+        // reads retain Get's validation, including observed absence.
+        std::shared_lock<std::shared_mutex> lock(impl_->db->families);
+        const auto ready = impl_->Ready();
+        if (!ready.ok()) return fail(ready);
+        constexpr size_t window = UringRead::BatchWindow();
+        // Pessimistic update acquisition can release the DB lifetime lock while
+        // waiting. It must stay outside a submitted read's CPU callback. All
+        // other preparation retains that lock and uses no I/O or user merge.
+        if (!for_update || !impl_->pessimistic_owner) {
+            struct EncodedWindow {
+                std::array<std::string, window> encoded;
+                std::array<Status, window> validation;
+                std::array<const PendingWrite*, window> pending{};
+            } first;
+            std::unique_ptr<EncodedWindow> next;
+            if (count > window) next = std::make_unique<EncodedWindow>();
+            auto prepare = [&](size_t begin, size_t n, Slice* internal) {
+                AXIOM_READ_STAGE_SCOPE(encode_stage, KeyEncoding);
+                auto& batch = (begin / window) % 2 ? *next : first;
+                for (size_t i = 0; i < n; ++i) {
+                    const auto* family = families ? families[begin + i] : &impl_->default_family;
+                    auto& valid = batch.validation[i];
+                    valid = family ? impl_->db->Family(*family, family->owner_.lock()) :
+                        Status::InvalidArgument("null column family");
+                    if (valid.ok()) valid = EncodeKey(family->id(), keys[begin + i], &batch.encoded[i]);
+                    batch.pending[i] = nullptr;
+                    if (valid.ok()) {
+                        if (for_update) impl_->for_update.insert(batch.encoded[i]);
+                        if (impl_->options.serializable) impl_->reads.insert(batch.encoded[i]);
+                        const auto found = impl_->writes.find(batch.encoded[i]);
+                        if (found != impl_->writes.end()) batch.pending[i] = &found->second;
+                    }
+                    internal[i] = valid.ok() && !batch.pending[i] ?
+                        Slice(batch.encoded[i]) : Slice(nullptr, 1);
+                }
+            };
+            auto finish = [&](size_t begin, size_t n) {
+                AXIOM_READ_STAGE_SCOPE(value_stage, ValueValidation);
+                auto& batch = (begin / window) % 2 ? *next : first;
+                for (size_t i = 0; i < n; ++i) {
+                    auto& result = statuses[begin + i];
+                    if (!batch.validation[i].ok()) result = batch.validation[i];
+                    else {
+                        if (batch.pending[i]) result = impl_->ReadValue(batch.encoded[i], *batch.pending[i], values + begin + i);
+                        if (result.ok()) {
+                            const auto* family = families ? families[begin + i] : &impl_->default_family;
+                            result = impl_->db->Unwrap(family->id(), impl_->snapshot, values + begin + i);
+                        }
+                    }
+                }
+            };
+            struct SourceContext { decltype(prepare)* prepare_window; decltype(finish)* finish_window; } context{&prepare, &finish};
+            const Database::MultiGetSource source{&context,
+                +[](void* opaque, size_t begin, size_t n, Slice* internal) {
+                    (*static_cast<SourceContext*>(opaque)->prepare_window)(begin, n, internal);
+                },
+                +[](void* opaque, size_t begin, size_t n) {
+                    (*static_cast<SourceContext*>(opaque)->finish_window)(begin, n);
+                }};
+            return impl_->db->engine->MultiGet(ReadOptions{impl_->snapshot}, count, values, statuses, source);
+        }
+        for (size_t begin = 0; begin < count;) {
+            const size_t n = std::min(window, count - begin);
+            std::array<std::string, window> encoded;
+            std::array<Slice, window> internal;
+            std::array<Status, window> validation;
+            std::array<const PendingWrite*, window> pending{};
+            for (size_t i = 0; i < n; ++i) {
+                const auto* family = families ? families[begin + i] : &impl_->default_family;
+                validation[i] = family ? impl_->db->Family(*family, family->owner_.lock()) :
+                    Status::InvalidArgument("null column family");
+                if (validation[i].ok()) validation[i] = EncodeKey(family->id(), keys[begin + i], &encoded[i]);
+            }
+            if (for_update && impl_->pessimistic_owner) {
+                std::array<TransactionLockManager::Request, window> requests;
+                size_t request_count = 0;
+                for (size_t i = 0; i < n; ++i)
+                    if (validation[i].ok()) requests[request_count++] = {encoded[i], {}, false};
+                // The existing guard releases the family lock while waiting.
+                // A persistent owner retains these exact-key locks through
+                // Commit/Rollback, including keys read as absent or privately.
+                DB::Impl::KeyAccessGuard guard(*impl_->db, requests.data(), request_count,
+                    impl_->options.lock_timeout_ms, impl_->write_options.no_slowdown,
+                    lock, impl_->pessimistic_owner);
+                if (!guard.status.ok()) {
+                    if (guard.status.code() == Status::Code::kAborted) impl_->Finish();
+                    return fail(guard.status);
+                }
+                // Drop/Close can proceed while a lock waiter sleeps. Resolve
+                // family validity again after reacquiring its lifetime lock.
+                for (size_t i = 0; i < n; ++i) {
+                    const auto* family = families ? families[begin + i] : &impl_->default_family;
+                    if (validation[i].ok()) validation[i] = impl_->db->Family(*family, family->owner_.lock());
+                }
+            }
+            for (size_t i = 0; i < n; ++i) {
+                if (validation[i].ok()) {
+                    if (for_update) impl_->for_update.insert(encoded[i]);
+                    if (impl_->options.serializable) impl_->reads.insert(encoded[i]);
+                    const auto found = impl_->writes.find(encoded[i]);
+                    if (found != impl_->writes.end()) pending[i] = &found->second;
+                }
+                // Invalid and private keys consume no device I/O. Overlay the
+                // private result after the kernel has initialized its outputs.
+                internal[i] = validation[i].ok() && !pending[i] ? Slice(encoded[i]) : Slice(nullptr, 1);
+            }
+            const auto status = impl_->db->engine->MultiGet(ReadOptions{impl_->snapshot},
+                internal.data(), n, values + begin, statuses + begin);
+            for (size_t i = 0; i < n; ++i) {
+                auto& result = statuses[begin + i];
+                if (!validation[i].ok()) result = validation[i];
+                else {
+                    if (pending[i]) result = impl_->ReadValue(encoded[i], *pending[i], values + begin + i);
+                    if (result.ok()) {
+                        const auto* family = families ? families[begin + i] : &impl_->default_family;
+                        result = impl_->db->Unwrap(family->id(), impl_->snapshot, values + begin + i);
+                    }
+                }
+            }
+            if (!status.ok()) {
+                for (size_t i = begin + n; i < count; ++i) { values[i].clear(); statuses[i] = status; }
+                return status;
+            }
+            begin += n;
+        }
+        return Status::OK();
+    } catch (const std::bad_alloc&) { return fail(Status::Busy("transaction MultiGet allocation failed")); }
+    catch (const std::system_error& error) { return fail(Status::FromError(error.code())); }
+}
 
 Status Transaction::SetSavePoint() {
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);

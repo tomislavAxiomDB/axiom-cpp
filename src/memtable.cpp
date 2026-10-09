@@ -869,10 +869,9 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
     auto state = std::atomic_load_explicit(&order_state_,
                                            std::memory_order_acquire);
     if (!allow_build) return state;
-    // Extend bounded active views by complete existing index blocks. The tail
-    // stays readable; a write never requires rebuilding a whole sorted view.
-    if (max_resident_bytes_ && !force)
-        published_records -= published_records % kOrderBlockRecords;
+    // Publish immutable fresh pieces instead of leaving a full block's tail
+    // to be filtered again by every bounded scan. Existing pieces are shared;
+    // their arrays change only at a geometric merge, never at the next append.
     if (published_records <= (state ? state->indexed_records : 0)) return state;
     // Below the batch threshold the scan's tail filter handles the unindexed
     // records; rebuilding per scan measured 61M builds over 100M scans.
@@ -886,7 +885,9 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
     if (!build.owns_lock()) return state;
     state = std::atomic_load_explicit(&order_state_, std::memory_order_acquire);
     const size_t covered = state ? state->indexed_records : 0;
-    if (published_records <= covered) return state;
+    if (published_records <= covered ||
+        (!force && state && published_records - covered < kOrderBuildMinRecords))
+        return state;
 
     try {
         const auto allocate_entries = [this](size_t count) {
@@ -903,128 +904,120 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
             return EntryLess(a, b);
         };
 
-        // Merge the tail while the last kOrderMergeFanout full runs sit at one
-        // level, so a shard holds O(log N) runs.
+        // A size class is derived from the actual record count, in the
+        // existing merge fanout. Classes decrease from oldest to newest and
+        // fewer than fanout runs may occupy a class. A published run therefore
+        // participates in a merge only when its class increases. In particular,
+        // a tiny append never recopies the already published growing prefix.
+        const auto level_for = [](size_t count) {
+            uint8_t level = 0;
+            while (count >= kOrderMergeFanout) {
+                count /= kOrderMergeFanout;
+                ++level;
+            }
+            return level;
+        };
+        const auto merge_suffix = [&](size_t first) {
+            const size_t n = next->runs.size();
+            size_t total = 0;
+            for (size_t i = first; i < n; ++i) total += next->runs[i].count;
+            auto merged = allocate_entries(total);
+            auto scratch = allocate_entries(total);
+            OrderEntry* out = merged.get();
+            OrderEntry* tmp = scratch.get();
+            // Merge adjacent pairs, preserving the original temporal run order
+            // for exact ties. Boundaries use only the actual source count and
+            // are charged along with both arrays and every retained old view.
+            std::vector<size_t, OrderAllocator<size_t>> bounds{OrderAllocator<size_t>(this)};
+            bounds.reserve((n - first + 1) / 2 + 1);
+            size_t offset = 0;
+            for (size_t i = first; i < n; i += 2) {
+                bounds.push_back(offset);
+                const auto& a = next->runs[i];
+                if (i + 1 < n) {
+                    const auto& b = next->runs[i + 1];
+                    std::merge(a.entries.get(), a.entries.get() + a.count,
+                               b.entries.get(), b.entries.get() + b.count,
+                               out + offset, less);
+                    offset += a.count + b.count;
+                } else {
+                    std::copy(a.entries.get(), a.entries.get() + a.count, out + offset);
+                    offset += a.count;
+                }
+            }
+            bounds.push_back(total);
+            size_t segments = bounds.size() - 1;
+            while (segments > 1) {
+                size_t output_segments = 0;
+                for (size_t i = 0; i < segments; i += 2) {
+                    const size_t begin = bounds[i];
+                    const size_t middle = bounds[i + 1];
+                    const size_t end = bounds[std::min(i + 2, segments)];
+                    if (i + 1 < segments)
+                        std::merge(out + begin, out + middle, out + middle,
+                                   out + end, tmp + begin, less);
+                    else std::copy(out + begin, out + end, tmp + begin);
+                    bounds[output_segments++] = begin;
+                }
+                bounds[output_segments] = total;
+                segments = output_segments;
+                std::swap(out, tmp);
+            }
+            if (out != merged.get()) std::swap(merged, scratch);
+            OrderRun run;
+            run.entries = std::move(merged);
+            run.count = static_cast<uint32_t>(total);
+            run.first_index = next->runs[first].first_index;
+            run.level = level_for(total);
+            next->runs.resize(first);
+            next->runs.push_back(std::move(run));
+        };
         const auto merge_tail = [&]() {
             for (;;) {
                 const size_t n = next->runs.size();
-                if (n < kOrderMergeFanout) return;
-                const uint8_t level = next->runs[n - 1].level;
-                for (size_t i = n - kOrderMergeFanout; i < n; ++i)
-                    if (next->runs[i].level != level || next->runs[i].partial) return;
-                size_t total = 0;
-                for (size_t i = n - kOrderMergeFanout; i < n; ++i)
-                    total += next->runs[i].count;
-                auto merged = allocate_entries(total);
-                auto scratch = allocate_entries(total);
-                OrderEntry* out = merged.get();
-                OrderEntry* tmp = scratch.get();
-                const OrderRun& first = next->runs[n - kOrderMergeFanout];
-                std::copy(first.entries.get(), first.entries.get() + first.count, out);
-                size_t out_count = first.count;
-                for (size_t i = n - kOrderMergeFanout + 1; i < n; ++i) {
-                    const OrderRun& r = next->runs[i];
-                    std::merge(out, out + out_count, r.entries.get(),
-                               r.entries.get() + r.count, tmp, less);
-                    out_count += r.count;
-                    std::swap(out, tmp);
+                const uint8_t level = next->runs.back().level;
+                size_t first = n - 1;
+                // A builder can catch up on more data than its predecessor.
+                // Collect the entire smaller suffix before copying any of it.
+                while (first != 0 && next->runs[first - 1].level < level) --first;
+                if (first != n - 1) {
+                    merge_suffix(first);
+                    continue;
                 }
-                if (out != merged.get()) std::swap(merged, scratch);
-                OrderRun run;
-                run.entries = std::move(merged);
-                run.count = static_cast<uint32_t>(total);
-                run.first_index = first.first_index;
-                run.level = static_cast<uint8_t>(level + 1);
-                next->runs.resize(n - kOrderMergeFanout);
-                next->runs.push_back(std::move(run));
+                // Ordered classes make this endpoint check sufficient for all
+                // of the trailing fanout runs to have exactly the same class.
+                if (n >= kOrderMergeFanout &&
+                    next->runs[n - kOrderMergeFanout].level == level) {
+                    merge_suffix(n - kOrderMergeFanout);
+                    continue;
+                }
+                return;
             }
         };
 
-        // Build BLOCK BY BLOCK in index order: each full block of kOrderBlockRecords
-        // consecutive records is sorted on its own and pushed, so a whole
-        // unindexed shard costs O(n log block) plus the geometric merges, not a
-        // pass over every remaining entry per block (the previous carve was
-        // quadratic on the first scan after a load and produced a 30 s ramp at
-        // 100M). The previous trailing partial run, if any, is absorbed into the
-        // first block it belongs to; records past the last full block become the
-        // new partial run.
-        size_t block_first = covered;
-        std::vector<OrderEntry, OrderAllocator<OrderEntry>> carry{OrderAllocator<OrderEntry>(this)};
-        if (!next->runs.empty() && next->runs.back().partial) {
-            const OrderRun& p = next->runs.back();
-            carry.assign(p.entries.get(), p.entries.get() + p.count);
-            block_first = p.first_index;
-            next->runs.pop_back();
-        }
-        std::vector<OrderEntry, OrderAllocator<OrderEntry>> block{OrderAllocator<OrderEntry>(this)};
-        block.reserve(kOrderBlockRecords);
-        while (block_first + kOrderBlockRecords <= published_records) {
-            const size_t block_end = block_first + kOrderBlockRecords;
-            block.clear();
-            // Records already in the carry are sorted; the rest of the block is
-            // fresh and sorted here, then the two are merged.
-            const size_t fresh_from = block_first + carry.size();
-            for (size_t idx = fresh_from; idx < block_end; ++idx)
-                block.push_back(EntryFor(idx));
-            std::sort(block.begin(), block.end(), less);
-            OrderRun run;
-            run.entries = allocate_entries(kOrderBlockRecords);
-            std::merge(carry.begin(), carry.end(), block.begin(), block.end(),
-                       run.entries.get(), less);
-            carry.clear();
-            run.count = static_cast<uint32_t>(kOrderBlockRecords);
-            run.first_index = static_cast<uint32_t>(block_first);
-            run.level = 0;
-            run.partial = false;
-            next->runs.push_back(std::move(run));
-            merge_tail();
-            block_first = block_end;
-        }
-        if (block_first < published_records) {
-            // Partial trailing run: carry (sorted) merged with the fresh remainder.
-            block.clear();
-            for (size_t idx = block_first + carry.size(); idx < published_records; ++idx)
-                block.push_back(EntryFor(idx));
-            std::sort(block.begin(), block.end(), less);
-            const size_t count = carry.size() + block.size();
+        // The existing block limit bounds private sorting workspace. A final
+        // piece contains only fresh published records, even when it is smaller
+        // than that limit. It remains immutable and is shared by the next view;
+        // there is no carry-prefix replacement or per-write ordered maintenance.
+        for (size_t first = covered; first < published_records;) {
+            const size_t count = std::min(kOrderBlockRecords, published_records - first);
             OrderRun run;
             run.entries = allocate_entries(count);
-            std::merge(carry.begin(), carry.end(), block.begin(), block.end(),
-                       run.entries.get(), less);
+            for (size_t i = 0; i < count; ++i) run.entries[i] = EntryFor(first + i);
+            std::sort(run.entries.get(), run.entries.get() + count, less);
             run.count = static_cast<uint32_t>(count);
-            run.first_index = static_cast<uint32_t>(block_first);
-            run.level = 0;
-            run.partial = true;
+            run.first_index = static_cast<uint32_t>(first);
+            run.level = level_for(count);
             next->runs.push_back(std::move(run));
+            merge_tail();
+            first += count;
         }
-        // Consolidate a small index into one run: one cursor per shard for scans.
-        // The consolidated run carries a sentinel level so merge_tail never pairs
-        // it with block runs; the next build appends blocks and consolidates again.
-        {
-            size_t total = 0;
-            for (const OrderRun& r : next->runs) total += r.count;
-            if (next->runs.size() > 1 && total <= kOrderConsolidateMax) {
-                auto a = allocate_entries(total);
-                auto b = allocate_entries(total);
-                OrderEntry* out = a.get();
-                OrderEntry* tmp = b.get();
-                size_t n = 0;
-                for (const OrderRun& r : next->runs) {
-                    std::merge(out, out + n, r.entries.get(), r.entries.get() + r.count,
-                               tmp, less);
-                    n += r.count;
-                    std::swap(out, tmp);
-                }
-                OrderRun run;
-                run.entries = (out == a.get()) ? a : b;
-                run.count = static_cast<uint32_t>(total);
-                run.first_index = 0;
-                run.level = kOrderConsolidatedLevel;
-                run.partial = false;
-                next->runs.clear();
-                next->runs.push_back(std::move(run));
-            }
-        }
+        // A sealed/legacy small view may still consolidate once. Use the same
+        // balanced kernel; allocation refusal keeps the previous complete view
+        // and its readable tail without modifying any reader-owned array.
+        if ((force || max_resident_bytes_ == 0) &&
+            next->runs.size() > 1 && published_records <= kOrderConsolidateMax)
+            merge_suffix(0);
         next->indexed_records = published_records;
         size_t bytes = 0;
         for (const OrderRun& r : next->runs) bytes += r.count * sizeof(OrderEntry);

@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
             {"writers", options.writers}, {"read_callers", options.readers}, {"phase_seconds", options.seconds},
             {"queries", options.queries}, {"validation_keys", options.validation_keys},
             {"isolation", "snapshot-with-tracked-point-write-conflicts"}, {"workload", "five-TPC-C-style-transaction-phases"},
-            {"tpc_c_compliant", false}};
+            {"tpc_c_compliant", false}, {"point_read_execution", rel::kPointReadExecution}};
         config["storage_namespace"] = production && std::string(engine) == "axiom"
             ? std::filesystem::path(options.path).filename().string() : "";
         config.update(actual); Emit(config); if (options.check_config) return 0;

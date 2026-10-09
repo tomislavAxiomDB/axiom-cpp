@@ -416,6 +416,12 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
 Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
                                      size_t bytes, bool has_merges) {
     try {
+        // Pacing reserves time on one common atomic clock. It needs no batch,
+        // shard or publication ownership, just as for ordinary point writes.
+        // Pressure must not turn every fitting batch into an exclusive preparer.
+        if (options.no_slowdown) {
+            if (WritePressurePct() >= 100) return Status::Busy("write pressure requires waiting");
+        } else ApplyWriteBackpressure(bytes);
         static thread_local HazardSlotDomain<MemtableSet>::Lease writer_lease;
         auto& writer_slot = writer_hazards_.Acquire(writer_lease);
         const size_t writer = writer_slot.ordinal;
@@ -448,8 +454,7 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
         // Exclusive waiters close admission before taking a snapshot fence or
         // changing capacity. Never carry a hazard into the exclusive fallback:
         // a rotating writer may own active_set_mutex_ while draining that token.
-        if (WritePressurePct() < 100 &&
-            batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) {
+        if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) {
             std::shared_lock<std::shared_mutex> admission(batch_write_mutex_, std::try_to_lock);
             if (admission.owns_lock()) {
                 if (shutdown_flag_.load(std::memory_order_acquire))
@@ -505,10 +510,6 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
         // pipeline only when admission actually needs it to release capacity;
         // broadcasting twice per transaction otherwise convoys readers on the
         // flush-queue mutex and lengthens this batch's publication dependency.
-        if (!options.no_slowdown) {
-            if (WritePressurePct() >= 100) admission.RequireCapacity();
-            ApplyWriteBackpressure(bytes);
-        }
         // Rotation cannot retire these active shards until preparation either
         // publishes or rolls back. Ordinary point writers retain their fast
         // path and can write other shards throughout preparation.

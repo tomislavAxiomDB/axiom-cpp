@@ -669,6 +669,19 @@ public:
     // per-key failures are reported in statuses, preserving input order.
     Status MultiGet(const ReadOptions& options, const Slice* keys, size_t count,
                     std::vector<uint8_t>* values, Status* statuses);
+    // Internal bounded source for family/transaction wrappers. Prepare is CPU
+    // only: it may run with the preceding window's reads in flight, so it must
+    // neither use the caller's I/O ring nor release the DB lifetime lock.
+    // Its key bytes remain owned until Finish, which runs after the window has
+    // drained and can safely resolve private merges or unwrap TTL values.
+    struct MultiGetSource {
+        void* context;
+        void (*prepare)(void*, size_t begin, size_t count, Slice* keys);
+        void (*finish)(void*, size_t begin, size_t count) = nullptr;
+    };
+    Status MultiGet(const ReadOptions& options, size_t count,
+                    std::vector<uint8_t>* values, Status* statuses,
+                    const MultiGetSource& source);
     // Relaxed counters for the scan path, decomposed so a benchmark can report
     // pages and bytes per scan, memtable work per scan, and where items came
     // from. Read once at the end of a phase and differenced.
@@ -2096,7 +2109,10 @@ private:
         uint8_t* buf = nullptr;
         ssize_t result = -1;
     };
-    void ReadScanPages(ScanPageRead* reads, size_t n);
+    // Optional independent CPU preparation overlaps the first submitted read
+    // group. Exceptions are deferred until requests drain and fd pins release.
+    void ReadScanPages(ScanPageRead* reads, size_t n,
+                       void (*prepare)(void*) = nullptr, void* context = nullptr);
     // Scan-path counters (see ScanStats).
     mutable std::atomic<uint64_t> scan_stat_waves_{0};
     mutable std::atomic<uint64_t> scan_stat_cache_pages_{0};

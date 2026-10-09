@@ -4,6 +4,7 @@
 #include "relational.cpp"
 #undef main
 #include <cstring>
+#include <limits>
 
 namespace {
 constexpr std::array<Kind, 5> kinds{{Kind::NewOrder, Kind::Payment, Kind::OrderStatus,
@@ -30,27 +31,71 @@ struct MixedProfile {
             total_weight += weight; cumulative[i] = total_weight;
         }
     }
+    size_t Callers(size_t load_callers) const {
+        if (!json.contains("transaction_callers")) return load_callers;
+        const auto& declared = json.at("transaction_callers");
+        Require(declared.is_number_unsigned() ||
+                    (declared.is_number_integer() && declared.get<int64_t>() > 0),
+                "transaction caller count must be a positive integer");
+        const auto value = declared.get<uint64_t>();
+        Require(value && value <= std::numeric_limits<size_t>::max(),
+                "transaction caller count is out of range");
+        return static_cast<size_t>(value);
+    }
     size_t Select(uint64_t ordinal) const {
         const auto ticket = Mix(ordinal ^ seed) % total_weight;
         return std::upper_bound(cumulative.begin(), cumulative.end(), ticket) - cumulative.begin();
     }
 };
+#if defined(AXIOM_READ_STAGE_TIMING) && AXIOM_READ_STAGE_TIMING
+Json ReadStageReport(const axiom::read_stage_timing::Result& result) {
+    using namespace axiom::read_stage_timing;
+    Json groups = Json::object(); uint64_t wall = 0, cpu = 0;
+    for (size_t g = 0; g < kGroups; ++g) {
+        Json stages = Json::object(); uint64_t group_wall = 0, group_cpu = 0;
+        for (size_t s = 0; s < kStages; ++s) {
+            const auto& cell = result.cells[g][s];
+            group_wall += cell.wall_ns; group_cpu += cell.cpu_ns;
+            if (cell.entries || cell.wall_ns)
+                stages[stage_names[s]] = {{"wall_ns", cell.wall_ns}, {"cpu_ns", cell.cpu_ns}, {"entries", cell.entries}};
+        }
+        wall += group_wall; cpu += group_cpu;
+        groups[group_names[g]] = {{"wall_ns", group_wall}, {"cpu_ns", group_cpu}, {"stages", stages},
+            {"native_batch_waves", result.native_batch_waves[g]}, {"native_batch_requests", result.native_batch_requests[g]},
+            {"native_batch_bytes", result.native_batch_bytes[g]}, {"fallback_batch_requests", result.fallback_batch_requests[g]},
+            {"scan_calls", result.scan_calls[g]}, {"scan_single_row_calls", result.scan_single_row_calls[g]}, {"scan_runs", result.scan_runs[g]}};
+    }
+    Require(wall == result.wall_ns && cpu == result.cpu_ns, "read-stage accounting does not partition elapsed time");
+    return {{"attempts", result.attempts}, {"wall_ns", wall}, {"cpu_ns", cpu},
+            {"transitions", result.transitions}, {"exclusive", true}, {"groups", groups}};
+}
+#endif
 struct MixedCount {
+#if defined(AXIOM_READ_STAGE_TIMING) && AXIOM_READ_STAGE_TIMING
+    axiom::read_stage_timing::Result read_stages;
+#endif
     uint64_t attempts = 0, committed = 0, conflicts = 0, empty_deliveries = 0, cents = 0;
     uint64_t reads = 0, writes = 0, scans = 0;
     Latency latency, committed_latency;
     void Merge(const MixedCount& c) {
+#if defined(AXIOM_READ_STAGE_TIMING) && AXIOM_READ_STAGE_TIMING
+        read_stages.Merge(c.read_stages);
+#endif
         attempts += c.attempts; committed += c.committed; conflicts += c.conflicts;
         empty_deliveries += c.empty_deliveries; cents += c.cents;
         reads += c.reads; writes += c.writes; scans += c.scans;
         latency.Merge(c.latency); committed_latency.Merge(c.committed_latency);
     }
     Json Report(double seconds) const {
-        return {{"attempts", attempts}, {"committed", committed}, {"conflicts", conflicts},
+        Json report{{"attempts", attempts}, {"committed", committed}, {"conflicts", conflicts},
             {"attempts_s", attempts / seconds}, {"committed_s", committed / seconds},
             {"empty_deliveries", empty_deliveries}, {"payment_cents", cents},
             {"record_reads", reads}, {"record_writes_attempted", writes}, {"records_scanned", scans},
             {"latency_attempts", latency.Report()}, {"latency_committed", committed_latency.Report()}};
+#if defined(AXIOM_READ_STAGE_TIMING) && AXIOM_READ_STAGE_TIMING
+        if (read_stages.attempts) report["read_stages"] = ReadStageReport(read_stages);
+#endif
+        return report;
     }
 };
 struct alignas(64) MixedCaller {
@@ -75,7 +120,11 @@ void MixedAttempt(SemanticEngine& db, const Options& options, Kind kind,
     const auto customer = 1 + Mix(ordinal ^ 0xf129d348) % shape.customers;
     const uint64_t payment = 1 + Mix(ordinal ^ 0x49271ac5) % 500000;
     uint64_t order = 0, amount = 0;
-    const auto begin = Ns(); auto transaction = db.BeginTransaction();
+    const auto begin = Ns();
+#if defined(AXIOM_READ_STAGE_TIMING) && AXIOM_READ_STAGE_TIMING
+    axiom::read_stage_timing::Recorder stage_recorder(kind == Kind::StockLevel);
+#endif
+    auto transaction = db.BeginTransaction();
     rel::Operations operations(*transaction, shape); axiom::Status status;
     switch (kind) {
         case Kind::NewOrder: status = operations.NewOrderTxn(warehouse, district, customer, &order); break;
@@ -86,9 +135,16 @@ void MixedAttempt(SemanticEngine& db, const Options& options, Kind kind,
         case Kind::Delivery: status = operations.DeliveryTxn(warehouse, district, ordinal + 1, &order, &amount); break;
         case Kind::StockLevel: status = operations.StockLevelTxn(warehouse, district, options.stock_threshold, &amount); break;
     }
+    {
+    AXIOM_READ_STAGE_SCOPE(finish_stage, TransactionFinish);
     if (status.ok()) status = transaction->Commit();
     if (!status.ok()) Check(transaction->Rollback());
-    transaction.reset(); const auto duration = Ns() - begin;
+    transaction.reset();
+    }
+#if defined(AXIOM_READ_STAGE_TIMING) && AXIOM_READ_STAGE_TIMING
+    stage_recorder.Stop(); count.read_stages.Merge(stage_recorder.result());
+#endif
+    const auto duration = Ns() - begin;
     ++count.attempts; count.latency.Add(duration);
     count.reads += operations.read_records; count.writes += operations.written_records; count.scans += operations.scanned_records;
     if (status.ok()) {
@@ -101,7 +157,7 @@ void MixedAttempt(SemanticEngine& db, const Options& options, Kind kind,
 
 Totals MixedRun(SemanticEngine& db, const Options& options, const MixedProfile& profile,
                 uint64_t ordinal_base = 0) {
-    const auto callers = options.writers;
+    const auto callers = profile.Callers(options.writers);
     Require(ordinal_base <= UINT64_MAX - callers, "mixed query sequence exhausted");
     auto counters = std::make_unique<MixedCaller[]>(callers);
     std::atomic<bool> start{false}, cancel{false}; std::atomic<size_t> ready{0};
@@ -270,8 +326,8 @@ int main(int argc, char** argv) {
             {"writers", options.writers}, {"read_callers", options.readers}, {"phase_seconds", options.seconds},
             {"queries", options.queries}, {"validation_keys", options.validation_keys},
             {"isolation", "snapshot-with-tracked-point-write-conflicts"}, {"workload", "continuous-mixed-transactions"},
-            {"tpc_c_compliant", false}};
-        config["mixed_profile"] = mixed.json; config["transaction_callers"] = options.writers;
+            {"tpc_c_compliant", false}, {"point_read_execution", rel::kPointReadExecution}};
+        config["mixed_profile"] = mixed.json; config["transaction_callers"] = mixed.Callers(options.writers);
         config["storage_namespace"] = production && std::string(engine) == "axiom"
             ? std::filesystem::path(options.path).filename().string() : "";
         config.update(actual); Emit(config); if (options.check_config) return 0;

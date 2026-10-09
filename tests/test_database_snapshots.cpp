@@ -1,8 +1,10 @@
 #include "database.h"
 #include "axiom/write_batch.h"
+#include "uring_read.h"
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -12,7 +14,48 @@
 #include <unistd.h>
 
 namespace axiom {
+struct UringReadTestPeer {
+    static uint64_t BatchSequence() { return UringRead::Tl().batch_seq; }
+    static bool Available() { return UringRead::Tl().ok && UringRead::BatchEnabled(); }
+    static bool Submitted() { return io_uring_sq_ready(&UringRead::Tl().ring) == 0; }
+};
 struct DatabaseSnapshotTestPeer {
+    static bool FailingPreparationDrains(Database& db) {
+        std::shared_ptr<const BucketMetadata> metadata;
+        {
+            std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            for (const auto& entry : db.bucket_metadata_)
+                if (!entry.second->sstable_ids.empty()) { metadata = entry.second; break; }
+        }
+        if (!metadata) return false;
+        size_t page = 0;
+        while (page < metadata->fence_pages() && !metadata->is_page_valid(page)) ++page;
+        if (page == metadata->fence_pages()) return false;
+        void* allocation = nullptr;
+        if (::posix_memalign(&allocation, 4096, 4096) != 0) return false;
+        std::unique_ptr<void, decltype(&std::free)> buffer(allocation, &std::free);
+        Database::ScanPageRead read;
+        read.metadata = metadata.get(); read.first_page = page;
+        read.pages = 1; read.buf = static_cast<uint8_t*>(allocation);
+        size_t calls = 0;
+        const auto fail = +[](void* context) {
+            ++*static_cast<size_t*>(context);
+            throw std::runtime_error("preparation failure");
+        };
+        bool caught = false;
+        try { db.ReadScanPages(&read, 1, fail, &calls); }
+        catch (const std::runtime_error& error) { caught = std::string(error.what()) == "preparation failure"; }
+        if (!caught || calls != 1 || read.result != 4096) return false;
+        // A following wave must see its own completion and bytes after all
+        // previous pins/requests were released despite the CPU exception.
+        read.result = -1;
+        db.ReadScanPages(&read, 1);
+        if (read.result != 4096) return false;
+        caught = false;
+        try { db.ReadScanPages(nullptr, 0, fail, &calls); }
+        catch (const std::runtime_error& error) { caught = std::string(error.what()) == "preparation failure"; }
+        return caught && calls == 2;
+    }
     struct HeldTables {
         std::shared_lock<std::shared_mutex> owner;
         std::vector<std::unique_lock<std::shared_mutex>> tables;
@@ -298,6 +341,164 @@ void BatchWaveAndBinaryBounds(const std::string& directory) {
     Ok(db.MultiGet({}, keys.data(), keys.size(), values.data(), statuses.data()));
     Require(statuses[0].IsInvalidArgument() && values[0].empty() && statuses[1].ok(),
             "MultiGet per-key argument isolation failed");
+    Require(axiom::DatabaseSnapshotTestPeer::FailingPreparationDrains(db),
+            "scan CPU exception escaped before I/O drain or poisoned a later wave");
+}
+void BatchPreparationOverlap(const std::string& directory) {
+    using namespace std::chrono_literals;
+    axiom::Database db(Config(directory));
+    std::vector<std::string> owned;
+    const std::string value(1024, 'v');
+    for (size_t i = 0; i < 2 * axiom::UringRead::BatchWindow() + 7; ++i) {
+        owned.push_back("overlap-" + std::to_string(1000 + i));
+        Ok(db.Put({}, owned.back(), value));
+    }
+    db.ForceFlush();
+    const axiom::ReadOptions read{db.GetSnapshot()};
+    std::vector<std::vector<uint8_t>> values(owned.size());
+    std::vector<axiom::Status> statuses(owned.size());
+    std::promise<void> preparing, release;
+    auto released = release.get_future().share();
+    auto reached = preparing.get_future();
+    struct Context {
+        const std::vector<std::string>* keys;
+        std::promise<void>* preparing;
+        std::shared_future<void> release;
+        uint64_t initial_sequence = 0;
+        size_t prepared = 0, finished = 0;
+        bool native = false, submitted = false, before_finish = false;
+    } context{&owned, &preparing, released};
+    const axiom::Database::MultiGetSource source{&context,
+        +[](void* opaque, size_t begin, size_t n, axiom::Slice* keys) {
+            auto& c = *static_cast<Context*>(opaque);
+            if (begin == 0) {
+                c.native = axiom::UringReadTestPeer::Available();
+                c.initial_sequence = axiom::UringReadTestPeer::BatchSequence();
+            }
+            if (++c.prepared == 2) {
+                c.submitted = axiom::UringReadTestPeer::BatchSequence() > c.initial_sequence &&
+                    axiom::UringReadTestPeer::Submitted();
+                c.before_finish = c.finished == 0;
+                c.preparing->set_value();
+                c.release.wait();
+            }
+            for (size_t i = 0; i < n; ++i) keys[i] = (*c.keys)[begin + i];
+        },
+        +[](void* opaque, size_t, size_t) { ++static_cast<Context*>(opaque)->finished; }};
+    const auto before = db.GetScanStats();
+    auto pending = std::async(std::launch::async, [&] {
+        return db.MultiGet(read, owned.size(), values.data(), statuses.data(), source);
+    });
+    // Always release the callback before a future's destructor can wait on it.
+    const bool entered = reached.wait_for(5s) == std::future_status::ready;
+    bool not_published = false, write_progress = false;
+    std::exception_ptr failure;
+    if (entered) {
+        not_published = db.GetScanStats().waves == before.waves;
+        try {
+            Ok(db.Put({}, owned.back(), "newer"));
+            db.ForceFlush();
+            write_progress = true;
+        } catch (...) { failure = std::current_exception(); }
+    }
+    release.set_value();
+    const auto result = pending.get();
+    if (failure) std::rethrow_exception(failure);
+    Ok(result);
+    Require(entered && context.before_finish && not_published && write_progress,
+            "future preparation waited for current publication or blocked an independent writer");
+    Require(!context.native || context.submitted,
+            "future preparation ran before actual read submission");
+    Require(context.prepared == 3 && context.finished == 3,
+            "window preparation/finalization did not execute exactly once");
+    for (size_t i = 0; i < owned.size(); ++i)
+        Require(statuses[i].ok() && std::string(values[i].begin(), values[i].end()) == value,
+                "overlap changed the retained snapshot or key storage lifetime");
+
+    // A provider failure in the submitted wave must drain before unwinding its
+    // buffers/owners. The next complete call must not inherit any completion.
+    size_t calls = 0;
+    struct FailContext { const std::vector<std::string>* keys; size_t* calls; } fail_context{&owned, &calls};
+    const axiom::Database::MultiGetSource fail_source{&fail_context,
+        +[](void* opaque, size_t begin, size_t n, axiom::Slice* keys) {
+            auto& c = *static_cast<FailContext*>(opaque);
+            ++*c.calls;
+            if (begin != 0) throw std::runtime_error("batch preparation failure");
+            for (size_t i = 0; i < n; ++i) keys[i] = (*c.keys)[begin + i];
+        }};
+    bool caught = false;
+    try { db.MultiGet(read, owned.size(), values.data(), statuses.data(), fail_source); }
+    catch (const std::runtime_error& error) { caught = std::string(error.what()) == "batch preparation failure"; }
+    Require(caught && calls == 2, "batch preparation failure was lost or retried");
+    std::vector<axiom::Slice> keys;
+    for (const auto& key : owned) keys.emplace_back(key);
+    Ok(db.MultiGet(read, keys.data(), keys.size(), values.data(), statuses.data()));
+    for (size_t i = 0; i < owned.size(); ++i)
+        Require(statuses[i].ok() && std::string(values[i].begin(), values[i].end()) == value,
+                "provider exception poisoned a following batch");
+}
+void BatchMemoryWinnersWithoutRouting(const std::string& directory) {
+    using namespace std::chrono_literals;
+    axiom::Database db(Config(directory));
+    for (const auto* key : {"disk", "deleted", "empty", "range-a", "range-b"})
+        Ok(db.Put({}, key, "disk-base"));
+    db.ForceFlush();
+    const axiom::ReadOptions old{db.GetSnapshot()};
+    Ok(db.Put({}, "range-a", "covered-memory"));
+    Ok(db.DeleteRange("range-a", "range-z"));
+    // Range batches request immediate flush, so finish that publication before
+    // constructing the deliberately memory-only part of the fixture.
+    db.ForceFlush();
+    std::vector<std::string> owned;
+    Model model;
+    // Exercise compaction of the routing request array across multiple windows.
+    for (size_t i = 0; i < 2 * axiom::UringRead::BatchWindow() + 7; ++i) {
+        const auto key = "memory-" + std::to_string(i);
+        owned.push_back(key); model[key] = "value-" + std::to_string(i);
+        Ok(db.Put({}, key, model[key]));
+    }
+    Ok(db.Put({}, "empty", "")); model["empty"] = "";
+    Ok(db.Delete({}, "deleted"));
+    Ok(db.Put({}, "range-b", "after-range")); model["range-b"] = "after-range";
+    owned.insert(owned.end(), {"empty", "deleted", "range-b", owned.front()});
+    const axiom::ReadOptions latest{db.GetSnapshot()};
+    const auto check = [&](const axiom::ReadOptions& read, const std::vector<std::string>& names,
+                           const Model& expected) {
+        std::vector<axiom::Slice> keys; for (const auto& key : names) keys.emplace_back(key);
+        std::vector<std::vector<uint8_t>> values(keys.size(), std::vector<uint8_t>{255});
+        std::vector<axiom::Status> statuses(keys.size());
+        Ok(db.MultiGet(read, keys.data(), keys.size(), values.data(), statuses.data()));
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const auto found = expected.find(names[i]);
+            Require(found == expected.end() ? statuses[i].IsNotFound() : statuses[i].ok(),
+                    "memory-winner batch presence mismatch");
+            Require(found == expected.end() ? values[i].empty() :
+                    std::string(values[i].begin(), values[i].end()) == found->second,
+                    "memory-winner batch bytes mismatch");
+        }
+    };
+    auto routing = axiom::DatabaseSnapshotTestPeer::HoldRouting(db);
+    auto reading = std::async(std::launch::async, [&] { check(latest, owned, model); });
+    const bool ready = reading.wait_for(5s) == std::future_status::ready;
+    routing.unlock(); // Release the test dependency even when the invariant fails.
+    reading.get();
+    Require(ready, "authoritative memory batch waited for unrelated disk routing");
+    // Interleave unresolved disk/missing keys with memory winners, preserving
+    // original output positions after compacting only the routing requests.
+    owned.insert(owned.begin() + 1, "disk"); model["disk"] = "disk-base";
+    owned.insert(owned.begin() + 3, "missing");
+    owned.push_back("range-a");
+    check(latest, owned, model);
+    check(old, {"empty", "deleted", "range-a", "range-b", "memory-0", "disk"},
+          {{"empty", "disk-base"}, {"deleted", "disk-base"}, {"range-a", "disk-base"},
+           {"range-b", "disk-base"}, {"disk", "disk-base"}});
+    db.ForceFlush();
+    // The published bound rises on handoff; both retained views remain valid.
+    check(latest, owned, model);
+    check(old, {"empty", "deleted", "range-a", "range-b", "memory-0", "disk"},
+          {{"empty", "disk-base"}, {"deleted", "disk-base"}, {"range-a", "disk-base"},
+           {"range-b", "disk-base"}, {"disk", "disk-base"}});
+    std::cout << "PASS batch memory winners bypass routing, mixed output mapping and flush handoff\n";
 }
 void IteratorObservedDemand(const std::string& directory) {
     axiom::Database db(Config(directory));
@@ -728,6 +929,8 @@ int main() {
         ModelAndLifetime((root / "unaligned").string(), false);
         ModelAndLifetime((root / "aligned").string(), true);
         BatchWaveAndBinaryBounds((root / "batch-wave").string());
+        BatchPreparationOverlap((root / "batch-preparation").string());
+        BatchMemoryWinnersWithoutRouting((root / "batch-memory-routing").string());
         IteratorObservedDemand((root / "iterator-demand").string());
         ReverseVisibilityWork((root / "reverse-newer").string(), false);
         ReverseVisibilityWork((root / "reverse-mixed").string(), true);

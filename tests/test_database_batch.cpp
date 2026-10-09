@@ -45,6 +45,7 @@ struct DatabaseBatchTestPeer {
     }
     static auto ExclusivePreparation(Database& db) { return db.LockBatchPreparation(); }
     static size_t ExclusiveWaiters(Database& db) { return db.batch_exclusive_waiters_.load(); }
+    static void Pressure(Database& db, size_t sets) { db.immutable_memtable_sets_.store(sets); }
     static bool ActiveSealed(Database& db) {
         // The paused batch holds its writer token until the test releases it.
         const auto* set = db.active_memtable_set_.load();
@@ -398,7 +399,7 @@ void SnapshotDuringPreparation(const axiom::DatabaseConfig& config) {
     }
 }
 
-void ParallelPreparation(const axiom::DatabaseConfig& config) {
+void ParallelPreparation(const axiom::DatabaseConfig& config, bool pressured = false) {
     Model model{{"seed", "before"}};
     {
         axiom::Database db(config);
@@ -417,6 +418,14 @@ void ParallelPreparation(const axiom::DatabaseConfig& config) {
         const auto a = key_for(0, 1), b = key_for(1000, 0);
         Put(db, b, "before"); model[b] = "before";
         const auto initial_snapshot = db.GetSnapshot();
+        // No generations are queued in this fresh fixture. Simulate slowdown
+        // while retaining real writable capacity and unchanged pacing policy.
+        if (pressured) {
+            axiom::DatabaseBatchTestPeer::Pressure(db, config.flush_backlog_slowdown_sets);
+            uint64_t pressure = 0;
+            Require(db.GetIntProperty("axiom.write-pressure-percent", &pressure) && pressure >= 100,
+                    "fixture failed to establish write slowdown");
+        }
         axiom::WriteBatch first, second, refused;
         Check(first.Put(a, "private")); Check(first.Put(a, "first-final"));
         Check(second.Put(b, "second-final"));
@@ -433,6 +442,7 @@ void ParallelPreparation(const axiom::DatabaseConfig& config) {
         const bool independent = second_write.wait_for(5s) == std::future_status::ready;
         auto snapshotting = std::async(std::launch::async, [&] { return db.GetSnapshot(); });
         const bool snapshot_ready = snapshotting.wait_for(5s) == std::future_status::ready;
+        if (pressured) axiom::DatabaseBatchTestPeer::Pressure(db, 0);
         auto exclusive = std::async(std::launch::async, [&] {
             auto lock = axiom::DatabaseBatchTestPeer::ExclusivePreparation(db);
             return true;
@@ -512,6 +522,7 @@ int main(int argc, char** argv) {
         ConcurrentVisibility(Config((root / "concurrent").string(), mode));
         SnapshotDuringPreparation(Config((root / "snapshot-preparation").string(), mode));
         ParallelPreparation(Config((root / "parallel-preparation").string(), mode));
+        ParallelPreparation(Config((root / "pressured-preparation").string(), mode), true);
         WalRejection(Config((root / "wal").string(), mode));
         std::cout << "PASS atomic batch model, rejection, independent publication, scans and reopen\n";
     } catch (const std::exception& error) {

@@ -1,5 +1,6 @@
 """Failure-path checks; no real database, raw device or service is touched."""
 import contextlib
+import io
 import json
 import os
 import signal
@@ -14,6 +15,158 @@ import run_semantic_comparison as runner
 
 
 class RunnerTests(unittest.TestCase):
+    def test_retained_axiom_records_completed_equivalent_native_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = {'workload': 'relational', 'commands': {
+                engine: ['binary', '--db', '/new', '--queries', '10000']
+                for engine in ('axiom', 'rocksdb')}}
+            runner.save(root / 'comparison.json', {'state': 'PASS'})
+            (root / 'axiom.jsonl').write_text('completed native evidence')
+            prior = {'axiom': {'storage_namespace': 'old', 'point_read_execution': 'v2'},
+                     'rocksdb': {'point_read_execution': 'v2'}}
+            current = {'axiom': {'storage_namespace': 'new', 'point_read_execution': 'v2'},
+                       'rocksdb': {'point_read_execution': 'v2'}}
+            with patch.object(runner, 'verify_packet', return_value=(spec, prior)), \
+                 patch('validate_relational.validate', return_value={'status': 'PASS'}), \
+                 patch.object(runner.subprocess, 'Popen') as launch:
+                reference = runner.retained_axiom(root, spec, current)
+                self.assertFalse(reference['rerun'])
+                self.assertEqual(reference['output_sha256'], runner.digest(root / 'axiom.jsonl'))
+                drift = json.loads(json.dumps(current)); drift['rocksdb']['point_read_execution'] = 'v1'
+                with self.assertRaisesRegex(RuntimeError, 'effective configuration differs'):
+                    runner.retained_axiom(root, spec, drift)
+                runner.save(root / 'comparison.json', {'state': 'RUNNING'})
+                with self.assertRaisesRegex(RuntimeError, 'did not pass'):
+                    runner.retained_axiom(root, spec, current)
+                launch.assert_not_called()
+
+    def test_reuse_axiom_launches_only_rocks_with_calibration_and_no_raw_access(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory) / 'new'; root.mkdir()
+            prior = Path(directory) / 'prior.jsonl'; prior.write_text('retained candidate output\n')
+            reference = {'output': str(prior), 'output_sha256': runner.digest(prior),
+                         'validation': {'status': 'PASS'}, 'rerun': False}
+            spec = {'workload': 'relational-mixed', 'retained_pool': {'device': '/dev/mocked-only'},
+                    'filesystem_calibration': {}, 'commands': {
+                        'axiom': ['must-never-launch-axiom'], 'rocksdb': ['fresh-rocks-native']}}
+            stack.enter_context(patch.object(sys, 'argv', ['runner', '--packet', str(root),
+                '--unit', 'mocked-only.service', '--reuse-axiom', str(Path(directory))]))
+            stack.enter_context(patch.object(runner, 'verify_packet', return_value=(spec, {})))
+            candidate = stack.enter_context(patch.object(runner, 'retained_axiom', return_value=reference))
+            control = stack.enter_context(patch.object(runner, 'retained_rocksdb'))
+            stack.enter_context(patch.object(runner.fcntl, 'flock'))
+            stack.enter_context(patch.object(runner.signal, 'signal'))
+            stack.enter_context(patch.object(runner, 'check_service'))
+            stack.enter_context(patch.object(runner, 'identity_idle'))
+            stack.enter_context(patch.object(runner, 'capacity', return_value={'ready': True}))
+            raw = stack.enter_context(patch.object(runner, 'raw_capacity', side_effect=AssertionError('raw access')))
+            stack.enter_context(patch.object(runner, 'output', return_value=str(os.getpid())))
+            privileged = stack.enter_context(patch.object(runner.subprocess, 'run'))
+            filesystem = stack.enter_context(patch.object(runner, 'prepare_filesystem_parent'))
+            commands = []
+            class Child:
+                pid = os.getpid()
+                def wait(self): return 0
+                def poll(self): return 0
+            def launch(command, **kwargs):
+                commands.append(command)
+                kwargs['stdout'].write('native rocks output\n' if command[0] == 'fresh-rocks-native'
+                                       else 'FIOCAL qualified fixture\n')
+                kwargs['stdout'].flush()
+                return Child()
+            stack.enter_context(patch.object(runner.subprocess, 'Popen', side_effect=launch))
+            runner.main(result_validator=lambda path: {'status': 'PASS'})
+            status = json.loads((root / 'comparison.json').read_text())
+            self.assertEqual(status['state'], 'PASS')
+            self.assertEqual(status['execution_mode'], 'retained-axiom')
+            self.assertEqual(status['executed_engines'], ['rocksdb'])
+            self.assertEqual([step['name'] for step in status['steps']],
+                             ['calibration-before', 'rocksdb', 'calibration-after'])
+            self.assertEqual([command[0] for command in commands], ['bash', 'fresh-rocks-native', 'bash'])
+            self.assertEqual(status['retained_axiom'], reference)
+            self.assertEqual((root / 'axiom.jsonl').read_bytes(), prior.read_bytes())
+            self.assertEqual(runner.digest(root / 'axiom.jsonl'), reference['output_sha256'])
+            self.assertNotIn('permission_restore', status)
+            candidate.assert_called_once(); filesystem.assert_called_once_with(root)
+            control.assert_not_called(); privileged.assert_not_called(); raw.assert_not_called()
+
+    def test_reuse_axiom_does_not_override_a_callers_no_new_control_guard(self):
+        with patch.object(sys, 'argv', ['runner', '--packet', '/unused', '--reuse-axiom', '/unused-prior']), \
+             patch.object(runner, 'verify_packet') as verify:
+            with self.assertRaisesRegex(RuntimeError, 'no new control is authorized'):
+                runner.main(require_retained_control=True)
+            verify.assert_not_called()
+
+    def test_reuse_axiom_is_exclusive_with_other_execution_modes(self):
+        for other in (['--axiom-only'], ['--reuse-rocksdb', '/unused-control']):
+            with patch.object(sys, 'argv', ['runner', '--packet', '/unused',
+                    '--reuse-axiom', '/unused-prior'] + other), \
+                 patch.object(runner, 'verify_packet') as verify, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit): runner.main()
+                verify.assert_not_called()
+
+    def test_axiom_only_completes_without_control_or_filesystem_work(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory)
+            spec = {'workload': 'graph', 'retained_pool': {'device': '/dev/mocked-only'},
+                    'commands': {'axiom': [sys.executable, '-c', 'raise SystemExit(0)'],
+                                 'rocksdb': ['must-never-launch']}}
+            stack.enter_context(patch.object(sys, 'argv', ['runner', '--packet', str(root),
+                '--unit', 'mocked-only.service', '--axiom-only']))
+            stack.enter_context(patch.object(runner, 'verify_packet', return_value=(spec, {})))
+            stack.enter_context(patch.object(runner.fcntl, 'flock'))
+            stack.enter_context(patch.object(runner.signal, 'signal'))
+            stack.enter_context(patch.object(runner, 'check_service'))
+            stack.enter_context(patch.object(runner, 'identity_idle'))
+            stack.enter_context(patch.object(runner, 'capacity', return_value={'ready': True}))
+            stack.enter_context(patch.object(runner, 'output', side_effect=lambda *args:
+                str(os.getpid()) if args[0] == 'systemctl' else 'root:disk 660'))
+            privileged = stack.enter_context(patch.object(runner.subprocess, 'run',
+                return_value=subprocess.CompletedProcess([], 0)))
+            filesystem = stack.enter_context(patch.object(runner, 'prepare_filesystem_parent'))
+            control = stack.enter_context(patch.object(runner, 'retained_rocksdb'))
+            runner.main(result_validator=lambda path: {'status': 'PASS'},
+                        require_retained_control=True)
+            status = json.loads((root / 'comparison.json').read_text())
+            self.assertEqual(status['state'], 'PASS')
+            self.assertEqual(status['execution_mode'], 'axiom-only')
+            self.assertEqual(status['executed_engines'], ['axiom'])
+            self.assertEqual([step['name'] for step in status['steps']], ['axiom'])
+            self.assertEqual(status['permission_restore'], 'PASS')
+            self.assertNotIn('retained_rocksdb', status)
+            self.assertFalse((root / 'rocksdb.log').exists())
+            control.assert_not_called()
+            filesystem.assert_not_called()
+            self.assertEqual(len(privileged.call_args_list), 4)
+            self.assertTrue(all(call.args[0][2] in ('chown', 'chmod')
+                                for call in privileged.call_args_list))
+
+    def test_axiom_only_cannot_also_claim_an_equivalent_control(self):
+        with patch.object(sys, 'argv', ['runner', '--packet', '/unused',
+                '--axiom-only', '--reuse-rocksdb', '/unused-control']), \
+             patch.object(runner, 'verify_packet') as verify, \
+             contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                runner.main()
+            verify.assert_not_called()
+
+    def test_retained_sequential_control_rejects_batched_query_plan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = {'workload': 'relational-mixed', 'commands': {
+                engine: ['binary', '--db', '/new', '--queries', '10000']
+                for engine in ('axiom', 'rocksdb')}}
+            prior = {'axiom': {'allocator': 'glibc'}, 'rocksdb': {}}
+            candidate = {engine: {**config, 'point_read_execution': 'independent-point-batches-v1'}
+                         for engine, config in prior.items()}
+            with patch.object(runner, 'verify_packet', return_value=(spec, prior)), \
+                 patch.object(runner.subprocess, 'Popen') as launch:
+                with self.assertRaisesRegex(RuntimeError, 'effective configuration differs'):
+                    runner.retained_rocksdb(root, spec, candidate)
+                launch.assert_not_called()
+
     def test_retained_control_requires_completed_equivalent_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

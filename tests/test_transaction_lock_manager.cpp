@@ -4,8 +4,22 @@
 #include <iostream>
 #include <thread>
 
-namespace { thread_local size_t fail_allocation = SIZE_MAX; }
+namespace {
+thread_local size_t fail_allocation = SIZE_MAX;
+struct Pause {
+    std::promise<void>& reached;
+    std::shared_future<void> release;
+    void Wait() { reached.set_value(); release.wait(); }
+};
+thread_local Pause* pause_allocation = nullptr;
+thread_local Pause* pause_reclamation = nullptr;
+thread_local void* reclamation_target = nullptr;
+}
 void* operator new(std::size_t size) {
+    if (pause_allocation) {
+        auto* pause = pause_allocation; pause_allocation = nullptr;
+        pause->Wait();
+    }
     if (fail_allocation != SIZE_MAX && fail_allocation-- == 0) {
         fail_allocation = SIZE_MAX;
         throw std::bad_alloc();
@@ -13,8 +27,14 @@ void* operator new(std::size_t size) {
     if (void* memory = std::malloc(size ? size : 1)) return memory;
     throw std::bad_alloc();
 }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+void operator delete(void* memory) noexcept {
+    if (pause_reclamation && memory == reclamation_target) {
+        auto* pause = pause_reclamation; pause_reclamation = nullptr;
+        pause->Wait();
+    }
+    std::free(memory);
+}
+void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
 
 namespace axiom {
 struct TransactionLockManagerTestPeer {
@@ -26,6 +46,9 @@ struct TransactionLockManagerTestPeer {
     }
     static bool NextInsertGrows(const TransactionLockManager& locks) {
         return locks.keys_.size() + 1 > locks.keys_.bucket_count() * locks.keys_.max_load_factor();
+    }
+    static void* OwnedBytes(const TransactionLockManager& locks, Slice key) {
+        return const_cast<char*>(locks.keys_.find(TransactionLockManager::Key::Borrow(key))->first.bytes().data());
     }
 };
 }
@@ -195,13 +218,73 @@ void PreparationFailure() {
         Require(stats.owners == 1 && stats.keys == original_keys && stats.ranges == 0,
                 "failed preparation changed previously acquired ownership");
     }
+    for (size_t allocation = 0;; ++allocation) {
+        fail_allocation = allocation;
+        const auto status = locks.Acquire(existing, requests, std::size(requests), 0ms);
+        fail_allocation = SIZE_MAX;
+        if (status.ok()) break;
+        Require(status.IsBusy() && locks.GetStats().owners == 1 &&
+                locks.GetStats().keys == original_keys && locks.GetStats().ranges == 0,
+                "failed persistent acquisition changed earlier locks or retained a prefix");
+    }
     locks.Release(existing);
+}
+void AllocationAndReclamationOverlap() {
+    Manager locks;
+    const std::string bytes(200, 'x');
+    const Request slow{bytes, {}, false}, fast{"independent", {}, false};
+    Manager::OwnerId owner = 0;
+    {
+        std::promise<void> reached, release;
+        auto arrived = reached.get_future(); Pause pause{reached, release.get_future().share()};
+        auto preparing = std::async(std::launch::async, [&] {
+            pause_allocation = &pause;
+            auto status = locks.RegisterAndAcquire(&owner, &slow, 1, 0ms);
+            pause_allocation = nullptr;
+            return status;
+        });
+        const bool paused = arrived.wait_for(5s) == std::future_status::ready;
+        auto independent = std::async(std::launch::async, [&] {
+            Manager::OwnerId id = 0;
+            auto status = locks.RegisterAndAcquire(&id, &fast, 1, 0ms);
+            if (status.ok()) locks.Release(id);
+            return status;
+        });
+        const bool overlapped = independent.wait_for(5s) == std::future_status::ready;
+        release.set_value(); // Always drain test-owned dependencies before asserting.
+        Ok(preparing.get()); Ok(independent.get());
+        Require(paused && overlapped, "key allocation blocked independent lock ownership");
+    }
+    {
+        void* owned = axiom::TransactionLockManagerTestPeer::OwnedBytes(locks, bytes);
+        std::promise<void> reached, release;
+        auto arrived = reached.get_future(); Pause pause{reached, release.get_future().share()};
+        auto reclaiming = std::async(std::launch::async, [&] {
+            reclamation_target = owned; pause_reclamation = &pause;
+            locks.Release(owner);
+            pause_reclamation = nullptr; reclamation_target = nullptr;
+        });
+        const bool paused = arrived.wait_for(5s) == std::future_status::ready;
+        auto independent = std::async(std::launch::async, [&] {
+            Manager::OwnerId id = 0;
+            // The exact same key must already be available while its former
+            // owned bytes are paused in the allocator's free operation.
+            auto status = locks.RegisterAndAcquire(&id, &slow, 1, 0ms, true);
+            if (status.ok()) locks.Release(id);
+            return status;
+        });
+        const bool overlapped = independent.wait_for(5s) == std::future_status::ready;
+        release.set_value(); reclaiming.get(); Ok(independent.get());
+        Require(paused && overlapped, "key reclamation blocked new exact-key ownership");
+    }
+    Require(locks.GetStats().owners == 0 && locks.GetStats().keys == 0,
+            "overlapped allocation/reclamation retained ownership");
 }
 }
 int main() {
     try {
         KeysAndRanges(); DeadlockAndWake(); Shutdown(); TemporaryOwners();
-        IndexGrowthAndCollisions(); PreparationFailure();
+        IndexGrowthAndCollisions(); PreparationFailure(); AllocationAndReclamationOverlap();
         std::cout << "PASS point/range locks, timeouts, deadlock graph, shutdown and reclamation\n";
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }

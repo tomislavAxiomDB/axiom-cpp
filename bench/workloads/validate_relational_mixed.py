@@ -24,7 +24,9 @@ def validate(path):
     require(protocol['profile'] == 'relational-mixed-v1' and set(protocol['weights']) == set(KINDS) and
             all(isinstance(v, int) and v > 0 for v in protocol['weights'].values()), 'mixed weights')
     require(protocol['sample_seconds'] > 0 and protocol['measurement_seconds'] == c['phase_seconds'], 'mixed duration')
-    require(c['transaction_callers'] == c['writers'], 'transaction pool changed')
+    callers = protocol.get('transaction_callers', c['writers'])
+    require(type(callers) is int and callers > 0, 'invalid declared transaction callers')
+    require(c['transaction_callers'] == callers, 'transaction pool differs from mixed protocol')
     if c['profile'] == 'validated-production-v1':
         from snapshot_profile import check_config
         check_config(c, c['engine'])
@@ -58,6 +60,7 @@ def validate(path):
             done['delivered_orders'] == sum(r['by_type']['delivery']['committed'] - r['by_type']['delivery']['empty_deliveries'] for r in phases[1:]), 'warm-up/measurement totals')
     begins = [r for r in rows if r.get('event') == 'mixed-begin']; require(len(begins) == 1, 'continuous start missing')
     b = begins[0]
+    require(b['callers'] == c['transaction_callers'], 'mixed start caller count differs')
     require(b['warmup_end_monotonic_ns'] - b['begin_monotonic_ns'] == protocol['warmup_seconds'] * 10**9 and
             b['measurement_end_monotonic_ns'] - b['warmup_end_monotonic_ns'] == protocol['measurement_seconds'] * 10**9, 'clock boundary changed')
     samples = [r for r in rows if r.get('event') == 'mixed-sample']

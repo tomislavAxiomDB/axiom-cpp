@@ -632,19 +632,18 @@ public:
     // MECHANISM. Completed 512-record blocks of the log are sorted by key into
     // small SlotId arrays, published as an immutable OrderIndexState (atomic
     // shared_ptr; readers copy the pointer, never lock), and merged
-    // geometrically (fanout 8) so a shard holds O(log N) sorted runs. Records
-    // past the last complete block are the unsorted tail, which a scan filters
-    // linearly (at most 511 records per shard). The work is done by whichever
-    // scan first needs it, under a try-lock so no scan ever blocks on another
-    // builder; a scan that loses the try-lock treats the unbuilt records as
-    // tail for this one call. Every block is sorted exactly once per set.
+    // geometrically in the existing fanout so a shard holds O(log N) runs.
+    // Fresh pieces contain only newly published records and are shared by later
+    // views. Below the existing build threshold, or when a builder is busy or
+    // out of budget, the scan filters the captured unindexed tail. A reader
+    // never waits for another builder and no write performs ordered maintenance.
     //
     // WRITE PATH COST. One plain release store of the published record count
     // per Put (published_records_). Nothing else. A database that never scans
     // never allocates or sorts anything here, so load-only throughput is
     // unchanged by construction rather than by measurement alone.
     //
-    // MEMORY. 4 bytes per indexed record, allocated only once a scan runs on
+    // MEMORY. 12 bytes per indexed record, allocated only once a scan runs on
     // this set, charged to the shard's resident limit so the hard pipeline
     // budget stays exact, and freed with the set. Per-config bound: it can never
     // exceed the memtable budget, and it does not scale with the database.
@@ -664,12 +663,11 @@ public:
     // without touching the write path:
     //  * a build is skipped while fewer than kOrderBuildMinRecords records are
     //    unindexed (the scan's linear tail filter covers them);
-    //  * after a build, a shard whose index holds at most kOrderConsolidateMax
-    //    entries is merged into ONE run (O(n) on ~3K entries per shard here),
-    //    so a shard costs one cursor, not one per log-structured run.
+    //  * final/legacy small views consolidate to reduce cursor fanout. Growing
+    //    bounded views retain geometric runs, sharing old blocks and merging
+    //    only at fanout transitions instead of recopying the whole prefix.
     static constexpr size_t kOrderBuildMinRecords = 8;
     static constexpr size_t kOrderConsolidateMax = 65536;
-    static constexpr uint8_t kOrderConsolidatedLevel = 0xFF;
     // One index entry: the key's first eight bytes (big-endian, zero padded)
     // beside the record id. Searching and merging compare the inline prefix
     // and touch the 32-byte record only on a prefix tie, so a lower_bound over
@@ -692,8 +690,7 @@ public:
         std::shared_ptr<OrderEntry[]> entries;  // sorted by (key asc, sequence desc)
         uint32_t count = 0;
         uint32_t first_index = 0;   // covers record indices [first_index, first_index + count)
-        uint8_t level = 0;          // full: count == kOrderBlockRecords * fanout^level
-        bool partial = false;       // trailing run below one block; replaced on the next build
+        uint8_t level = 0;          // floor(log_fanout(count)); derived from actual data
     };
     // Charge live index arrays, replacement scratch and views retained by other
     // readers. The shared accounting owner survives every allocated view.
@@ -746,7 +743,7 @@ public:
     // null (nothing indexed yet); the caller filters [indexed_records,
     // published_records) linearly. Never blocks on another builder. Each call
     // that extends the index sorts only the records added since the previous
-    // build and re-merges at most one trailing partial run.
+    // build. Immutable pieces merge only into a larger geometric size class.
     // force: build even below kOrderBuildMinRecords (immutable sets, whose
     // records are final, index everything once).
     std::shared_ptr<const OrderIndexState> OrderIndex(size_t published_records,

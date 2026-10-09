@@ -2914,8 +2914,10 @@ bool TRLMap::Replay() {
         const auto binding = physical_route_values.find(bucket);
         if (binding != physical_route_values.end()) {
             for (const LevelConfig& cfg : level_cfgs) {
-                if (binding->second >= cfg.valueMin && binding->second <= cfg.valueMax &&
-                    cfg.valueBits != 0) {
+                // A stable bottom stores its single routing identity with
+                // zero value bits. The durable binding is valid there too;
+                // physical alternates and empty replacements still name it.
+                if (binding->second >= cfg.valueMin && binding->second <= cfg.valueMax) {
                     *route_value = binding->second;
                     return true;
                 }
@@ -8516,36 +8518,12 @@ std::vector<uint16_t> TRLMap::GetByHashInLayout(const Layout& lay, uint64_t hash
         const uint8_t lastByteStripped = (endBitPos == 0) ? 0 : (lastByte & (0xFF >> (8 - endBitPos)));
         slotCount += PopCount8(lastByteStripped);
 
-        uint32_t slotsCovered = 0;
-        const size_t totalBits = static_cast<size_t>(elementCount) * bitsPerEntry;
-        const size_t numUint64Chunks = (totalBits + 63) / 64;
-        const size_t maskVectorSize = st.continuationBitMask.size();
-        uint32_t fastScanEntryIdx = 0;
-        for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
-            uint64_t dataWord = 0;
-            const size_t byteOffset = (fastChunkIdx * 64) / 8;
-            const size_t arraySizeBytes = CalculateAllocationSize(elementCount, bitsPerEntry);
-            size_t bytesToRead = 8;
-            if (byteOffset + bytesToRead > arraySizeBytes) bytesToRead = arraySizeBytes - byteOffset;
-            for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++) {
-                dataWord |= (static_cast<uint64_t>(targetArray[byteOffset + j]) << (j * 8));
-            }
-            const size_t maskIdx = fastChunkIdx % maskVectorSize;
-            const uint64_t mask = st.continuationBitMask[maskIdx];
-            slotsCovered += static_cast<uint32_t>(__builtin_popcountll(dataWord & mask));
-            fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
-            if (fastScanEntryIdx > elementCount) fastScanEntryIdx = elementCount;
-        }
-
-        uint32_t startBacktrack = 0;
-        if (fastScanEntryIdx > (64 / bitsPerEntry)) startBacktrack = fastScanEntryIdx - static_cast<uint32_t>(64 / bitsPerEntry);
-        if (startBacktrack > elementCount) startBacktrack = elementCount;
-
-        slotsCovered = 0;
-        for (uint32_t i = 0; i < startBacktrack; i++) {
-            const size_t entryBitOffset = static_cast<size_t>(i) * bitsPerEntry;
-            if (((targetArray[entryBitOffset / 8] >> (entryBitOffset % 8)) & 1) == 1) slotsCovered++;
-        }
+        // Bitmap rank identifies the preceding occupied slots. Select that
+        // continuation directly in the existing packed word scan; the former
+        // backtrack recounted the whole prefix a second time entry by entry.
+        const uint32_t run_start = detail::FindPackedRouteRunEnd(
+            targetArray, elementCount, bitsPerEntry, static_cast<uint32_t>(slotCount),
+            st.continuationBitMask.data(), st.continuationBitMask.size());
 
         auto scan_run = [&](uint32_t startIdx) {
             for (uint32_t j = startIdx; j < elementCount; j++) {
@@ -8575,23 +8553,7 @@ std::vector<uint16_t> TRLMap::GetByHashInLayout(const Layout& lay, uint64_t hash
             }
         };
 
-        if (slotCount == 0) {
-            scan_run(0);
-        } else {
-            for (uint32_t i = startBacktrack; i < elementCount; i++) {
-                const size_t entryBitOffset = static_cast<size_t>(i) * bitsPerEntry;
-                const size_t byteIdx = entryBitOffset / 8;
-                const size_t bitIdx = entryBitOffset % 8;
-                const uint8_t entryContinuation = (targetArray[byteIdx] >> bitIdx) & 1;
-                if (entryContinuation == 1) {
-                    slotsCovered++;
-                    if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
-                        scan_run(i + 1);
-                        break;
-                    }
-                }
-            }
-        }
+        scan_run(run_start);
         ReleaseEntries(chunk->entries_handle);
         UnlockChunkAt(lock_table, physicalChunkIdx);
     };
