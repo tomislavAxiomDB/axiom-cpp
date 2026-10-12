@@ -10,15 +10,28 @@
 
 namespace axiom {
 
-// Allocation-side ownership for transient glibc heap memory which is not
+// Allocation-side ownership for transient heap memory which is not
 // represented by the persistent TRL topology or BucketMetadata containers.
 // Each counter records requested bytes, malloc_usable_size(), and the complete
 // glibc chunk size so the latter can be subtracted directly from mallinfo2's
-// uordblks without treating an admission reservation as an allocation.
+// uordblks without treating an admission reservation as an allocation. Chunk
+// bytes are unavailable (zero) under replacement allocators; requested and
+// usable bytes remain accounted. Check glibc_chunk_bytes_available first.
+struct HeapAllocationFootprint {
+    uint64_t usable = 0;
+    uint64_t chunk = 0;
+};
+bool GlibcChunkAccountingAvailable() noexcept;
+HeapAllocationFootprint GetHeapAllocationFootprint(void* pointer) noexcept;
+
 enum class TrackedHeapTag : uint8_t {
     kRouteDirectScratch = 0,
     kRouteProducerStaging,
     kRunMetadataIo,
+    kRangeTombstones,
+    kRangeTombstoneIo,
+    kPhysicalFiles,
+    kSnapshotReaders,
     kCount,
 };
 
@@ -39,6 +52,7 @@ struct TrackedHeapAllocationStats {
 };
 
 struct TrackedHeapSnapshot {
+    bool glibc_chunk_bytes_available = false;
     // Incremented while holding the same mutex as the category counters.
     // Equal sequences around mallinfo2() prove that both observations name
     // the same allocation state.

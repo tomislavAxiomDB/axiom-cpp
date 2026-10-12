@@ -43,6 +43,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include <optional>
 
 namespace axiom {
 
@@ -108,7 +109,9 @@ public:
             }
             s.base = static_cast<uint8_t*>(p);
             s.slots.resize(per_shard);
-            s.map.reserve(per_shard + per_shard / 4);
+            // A one-page shard already has its complete index in the slot.
+            // Avoid allocating/freeing a hash node on every replacement.
+            if (per_shard > 1) s.map.reserve(per_shard + per_shard / 4);
             slots_ += per_shard;
         }
         enabled_ = slots_ > 0;
@@ -122,71 +125,131 @@ public:
     // Copies the page into dst (page_bytes) and returns true on a hit.
     bool Lookup(const Key& key, void* dst) {
         if (!enabled_) return false;
-        Shard& s = shards_[ShardOf(key)];
-        std::lock_guard<std::mutex> lk(s.mu);
-        auto it = s.map.find(key);
-        if (it == s.map.end()) {
+        const size_t hash = KeyHash{}(key);
+        Shard& s = shards_[ShardOf(hash)];
+        // The sole resident's fingerprint is published after its protected
+        // copy. A mismatch proves a miss at this load; a match still requires
+        // the lock and full identity check (hash collisions never serve data).
+        // Concurrent insert/drop may change residency after this linearization.
+        if (s.slots.size() == 1 &&
+            s.resident_hash.load(std::memory_order_acquire) != hash) {
             misses_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        Slot& slot = s.slots[it->second];
-        slot.ref = 1;
-        std::memcpy(dst, s.base + static_cast<size_t>(it->second) * page_bytes_,
-                    page_bytes_);
-        hits_.fetch_add(1, std::memory_order_relaxed);
-        return true;
+        bool hit = false;
+        {
+            std::lock_guard<std::mutex> lk(s.mu);
+            if (s.slots.size() == 1) {
+                Slot& slot = s.slots.front();
+                if (slot.occupied && slot.key == key) {
+                    slot.ref = 1;
+                    std::memcpy(dst, s.base, page_bytes_);
+                    hit = true;
+                }
+            } else {
+                auto it = s.map.find(key);
+                if (it != s.map.end()) {
+                    s.slots[it->second].ref = 1;
+                    std::memcpy(dst, s.base + static_cast<size_t>(it->second) * page_bytes_,
+                                page_bytes_);
+                    hit = true;
+                }
+            }
+        }
+        // Updating shared statistics must not extend the protected page copy.
+        (hit ? hits_ : misses_).fetch_add(1, std::memory_order_relaxed);
+        return hit;
     }
 
     // Copies src (page_bytes) into the cache under key, evicting by CLOCK.
     void Insert(const Key& key, const void* src) {
         if (!enabled_) return;
-        Shard& s = shards_[ShardOf(key)];
-        std::lock_guard<std::mutex> lk(s.mu);
-        if (s.slots.empty() || s.map.find(key) != s.map.end()) return;
-        uint32_t victim;
-        if (s.filled < s.slots.size()) {
-            victim = static_cast<uint32_t>(s.filled++);
-        } else {
-            // Second-chance sweep: at most two passes find a slot.
-            for (;;) {
-                Slot& cand = s.slots[s.hand];
-                if (cand.ref) {
-                    cand.ref = 0;
-                    s.hand = (s.hand + 1) % static_cast<uint32_t>(s.slots.size());
-                    continue;
+        const size_t hash = KeyHash{}(key);
+        Shard& s = shards_[ShardOf(hash)];
+        bool evicted = false;
+        {
+            std::lock_guard<std::mutex> lk(s.mu);
+            if (s.slots.empty()) return;
+            if (s.slots.size() == 1) {
+                Slot& slot = s.slots.front();
+                if (slot.occupied && slot.key == key) return;
+                // CLOCK's only candidate gets its second chance and is then
+                // replaced. Preserve the existing high-water eviction count,
+                // including refills after retirement cleared that candidate.
+                evicted = s.filled != 0;
+                s.filled = 1;
+                slot.key = key;
+                slot.ref = 1;
+                slot.occupied = true;
+                std::memcpy(s.base, src, page_bytes_);
+                s.resident_hash.store(hash, std::memory_order_release);
+            } else {
+                if (s.map.find(key) != s.map.end()) return;
+                uint32_t victim;
+                if (s.filled < s.slots.size()) {
+                    victim = static_cast<uint32_t>(s.filled++);
+                } else {
+                    // Second-chance sweep: at most two passes find a slot.
+                    for (;;) {
+                        Slot& cand = s.slots[s.hand];
+                        if (cand.ref) {
+                            cand.ref = 0;
+                            s.hand = (s.hand + 1) % static_cast<uint32_t>(s.slots.size());
+                            continue;
+                        }
+                        victim = s.hand;
+                        s.hand = (s.hand + 1) % static_cast<uint32_t>(s.slots.size());
+                        break;
+                    }
+                    s.map.erase(s.slots[victim].key);
+                    evicted = true;
                 }
-                victim = s.hand;
-                s.hand = (s.hand + 1) % static_cast<uint32_t>(s.slots.size());
-                break;
+                Slot& slot = s.slots[victim];
+                slot.key = key;
+                slot.ref = 1;
+                slot.occupied = true;
+                std::memcpy(s.base + static_cast<size_t>(victim) * page_bytes_, src,
+                            page_bytes_);
+                s.map.emplace(key, victim);
             }
-            s.map.erase(s.slots[victim].key);
-            evictions_.fetch_add(1, std::memory_order_relaxed);
         }
-        Slot& slot = s.slots[victim];
-        slot.key = key;
-        slot.ref = 1;
-        std::memcpy(s.base + static_cast<size_t>(victim) * page_bytes_, src,
-                    page_bytes_);
-        s.map.emplace(key, victim);
+        if (evicted) evictions_.fetch_add(1, std::memory_order_relaxed);
         inserts_.fetch_add(1, std::memory_order_relaxed);
     }
 
     // Removes every page of a retired bucket incarnation. O(resident) under the
     // shard locks; called at bucket retirement, which is rare.
-    void DropIncarnation(uint64_t incarnation) {
+    void DropFile(uint64_t incarnation, uint64_t sstable) {
+        DropIncarnation(incarnation, sstable);
+    }
+    void DropIncarnation(uint64_t incarnation, std::optional<uint64_t> sstable = std::nullopt) {
         if (!enabled_) return;
         uint64_t dropped = 0;
         for (size_t i = 0; i < shard_count_; ++i) {
             auto& s = shards_[i];
             std::lock_guard<std::mutex> lk(s.mu);
+            if (s.slots.size() == 1) {
+                Slot& slot = s.slots.front();
+                if (slot.occupied && slot.key.incarnation == incarnation &&
+                    (!sstable || slot.key.sstable_id == *sstable)) {
+                    slot.key = Key{};
+                    slot.ref = 0;
+                    slot.occupied = false;
+                    s.resident_hash.store(0, std::memory_order_release);
+                    ++dropped;
+                }
+                continue;
+            }
             for (auto it = s.map.begin(); it != s.map.end();) {
-                if (it->first.incarnation == incarnation) {
+                if (it->first.incarnation == incarnation &&
+                    (!sstable || it->first.sstable_id == *sstable)) {
                     // Leave the slot's bytes; mark it free by giving it a key
                     // that can never be looked up (incarnation 0 is reserved)
                     // and clearing its reference so the hand takes it first.
                     Slot& slot = s.slots[it->second];
                     slot.key = Key{};
                     slot.ref = 0;
+                    slot.occupied = false;
                     it = s.map.erase(it);
                     ++dropped;
                 } else {
@@ -204,7 +267,7 @@ public:
         for (size_t i = 0; i < shard_count_; ++i) {
             const auto& s = shards_[i];
             std::lock_guard<std::mutex> lk(s.mu);
-            st.resident += s.map.size();
+            st.resident += s.slots.size() == 1 ? s.slots.front().occupied : s.map.size();
         }
         st.hits = hits_.load(std::memory_order_relaxed);
         st.misses = misses_.load(std::memory_order_relaxed);
@@ -215,11 +278,15 @@ public:
     }
 
 private:
+    friend struct PageCacheTestPeer;
     static constexpr size_t kShards = 64;
     struct Slot {
         Key key;
         uint8_t ref = 0;
+        bool occupied = false;
     };
+    static_assert(sizeof(Slot) == sizeof(Key) + alignof(Key),
+                  "occupancy must use existing slot padding");
     struct Shard {
         mutable std::mutex mu;
         std::unordered_map<Key, uint32_t, KeyHash> map;
@@ -227,11 +294,11 @@ private:
         uint8_t* base = nullptr;
         size_t filled = 0;     // slots handed out before the first eviction
         uint32_t hand = 0;
+        std::atomic<size_t> resident_hash{0};  // one-slot miss hint, never hit identity
         // Own the slab even if a later allocation throws during construction.
         ~Shard() { std::free(base); }
     };
-    size_t ShardOf(const Key& k) const {
-        const size_t hash = KeyHash{}(k);
+    size_t ShardOf(size_t hash) const {
         // Retain both the mapping and constant-modulus fast path for existing
         // cache sizes. Tiny caches address only their allocated shards.
         return shard_count_ == kShards ? hash % kShards : hash % shard_count_;

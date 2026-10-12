@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <vector>
 #include <mutex>
 #include <shared_mutex>
@@ -22,6 +23,9 @@
 #include "memtable_budget.h"
 #include "mmap_large_allocator.h"
 #include "byte_key_order.h"
+#include "record_format.h"
+#include "version_retention.h"
+#include "range_tombstone_index.h"
 
 // Define XXH_INLINE_ALL to use xxhash as header-only
 #define XXH_INLINE_ALL
@@ -69,6 +73,20 @@ struct MemtableSlot {
     uint16_t key_len_code = 0;
     uint16_t value_len_code = 0;
 
+    // The high unused type bit is an in-memory history anchor, never part of
+    // a persisted record tag. Only that bit may change after publication.
+    static constexpr uint64_t kHistoryAnchor = uint64_t{1} << 63;
+    uint64_t sequence() const {
+        return RecordSequence(__atomic_load_n(&sequence_number, __ATOMIC_RELAXED));
+    }
+    RecordType type() const {
+        return RecordKind(__atomic_load_n(&sequence_number, __ATOMIC_RELAXED) & ~kHistoryAnchor);
+    }
+    bool history_anchor() const {
+        return (__atomic_load_n(&sequence_number, __ATOMIC_RELAXED) & kHistoryAnchor) != 0;
+    }
+    void MarkHistoryAnchor() { __atomic_fetch_or(&sequence_number, kHistoryAnchor, __ATOMIC_RELAXED); }
+
     static constexpr uint16_t kExtendedLength = UINT16_MAX;
 
     static uint32_t DecodeLength(const uint8_t* data,
@@ -95,10 +113,19 @@ struct MemtableRecord {
     const MemtableSlot* slot = nullptr;
     MemSpan key() const { return {slot->key, slot->key_len()}; }
     MemSpan value() const { return {slot->value, slot->value_len()}; }
-    uint64_t sequence_number() const { return slot->sequence_number; }
+    uint64_t sequence_number() const { return slot->sequence(); }
+    RecordType type() const { return slot->type(); }
     uint64_t hash() const { return MemSpanHash{}(key()); }
 };
-using MemtableSnapshot = MmapLargeVector<MemtableRecord>;
+struct MemtableSnapshot : MmapLargeVector<MemtableRecord> {
+    using MmapLargeVector<MemtableRecord>::MmapLargeVector;
+    // One offset per immutable shard, not per record. Prepared batches assign
+    // their global range only when the whole set becomes readable.
+    uint64_t sequence_base = 0;
+    uint64_t Sequence(const MemtableRecord& record) const {
+        return sequence_base + record.sequence_number();
+    }
+};
 static_assert(sizeof(MemtableRecord) == sizeof(void*),
               "flush snapshot must remain pointer-sized");
 
@@ -211,6 +238,24 @@ public:
         return allocation + 4;
     }
     size_t Used() const { return used_; }
+    struct Checkpoint {
+        size_t slabs;
+        uint8_t* current;
+        size_t current_used;
+        size_t used;
+    };
+    Checkpoint Save() const noexcept { return {slabs_.size(), cur_, cur_used_, used_}; }
+    // Only unpublished allocations may be rewound, with the shard writer
+    // lock held. Bounded extents retain their committed pages and their charge.
+    void Rewind(const Checkpoint& saved) noexcept {
+        while (slabs_.size() > saved.slabs) {
+            delete[] slabs_.back().first;
+            slabs_.pop_back();
+        }
+        cur_ = extent_size_ ? extent_base_ : saved.current;
+        cur_used_ = saved.current_used;
+        used_ = saved.used;
+    }
     size_t AllocatedBytes() const {
         if (extent_size_ != 0) return extent_committed_;
         size_t total = 0;
@@ -227,7 +272,7 @@ public:
             const size_t page = PageSize();
             const size_t new_used = cur_used_ + first + second;
             const size_t new_committed = RoundUp(new_used, page);
-            return new_committed - extent_committed_;
+            return new_committed > extent_committed_ ? new_committed - extent_committed_ : 0;
         }
         bool have_current = cur_ != nullptr;
         size_t current_used = cur_used_;
@@ -284,17 +329,21 @@ private:
             }
             uint8_t* p = extent_base_ + cur_used_;
             cur_used_ += n;
-            extent_committed_ = RoundUp(cur_used_, PageSize());
+            extent_committed_ = std::max(extent_committed_, RoundUp(cur_used_, PageSize()));
             return p;
         }
         if (n > slab_size_ / 2) {  // oversized: dedicated slab, current slab untouched
-            slabs_.emplace_back(new uint8_t[n], n);
+            auto slab = std::make_unique<uint8_t[]>(n);
+            slabs_.emplace_back(slab.get(), n);
+            slab.release();
             return slabs_.back().first;
         }
         if (cur_ == nullptr || cur_used_ + n > slab_size_) {
             uint8_t* slab = SlabPool::Instance().Get(slab_size_);
             if (slab == nullptr) slab = new uint8_t[slab_size_];
+            std::unique_ptr<uint8_t[]> owner(slab);
             slabs_.emplace_back(slab, slab_size_);
+            owner.release();
             cur_ = slab;
             cur_used_ = 0;
         }
@@ -364,8 +413,9 @@ private:
 };
 
 class Memtable {
+    friend struct WriteStallTestPeer;
 public:
-    enum class PutResult { kInserted, kFull, kTooLarge };
+    enum class PutResult { kInserted, kFull, kTooLarge, kBusy };
     // Record ids: zero is empty; records are published as record index + 1.
     using SlotId = uint32_t;
     struct MemoryUsage {
@@ -376,16 +426,19 @@ public:
         size_t record_directory = 0;
         size_t negative_filter = 0;
         size_t order_index = 0;
+        size_t range_tombstones = 0;
+        size_t range_workspace_reservation = 0;
+        size_t batch_append_state = 0;
         size_t flush_snapshot_reservation = 0;
         size_t flush_workspace_reservation = 0;
         size_t entries = 0;
         size_t TotalAllocated() const {
             return arena_allocated + slot_array + record_blocks +
-                   record_directory + negative_filter + order_index;
+                   record_directory + negative_filter + order_index + range_tombstones + batch_append_state;
         }
         size_t BudgetedBytes() const {
             return TotalAllocated() + flush_snapshot_reservation +
-                   flush_workspace_reservation;
+                   flush_workspace_reservation + range_workspace_reservation;
         }
         MemoryUsage& operator+=(const MemoryUsage& o) {
             arena_used += o.arena_used;
@@ -395,6 +448,9 @@ public:
             record_directory += o.record_directory;
             negative_filter += o.negative_filter;
             order_index += o.order_index;
+            range_tombstones += o.range_tombstones;
+            range_workspace_reservation += o.range_workspace_reservation;
+            batch_append_state += o.batch_append_state;
             flush_snapshot_reservation += o.flush_snapshot_reservation;
             flush_workspace_reservation += o.flush_workspace_reservation;
             entries += o.entries;
@@ -437,7 +493,45 @@ public:
     // shard cannot hold the row within the configured hard limit.
     PutResult Put(const uint8_t* key, size_t key_len,
                   const uint8_t* value, size_t value_len,
-                  uint64_t sequence_number);
+                  uint64_t sequence_number, RecordType type = RecordType::kPut);
+
+    // The admission callback runs only with the write lock and sufficient
+    // capacity, before modifying records. A false return publishes nothing.
+    using TryAdmission = bool (*)(void*);
+    PutResult TryPut(const uint8_t* key, size_t key_len,
+                     const uint8_t* value, size_t value_len,
+                     uint64_t sequence_number, RecordType type,
+                     TryAdmission admission, void* context);
+
+    // Prepare records directly in active shards without exposing their hash
+    // heads or record-log length. Owns only an intrusive list of shard locks;
+    // workspace is fixed per shard, with no allocation per batch or record.
+    // The caller pins the active set. Concurrent appends may own disjoint
+    // shards; a caller acquiring multiple shard locks excludes other appends.
+    // Publish requires a database reader epoch and a reserved sequence range.
+    class BatchAppend {
+    public:
+        BatchAppend() = default;
+        ~BatchAppend();
+        BatchAppend(const BatchAppend&) = delete;
+        BatchAppend& operator=(const BatchAppend&) = delete;
+        PutResult Prepare(Memtable& table, const uint8_t* key, size_t key_len,
+                          const uint8_t* value, size_t value_len,
+                          uint64_t ordinal, RecordType type, bool has_merges,
+                          bool no_slowdown);
+        void Publish(uint64_t sequence_base) noexcept;
+    private:
+        Memtable* head_ = nullptr;
+        bool published_ = false;
+    };
+
+private:
+    template<bool NoSlowdown>
+    PutResult PutImpl(const uint8_t* key, size_t key_len,
+                      const uint8_t* value, size_t value_len,
+                      uint64_t sequence_number, RecordType type,
+                      TryAdmission admission, void* context);
+public:
 
     bool Get(const uint8_t* key, size_t key_len,
              std::vector<uint8_t>& value_out) const;
@@ -453,7 +547,129 @@ public:
     // reads before this existed. The only correct discriminator is the sequence
     // number, so Get has to hand it back.
     bool GetWithSeq(const uint8_t* key, size_t key_len,
-                    std::vector<uint8_t>& value_out, uint64_t& seq_out) const;
+                    std::vector<uint8_t>& value_out, uint64_t& seq_out,
+                    RecordType* type_out = nullptr) const;
+
+    // Sequence-only probe for conflict validation. The caller pins this table
+    // and supplies MemSpanHash(key), reusable across writer-owned shards.
+    // UINT64_MAX means absent; point deletions and merge operands are writes.
+    uint64_t LatestSequence(MemSpan key, uint64_t hash) const;
+
+    // Historical lookup within this pinned memtable. Reuses the existing
+    // ordered record log; the latest-value hash probe remains unchanged.
+    // A true result may be a tombstone, as with GetWithSeq.
+    bool GetAtSequence(const uint8_t* key, size_t key_len, uint64_t read_sequence,
+                       std::vector<uint8_t>& value_out, uint64_t& seq_out,
+                       RecordType* type_out = nullptr) const;
+
+    // The caller pins this table for every use of the borrowed records. Hashes
+    // are MemSpanHash(keys[i]); scalar lookup and historical selection are
+    // unchanged. Independent requested keys progress through the dependent
+    // slot/directory/record/key loads together, with no persistent workspace.
+    static constexpr size_t kLatestProbeBatch = 64;
+    bool FindLatestBatch(const MemSpan* keys, const uint64_t* hashes, size_t count,
+                         const MemtableSlot** results) const;
+
+    // The production batch probe uses this allocation-free kernel. Accessors
+    // also let correctness fixtures observe its actual load/recheck schedule.
+    // An absent eligibility array admits every key. Zero count touches nothing;
+    // invalid pointer/count arguments return false before touching outputs.
+    template<class LoadSlot, class LookupRecord, class PrefetchSlot,
+             class PrefetchRecordId, class PrefetchRecord, class PrefetchKey>
+    static bool ProbeLatestBatch(const MemSpan* keys, const uint64_t* hashes,
+                                 size_t count, size_t slot_mask,
+                                 const bool* eligible, const MemtableSlot** results,
+                                 LoadSlot&& load_slot, LookupRecord&& lookup_record,
+                                 PrefetchSlot&& prefetch_slot,
+                                 PrefetchRecordId&& prefetch_record_id,
+                                 PrefetchRecord&& prefetch_record,
+                                 PrefetchKey&& prefetch_key) {
+        if (count == 0) return true;
+        if (count > kLatestProbeBatch || !keys || !hashes || !results) return false;
+        std::array<size_t, kLatestProbeBatch> slots;
+        std::array<SlotId, kLatestProbeBatch> ids;
+        std::array<const MemtableSlot*, kLatestProbeBatch> records;
+        std::array<uint8_t, kLatestProbeBatch> active;
+        size_t active_count = 0;
+        for (size_t i = 0; i < count; ++i) {
+            results[i] = nullptr;
+            if (eligible && !eligible[i]) continue;
+            slots[i] = hashes[i] & slot_mask;
+            active[active_count++] = static_cast<uint8_t>(i);
+            prefetch_slot(slots[i]);
+        }
+        while (active_count != 0) {
+            size_t loaded = 0;
+            for (size_t p = 0; p < active_count; ++p) {
+                const size_t i = active[p];
+                const SlotId id = load_slot(slots[i]);
+                if (id == 0) continue;
+                ids[i] = id;
+                active[loaded++] = static_cast<uint8_t>(i);
+                prefetch_record_id(id);
+            }
+            active_count = loaded;
+            for (size_t p = 0; p < active_count; ++p) {
+                const size_t i = active[p];
+                records[i] = lookup_record(ids[i]);
+                prefetch_record(records[i]);
+            }
+            for (size_t p = 0; p < active_count; ++p) {
+                const auto* record = records[active[p]];
+                if (record->key) prefetch_key(record->key);
+            }
+            size_t retry = 0;
+            for (size_t p = 0; p < active_count; ++p) {
+                const size_t i = active[p];
+                const auto* record = records[i];
+                const auto& key = keys[i];
+                if (record->hash_tag == static_cast<uint32_t>(hashes[i]) &&
+                    record->key_len() == key.len &&
+                    (key.len == 0 || std::memcmp(record->key, key.data, key.len) == 0)) {
+                    // A matching acquired record is immutable. Revalidate the
+                    // same slot before returning it, retrying in place on a
+                    // concurrent replacement just as the scalar probe does.
+                    if (load_slot(slots[i]) == ids[i]) {
+                        results[i] = record;
+                        continue;
+                    }
+                } else {
+                    slots[i] = (slots[i] + 1) & slot_mask;
+                }
+                active[retry++] = static_cast<uint8_t>(i);
+                prefetch_slot(slots[i]);
+            }
+            active_count = retry;
+        }
+        return true;
+    }
+
+    // Only for a privately prepared, sealed set before any reader can acquire
+    // it. This metadata remains immutable until reader quiescence and Reset.
+    void SetSequenceBaseForPublication(uint64_t base) noexcept {
+        if (history_read_before_ != UINT64_MAX)
+            history_read_before_ = base + (history_read_before_ - sequence_base_);
+        sequence_base_ = base;
+    }
+    uint64_t SequenceBase() const noexcept { return sequence_base_; }
+    uint64_t Sequence(const MemtableSlot& record) const noexcept {
+        return sequence_base_ + record.sequence();
+    }
+
+    // Private batch preparation only, before point construction/publication.
+    // Ranges never occupy latest-point slots, so a later Put at a range's
+    // begin cannot erase coverage of the rest of that interval.
+    static std::optional<size_t> RangePreparationBytes(size_t count, size_t endpoints);
+    size_t RangePreparationBudget() const;
+    Status PrepareRangeTombstones(const RangeTombstoneViews& markers);
+    const RangeTombstoneIndex& RangeTombstones() const { return range_tombstones_; }
+    size_t RangeWorkspaceBytes() const { return range_workspace_bytes_; }
+    std::optional<uint64_t> CoveringRangeSequence(Slice key,
+                                                uint64_t before = UINT64_MAX) const {
+        if (before <= sequence_base_) return std::nullopt;
+        const auto relative = range_tombstones_.CoveringSequence(key, before - sequence_base_);
+        return relative ? std::optional<uint64_t>(*relative + sequence_base_) : std::nullopt;
+    }
 
     // Key-sorted view for flushing. Spans point into the arena and stay valid
     // for the memtable's lifetime. Intended for rotated (locked) sets; takes
@@ -461,6 +677,21 @@ public:
     // Optional exact maximum over the captured live records, reduced while
     // collecting their existing snapshot pointers (no additional record pass).
     MemtableSnapshot SnapshotSorted(size_t* max_key_length = nullptr) const;
+    // Called while a snapshot fence excludes later writes and all earlier
+    // reservations have drained, before registering/releasing that snapshot.
+    // Marks existing heads in place; later admission funds their history sort
+    // inside the original resident limit. No record-sized side array is built.
+    void ProtectSnapshotBoundary(uint64_t read_before);
+    bool HasProtectedHistory() const {
+        return history_protected_.load(std::memory_order_acquire);
+    }
+    bool HasMergeOperands() const { return has_merge_operands_.load(std::memory_order_acquire); }
+    // Bounded tables sort only marked heads plus records after the first
+    // protected boundary. Unbounded low-level callers may request all history.
+    // Result order is key ascending, sequence descending, retaining only the
+    // versions selected by this flush's immutable visibility plan.
+    MemtableSnapshot SnapshotSortedWithHistory(const VersionRetention& retention,
+                                              size_t* max_key_length = nullptr) const;
 
     // Thread-safe size queries (read-only)
     size_t GetSize() const;
@@ -484,19 +715,18 @@ public:
     // MECHANISM. Completed 512-record blocks of the log are sorted by key into
     // small SlotId arrays, published as an immutable OrderIndexState (atomic
     // shared_ptr; readers copy the pointer, never lock), and merged
-    // geometrically (fanout 8) so a shard holds O(log N) sorted runs. Records
-    // past the last complete block are the unsorted tail, which a scan filters
-    // linearly (at most 511 records per shard). The work is done by whichever
-    // scan first needs it, under a try-lock so no scan ever blocks on another
-    // builder; a scan that loses the try-lock treats the unbuilt records as
-    // tail for this one call. Every block is sorted exactly once per set.
+    // geometrically in the existing fanout so a shard holds O(log N) runs.
+    // Fresh pieces contain only newly published records and are shared by later
+    // views. Below the existing build threshold, or when a builder is busy or
+    // out of budget, the scan filters the captured unindexed tail. A reader
+    // never waits for another builder and no write performs ordered maintenance.
     //
     // WRITE PATH COST. One plain release store of the published record count
     // per Put (published_records_). Nothing else. A database that never scans
     // never allocates or sorts anything here, so load-only throughput is
     // unchanged by construction rather than by measurement alone.
     //
-    // MEMORY. 4 bytes per indexed record, allocated only once a scan runs on
+    // MEMORY. 12 bytes per indexed record, allocated only once a scan runs on
     // this set, charged to the shard's resident limit so the hard pipeline
     // budget stays exact, and freed with the set. Per-config bound: it can never
     // exceed the memtable budget, and it does not scale with the database.
@@ -516,12 +746,11 @@ public:
     // without touching the write path:
     //  * a build is skipped while fewer than kOrderBuildMinRecords records are
     //    unindexed (the scan's linear tail filter covers them);
-    //  * after a build, a shard whose index holds at most kOrderConsolidateMax
-    //    entries is merged into ONE run (O(n) on ~3K entries per shard here),
-    //    so a shard costs one cursor, not one per log-structured run.
+    //  * final/legacy small views consolidate to reduce cursor fanout. Growing
+    //    bounded views retain geometric runs, sharing old blocks and merging
+    //    only at fanout transitions instead of recopying the whole prefix.
     static constexpr size_t kOrderBuildMinRecords = 8;
     static constexpr size_t kOrderConsolidateMax = 65536;
-    static constexpr uint8_t kOrderConsolidatedLevel = 0xFF;
     // One index entry: the key's first eight bytes (big-endian, zero padded)
     // beside the record id. Searching and merging compare the inline prefix
     // and touch the 32-byte record only on a prefix tie, so a lower_bound over
@@ -544,11 +773,42 @@ public:
         std::shared_ptr<OrderEntry[]> entries;  // sorted by (key asc, sequence desc)
         uint32_t count = 0;
         uint32_t first_index = 0;   // covers record indices [first_index, first_index + count)
-        uint8_t level = 0;          // full: count == kOrderBlockRecords * fanout^level
-        bool partial = false;       // trailing run below one block; replaced on the next build
+        uint8_t level = 0;          // floor(log_fanout(count)); derived from actual data
+    };
+    // Charge live index arrays, replacement scratch and views retained by other
+    // readers. The shared accounting owner survives every allocated view.
+    template<class T> class OrderAllocator {
+    public:
+        using value_type = T;
+        explicit OrderAllocator(Memtable* owner)
+            : owner_(owner), bytes_(owner->order_index_bytes_) {}
+        template<class U> OrderAllocator(const OrderAllocator<U>& other)
+            : owner_(other.owner_), bytes_(other.bytes_) {}
+        T* allocate(size_t count) {
+            if (count > SIZE_MAX / sizeof(T)) throw std::bad_alloc();
+            const size_t bytes = count * sizeof(T);
+            owner_->ReserveOrderIndexBytes(bytes);
+            try { return std::allocator<T>{}.allocate(count); }
+            catch (...) { bytes_->fetch_sub(bytes, std::memory_order_relaxed); throw; }
+        }
+        void deallocate(T* memory, size_t count) noexcept {
+            std::allocator<T>{}.deallocate(memory, count);
+            bytes_->fetch_sub(count * sizeof(T), std::memory_order_relaxed);
+        }
+        template<class U> bool operator==(const OrderAllocator<U>& other) const {
+            return bytes_ == other.bytes_;
+        }
+        template<class U> bool operator!=(const OrderAllocator<U>& other) const {
+            return !(*this == other);
+        }
+    private:
+        template<class> friend class OrderAllocator;
+        Memtable* owner_;
+        std::shared_ptr<std::atomic<size_t>> bytes_;
     };
     struct OrderIndexState {
-        std::vector<OrderRun> runs;      // ascending first_index, disjoint, contiguous from 0
+        explicit OrderIndexState(Memtable* owner) : runs(OrderAllocator<OrderRun>(owner)) {}
+        std::vector<OrderRun, OrderAllocator<OrderRun>> runs; // contiguous from record 0
         size_t indexed_records = 0;      // records [0, indexed_records) are inside runs
         size_t bytes = 0;                // sum of run array bytes
     };
@@ -566,11 +826,11 @@ public:
     // null (nothing indexed yet); the caller filters [indexed_records,
     // published_records) linearly. Never blocks on another builder. Each call
     // that extends the index sorts only the records added since the previous
-    // build and re-merges at most one trailing partial run.
+    // build. Immutable pieces merge only into a larger geometric size class.
     // force: build even below kOrderBuildMinRecords (immutable sets, whose
     // records are final, index everything once).
     std::shared_ptr<const OrderIndexState> OrderIndex(size_t published_records,
-                                                      bool force = false);
+                                                      bool force = false, bool allow_build = true);
     // Number of builds that extended an ordered view (diagnostic).
     static uint64_t OrderIndexBuilds() {
         return OrderIndexBuildCounter().load(std::memory_order_relaxed);
@@ -589,7 +849,7 @@ public:
         const MemSpan kb{rb->key, rb->key_len()};
         if (MemSpanLess(ka, kb)) return true;
         if (MemSpanLess(kb, ka)) return false;
-        return ra->sequence_number > rb->sequence_number;
+        return ra->sequence() > rb->sequence();
     }
     // entry.key < probe, for lower_bound.
     bool EntryKeyBelow(const OrderEntry& e, uint64_t probe_prefix,
@@ -646,6 +906,7 @@ private:
     // memtables retain their independent storage.
     friend class MemtableSet;
     friend struct MemtableSlotStorageTestPeer;
+    friend struct DatabaseSnapshotTestPeer;
     Memtable(size_t max_size, size_t expected_entry_bytes,
              size_t max_resident_bytes, std::atomic<SlotId>* set_slots);
     struct SlotView {
@@ -661,6 +922,9 @@ private:
     SlotView slots_;
     size_t slot_mask_ = 0;
     size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was
+    uint64_t sequence_base_ = 0;
+    RangeTombstoneIndex range_tombstones_;
+    size_t range_workspace_bytes_ = 0;
 
     // Records live in one demand-paged extent per generation.  They cannot share
     // the byte arena (its raw byte offsets need not be MemSlot-aligned), and a
@@ -679,13 +943,32 @@ private:
     std::unique_ptr<std::atomic<MemSlot*>[]> rec_block_index_;
     size_t rec_block_capacity_ = 0;
     size_t rec_count_ = 0;
+    size_t allocated_record_blocks_ = 0;
+    struct BatchAppendState {
+        MemtableArena::Checkpoint arena{};
+        Memtable* next = nullptr;
+        size_t first_record = 0;
+        size_t logical_bytes = 0;
+        bool was_exhausted = false;
+        bool has_merges = false;
+    } batch_append_;
+    size_t history_first_record_ = SIZE_MAX;
+    size_t history_head_count_ = 0;
+    uint64_t history_read_before_ = UINT64_MAX;
+    std::atomic<bool> history_protected_{false};
+    std::atomic<bool> has_merge_operands_{false};
+    void ProtectHistoryLocked(uint64_t read_before);
+    size_t SnapshotCandidateCountLocked() const {
+        return history_first_record_ == SIZE_MAX ? entries_ :
+            history_head_count_ + rec_count_ - history_first_record_;
+    }
     size_t max_record_count_ = 0;
     bool prepared_for_pool_ = false;
     size_t RecordBlockCount() const {
         return (rec_count_ + kRecordsPerBlock - 1) / kRecordsPerBlock;
     }
     size_t RecordAllocatedBytes() const {
-        return RecordBlockCount() * kRecordsPerBlock * sizeof(MemSlot);
+        return allocated_record_blocks_ * kRecordsPerBlock * sizeof(MemSlot);
     }
     void ReleaseRecordExtent() noexcept {
         if (record_extent_ != nullptr) {
@@ -693,6 +976,7 @@ private:
             record_extent_ = nullptr;
             record_extent_bytes_ = 0;
         }
+        allocated_record_blocks_ = 0;
     }
     std::pair<MemSlot*, SlotId> NewRecord() {
         const size_t block = rec_count_ / kRecordsPerBlock;
@@ -718,16 +1002,18 @@ private:
         }
         MemSlot* record = record_extent_ + rec_count_;
         ::new (static_cast<void*>(record)) MemSlot{};
+        allocated_record_blocks_ = std::max(allocated_record_blocks_, block + 1);
         const SlotId id = static_cast<SlotId>(++rec_count_);
         return {record, id};
     }
     size_t ResidentBytesLocked() const {
-        return arena_.AllocatedBytes() +
+        return sizeof(BatchAppendState) + arena_.AllocatedBytes() +
                slots_.capacity() * sizeof(slots_[0]) +
                RecordAllocatedBytes() +
                rec_block_capacity_ * sizeof(std::atomic<MemSlot*>) +
                nf_words_ * sizeof(std::atomic<uint64_t>) +
-               order_index_bytes_.load(std::memory_order_relaxed);
+               order_index_bytes_->load(std::memory_order_relaxed) +
+               (range_tombstones_.empty() ? 0 : range_tombstones_.RequestedBytes());
     }
     // Ordered scan view state (see OrderIndex above). order_state_ is read
     // with atomic_load and replaced with atomic_store; builders serialise on
@@ -735,7 +1021,19 @@ private:
     std::atomic<size_t> published_records_{0};
     std::shared_ptr<const OrderIndexState> order_state_;
     std::mutex order_build_mutex_;
-    std::atomic<size_t> order_index_bytes_{0};
+    std::shared_ptr<std::atomic<size_t>> order_index_bytes_ =
+        std::make_shared<std::atomic<size_t>>(0);
+    void ReserveOrderIndexBytes(size_t bytes) {
+        // Serialize admission with record/arena growth. Flush workspace stays
+        // funded even while builders and retained index versions overlap.
+        std::unique_lock<std::shared_mutex> lock(rw_lock_);
+        const size_t used = ResidentBytesLocked() + range_workspace_bytes_ +
+                           SnapshotCandidateCountLocked() * sizeof(MemtableRecord);
+        if (max_resident_bytes_ &&
+            (used > max_resident_bytes_ || bytes > max_resident_bytes_ - used))
+            throw std::bad_alloc();
+        order_index_bytes_->fetch_add(bytes, std::memory_order_relaxed);
+    }
     static std::atomic<uint64_t>& OrderIndexBuildCounter() {
         static std::atomic<uint64_t> v{0};
         return v;
@@ -744,21 +1042,20 @@ private:
         std::atomic_store_explicit(
             &order_state_, std::shared_ptr<const OrderIndexState>{},
             std::memory_order_release);
-        order_index_bytes_.store(0, std::memory_order_relaxed);
         published_records_.store(0, std::memory_order_release);
     }
     bool WouldExceedResidentLimit(bool new_key, size_t key_bytes,
                                   size_t value_bytes) const {
         if (max_resident_bytes_ == 0) return false;
         const size_t record_growth =
-            (rec_count_ % kRecordsPerBlock == 0)
+            (rec_count_ / kRecordsPerBlock >= allocated_record_blocks_)
                 ? kRecordsPerBlock * sizeof(MemSlot)
                 : 0;
-        // Every live key will add one pointer to SnapshotSorted during flush.
-        // Reserve that space now so the flush cannot push the generation over
-        // its budget after writers have already filled it.
-        const size_t snapshot_bytes =
-            (entries_ + (new_key ? 1 : 0)) * sizeof(MemtableRecord);
+        // Charge actual admitted candidates, including overwrites after a
+        // protected snapshot. This changes neither the resident limit nor the
+        // head-only allowance of a table which has never needed history.
+        const size_t snapshot_bytes = (SnapshotCandidateCountLocked() +
+            (history_first_record_ != SIZE_MAX || new_key ? 1 : 0)) * sizeof(MemtableRecord);
         const size_t stored_key_bytes = new_key
             ? StoredPayloadAllocationBytes(key_bytes) : 0;
         const size_t stored_value_bytes =
@@ -771,7 +1068,7 @@ private:
             stored_key_bytes, stored_value_bytes);
         if (arena_growth == std::numeric_limits<size_t>::max()) return true;
         return ResidentBytesLocked() + record_growth + arena_growth +
-                   snapshot_bytes > max_resident_bytes_;
+                   snapshot_bytes + range_workspace_bytes_ > max_resident_bytes_;
     }
     static size_t StoredPayloadAllocationBytes(size_t bytes) {
         if (bytes > UINT32_MAX)
@@ -1088,7 +1385,7 @@ public:
         std::vector<MergedEntry> entries;
         std::vector<std::shared_ptr<const Memtable::OrderIndexState>> keep;
     };
-    std::shared_ptr<const MergedOrderIndex> MergedOrder();
+    std::shared_ptr<const MergedOrderIndex> MergedOrder(bool allow_build = true);
 
     // Check if all memtables are full
     bool AreAllFull() const;
@@ -1103,6 +1400,21 @@ public:
 
     // Check if set is locked
     bool IsLocked() const;
+    // A batch publication (and its sealed predecessor) is a complete flush
+    // boundary even when the optional coalescer has no next partner.
+    void RequestImmediateFlush() noexcept { immediate_flush_ = true; }
+    bool RequiresImmediateFlush() const noexcept { return immediate_flush_; }
+    // Roll back a failed private-batch handoff. The database still owns this
+    // empty active set and holds its rotation mutex; admitted writers drained.
+    void ReopenEmptyAfterFailedPublication() noexcept {
+        if (GetSequenceRange()) std::terminate();
+        is_locked_.store(false, std::memory_order_release);
+    }
+    // Caller retains active-set ownership and its rotation mutex. No queue
+    // handoff occurred, so admitted writers and new selections may continue.
+    void ReopenAfterFailedSeal() noexcept {
+        is_locked_.store(false, std::memory_order_release);
+    }
 
     // Writer admission. Enter() is called while the caller still holds the
     // database's active_set_mutex_, so it is ordered against rotation: once
@@ -1173,6 +1485,7 @@ public:
     // increment.
     void AddReader() const { readers_.fetch_add(1, std::memory_order_acquire); }
     void ReleaseReader() const { readers_.fetch_sub(1, std::memory_order_release); }
+    bool HasReaders() const { return readers_.load(std::memory_order_acquire) != 0; }
     // Called by the owner immediately before destruction, AFTER the set has been
     // unregistered from every collection a Get could find it through.
     void WaitForReaders() const {
@@ -1227,6 +1540,7 @@ private:
     uint64_t l0_generation_seq_ = 0;
     uint32_t l0_generation_slot_ = 0;
     uint32_t l0_span_override_ = 0;
+    bool immediate_flush_ = false;
     mutable std::atomic<int> readers_{0};
 };
 

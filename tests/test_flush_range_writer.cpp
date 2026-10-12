@@ -108,8 +108,8 @@ struct Input {
 };
 
 // Independent MSB-first varint and page-header skipper, not the production
-// writer/reader helpers. Known record counts let this decode an empty key:
-// SortedRunReader deliberately treats a zero key length as aligned padding.
+// writer/reader helpers. Legacy zero key length is padding; typed records
+// encode key length plus one and carry a sequence/type tag before value length.
 struct PayloadReader {
     const uint8_t* data;
     size_t size;
@@ -129,10 +129,11 @@ struct PayloadReader {
         }
         throw std::runtime_error("unterminated varint");
     }
-    void Record(axiom::MemSpan key, axiom::MemSpan value) {
-        Require(Varint() == key.len, "decoded key length mismatch");
+    void Record(axiom::MemSpan key, axiom::MemSpan value, uint32_t typed_tag = 0) {
+        Require(Varint() == key.len + (typed_tag != 0), "decoded key length mismatch");
         for (size_t i = 0; i < key.len; ++i)
             Require(Byte() == key.data[i], "decoded key mismatch");
+        if (typed_tag != 0) Require(Varint() == typed_tag, "decoded record tag mismatch");
         Require(Varint() == value.len, "decoded value length mismatch");
         for (size_t i = 0; i < value.len; ++i)
             Require(Byte() == value.data[i], "decoded value mismatch");
@@ -226,11 +227,21 @@ void CheckExactPageAndEmpty(const fs::path& directory) {
     Input empty_key(2, 0);
     empty_key.slots[0].key = nullptr;
     empty_key.slots[0].key_len_code = 0;
+    options = empty_key.Options(directory / "legacy-empty-key");
+    Require(!axiom::WriteFlushRange(options, &result, error) && error,
+            "legacy empty key was ambiguously serialized as padding");
     options = empty_key.Options(directory / "empty-key");
+    options.record_format = axiom::kTypedRecordFormat;
+    options.record_base_seq = 1;
+    options.record_max_seq = 2;
+    // In-memory history anchors must never reach the persisted type tag.
+    empty_key.slots[0].MarkHistoryAnchor();
     Require(axiom::WriteFlushRange(options, &result, error) && !error, "empty key write failed");
     const auto empty_bytes = ReadFile(directory / "empty-key" / (Segment(0) + ".sst"));
     PayloadReader empty_reader{empty_bytes.data(), empty_bytes.size()};
-    for (const auto& record : empty_key.snapshots[0]) empty_reader.Record(record.key(), record.value());
+    for (const auto& record : empty_key.snapshots[0])
+        empty_reader.Record(record.key(), record.value(),
+            static_cast<uint32_t>(((record.sequence_number() - 1) << 3) | 1));
     Require(result.hash_count == 2 && empty_key.hashes[0] == XXH3_64bits(nullptr, 0),
             "empty key witness must use TRL hash, not MemSpanHash zero");
     Require(result.first_key.len == 0 && result.last_key.len == 8, "empty key endpoint lost");

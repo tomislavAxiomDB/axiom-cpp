@@ -72,9 +72,15 @@ struct FdCacheEpochTestPeer {
                                  old_byte == 0x11 && new_byte == 0x22;
         cache.Release(old_key, old_again);
         cache.Release(old_key, old_ent);
+        cache.DropFile(old_key);
+        // The same routing number already has a newer physical incarnation.
+        // Releasing the old view must leave that descriptor and pin intact.
+        auto* new_again = cache.Acquire(new_key, 32, path.c_str());
+        const bool isolated = new_again == new_ent && !new_ent->doomed;
+        cache.Release(new_key, new_again);
         cache.Release(new_key, new_ent);
-        cache.DropBucket(32);
-        return contents_ok;
+        cache.DropIncarnation(new_key.bucket_incarnation);
+        return contents_ok && isolated;
     }
 
     static bool RunLiveRetention(const std::filesystem::path& dir) {

@@ -4,18 +4,18 @@
 // Production layout: the four L0 generation levels are physically FIRST in
 // the TRLMap slot space and every merge destination lies after them. A merge
 // (a) holds the map-wide width freeze shared for its whole route transfer and
-// (b) usually runs a lazy widen of its destination level, whose old-parent
-// namespace may not move while it is in flight. The old birth path retried
+// (b) usually runs a lazy widen of its destination level. Its physical
+// old-parent namespace survives unrelated logical rebasing. The old birth path retried
 // ResizeEmptyLevel every millisecond until the merge retired (measured 3.3 s
 // in the 2026-09-15 reservation episode) while holding the generation-birth
 // mutex, so every flush coordinator stopped and the foreground stalled on set
 // reservation.
 //
 // This gate holds each of those two conditions deliberately and proves:
-//   * the old ResizeEmptyLevel API still refuses (documents the dependency);
+//   * ResizeEmptyLevel rebases an unrelated live migration and preserves routes;
 //   * BirthEmptyLevel settles on the calling thread with an encoding-only
-//     birth: slot count kept, K == bsp + la preserved, no base moves, the
-//     migration snapshot untouched;
+//     birth while the shared freeze is held: slot count kept, requested K
+//     preserved, and the migration snapshot untouched;
 //   * an undersized recycled slot is NOT silently accepted (it still needs
 //     the exclusive resize, so it reports the refusal for the caller's retry);
 //   * the quiet-map exclusive path is unchanged (resizes, moves later bases);
@@ -25,12 +25,11 @@
 #include "trl_map.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <iostream>
 #include <random>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -124,17 +123,40 @@ int main() {
     const uint64_t bottom_base = pending[kBottomLevel].baseSlot;
     CHECK(bottom_base == (1ull << 12), "unexpected bottom base");
 
-    // The old API documents the dependency: moving the bottom's base is
-    // refused while its migration is live.
-    CHECK(!map.ResizeEmptyLevel(kL0, 11, 10),
-          "ResizeEmptyLevel must refuse a base-moving resize during migration");
-    // An undersized recycled slot cannot bypass the migration either.
-    CHECK(map.BirthEmptyLevel(kL0, 13, 8) == Birth::kMigrationBase,
-          "undersized slot must report the migration conflict, not settle");
-    // Encoding-only birth: K 21 requested as (11, 10); slot count kept.
-    CHECK(map.BirthEmptyLevel(kL0, 11, 10) == Birth::kEncodingOnly,
-          "birth during migration must settle encoding-only");
+    // An unrelated empty level can shrink and grow while the bottom retains
+    // its physical old-parent storage and refresh epoch.
+    CHECK(map.ResizeEmptyLevel(kL0, 11, 9),
+          "independent base-moving shrink refused during migration");
     auto lay = map.GetLevelLayout();
+    CHECK(lay[kL0].cfg.bitSpacePower == 11 &&
+              lay[kBottomLevel].baseSlot == (1ull << 11) &&
+              lay[kBottomLevel].cfg.bitSpacePower == 15 &&
+              map.GetMemoryBreakdown().migrating &&
+              map.ValueWidthRefreshActive(kBottom),
+          "shrink did not rebase the bottom while preserving its migration");
+    for (uint64_t hash : hashes)
+        CHECK(HasValue(map.GetByHash(hash), kBottom),
+              "bottom route missing after independent shrink");
+    CHECK(map.ResizeEmptyLevel(kL0, 12, 8),
+          "independent base-moving growth refused during migration");
+    lay = map.GetLevelLayout();
+    CHECK(lay[kBottomLevel].baseSlot == bottom_base &&
+              map.GetMemoryBreakdown().migrating &&
+              map.ValueWidthRefreshActive(kBottom),
+          "growth did not restore the logical base and preserve migration");
+    for (uint64_t hash : hashes)
+        CHECK(HasValue(map.GetByHash(hash), kBottom),
+              "bottom route missing after independent growth");
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        // An undersized recycled slot still needs the exclusive freeze.
+        CHECK(map.BirthEmptyLevel(kL0, 13, 8) == Birth::kFreezeBusy,
+              "undersized slot must refuse while the shared freeze is held");
+        // Encoding-only birth: K 21 requested as (11, 10); slot count kept.
+        CHECK(map.BirthEmptyLevel(kL0, 11, 10) == Birth::kEncodingOnly,
+              "birth under a held shared freeze must settle encoding-only");
+    }
+    lay = map.GetLevelLayout();
     CHECK(lay[kL0].cfg.bitSpacePower == 12 && lay[kL0].cfg.lookaheadBits == 9,
           "encoding-only birth must keep bsp and set la for K");
     CHECK(lay[kBottomLevel].baseSlot == bottom_base &&
@@ -143,9 +165,12 @@ int main() {
     CHECK(map.GetMemoryBreakdown().migrating &&
               map.ValueWidthRefreshActive(kBottom),
           "encoding-only birth must not disturb the migration epoch");
-    CHECK(map.BirthEmptyLevel(kL0, 11, 10) == Birth::kAlreadyThere &&
-              map.BirthEmptyLevel(kL0, 12, 9) == Birth::kAlreadyThere,
-          "same K under either split must be a no-op");
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        CHECK(map.BirthEmptyLevel(kL0, 11, 10) == Birth::kAlreadyThere &&
+                  map.BirthEmptyLevel(kL0, 12, 9) == Birth::kAlreadyThere,
+              "same K under either split must be a no-op under a held freeze");
+    }
 
     // A route sweep holding the shared freeze on top of the migration: the
     // birth must still settle on this thread, promptly.
@@ -166,18 +191,24 @@ int main() {
               "no-op birth under a held freeze must not block");
     }
 
-    // Deterministic concurrency: a sweeper keeps re-acquiring the shared
-    // freeze while births alternate between two contracts. Every birth must
-    // settle without the exclusive freeze; kResized is impossible while the
-    // bottom migration is live.
+    // A handshake keeps a different thread's shared freeze held throughout
+    // the births. Every birth must settle without the exclusive freeze.
     {
-        std::atomic<bool> stop{false};
-        std::thread sweeper([&] {
-            while (!stop.load(std::memory_order_acquire)) {
-                auto freeze = map.AcquireSweepWidthFreeze();
-                std::this_thread::sleep_for(std::chrono::microseconds(50));
-            }
+        std::promise<void> ready, release;
+        auto held = ready.get_future();
+        auto resume = release.get_future();
+        auto sweeper = std::async(std::launch::async, [&] {
+            auto freeze = map.AcquireSweepWidthFreeze();
+            ready.set_value();
+            resume.wait();
         });
+        // Release before the async future joins, including every CHECK exit.
+        struct ReleaseSweep {
+            std::promise<void>& signal;
+            ~ReleaseSweep() { signal.set_value(); }
+        } release_sweep{release};
+        CHECK(held.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+              "sweeper did not acquire the shared freeze");
         const auto t0 = std::chrono::steady_clock::now();
         size_t encoding_only = 0;
         for (int i = 0; i < 200; ++i) {
@@ -185,15 +216,11 @@ int main() {
             const Birth r = map.BirthEmptyLevel(kL0, 11, la);
             if (r == Birth::kEncodingOnly) ++encoding_only;
             if (r != Birth::kEncodingOnly && r != Birth::kAlreadyThere) {
-                stop.store(true, std::memory_order_release);
-                sweeper.join();
                 std::cerr << "FAIL: concurrent birth outcome "
                           << axiom::TRLMap::EmptyLevelBirthName(r) << '\n';
                 return 1;
             }
         }
-        stop.store(true, std::memory_order_release);
-        sweeper.join();
         const auto waited = std::chrono::steady_clock::now() - t0;
         CHECK(encoding_only >= 199, "alternating contracts must each republish");
         CHECK(waited < std::chrono::seconds(5),

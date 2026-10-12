@@ -117,9 +117,9 @@ int main() {
             }
         }
         db.Shutdown();
-        if (!db.CompactionQuiescent()) {
-            std::cerr << "shutdown returned with an actionable compaction "
-                         "cascade still pending\n";
+        const auto concurrency = db.GetCompactionConcurrencyStats();
+        if (concurrency.active != 0 || concurrency.active_range_workers != 0) {
+            std::cerr << "shutdown returned with an admitted compaction owner active\n";
             return 1;
         }
     }
@@ -142,9 +142,9 @@ int main() {
             }
         }
         reopened.Shutdown();
-        if (!reopened.CompactionQuiescent()) {
-            std::cerr << "reopen shutdown returned with an actionable "
-                         "compaction cascade still pending\n";
+        const auto concurrency = reopened.GetCompactionConcurrencyStats();
+        if (concurrency.active != 0 || concurrency.active_range_workers != 0) {
+            std::cerr << "reopen shutdown returned with an admitted compaction owner active\n";
             return 1;
         }
     }

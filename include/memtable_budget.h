@@ -301,7 +301,8 @@ public:
     // minimum for the successor active generation; this preserves flush/write
     // overlap.  If only one minimum remains, grant it rather than idling useful
     // budget.  The next rotation then waits for an older set to retire.
-    Reservation Reserve(size_t preferred_bytes) {
+    Reservation Reserve(size_t preferred_bytes,
+                        const std::function<bool()>& should_cancel = {}) {
         const size_t preferred = std::max(
             state_->minimum_set_bytes,
             AlignDown(std::min(preferred_bytes,
@@ -325,10 +326,11 @@ public:
         };
         size_t grant = 0;
         for (;;) {
-            while (!can_reserve()) {
+            while (!can_reserve() && !(should_cancel && should_cancel())) {
                 waited = true;
                 state_->available.wait(lock);
             }
+            if (should_cancel && should_cancel()) return {};
             const size_t remaining =
                 state_->memtable_limit_bytes - state_->reserved_bytes;
             size_t grantable = remaining;
@@ -386,6 +388,13 @@ public:
         ++state_->grant_count;
         if (grant < preferred) ++state_->shrunk_grant_count;
         return Reservation(state_, grant);
+    }
+
+    // Pair an external cancellation predicate with this same wait mutex.
+    // Existing owners keep their full charges; only new admission is woken.
+    void NotifyAdmissionWaiters() noexcept {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->available.notify_all();
     }
 
     // Reserve resident compaction workspace from its dedicated part of the

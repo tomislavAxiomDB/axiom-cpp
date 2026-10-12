@@ -1,3 +1,4 @@
+#include "compaction_retirement_gate.h"
 #include "bucket_id_allocator.h"
 #include "bucket_metadata.h"
 #include "database.h"
@@ -21,14 +22,17 @@
 
 namespace axiom {
 struct RollingResidentFoldTestPeer {
-    static void Pin(Database& db, uint16_t id) {
+    static inline std::shared_ptr<const BucketMetadata> pinned_image;
+    static void PinAndInspect(Database& db, uint16_t id) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         if (!db.bucket_metadata_.count(id)) throw std::runtime_error("pin missing resident");
-        db.bucket_reader_refs_[id].fetch_add(1, std::memory_order_acq_rel);
+        if (pinned_image) throw std::runtime_error("overlapping test pins");
+        pinned_image = db.bucket_metadata_.at(id);
+        test::CompactionRetirementGate::Arm(db.config_.data_directory, pinned_image->bucket_id);
     }
-    static void Release(Database& db, uint16_t id) {
-        db.bucket_reader_refs_[id].fetch_sub(1, std::memory_order_acq_rel);
-        db.reader_quiesce_cv_.notify_all();
+    static void Release(Database&, uint16_t) {
+        test::CompactionRetirementGate::Release();
+        pinned_image.reset();
     }
     static bool Published(Database& db, uint16_t old) {
         const auto runs = db.bucket_id_allocator_->GetCompleteRunsInTier(2);
@@ -177,7 +181,7 @@ void Run(const fs::path& dir, bool carry, bool oversized, bool enabled = true) {
             map->NotifyBucketCreatedCapped(old, cfg.bitSpacePower+cfg.lookaheadBits-3, false);
             map->PutHashBatch(hashes.data(), hashes.size(), old, std::string());
         }
-        axiom::RollingResidentFoldTestPeer::Pin(db, old);
+        axiom::RollingResidentFoldTestPeer::PinAndInspect(db, old);
         bool pinned = true;
         try {
             Trigger(db, model);

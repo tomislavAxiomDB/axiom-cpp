@@ -104,8 +104,9 @@ public:
     Slot& Acquire(Lease& lease) const {
         if (lease.state_.get() != state_.get()) {
             lease.Reset();
+            Slot* slot = state_->Register();
             lease.state_ = state_;
-            lease.slot_ = state_->Register();
+            lease.slot_ = slot;
         }
         return *lease.slot_;
     }
@@ -123,6 +124,17 @@ public:
     }
 
     size_t RegisteredSlotCount() const { return state_->SlotCount(); }
+
+    // The target must first be unavailable for new validated selections, as
+    // with WaitFor. Refuse registry contention or any outstanding holder.
+    bool TryWaitFor(T* target) const {
+        if (!target) return true;
+        std::unique_lock<std::mutex> lock(state_->mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return false;
+        for (const auto& slot : state_->slots)
+            if (slot->value.load(std::memory_order_acquire) == target) return false;
+        return true;
+    }
 
 private:
     std::shared_ptr<State> state_;

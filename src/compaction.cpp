@@ -1,12 +1,20 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
 #include "storage_io.h"
+#include "storage_fd_guard.h"
 #include "fence_restart.h"
 #include "compaction.h"
+#include "merge_accumulator.h"
+#include "merge_operator_registry.h"
+#include "compaction_filter_registry.h"
+#include "record_page.h"
+#include "version_group_seek.h"
 #include "io_retry.h"
 #include <pthread.h>
 #include "sorted_run_reader.h"
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
+#include "file_number_allocator.h"
+#include "physical_run_lifetime.h"
 #include "varint.h"
 #include "trl_map.h"
 #include "trl_segment_io.h"
@@ -47,6 +55,7 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -61,6 +70,57 @@ namespace axiom {
 
 namespace {
 std::atomic<uint64_t> g_weighted_reader_ranges{0};
+std::atomic<uint64_t> g_range_whole_jobs{0}, g_range_whole_runs{0};
+std::atomic<uint64_t> g_range_skipped_pages{0}, g_range_boundary_records{0};
+std::atomic<uint64_t> g_range_retired_routes{0};
+
+// A fence may name an older version of the lower-bound key. Rewind before
+// taking an SST subset, so the subset cannot exclude that key's newest value.
+// One page and one descriptor are reused; no per-key seek index is retained.
+void RewindCompactionVersionGroup(const BucketMetadata& metadata,
+                                 const std::vector<std::string>& paths,
+                                 const std::vector<uint8_t>& key,
+                                 size_t& candidate, size_t source_sst_begin = 0) {
+    struct PageReader {
+        alignas(4096) uint8_t bytes[4096];
+        int fd = -1;
+        size_t file = SIZE_MAX;
+        ~PageReader() { if (fd >= 0) axiom::storage::close(fd); }
+    } reader;
+    const auto read = [&](size_t page, bool) -> const uint8_t* {
+        const size_t file = source_sst_begin + page / BucketMetadata::PAGES_PER_SSTABLE;
+        if (file >= paths.size()) return nullptr;
+        if (reader.file != file) {
+            if (reader.fd >= 0) axiom::storage::close(reader.fd);
+            reader.fd = -1;
+            for (uint64_t attempt = 0;;) {
+                reader.fd = axiom::storage::open(paths[file].c_str(), O_RDONLY | O_DIRECT);
+                if (reader.fd >= 0) break;
+                const int e = errno ? errno : EIO;
+                if (IoErrnoIsBug(e) || e == ENOENT)
+                    throw std::system_error(e, std::generic_category(), "version-group seek open");
+                IoRetryBackoff("version-group-seek-open", e, ++attempt, paths[file].c_str());
+            }
+            reader.file = file;
+        }
+        for (uint64_t attempt = 0;;) {
+            IoScope io(IoAccount::kCompactRead, sizeof(reader.bytes));
+            const ssize_t n = axiom::storage::pread(reader.fd, reader.bytes,
+                sizeof(reader.bytes), static_cast<off_t>(
+                    page % BucketMetadata::PAGES_PER_SSTABLE * sizeof(reader.bytes)));
+            io.Settle(n);
+            if (n == static_cast<ssize_t>(sizeof(reader.bytes))) return reader.bytes;
+            if (n >= 0) return nullptr;
+            const int e = errno ? errno : EIO;
+            if (e == EINTR) continue;
+            if (IoErrnoIsBug(e))
+                throw std::system_error(e, std::generic_category(), "version-group seek read");
+            IoRetryBackoff("version-group-seek-read", e, ++attempt, paths[file].c_str());
+        }
+    };
+    if (!RewindVersionGroup(metadata, key.data(), key.size(), candidate, read))
+        throw std::runtime_error("invalid version group at compaction lower bound");
+}
 
 // One authority for admission AND the pre-Open check. A weighted range spends
 // precisely this former uniform payload total, including its spare chunks.
@@ -75,6 +135,14 @@ uint64_t CompactionReaderResidentBytes(size_t count, bool prefetch,
 
 uint64_t WeightedCompactionReaderRangeCount() {
     return g_weighted_reader_ranges.load(std::memory_order_relaxed);
+}
+
+RangeDeletionStats GetRangeDeletionStats() {
+    return {g_range_whole_jobs.load(std::memory_order_relaxed),
+            g_range_whole_runs.load(std::memory_order_relaxed),
+            g_range_skipped_pages.load(std::memory_order_relaxed),
+            g_range_boundary_records.load(std::memory_order_relaxed),
+            g_range_retired_routes.load(std::memory_order_relaxed)};
 }
 
 bool UpperCompactionFusionFits(uint64_t upstream_bytes, uint64_t lower_bytes,
@@ -178,6 +246,12 @@ void UnlinkSstAndTrl(const std::string& sst_path) {
     }
 }
 
+void RetireSstAndTrl(const std::string& path, const std::shared_ptr<PhysicalRunFiles>& files) {
+    if (!files) { UnlinkSstAndTrl(path); return; }
+    if (const auto error = files->RetirePath(path))
+        throw std::system_error(error, "retire physical SST " + path);
+}
+
 // Discover SST paths for a bucket: scan data_directory for bucket_id-*.sst, sort by hex id
 bool DiscoverRunPaths(const std::string& data_directory,
                       const std::string& bucket_id,
@@ -252,7 +326,10 @@ struct RunCursor {
         return {disk_record.value_data, static_cast<uint32_t>(disk_record.value_size)};
     }
     uint64_t Sequence() const {
-        return memory != nullptr ? (*memory)[memory_pos].sequence_number() : 0;
+        return memory != nullptr ? memory->Sequence((*memory)[memory_pos]) : disk_record.sequence;
+    }
+    RecordType Type() const {
+        return memory != nullptr ? (*memory)[memory_pos].type() : disk_record.type;
     }
     bool Advance() {
         bool available;
@@ -304,6 +381,9 @@ bool MemSpanLessVector(const MemSpan& a, const std::vector<uint8_t>& b) {
 // run's vpmeta. Discovery stays with the caller -- it also owns input-file
 // deletion at commit -- so the merge body never rescans the directory.
 struct PartitionInputRun {
+    uint32_t record_format = kLegacyRecordFormat;
+    uint64_t record_base_seq = 0;
+    uint64_t legacy_sequence = 0;
     std::vector<std::string> sst_paths;
     std::string vpmeta_path;
     // Subset opens mid-run: the first sstable may begin with a straddler tail
@@ -315,6 +395,9 @@ struct PartitionInputRun {
     // discard its way up to the lower bound. 0 = start at the subset's first
     // page (previous behavior).
     uint64_t start_page = 0;
+    // A complete-cohort range proof owns route retirement separately. Keep
+    // paths for durable source invalidation but never open the merge cursor.
+    bool discard_entire_run = false;
     // Index of sst_paths[0] in the source run's current live metadata. Used by
     // the durable seal frontier to translate a partition-local cursor into a
     // run-global, chunk-safe retirement prefix.
@@ -327,6 +410,74 @@ struct PartitionInputRun {
     // Count physical chunk-page intersections, not sparse SST-ID slot holes.
     uint64_t reader_page_weight = 0;
 };
+
+// Prove coverage from the first record and the final record-start page. The
+// bounded reader can span a large boundary record, but never scans the run's
+// interior. Only markers newer than EVERY record in the run may contribute.
+// Return false for an incomplete span or unknown metadata; I/O errors fail the
+// compaction, rather than turning a failed boundary read into a deletion proof.
+bool RangeCoversEntireRun(const PartitionInputRun& run, const BucketMetadata& md,
+                         const RangeTombstoneIndex& ranges,
+                         OptionalCompactionIo* io, uint64_t& boundary_records,
+                         std::error_code& error) {
+    if (run.sst_paths.empty()) return true;
+    const uint64_t maximum = md.record_format == kTypedRecordFormat
+        ? md.record_max_seq : run.legacy_sequence;
+    // A marker-only run may own the empty SST produced by an earlier merge.
+    // Its sequence envelope describes the markers, not any point version.
+    // Verify that empty point stream before using sequence age to reject the
+    // fast path; otherwise the zero-route cohort enters a provenance kernel
+    // whose population contract requires at least one point route.
+    if (ranges.MaxSequence() <= maximum &&
+        (!md.chunks.empty() || !md.fence_pointers_raw.empty())) return false;
+    SortedRunReader reader;
+    const auto open = [&](uint64_t page) {
+        if (reader.Open(run.sst_paths, run.vpmeta_path, true, page, false, nullptr,
+                        kPageSize, io, run.record_format, run.record_base_seq,
+                        run.legacy_sequence)) return true;
+        error = reader.Status();
+        if (!error) error = std::make_error_code(std::errc::io_error);
+        return false;
+    };
+    if (!open(0)) return false;
+    std::vector<uint8_t> first, key, value;
+    if (!reader.Next(first, value)) {
+        error = reader.Status();
+        return !error; // A valid, physically empty run.
+    }
+    ++boundary_records;
+    if (ranges.MaxSequence() <= maximum) return false;
+    // Union adjacent/overlapping newer markers in sorted-begin order. Borrow
+    // endpoints from the immutable job owner; no fragmented history or copies.
+    Slice covered_end;
+    bool covered = false;
+    const Slice first_key(first.data(), first.size());
+    for (size_t i = 0; i < ranges.size(); ++i) {
+        const auto marker = *ranges.Entry(i);
+        if (marker.sequence <= maximum) continue;
+        if (marker.begin.compare(covered ? covered_end : first_key) > 0) break;
+        if (marker.end.compare(first_key) <= 0) continue;
+        if (!covered || marker.end.compare(covered_end) > 0) covered_end = marker.end;
+        covered = true;
+    }
+    if (!covered) return false;
+    // The valid-page bitmap identifies record starts, unlike physical page
+    // count, which also includes continuation tails and sparse SST-slot gaps.
+    size_t last_start = md.num_pages();
+    while (last_start != 0 && !md.is_page_valid(last_start - 1)) --last_start;
+    if (last_start == 0) return false;
+    --last_start;
+    reader.Close();
+    if (!open(last_start)) return false;
+    bool saw_last = false;
+    while (reader.Next(key, value)) {
+        ++boundary_records;
+        saw_last = true;
+        if (Slice(key.data(), key.size()).compare(covered_end) >= 0) return false;
+    }
+    error = reader.Status();
+    return !error && saw_last;
+}
 
 // In-band route relocation is driven by the output's readable frontier, not
 // by a second scan after the merge.  A partition retains only hashes whose
@@ -376,6 +527,10 @@ struct InlineRouteTransfer {
         std::vector<uint8_t> first_key;
         std::vector<uint8_t> last_key;
         bool any = false;
+        uint32_t has_point_deletions = 0;
+        uint32_t has_multi_versions = 0;
+        uint32_t has_merge_operands = 0;
+        uint64_t point_max_seq = 0;
     };
 
     struct Domain {
@@ -408,6 +563,10 @@ struct InlineRouteTransfer {
     uint16_t output_bucket_number = 0;
     uint16_t output_value = 0;
     uint64_t output_max_seq = 0;
+    uint64_t output_file_number = 0;
+    uint32_t record_format = kLegacyRecordFormat;
+    uint64_t record_base_seq = 0;
+    RangeTombstoneImage::Ptr range_tombstones;
     std::vector<uint16_t> input_values;
     std::vector<uint8_t> routed_inputs;
     std::function<void(BucketMetadata)> publish;
@@ -417,6 +576,7 @@ struct InlineRouteTransfer {
     size_t mask_bytes = 0;
     unsigned domain_bits = 0;
     bool stable_reuse_possible = false;
+    bool has_discard_bit = false;
     bool refresh_stable_routes = false;
     int32_t deferred_source_level = -1;
     uint64_t task_target_bytes = 0;
@@ -514,11 +674,23 @@ struct InlineRouteTransfer {
     ~InlineRouteTransfer() {
         // Keep arena ownership alive through all submitted consumers even if
         // a producer or a final conservation check reports an exception.
-        if (streaming && route_pipeline != nullptr && route_batch) {
+        if (route_pipeline != nullptr && route_batch) {
             try { route_pipeline->Wait(route_batch); }
+            catch (const IoShutdownError&) {}
+            catch (const CompactionStopped&) {}
             catch (...) { std::abort(); }
         }
         ReleaseStreamingStorage();
+        for (auto& domain : domains) {
+            if (domain.active) std::abort();
+            std::vector<uint64_t>{}.swap(domain.hashes);
+            std::vector<uint8_t>{}.swap(domain.masks);
+        }
+        // Producer-local slices and all consumers have gone. Release the
+        // remaining journal credit only after freeing its actual allocations.
+        const uint64_t journal = journal_bytes.exchange(0, std::memory_order_relaxed);
+        if (route_pipeline != nullptr && journal != 0)
+            route_pipeline->ReleaseRouteMemory(journal, 0, 0);
     }
 };
 
@@ -735,7 +907,7 @@ static void ExecuteInlineRouteWork(
             record_hashes + begin, record_masks + begin * transfer->mask_bytes,
             end - begin, transfer->mask_bytes, transfer->output_value,
             transfer->input_values, transfer->deferred_source_level,
-            transfer->streaming, known_prefix_bits);
+            transfer->streaming, known_prefix_bits, transfer->has_discard_bit);
 
         transfer->group_ns.fetch_add(stats.sort_ns, std::memory_order_relaxed);
         transfer->insert_ns.fetch_add(stats.insert_ns, std::memory_order_relaxed);
@@ -745,7 +917,8 @@ static void ExecuteInlineRouteWork(
         AccumulateInlineLockProfile(transfer->insert_locks, stats.insert_locks);
         AccumulateInlineLockProfile(transfer->fused_locks, stats.fused_locks);
         AccumulateInlineLockProfile(transfer->remove_locks, stats.remove_locks);
-        transfer->output_routes.fetch_add(end - begin, std::memory_order_relaxed);
+        transfer->output_routes.fetch_add(end - begin - stats.discarded_records,
+                                          std::memory_order_relaxed);
         transfer->source_routes.fetch_add(stats.source_routes, std::memory_order_relaxed);
         transfer->inserted_routes.fetch_add(stats.inserted_routes, std::memory_order_relaxed);
         transfer->reused_routes.fetch_add(stats.reused_routes, std::memory_order_relaxed);
@@ -972,6 +1145,9 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
                             std::memory_order_acquire) < transfer.parts.size())
                         transfer.stream_overlapped_tasks.fetch_add(1, std::memory_order_relaxed);
                     ExecuteInlineRouteWork(&transfer, work);
+                    if (current_io_retry_context != nullptr &&
+                        transfer.stream_producers_finished.load(std::memory_order_acquire) < transfer.parts.size())
+                        current_io_retry_context->NotifyForTesting("compaction-stream-routes-applied-with-active-producers");
                     if (const char* crash = std::getenv("AXIOM_CRASH_AFTER_STREAM_ROUTE_BATCH")) {
                         if (std::strcmp(crash, "1") == 0 &&
                             transfer.stream_producers_finished.load(
@@ -1427,7 +1603,13 @@ static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
     // for the stable bottom, whose successive physical generations all share
     // one logical TRL route identity.
     metadata.bucket_number = transfer.output_bucket_number;
+    metadata.file_number = transfer.output_file_number;
     metadata.pending_compaction_max_seq = transfer.output_max_seq;
+    metadata.record_format = transfer.record_format;
+    metadata.record_base_seq = transfer.record_base_seq;
+    metadata.record_max_seq = transfer.output_max_seq;
+    metadata.point_max_seq = 0;
+    metadata.range_tombstones = transfer.range_tombstones;
     metadata.prefix_length = 2;
 
     std::vector<size_t> live;
@@ -1435,9 +1617,13 @@ static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
     size_t chunks = 0, separators = 0, sstables = 0, bitmap_bytes = 0;
     for (size_t i = 0; i < transfer.parts.size(); ++i) {
         const auto& part = transfer.parts[i];
-        if (!part.any || part.chunks.empty()) continue;
+        if (!part.any) continue;
+        metadata.has_point_deletions |= part.has_point_deletions;
+        metadata.has_multi_versions |= part.has_multi_versions;
+        metadata.has_merge_operands |= part.has_merge_operands;
+        metadata.point_max_seq = std::max(metadata.point_max_seq, part.point_max_seq);
         if (!live.empty()) {
-            ++separators; // boundary between adjacent live partitions
+            if (chunks != 0 && !part.chunks.empty()) ++separators;
             bitmap_bytes = sstables * (BucketMetadata::PAGES_PER_SSTABLE / 8);
         }
         chunks += part.chunks.size();
@@ -1471,7 +1657,7 @@ static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
                 rebased.readable_end_page_index -= delta_pages;
             metadata.chunks.push_back(std::move(rebased));
         }
-        if (previous_last != nullptr) {
+        if (previous_last != nullptr && !part.chunks.empty()) {
             size_t different = 0;
             const size_t common = std::min(part.first_key.size(),
                                            previous_last->size());
@@ -1499,7 +1685,7 @@ static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
         metadata.sstable_ids.insert(metadata.sstable_ids.end(),
                                     part.sstable_ids.begin(),
                                     part.sstable_ids.end());
-        previous_last = &part.last_key;
+        if (!part.chunks.empty()) previous_last = &part.last_key;
     }
     return metadata;
 }
@@ -1561,6 +1747,11 @@ static size_t DurableFragmentSstQuantum() {
 // frontier keep their old routes, so a probe against a snapshot that lacks
 // them degrades to the ordinary wasted-probe path, never a wrong result.
 struct SealShared {
+    uint64_t file_number = 0;
+    uint32_t record_format = kLegacyRecordFormat;
+    uint64_t record_base_seq = 0;
+    uint64_t record_max_seq = 0;
+    RangeTombstoneImage::Ptr range_tombstones;
     std::mutex mu;
     struct PerPart {
         BucketMetadataVector<ChunkEntry> chunks;     // partition-ID space, sealed only
@@ -1569,6 +1760,10 @@ struct SealShared {
         BucketMetadataBytes valid_pages;             // sealed pages' bitmap bytes
         std::vector<uint8_t> first_key, last_key;    // for boundary separators
         bool any = false;
+        uint32_t has_point_deletions = 0;
+        uint32_t has_multi_versions = 0;
+        uint32_t has_merge_operands = 0;
+        uint64_t point_max_seq = 0;
     };
     std::vector<PerPart> parts;                       // indexed by partition ordinal
     std::string output_bucket_id;
@@ -1585,17 +1780,27 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
     BucketMetadata m;
     m.bucket_id = ss.output_bucket_id;
     m.bucket_number = ss.output_bucket_number;
+    m.file_number = ss.file_number;
+    m.record_format = ss.record_format;
+    m.record_base_seq = ss.record_base_seq;
+    m.record_max_seq = ss.record_max_seq;
+    m.point_max_seq = 0;
+    m.range_tombstones = ss.range_tombstones;
     m.prefix_length = 2;
     std::vector<size_t> live_parts;
     live_parts.reserve(ss.parts.size());
     for (size_t i = 0; i < ss.parts.size(); ++i) {
-        if (ss.parts[i].any && !ss.parts[i].chunks.empty())
+        if (ss.parts[i].any)
             live_parts.push_back(i);
     }
     uint64_t base_slot = 0;
     const std::vector<uint8_t>* prev_last = nullptr;
     for (size_t li = 0; li < live_parts.size(); ++li) {
         auto& part = ss.parts[live_parts[li]];
+        m.has_point_deletions |= part.has_point_deletions;
+        m.has_multi_versions |= part.has_multi_versions;
+        m.has_merge_operands |= part.has_merge_operands;
+        m.point_max_seq = std::max(m.point_max_seq, part.point_max_seq);
         m.published_key_ranges.emplace_back(part.first_key, part.last_key);
         const uint64_t delta_pages = (part.sstable_ids.front() - base_slot) * 16384ULL;
         for (const ChunkEntry& c : part.chunks) {
@@ -1606,7 +1811,7 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
                 rc.readable_end_page_index -= delta_pages;
             m.chunks.push_back(std::move(rc));
         }
-        if (prev_last != nullptr) {
+        if (prev_last != nullptr && !part.chunks.empty()) {
             // Partition-boundary separator: same rule as commit assembly.
             const std::vector<uint8_t>& nk = part.first_key;
             size_t d = 0;
@@ -1631,7 +1836,7 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
         base_slot += part.sstable_ids.size();
         m.sstable_ids.insert(m.sstable_ids.end(),
                              part.sstable_ids.begin(), part.sstable_ids.end());
-        prev_last = &part.last_key;
+        if (!part.chunks.empty()) prev_last = &part.last_key;
     }
     return m;
 }
@@ -1646,8 +1851,17 @@ static BucketMetadata BuildSealFragment(const SealShared& ss, size_t part_id) {
     BucketMetadata fragment;
     fragment.bucket_id = ss.output_bucket_id;
     fragment.bucket_number = ss.output_bucket_number;
+    fragment.file_number = ss.file_number;
+    fragment.record_format = ss.record_format;
+    fragment.record_base_seq = ss.record_base_seq;
+    fragment.record_max_seq = ss.record_max_seq;
+    fragment.range_tombstones = ss.range_tombstones;
+    fragment.has_point_deletions = part.has_point_deletions;
+    fragment.has_multi_versions = part.has_multi_versions;
+    fragment.has_merge_operands = part.has_merge_operands;
+    fragment.point_max_seq = part.point_max_seq;
     fragment.prefix_length = 2;
-    if (!part.any || part.chunks.empty() || part.sstable_ids.empty())
+    if (!part.any || part.sstable_ids.empty())
         return fragment;
     const uint64_t delta_pages =
         part.sstable_ids.front() * BucketMetadata::PAGES_PER_SSTABLE;
@@ -1930,7 +2144,7 @@ struct RouteTransientBudget {
 static RouteTransientBudget BuildRouteTransientBudget(
     TRLMap& map, const std::vector<uint16_t>& input_values,
     const std::vector<uint8_t>& routed_inputs, uint16_t output_value,
-    int consumed_level_idx, int consumed_level_idx2) {
+    int consumed_level_idx, int consumed_level_idx2, bool allow_empty = false) {
     const auto layout = map.GetLevelLayout();
     std::vector<uint8_t> involved(layout.size(), 0);
     auto include_level = [&](uint32_t level) {
@@ -1979,7 +2193,7 @@ static RouteTransientBudget BuildRouteTransientBudget(
     const uint64_t bits =
         result.involved_entries * kRouteTransientBitsPerEntry;
     result.bytes = bits / 8u + static_cast<uint64_t>((bits & 7u) != 0);
-    if (result.bytes == 0)
+    if (result.bytes == 0 && !allow_empty)
         throw std::logic_error("route transfer has no involved entries");
     return result;
 }
@@ -2077,6 +2291,13 @@ struct PartitionOutput {
     BucketMetadataVector<uint64_t> sstable_ids;
     std::vector<uint8_t> first_key;          // first/last emitted key: commit derives the
     std::vector<uint8_t> last_key;           // partition-boundary chunk separators from these
+    uint64_t keys_consumed = 0;
+    uint64_t tombstones_dropped = 0;
+    uint64_t range_keys_dropped = 0;
+    uint32_t has_point_deletions = 0;
+    uint32_t has_multi_versions = 0;
+    uint32_t has_merge_operands = 0;
+    uint64_t point_max_seq = 0;
 };
 
 // Every producer block for a cohort lives in one direct-I/O container. Blocks
@@ -2156,6 +2377,7 @@ struct BottomEpochRouteProducerStaging {
 };
 
 struct BottomEpochRouteTransfer {
+    ~BottomEpochRouteTransfer();
     struct Domain {
         bool active = false;
         bool admitted = false;
@@ -2189,6 +2411,7 @@ struct BottomEpochRouteTransfer {
     // are cleared later by the independently coarser retirement domains.
     std::vector<uint16_t> mutation_input_values;
     size_t mask_bytes = 0;
+    bool has_discard_bit = false;
     unsigned domain_bits = 0;
     unsigned mutation_chunk_prefix_bits = 0;
     bool inner_parallel_enabled = false;
@@ -2350,6 +2573,46 @@ struct BottomEpochRouteTransfer {
     bool activity_started = false;
 };
 
+BottomEpochRouteTransfer::~BottomEpochRouteTransfer() {
+    if (pipeline == nullptr || !batch) return;
+    // Producers have joined before CompactRuns unwinds. Keep the objects
+    // borrowed by submitted consumers alive through their completion too.
+    try { pipeline->Wait(batch); }
+    catch (const IoShutdownError&) {}
+    catch (const CompactionStopped&) {}
+    catch (...) { std::abort(); }
+    if (memory_live_bytes == 0) return;
+    if (current_io_retry_context == nullptr || !current_io_retry_context->terminal_routing_stop())
+        std::abort();
+    if (active_tasks != 0 || active_retirements != 0 || producer_write_tasks_inflight != 0)
+        std::abort();
+    bool all_unlinked = true;
+    for (auto& cohort : cohorts) {
+        cohort.writers.Clear();
+        if (cohort.scratch) {
+            if (cohort.scratch->fd >= 0)
+                axiom::storage::close(std::exchange(cohort.scratch->fd, -1));
+            if (!cohort.scratch->path.empty()) {
+                if (axiom::storage::unlink(cohort.scratch->path.c_str()) == 0 || errno == ENOENT)
+                    cohort.scratch->path_handed_off = true;
+                else all_unlinked = false;
+            }
+        }
+    }
+    domains.Clear();
+    retirement_domains.Clear();
+    std::vector<BottomEpochRouteCohort>{}.swap(cohorts);
+    std::vector<size_t>{}.swap(producer_cohorts);
+    extent_index = DirectScratchBlock{};
+    extents = nullptr;
+    if (all_unlinked) pipeline->AccountScratchUnlink(scratch_live_bytes.exchange(0));
+    // Entries still owned by the terminal routing map remain charged until
+    // Database physically retires that map. Only scratch is free at this join.
+    if (memory_live_bytes < map_debt_live_bytes) std::abort();
+    pipeline->ReleaseRouteMemory(memory_live_bytes - map_debt_live_bytes, 0, 0);
+    memory_live_bytes = map_debt_live_bytes;
+}
+
 static void AccountBottomEpochScratchWrite(
     BottomEpochRouteTransfer& transfer, uint64_t bytes) {
     const uint64_t prior = transfer.scratch_live_bytes.fetch_add(
@@ -2412,7 +2675,7 @@ static size_t BottomEpochBatchCount(const BottomEpochRouteTransfer& transfer,
                                     uint64_t remaining,
                                     uint64_t byte_limit,
                                     uint64_t map_transient_bytes) {
-    const bool stable_reuse = std::find(
+    const bool stable_reuse = transfer.has_discard_bit || std::find(
         transfer.input_values.begin(), transfer.input_values.end(),
         transfer.output_value) != transfer.input_values.end();
     size_t hi = static_cast<size_t>(std::min<uint64_t>(
@@ -3002,7 +3265,7 @@ static uint64_t StageBottomEpochRouteRecord(
     BottomEpochRouteTransfer& transfer, size_t producer_partition,
     BottomEpochRouteProducerStaging& staging, uint64_t hash,
     const std::vector<size_t>& matched_cursors,
-    const std::vector<uint8_t>& routed_inputs) {
+    const std::vector<uint8_t>& routed_inputs, bool discard = false) {
     const size_t domain = transfer.domain_bits == 0
         ? 0
         : static_cast<size_t>(hash >> (64 - transfer.domain_bits));
@@ -3031,6 +3294,11 @@ static uint64_t StageBottomEpochRouteRecord(
     uint8_t* record_mask =
         staging.masks.data() + slot * transfer.mask_bytes;
     std::memset(record_mask, 0, transfer.mask_bytes);
+    if (discard) {
+        if (!transfer.has_discard_bit) std::abort();
+        record_mask[transfer.input_values.size() / 8u] |=
+            uint8_t{1} << (transfer.input_values.size() % 8u);
+    }
     for (size_t cursor : matched_cursors) {
         if (cursor >= routed_inputs.size() || !routed_inputs[cursor])
             continue;
@@ -3058,7 +3326,7 @@ static uint64_t StageBottomEpochRouteRecord(
 static bool ExecuteBottomEpochRouteSlice(
     BottomEpochRouteTransfer& transfer,
     BottomEpochRouteWork* work) {
-    const bool stable_reuse = std::find(
+    const bool stable_reuse = transfer.has_discard_bit || std::find(
         transfer.input_values.begin(), transfer.input_values.end(),
         transfer.output_value) != transfer.input_values.end();
     if (work->scratch == nullptr || work->scratch->fd < 0 ||
@@ -3195,9 +3463,10 @@ static bool ExecuteBottomEpochRouteSlice(
                 range_count, transfer.mask_bytes,
                 transfer.output_value, transfer.input_values,
                 transfer.deferred_source_level,
-                /*packed_sources_only=*/true, known_prefix_bits);
+                /*packed_sources_only=*/true, known_prefix_bits, transfer.has_discard_bit);
         transfer.batches.fetch_add(1, std::memory_order_relaxed);
-        transfer.output_routes.fetch_add(range_count, std::memory_order_relaxed);
+        transfer.output_routes.fetch_add(range_count - stats.discarded_records,
+                                          std::memory_order_relaxed);
         transfer.source_routes.fetch_add(stats.source_routes,
                                           std::memory_order_relaxed);
         transfer.inserted_routes.fetch_add(stats.inserted_routes,
@@ -3349,7 +3618,7 @@ static bool PrepareBottomEpochRouteSliceLocked(
         work->remaining == 0 ||
         work->active_count != 0 || work->active_memory_bytes != 0)
         std::abort();
-    const bool stable_reuse = std::find(
+    const bool stable_reuse = transfer.has_discard_bit || std::find(
         transfer.input_values.begin(), transfer.input_values.end(),
         transfer.output_value) != transfer.input_values.end();
     size_t count = static_cast<size_t>(std::min<uint64_t>(
@@ -3790,7 +4059,7 @@ static void ScheduleBottomEpochRoutesLocked(
     const size_t domain_count = transfer.domains.size();
     if (domain_count == 0) std::abort();
     const size_t task_limit = transfer.pipeline->worker_count();
-    const bool stable_reuse = std::find(
+    const bool stable_reuse = transfer.has_discard_bit || std::find(
         transfer.input_values.begin(), transfer.input_values.end(),
         transfer.output_value) != transfer.input_values.end();
     const uint64_t minimum_lane_bytes = BottomEpochMemoryBytes(
@@ -4650,10 +4919,16 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
             error)) {
         return false;
     }
-    // The parallel L0 flush already has a reserved marker. Until its first
-    // rmeta exists, recovery recognizes the compatibility .vpmeta commit.
-    // Persist both fence names before exposing that final split-format file;
-    // otherwise a crash before rmeta publication accepts an unfinished run.
+    // The L0 marker is reserved before writing. Legacy recovery accepts the
+    // compatibility bitmap by itself, which cannot identify a typed codec or
+    // its sequence base. Commit typed metadata BEFORE exposing that bitmap;
+    // a crash must never make v2 SST bytes look like a legacy-format run.
+    const bool typed = meta.record_format != kLegacyRecordFormat;
+    if (typed) {
+        error = meta.finalize_runmeta_atomic(data_directory);
+        if (error) return false;
+    }
+    // Preserve the split-format prerequisite barrier for legacy recovery.
     const int prerequisites_fd = axiom::storage::open(data_directory.c_str(),
         O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (prerequisites_fd < 0 || axiom::storage::fsync(prerequisites_fd) != 0) {
@@ -4681,8 +4956,10 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
     // the preceding fragment manifest; a crash after it observes this one.
     // Finalization owns the persist-before-prune ordering. Generic fragment
     // deletion still uses a durability barrier in source retirement/rollback.
-    error = meta.finalize_runmeta_atomic(data_directory);
-    if (error) return false;
+    if (!typed) {
+        error = meta.finalize_runmeta_atomic(data_directory);
+        if (error) return false;
+    }
     trace.Mark("commit-all-metadata");
     return true;
 }
@@ -4754,7 +5031,18 @@ bool MergePartition(const std::string& data_directory,
                     BottomEpochRouteTransfer* bottom_epoch_routes = nullptr,
                     size_t reader_chunk_bytes = 0,
                     bool weighted_reader_buffers = false,
-                    OptionalCompactionIo* optional_io = nullptr) {
+                    OptionalCompactionIo* optional_io = nullptr,
+                    uint32_t output_record_format = kLegacyRecordFormat,
+                    uint64_t output_record_base_seq = 0,
+                    uint64_t tombstone_gc_before = 0,
+                    const RangeTombstoneIndex* range_coverage = nullptr,
+                    uint64_t output_file_number = 0,
+                    const VersionRetention* retention = nullptr,
+                    const MergeOperatorRegistry* merge_operators = nullptr,
+                    uint64_t merge_before = 0,
+                    const CompactionFilterRegistry* compaction_filters = nullptr,
+                    bool output_bottommost = false) {
+    const std::string physical_stem = PhysicalRunStem(output_bucket_id, output_file_number);
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
     // time: the number that says whether the body is computing or waiting.
@@ -4851,10 +5139,17 @@ bool MergePartition(const std::string& data_directory,
                 cursors.push_back(std::move(cur));
                 continue;
             }
+            if (run.sst_paths.empty() || run.discard_entire_run) {
+                // Keep its contributor ordinal for exact route masks. The
+                // input's range coverage is owned by the job, not this cursor.
+                cursors.emplace_back();
+                continue;
+            }
             auto reader = std::make_unique<SortedRunReader>();
             if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
                               run.start_page, reader_prefetch, read_pipeline,
-                              this_chunk_bytes, optional_io)) {
+                              this_chunk_bytes, optional_io, run.record_format,
+                              run.record_base_seq, run.legacy_sequence)) {
                 error = std::make_error_code(std::errc::io_error);
                 return false;
             }
@@ -4890,11 +5185,19 @@ bool MergePartition(const std::string& data_directory,
     std::array<size_t, kTransferBuckets> source_domain_fills{};
     output_domain_fds.fill(-1);
     source_domain_fds.fill(-1);
+    struct ProvenanceFdGuard {
+        std::array<int, kTransferBuckets>& output;
+        std::array<int, kTransferBuckets>& source;
+        ~ProvenanceFdGuard() {
+            for (int fd : output) if (fd >= 0) axiom::storage::close(fd);
+            for (int fd : source) if (fd >= 0) axiom::storage::close(fd);
+        }
+    } provenance_owners{output_domain_fds, source_domain_fds};
     out.source_hash_counts.assign(input_runs.size(), 0);
     if (spill_source_provenance) {
         for (size_t b = 0; b < kTransferBuckets; ++b) {
             std::ostringstream base;
-            base << data_directory << "/" << output_bucket_id << "-" << std::hex
+            base << data_directory << "/" << physical_stem << "-" << std::hex
                  << first_sstable_id << "-transfer-domain-" << b;
             out.output_domain_paths[b] = base.str() + ".out";
             out.source_domain_paths[b] = base.str() + ".src";
@@ -4999,10 +5302,11 @@ bool MergePartition(const std::string& data_directory,
     };
     uint64_t sstable_id = first_sstable_id;
     std::ostringstream sstable_name;
-    sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+    sstable_name << data_directory << "/" << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
     std::string sstable_file_path = sstable_name.str();
 
     int sstable_fd = -1;
+    detail::StorageFdGuard sstable_owner(sstable_fd);
     for (uint64_t attempt = 0;; ) {
         if (!InjectIoFailure("sst-open")) {
             sstable_fd = axiom::storage::open(sstable_file_path.c_str(),
@@ -5037,7 +5341,7 @@ bool MergePartition(const std::string& data_directory,
         IoAccount::kCompactWrite, AsyncPageWriter::RecyclePolicy::kDiscardAfterWrite,
         AsyncPageWriter::WriteMode::kSequential, optional_io);
     if (page_writer.alloc_failed()) {
-        axiom::storage::close(sstable_fd);
+        axiom::storage::close(std::exchange(sstable_fd, -1));
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
         return false;
     }
@@ -5069,6 +5373,9 @@ bool MergePartition(const std::string& data_directory,
     uint64_t total_pages_written = 0;
     std::vector<uint8_t> last_key;
     std::vector<uint8_t> closed_last_key;
+    // Partial publication cannot include the group currently being written.
+    // Its route is transferable only after every retained version is readable.
+    uint64_t history_group_start_page = UINT64_MAX;
 
     // EAGER SUPERSESSION pending-removal queue: each flushed hash batch,
     // tagged with the absolute output page position at flush time. A batch's
@@ -5118,7 +5425,7 @@ bool MergePartition(const std::string& data_directory,
     std::string current_sstable_segment_id;
     {
         std::ostringstream oss;
-        oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+        oss << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
         current_sstable_segment_id = oss.str();
     }
 
@@ -5138,7 +5445,7 @@ bool MergePartition(const std::string& data_directory,
     // a published metadata snapshot.
     const bool inline_relocation = inline_routes != nullptr;
     const size_t inline_mask_bytes = inline_relocation
-        ? (inline_routes->input_values.size() + 7) / 8 : 0;
+        ? inline_routes->mask_bytes : 0;
     std::vector<uint64_t> inline_hash_buffer;
     std::vector<uint8_t> inline_mask_buffer;
     std::vector<InlineRouteSlice> inline_slices;
@@ -5209,9 +5516,9 @@ bool MergePartition(const std::string& data_directory,
             auto& part = inline_routes->parts[inline_part];
             const uint64_t safe_fence_end = final_frontier
                 ? UINT64_MAX
-                : std::min(route_end_page,
+                : std::min({route_end_page, history_group_start_page,
                            readable_end_page == 0 ? uint64_t{0}
-                                                  : readable_end_page - 1);
+                                                  : readable_end_page - 1});
             const size_t chunk_count = final_frontier
                 ? chunk_objects.size()
                 : static_cast<size_t>(std::upper_bound(
@@ -5230,15 +5537,21 @@ bool MergePartition(const std::string& data_directory,
             part.sstable_ids = sstable_ids_created;
             part.valid_pages = output_valid_pages;
             part.first_key = out.first_key;
-            part.last_key = chunk_count == 0
+            part.has_point_deletions = out.has_point_deletions;
+            part.has_multi_versions = out.has_multi_versions;
+            part.has_merge_operands = out.has_merge_operands;
+            part.point_max_seq = out.point_max_seq;
+            part.last_key = final_frontier ? out.last_key : chunk_count == 0
                 ? std::vector<uint8_t>{}
                 : chunk_last_keys[chunk_count - 1];
-            part.any = chunk_count != 0;
-            if (part.any) published_end_page = part.chunks.back().end_page_index;
+            part.any = chunk_count != 0 || (final_frontier && out.keys_consumed != 0);
+            if (!part.chunks.empty()) published_end_page = part.chunks.back().end_page_index;
         }, [&] {
             auto snapshot = BuildInlineRouteSnapshot(*inline_routes);
-            if (snapshot.chunks.empty()) return;
+            if (snapshot.published_key_ranges.empty()) return;
             inline_routes->publish(std::move(snapshot));
+            if (current_io_retry_context != nullptr)
+                current_io_retry_context->NotifyForTesting("compaction-stream-frontier-published");
             // Finish read visibility before any included producer may flush
             // its journal and advance its own routing frontier. This can wait
             // for TRL readers, so it runs outside both queue and DB locks.
@@ -5428,15 +5741,15 @@ bool MergePartition(const std::string& data_directory,
         }
     };
     auto flush_seg_hashes = [&]() {
+        // Reclaimed keys have source routes to refresh/retire but no output
+        // witness. Drain at the consumed-key cadence even for empty output.
+        flush_resident_refresh();
+        flush_source_refresh();
         if (trl_map != nullptr && !seg_hash_buf.empty()) {
             if (emit_trl_segments) {
                 trl_map->AppendHashesToSegment(seg_hash_buf.data(), seg_hash_buf.size(),
                                                current_sstable_segment_id);
             }
-            // Retire surplus graded multiplicity at the existing bounded
-            // segment cadence; retained anonymous fingerprints are not rewritten.
-            flush_resident_refresh();
-            flush_source_refresh();
             // INLINE ROUTE FLIP (arch v2 4b): stage this batch's output-route
             // INSERTS; do_flip runs them (async) at the 8M-hash consolidation
             // bound, NOT per 65k -- a batch's hashes span the whole level, so
@@ -5539,6 +5852,9 @@ bool MergePartition(const std::string& data_directory,
     if (use_tournament)
         tournament.Reset(cursors.size(),
             [&](size_t i) { return cursors[i].has_current; }, compare_cursors);
+    const VersionRetention latest_only;
+    VersionRetention::Cursor versions(retention ? *retention : latest_only);
+    std::vector<uint8_t> filtered_value;
     while (true) {
         int min_idx = -1;
         matched_cursors.clear();
@@ -5586,8 +5902,38 @@ bool MergePartition(const std::string& data_directory,
                      cursors[winner_idx].recency_rank))
                 winner_idx = ci;
         }
-        const MemSpan key = cursors[winner_idx].Key();
-        const MemSpan value = cursors[winner_idx].Value();
+        const MemSpan group_key = cursors[winner_idx].Key();
+        const auto range_sequence = range_coverage ? range_coverage->CoveringSequence(
+            Slice(group_key.data, group_key.len), retention ? retention->OldestReadBefore() : UINT64_MAX)
+            : std::optional<uint64_t>{};
+        const bool range_discard = range_sequence && *range_sequence > cursors[winner_idx].Sequence();
+        const uint64_t winning_sequence = cursors[winner_idx].Sequence();
+        RecordType winning_type = cursors[winner_idx].Type();
+        MemSpan winning_value = cursors[winner_idx].Value();
+        bool filter_changed = false;
+        if (!range_discard && winning_type == RecordType::kPut && compaction_filters) {
+            const auto decision = compaction_filters->Apply(Slice(group_key.data, group_key.len),
+                winning_sequence, output_bottommost, Slice(winning_value.data, winning_value.len),
+                &filtered_value, UINT32_MAX);
+            if (decision == CompactionFilter::Decision::kRemove) {
+                winning_type = RecordType::kDelete; winning_value = {}; filter_changed = true;
+            } else if (decision == CompactionFilter::Decision::kChangeValue) {
+                winning_value = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
+                filter_changed = true;
+            }
+        }
+        const bool discard = range_discard ||
+            (IsDeletion(winning_type) &&
+             cursors[winner_idx].Sequence() < tombstone_gc_before);
+        if (out.keys_consumed++ == 0)
+            out.first_key.assign(group_key.data, group_key.data + group_key.len);
+        out.last_key.assign(group_key.data, group_key.data + group_key.len);
+        const uint64_t consumed_prefix = detail::KeyPrefix8(
+            out.last_key.data(), out.last_key.size());
+        history_group_start_page = retention
+            ? sstable_id * 16384ULL + total_pages_written + pages_written : UINT64_MAX;
+        if (range_discard) ++out.range_keys_dropped;
+        else if (discard) ++out.tombstones_dropped;
 
         // ESTIMATOR A: exact overlap with the resident bottom run. One pointer comparison
         // per key over a list already built for dedup, so it costs nothing measurable.
@@ -5614,10 +5960,10 @@ bool MergePartition(const std::string& data_directory,
         if (trl_map != nullptr &&
             (emit_trl_segments || !flip_input_numbers.empty() ||
              refresh_resident_routes || refresh_source_values != nullptr)) {
-            const uint64_t out_hash = cursors[winner_idx].IsMemory() && key.len != 0
+            const uint64_t out_hash = cursors[winner_idx].IsMemory() && group_key.len != 0
                 ? (*cursors[winner_idx].memory)[cursors[winner_idx].memory_pos].hash()
-                : trl_map->HashOfKey(key.data, key.len);
-            seg_hash_buf.push_back(out_hash);
+                : trl_map->HashOfKey(group_key.data, group_key.len);
+            if (!discard) seg_hash_buf.push_back(out_hash);
             if (inline_relocation) {
                 inline_key_hash = out_hash;
                 have_inline_key_hash = true;
@@ -5625,7 +5971,10 @@ bool MergePartition(const std::string& data_directory,
             if (spill_source_provenance) {
                 const size_t domain = out_hash >> (64 - kTransferBucketBits);
                 for (size_t ci : matched_cursors) {
-                    if (static_cast<int>(ci) == resident_input_idx) continue;
+                    // Surviving resident keys reuse their route. A reclaimed
+                    // group_key has no replacement, so its resident contribution
+                    // belongs to the exact source-retirement stream too.
+                    if (static_cast<int>(ci) == resident_input_idx && !discard) continue;
                     if (ci >= routed_inputs.size() || !routed_inputs[ci]) continue;
                     DirectScratchBlock& block = source_domain_bufs[domain];
                     size_t& fill = source_domain_fills[domain];
@@ -5646,7 +5995,7 @@ bool MergePartition(const std::string& data_directory,
                 }
             }
             if (coalesced_bottom_epoch) {
-                const bool mutation_required = BottomRouteMutationRequired(
+                const bool mutation_required = discard || BottomRouteMutationRequired(
                     bottom_epoch_routes->refresh_stable_routes,
                     resident_input_idx, matched_cursors, routed_inputs);
                 if (mutation_required) {
@@ -5655,7 +6004,7 @@ bool MergePartition(const std::string& data_directory,
                     const uint64_t write_ns = StageBottomEpochRouteRecord(
                         *bottom_epoch_routes, inline_part,
                         *bottom_epoch_producer_staging, out_hash,
-                        matched_cursors, routed_inputs);
+                        matched_cursors, routed_inputs, discard);
                     out.t_route_scratch += write_ns / 1e9;
                 } else {
                     ++out.route_relocations_omitted;
@@ -5686,21 +6035,21 @@ bool MergePartition(const std::string& data_directory,
                     }
                 }
                 if (resident_contributed) {
-                    ++out.keys_flipped;
+                    if (!discard) ++out.keys_flipped;
                     if (refresh_resident_routes)
                         resident_refresh_buf.push_back(out_hash);
-                } else {
+                } else if (!discard) {
                     flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
                 }
             }
             if (inline_relocation) {
-                inline_route_mutation_required = BottomRouteMutationRequired(
+                inline_route_mutation_required = discard || BottomRouteMutationRequired(
                     inline_routes->refresh_stable_routes,
                     resident_input_idx, matched_cursors, routed_inputs);
                 if (!inline_route_mutation_required)
                     ++out.route_relocations_omitted;
             }
-            if (spill_source_provenance &&
+            if (spill_source_provenance && !discard &&
                 (resident_input_idx < 0 || !resident_contributed)) {
                 const size_t domain = out_hash >> (64 - kTransferBucketBits);
                 DirectScratchBlock& block = output_domain_bufs[domain];
@@ -5718,9 +6067,18 @@ bool MergePartition(const std::string& data_directory,
                 if (fill == capacity)
                     flush_output_domain(domain);
             }
-            if (seg_hash_buf.size() >= 65536) flush_seg_hashes();
+            if (seg_hash_buf.size() >= 65536 || (out.keys_consumed & 65535u) == 0)
+                flush_seg_hashes();
         }
-        if (out.first_key.empty()) out.first_key.assign(key.data, key.data + key.len);
+        const auto emit_version = [&](MemSpan value, uint64_t sequence, RecordType type, bool borrowed) -> bool {
+        const MemSpan key{out.last_key.data(), static_cast<uint32_t>(out.last_key.size())};
+        const bool continues_group = keys_emitted != 0 &&
+            key.len == last_key.size() &&
+            (key.len == 0 || std::memcmp(key.data, last_key.data(), key.len) == 0);
+        out.has_multi_versions |= static_cast<uint32_t>(continues_group);
+        out.has_merge_operands |= static_cast<uint32_t>(type == RecordType::kMerge);
+        out.point_max_seq = std::max(out.point_max_seq, sequence);
+        out.has_point_deletions |= static_cast<uint32_t>(IsDeletion(type));
         ++keys_emitted;
 
         // A contiguous disk record is already canonically encoded. Copy it
@@ -5733,21 +6091,36 @@ bool MergePartition(const std::string& data_directory,
         const auto& disk_record = cursors[winner_idx].disk_record;
         const uint8_t* encoded_kv = nullptr;
         size_t kv_size = 0;
-        if (!cursors[winner_idx].IsMemory() && disk_record.IsBorrowed()) {
+        if (borrowed && !cursors[winner_idx].IsMemory() && disk_record.IsBorrowed() &&
+            input_runs[winner_idx].record_format == output_record_format &&
+            (output_record_format == kLegacyRecordFormat ||
+             input_runs[winner_idx].record_base_seq == output_record_base_seq)) {
             encoded_kv = disk_record.encoded_data;
             kv_size = disk_record.encoded_size;
         } else {
-            const size_t key_varint_size = VarintSize(key.len);
-            const size_t value_varint_size = VarintSize(value.len);
+            EncodedRecordHeader header;
+            if (!header.Encode(output_record_format, output_record_base_seq,
+                               key.len, value.len, sequence,
+                               type)) {
+                error = std::make_error_code(std::errc::illegal_byte_sequence);
+                (void)page_writer.Drain();
+                axiom::storage::close(std::exchange(sstable_fd, -1));
+                return false;
+            }
+            const size_t key_varint_size = header.key_length_bytes;
+            const size_t value_varint_size = header.metadata_bytes;
             kv_size = key_varint_size + value_varint_size + key.len + value.len;
             std::vector<uint8_t>& kv_buf = kv_buf_res;
             kv_buf.resize(kv_size);
-            EncodeVarint(kv_buf.data(), key_varint_size, key.len);
-            std::memcpy(kv_buf.data() + key_varint_size, key.data, key.len);
+            std::memcpy(kv_buf.data(), header.key_length.data(), key_varint_size);
+            if (key.len != 0)
+                std::memcpy(kv_buf.data() + key_varint_size, key.data, key.len);
             const size_t bytes_after_key = key_varint_size + key.len;
-            EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.len);
-            std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size,
-                        value.data, value.len);
+            std::memcpy(kv_buf.data() + bytes_after_key, header.metadata.data(), value_varint_size);
+            // Empty values and deletion markers may have a null payload.
+            if (value.len != 0)
+                std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size,
+                            value.data, value.len);
             encoded_kv = kv_buf.data();
         }
 
@@ -5756,14 +6129,17 @@ bool MergePartition(const std::string& data_directory,
         auto begin_record = [&]() -> bool {
         if (ovp_acc[pages_written] == 0) {
             size_t offset = last_byte_pos % kPageSize;
-            output_buffer[last_byte_pos - offset] = static_cast<uint8_t>(offset >> 8);
-            output_buffer[last_byte_pos - offset + 1] = static_cast<uint8_t>(offset & 0xFF);
-            if (!last_key.empty()) {
+            WriteRecordPageHeader(output_buffer + last_byte_pos - offset,
+                                  static_cast<uint16_t>(offset), continues_group);
+            if (keys_emitted > 1) {
                 size_t diff_depth = 0;
                 size_t min_len = std::min<size_t>(key.len, last_key.size());
                 while (diff_depth < min_len && key.data[diff_depth] == last_key[diff_depth])
                     diff_depth++;
-                std::vector<uint8_t> separator(key.data, key.data + diff_depth + 1);
+                const size_t separator_size = continues_group ? key.len : diff_depth + 1;
+                std::vector<uint8_t> separator;
+                if (separator_size != 0)
+                    separator.assign(key.data, key.data + separator_size);
                 if (std::getenv("AXIOM_CHUNK_TRACE") && chunk_valid_pages >= chunk_num_pages) {
                     fprintf(stderr,
                             "[chunk-trace] event: cvp=%llu cnp=%zu global=%llu sst=%llu total=%zu pw=%zu num_seps=%zu\n",
@@ -5777,7 +6153,7 @@ bool MergePartition(const std::string& data_directory,
                     // inter-chunk separator, by definition.
                     if (!close_current_chunk(sstable_id * 16384 + total_pages_written + pages_written)) {
                         error = std::make_error_code(std::errc::invalid_argument);
-                        axiom::storage::close(sstable_fd);
+                        axiom::storage::close(std::exchange(sstable_fd, -1));
                         return false;
                     }
                     chunk_seps.push_back(std::move(separator));
@@ -5870,6 +6246,7 @@ bool MergePartition(const std::string& data_directory,
                 // Every queued page must land before this file is synced+closed.
                 const auto td0 = std::chrono::steady_clock::now();
                 if (int de = page_writer.Drain(); de != 0) {
+            if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
                     // The writer worker blocks-and-retries environmental
                     // refusals internally; a surfaced errno is a bug.
                     std::cerr << "[compaction] FATAL: async writer surfaced errno="
@@ -5901,13 +6278,13 @@ bool MergePartition(const std::string& data_directory,
                     if (!WriteSstableTrlSegment(
                             trl_map, data_directory, current_sstable_segment_id,
                             zstd_compression_level, error)) {
-                        axiom::storage::close(sstable_fd);
+                        axiom::storage::close(std::exchange(sstable_fd, -1));
                         return false;
                     }
                 }
                 out.t_trlseg += std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - td3).count();
-                axiom::storage::close(sstable_fd);
+                axiom::storage::close(std::exchange(sstable_fd, -1));
                 // ── EAGER SUPERSESSION at the seal (seal -> publish -> remove) ──
                 // The just-sealed file is durable and closed; sstable_id still
                 // names it. Ordering inside this block is the correctness law:
@@ -5957,7 +6334,8 @@ bool MergePartition(const std::string& data_directory,
                     const uint64_t frontier = (sstable_id + 1) * 16384ULL;
                     size_t n_ch = 0;
                     while (n_ch < chunk_objects.size() &&
-                           chunk_objects[n_ch].end_page_index < frontier)
+                           chunk_objects[n_ch].end_page_index < frontier &&
+                           chunk_objects[n_ch].end_page_index <= history_group_start_page)
                         ++n_ch;
                     pp.chunks.assign(
                         chunk_objects.begin(),
@@ -5975,6 +6353,10 @@ bool MergePartition(const std::string& data_directory,
                                 output_valid_pages.size(),
                                 sstable_ids_created.size() * (16384 / 8))));
                     pp.first_key = out.first_key;
+                    pp.has_point_deletions = out.has_point_deletions;
+                    pp.has_multi_versions = out.has_multi_versions;
+                    pp.has_merge_operands = out.has_merge_operands;
+                    pp.point_max_seq = out.point_max_seq;
                     pp.last_key = n_ch == 0
                         ? std::vector<uint8_t>{}
                         : chunk_last_keys[n_ch - 1];
@@ -5999,7 +6381,8 @@ bool MergePartition(const std::string& data_directory,
                         auto& pp = seal_shared->parts[seal_part];
                         size_t n_ch = 0;
                         while (n_ch < chunk_objects.size() &&
-                               chunk_objects[n_ch].end_page_index < frontier)
+                               chunk_objects[n_ch].end_page_index < frontier &&
+                               chunk_objects[n_ch].end_page_index <= history_group_start_page)
                             n_ch++;
                         pp.chunks.assign(chunk_objects.begin(),
                                          chunk_objects.begin() + static_cast<ptrdiff_t>(n_ch));
@@ -6015,6 +6398,10 @@ bool MergePartition(const std::string& data_directory,
                                     output_valid_pages.size(),
                                     sstable_ids_created.size() * (16384 / 8))));
                         pp.first_key = out.first_key;
+                        pp.has_point_deletions = out.has_point_deletions;
+                        pp.has_multi_versions = out.has_multi_versions;
+                        pp.has_merge_operands = out.has_merge_operands;
+                        pp.point_max_seq = out.point_max_seq;
                         // Current last emitted key >= every sealed key and < the
                         // next partition's first key (partitions are key-disjoint),
                         // so it is a valid boundary-separator input for the prefix.
@@ -6049,7 +6436,8 @@ bool MergePartition(const std::string& data_directory,
                     std::vector<uint64_t> sealed_output_hashes;
                     const size_t rm_first = pending_rm_next;
                     while (pending_rm_next < pending_rm.size() &&
-                           pending_rm[pending_rm_next].page_tag < chunk_start_page) {
+                           pending_rm[pending_rm_next].page_tag <
+                               std::min(chunk_start_page, history_group_start_page)) {
                         auto& pr = pending_rm[pending_rm_next];
                         rm_tag_lo = std::min(rm_tag_lo, pr.page_tag);
                         rm_tag_hi = std::max(rm_tag_hi, pr.page_tag);
@@ -6176,7 +6564,7 @@ bool MergePartition(const std::string& data_directory,
                 sstable_id++;
                 {
                     std::ostringstream oss;
-                    oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+                    oss << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
                     current_sstable_segment_id = oss.str();
                 }
                 sstable_ids_created.push_back(sstable_id);
@@ -6190,7 +6578,7 @@ bool MergePartition(const std::string& data_directory,
                     return false;
                 }
                 std::ostringstream new_sstable_name;
-                new_sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+                new_sstable_name << data_directory << "/" << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
                 sstable_file_path = new_sstable_name.str();
                 sstable_fd = -1;
                 for (uint64_t attempt = 0;; ) {
@@ -6217,12 +6605,117 @@ bool MergePartition(const std::string& data_directory,
             }
         }
 
+        return true;
+        };
+        std::shared_ptr<const MergeOperator> merge_operation;
+        std::optional<MergeAccumulator> merge;
+        std::vector<uint8_t> merged_value;
+        uint64_t merge_sequence = 0;
+        const auto emit_operand = [&]() {
+            const Slice operand = merge->operand();
+            const bool emitted = emit_version(
+                {reinterpret_cast<const uint8_t*>(operand.data()), static_cast<uint32_t>(operand.size())},
+                merge_sequence, RecordType::kMerge, false);
+            merge.reset(); merge_operation.reset();
+            return emitted;
+        };
+        const auto finish_merge = [&](const Slice* base, bool* resolved) {
+            // Callback failure is a compaction refusal, not data loss. Retain
+            // the equivalent operand chain and original base. Hook-enabled
+            // ranges have disjoint format-sized SST namespaces for expansion.
+            const auto status = merge->Resolve(base, &merged_value);
+            *resolved = status.ok();
+            if (!status.ok()) return emit_operand();
+            MemSpan output{merged_value.data(), static_cast<uint32_t>(merged_value.size())};
+            RecordType output_type = RecordType::kPut;
+            if (compaction_filters) {
+                const auto decision = compaction_filters->Apply(Slice(out.last_key.data(), out.last_key.size()),
+                    merge_sequence, output_bottommost, Slice(output.data, output.len), &filtered_value, UINT32_MAX);
+                if (decision == CompactionFilter::Decision::kRemove) {
+                    output = {}; output_type = RecordType::kDelete;
+                } else if (decision == CompactionFilter::Decision::kChangeValue)
+                    output = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
+            }
+            const bool emitted = emit_version(
+                output, merge_sequence, output_type, false);
+            merge.reset(); merge_operation.reset();
+            return emitted;
+        };
+        if (retention) versions.ResetKey();
+        for (;;) {
+        const uint64_t version_sequence = cursors[winner_idx].Sequence();
+        const bool transformed = filter_changed && version_sequence == winning_sequence;
+        const RecordType type = transformed ? winning_type : cursors[winner_idx].Type();
+        const bool selected = !discard && (!retention || versions.Keep(version_sequence, type));
+        const bool covered = range_sequence && version_sequence < *range_sequence;
+        bool consumed_by_merge = false;
+        if (merge && (covered || type != RecordType::kMerge)) {
+            const auto value = cursors[winner_idx].Value();
+            const Slice base(value.data, value.len);
+            if (!finish_merge(covered || IsDeletion(type) ? nullptr : &base, &consumed_by_merge)) return false;
+        }
+        if (selected && !covered && !consumed_by_merge) {
+            const auto value = transformed ? winning_value : cursors[winner_idx].Value();
+            if (type == RecordType::kMerge && merge_operators && version_sequence < merge_before) {
+                if (!merge) {
+                    Slice user_key;
+                    merge_operation = merge_operators->Lookup(
+                        Slice(out.last_key.data(), out.last_key.size()), &user_key);
+                    if (merge_operation) {
+                        merge.emplace(*merge_operation, user_key);
+                        merge_sequence = version_sequence;
+                    }
+                }
+                if (merge) {
+                    const auto status = merge->AddOlder(Slice(value.data, value.len));
+                    if (!status.ok()) {
+                        if (!merge->empty()) { if (!emit_operand()) return false; }
+                        else { merge.reset(); merge_operation.reset(); }
+                        if (!emit_version(value, version_sequence, type, !transformed)) return false;
+                    }
+                } else if (!emit_version(value, version_sequence, type, !transformed)) return false;
+            } else if (!emit_version(value, version_sequence, type, !transformed)) return false;
+        }
+        if (!retention) break;
+        // All contributors were captured before advancing any input, so their
+        // routing provenance remains one entry per key. Select the next exact
+        // sequence using the existing per-reader cursors, without buffering a
+        // key's values or allocating an auxiliary version array.
+        size_t next_version = cursors.size();
+        for (size_t i : matched_cursors) {
+            while (cursors[i].has_current &&
+                   CompareCursorBound(cursors[i], consumed_prefix, out.last_key) == 0 &&
+                   cursors[i].Sequence() == version_sequence)
+                cursors[i].has_current = cursors[i].Advance();
+            if (!cursors[i].has_current ||
+                CompareCursorBound(cursors[i], consumed_prefix, out.last_key) != 0) continue;
+            if (cursors[i].Sequence() > version_sequence) {
+                error = std::make_error_code(std::errc::illegal_byte_sequence);
+                (void)page_writer.Drain();
+                axiom::storage::close(std::exchange(sstable_fd, -1));
+                return false;
+            }
+            if (next_version == cursors.size() ||
+                cursors[i].Sequence() > cursors[next_version].Sequence() ||
+                (cursors[i].Sequence() == cursors[next_version].Sequence() &&
+                 cursors[i].recency_rank > cursors[next_version].recency_rank))
+                next_version = i;
+        }
+        if (next_version == cursors.size()) break;
+        winner_idx = next_version;
+        }
+        if (merge) {
+            bool resolved;
+            if (!finish_merge(nullptr, &resolved)) return false;
+        }
+        history_group_start_page = UINT64_MAX;
+
         if (inline_relocation && have_inline_key_hash &&
             inline_route_mutation_required) {
             const uint64_t current_page =
                 sstable_id * 16384ULL + total_pages_written + pages_written;
             inline_buffer_end_page = current_page +
-                ((last_byte_pos % kPageSize) > 2 ? 1 : 0);
+                (((last_byte_pos % kPageSize) > 2 || discard) ? 1 : 0);
             uint8_t* mask;
             if (streaming_journal) {
                 mask = streaming_journal->Append(inline_key_hash,
@@ -6234,6 +6727,11 @@ bool MergePartition(const std::string& data_directory,
                 const size_t mask_base = inline_mask_buffer.size();
                 inline_mask_buffer.resize(mask_base + inline_mask_bytes, 0);
                 mask = inline_mask_buffer.data() + mask_base;
+            }
+            if (discard) {
+                if (!inline_routes->has_discard_bit) std::abort();
+                mask[inline_routes->input_values.size() / 8u] |=
+                    uint8_t{1} << (inline_routes->input_values.size() % 8u);
             }
             for (size_t cursor_index : matched_cursors) {
                 if (cursor_index >= inline_routes->input_values.size() ||
@@ -6250,12 +6748,16 @@ bool MergePartition(const std::string& data_directory,
             seal_inline_slice(inline_buffer_end_page);
         }
 
-        // Advance all readers that had the winning key (recorded by index up
-        // front — key comparisons here would race this loop's own overwrites,
-        // including through the min_key reference).
+        // Consume the complete version group in each contributing run. There
+        // is one routing contribution per distinct key, including when old
+        // snapshot history survived on disk. out.last_key is an owned copy;
+        // key/value above alias reader buffers invalidated by Advance().
         for (size_t mi = 0; mi < matched_cursors.size(); ++mi) {
             const size_t i = matched_cursors[mi];
-            cursors[i].has_current = cursors[i].Advance();
+            if (!retention) do {
+                cursors[i].has_current = cursors[i].Advance();
+            } while (cursors[i].has_current &&
+                     CompareCursorBound(cursors[i], consumed_prefix, out.last_key) == 0);
             if (use_tournament)
                 tournament.Update(i, cursors[i].has_current, compare_cursors);
             // NOTE: input ssts are NOT unlinked mid-merge. Progressive
@@ -6270,6 +6772,15 @@ bool MergePartition(const std::string& data_directory,
         }
     }
 
+    for (const auto& cursor : cursors) {
+        if (cursor.reader && cursor.reader->Status()) {
+            error = cursor.reader->Status();
+            (void)page_writer.Drain();
+            axiom::storage::close(std::exchange(sstable_fd, -1));
+            return false;
+        }
+    }
+
     // Close the final chunk unconditionally: a chunk exists from its first valid
     // page, and zero accumulated separators is a legitimate single-page chunk.
     // (The old guarded emit + end_page fixup silently folded a zero-separator
@@ -6279,7 +6790,7 @@ bool MergePartition(const std::string& data_directory,
     if (chunk_valid_pages > 0) {
         if (!close_current_chunk(sstable_id * 16384 + total_pages_written + actual_pages)) {
             error = std::make_error_code(std::errc::invalid_argument);
-            axiom::storage::close(sstable_fd);
+            axiom::storage::close(std::exchange(sstable_fd, -1));
             return false;
         }
         // The partition is complete, so its final chunk has no successor-page
@@ -6294,6 +6805,7 @@ bool MergePartition(const std::string& data_directory,
         output_buffer = nullptr;  // owned by the writer from here
         const auto tfd0 = std::chrono::steady_clock::now();
         if (int de = page_writer.Drain(); de != 0) {
+            if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
             std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
                       << std::endl;
             std::abort();
@@ -6319,6 +6831,7 @@ bool MergePartition(const std::string& data_directory,
     // could still be in flight here. Nothing outstanding when we declare durable.
     const auto te0 = std::chrono::steady_clock::now();
     if (int de = page_writer.Drain(); de != 0) {
+            if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
         std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
                   << std::endl;
         std::abort();
@@ -6341,7 +6854,7 @@ bool MergePartition(const std::string& data_directory,
     // in (or the merge fails) before it reports success.
     if (!do_flip() || !join_flip() || !join_removal()) {
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " inline flip failed" << std::endl; error = std::error_code(EIO, std::system_category()); }
-        axiom::storage::close(sstable_fd);
+        axiom::storage::close(std::exchange(sstable_fd, -1));
         return false;
     }
     out.t_flip_worker = flip_worker_s;
@@ -6350,13 +6863,13 @@ bool MergePartition(const std::string& data_directory,
         if (!WriteSstableTrlSegment(trl_map, data_directory,
                                     current_sstable_segment_id,
                                     zstd_compression_level, error)) {
-            axiom::storage::close(sstable_fd);
+            axiom::storage::close(std::exchange(sstable_fd, -1));
             return false;
         }
     }
     out.t_trlseg += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - te3).count();
-    axiom::storage::close(sstable_fd);
+    axiom::storage::close(std::exchange(sstable_fd, -1));
     if (inline_relocation) {
         seal_inline_slice(inline_buffer_end_page);
         const uint64_t final_readable_end =
@@ -6411,8 +6924,12 @@ bool MergePartition(const std::string& data_directory,
         pp.sstable_ids = sstable_ids_created;
         pp.valid_pages = output_valid_pages;
         pp.first_key = out.first_key;
-        pp.last_key = last_key;
-        pp.any = !chunk_objects.empty();
+        pp.has_point_deletions = out.has_point_deletions;
+        pp.has_multi_versions = out.has_multi_versions;
+        pp.has_merge_operands = out.has_merge_operands;
+        pp.point_max_seq = out.point_max_seq;
+        pp.last_key = out.last_key;
+        pp.any = out.keys_consumed != 0;
         snap = BuildSealSnapshot(*seal_shared);
         (*on_durable_seal)(std::move(snap), seal_part, source_progress,
                            /*part_complete=*/true);
@@ -6444,6 +6961,10 @@ bool MergePartition(const std::string& data_directory,
             pp.sstable_ids = sstable_ids_created;
             pp.valid_pages = output_valid_pages;
             pp.first_key = out.first_key;
+            pp.has_point_deletions = out.has_point_deletions;
+            pp.has_multi_versions = out.has_multi_versions;
+            pp.has_merge_operands = out.has_merge_operands;
+            pp.point_max_seq = out.point_max_seq;
             pp.last_key = last_key;
             pp.any = !chunk_objects.empty();
             snap = BuildSealSnapshot(*seal_shared);
@@ -6498,7 +7019,6 @@ bool MergePartition(const std::string& data_directory,
     out.chunk_objects = std::move(chunk_objects);
     out.chunk_seps = std::move(chunk_seps);
     out.sstable_ids = std::move(sstable_ids_created);
-    out.last_key = std::move(last_key);
     for (const RunCursor& c : cursors)
         if (c.reader) out.t_refill += c.reader->RefillSeconds();
     {
@@ -6512,7 +7032,8 @@ bool MergePartition(const std::string& data_directory,
              << ": open=" << std::fixed << std::setprecision(2)
              << std::chrono::duration<double>(t_open - t_enter).count()
              << "s loop=" << loop_s
-             << "s keys=" << keys_emitted
+             << "s keys=" << keys_emitted << " tombstones-dropped=" << out.tombstones_dropped
+             << " range-keys-dropped=" << out.range_keys_dropped
              << " ssts=" << out.sstable_ids.size()
              << " | waits flip=" << out.t_flip
              << " (flipw=" << out.t_flip_worker << ")"
@@ -7238,7 +7759,12 @@ std::optional<BucketMetadata> CompactRuns(
     const CompactionDestinationFold* destination_fold, OptionalCompactionIo* optional_io,
     bool same_tier_coalescence,
     const std::function<bool(size_t, size_t, size_t)>* range_dispatch_gate,
-    bool io_gate_required_work) {
+    bool io_gate_required_work, uint64_t tombstone_gc_before,
+    FileNumberAllocator* file_numbers, const VersionRetention* retention,
+    const MergeOperatorRegistry* merge_operators,
+    const CompactionFilterRegistry* compaction_filters, bool rewrite_cohort,
+    const std::function<void(MemtableBudgetController::WorkspaceReservation&&)>&
+        retain_terminal_workspace) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -7252,7 +7778,33 @@ std::optional<BucketMetadata> CompactRuns(
     }
     if (!ValidateFlushParams(pages_before_flush, error))
         return std::nullopt;
+    const uint64_t output_file_number = file_numbers ? file_numbers->Allocate(error) : 0;
+    if (error) return std::nullopt;
 
+    CompactionDestinationFold rewrite_binding;
+    if (rewrite_cohort) {
+        bool valid = trl_map && output_tier > 0 && consumed_level_idx < 0 &&
+            consumed_level_idx2 < 0 && !source_fusion && !destination_fold &&
+            !same_tier_coalescence && !output_route_value && !resident_input_value &&
+            (!memory_inputs || memory_inputs->empty()) && on_seal_publish &&
+            on_fragment_commit && on_output_registered && on_inputs_quiesce &&
+            compaction_executor && compaction_executor->route_pipeline() &&
+            input_bucket_ids.size() <= kMaxRunGenerationInputs;
+        const auto cohort = valid ? bucket_id_allocator->GetCompleteRunsInTier(
+            static_cast<uint32_t>(output_tier)) : std::vector<BucketIdAllocator::TierRun>{};
+        valid = valid && !cohort.empty() && cohort.size() == input_bucket_ids.size() &&
+            bucket_id_allocator->GetPhysicalRunCountInTier(static_cast<uint32_t>(output_tier)) == cohort.size();
+        for (const auto& run : cohort)
+            valid = valid && std::count(input_bucket_ids.begin(), input_bucket_ids.end(),
+                BucketIdAllocator::BucketIdToString(run.id)) == 1;
+        if (!valid) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+        rewrite_binding = {static_cast<uint16_t>(cohort.front().id), 0,
+                           static_cast<uint16_t>(cohort.front().route_value)};
+        destination_fold = &rewrite_binding;
+    }
     std::vector<uint32_t> consumed_source_levels;
     const bool stable_destination_fold = destination_fold != nullptr &&
         destination_fold->stable_route_value.has_value();
@@ -7279,7 +7831,7 @@ std::optional<BucketMetadata> CompactRuns(
             return std::nullopt;
         }
     }
-    if (destination_fold != nullptr) {
+    if (destination_fold != nullptr && !rewrite_cohort) {
         auto reject = [&](const char* reason) -> std::optional<BucketMetadata> {
             std::cerr << "[tiering] destination-fold rejected: " << reason << '\n';
             error = std::make_error_code(std::errc::invalid_argument);
@@ -7499,7 +8051,7 @@ std::optional<BucketMetadata> CompactRuns(
     // Allocate output bucket ID before touching any source runs.
     std::string output_bucket_id = stable_destination_fold
         ? bucket_id_allocator->AllocateRunGeneration(static_cast<uint32_t>(output_tier),
-              *destination_fold->stable_route_value, error)
+              *destination_fold->stable_route_value, error, rewrite_cohort)
         : (output_tier >= 0)
         ? bucket_id_allocator->AllocateBucketInTier(static_cast<uint32_t>(output_tier), error,
                                                    output_tier_window)
@@ -7563,6 +8115,12 @@ std::optional<BucketMetadata> CompactRuns(
         }
     }
 
+    if (retention) {
+        if (retention->HasReaders()) compaction_filters = nullptr;
+        tombstone_gc_before = std::min(tombstone_gc_before, retention->OldestReadBefore());
+        if (!retention->NeedsHistoryForRun(max_seq)) retention = nullptr;
+    }
+
     // Discover each input run's files once, up front: the merge body opens
     // its readers from these paths, and the commit tail below deletes exactly
     // these paths (never a re-scan -- the directory has moved on by then).
@@ -7574,6 +8132,8 @@ std::optional<BucketMetadata> CompactRuns(
             memory_shard_count += input.memtables.size();
     }
     input_runs.reserve(input_bucket_ids.size() + memory_shard_count);
+    uint32_t output_record_format = memory_shard_count != 0 || retention
+        ? kTypedRecordFormat : kLegacyRecordFormat;
     input_metadata.reserve(input_bucket_ids.size());
     for (size_t input_idx = 0; input_idx < input_bucket_ids.size(); ++input_idx) {
         const std::string& bucket_id = input_bucket_ids[input_idx];
@@ -7584,18 +8144,19 @@ std::optional<BucketMetadata> CompactRuns(
         std::shared_ptr<const BucketMetadata> source_meta;
         if (published_source != nullptr &&
             published_source->bucket_id == bucket_id &&
-            !published_source->sstable_ids.empty()) {
+            (!published_source->sstable_ids.empty() || published_source->range_tombstones)) {
             source_meta = std::move(published_source);
         } else {
             BucketMetadata loaded;
             error = loaded.load_from_disk(data_directory, bucket_id);
-            if (!error && !loaded.sstable_ids.empty()) {
+            if (!error && (!loaded.sstable_ids.empty() || loaded.range_tombstones)) {
                 source_meta = std::allocate_shared<BucketMetadata>(
                     BucketMetadataAllocator<BucketMetadata>{},
                     std::move(loaded));
             }
         }
-        if (error || source_meta == nullptr || source_meta->sstable_ids.empty()) {
+        if (error || source_meta == nullptr ||
+            (source_meta->sstable_ids.empty() && !source_meta->range_tombstones)) {
             std::cerr << "[compact-enoent] stage=discover input=" << bucket_id
                       << " inputs=[";
             for (const auto& x : input_bucket_ids) std::cerr << " " << x;
@@ -7605,6 +8166,12 @@ std::optional<BucketMetadata> CompactRuns(
         }
         run.vpmeta_path = data_directory + "/" + bucket_id + ".vpmeta";
         run.skip_leading_partial = source_meta->leading_partial;
+        run.record_format = source_meta->record_format;
+        run.record_base_seq = source_meta->record_base_seq;
+        output_record_format = std::max(output_record_format, run.record_format);
+        const auto source_sequence_range = bucket_id_allocator->GetRunSeqRange(
+            bucket_id_allocator->ParseBucketId(bucket_id));
+        run.legacy_sequence = source_sequence_range ? source_sequence_range->second : input_idx;
         if (memory_inputs != nullptr && !memory_inputs->empty()) {
             const auto range = bucket_id_allocator->GetRunSeqRange(
                 bucket_id_allocator->ParseBucketId(bucket_id));
@@ -7619,15 +8186,54 @@ std::optional<BucketMetadata> CompactRuns(
             run.recency_rank = input_idx;
         }
         for (uint64_t sid : source_meta->sstable_ids) {
-            std::ostringstream path;
-            path << data_directory << "/" << bucket_id << "-" << std::hex
-                 << std::setfill('0') << std::setw(4) << sid << ".sst";
-            run.sst_paths.push_back(path.str());
+            run.sst_paths.push_back(SstablePath(data_directory, bucket_id, sid,
+                                               source_meta->file_number));
         }
         input_runs.push_back(std::move(run));
         input_metadata.push_back(std::move(source_meta));
     }
     const size_t disk_input_count = input_runs.size();
+    const VersionRetention merge_retention;
+    bool merges = std::any_of(input_metadata.begin(), input_metadata.end(),
+        [](const auto& metadata) { return metadata->has_merge_operands != 0; });
+    if (memory_inputs)
+        for (const auto& input : *memory_inputs)
+            for (const auto* table : input.memtables) merges |= table->HasMergeOperands();
+    // Even without readers an operand is not a complete value. Keep its
+    // chain through the first base/tombstone across every contributing run.
+    if (!retention && merges) retention = &merge_retention;
+    std::vector<RangeTombstoneSource> range_sources;
+    for (const auto& md : input_metadata)
+        if (md->range_tombstones) range_sources.push_back({&md->range_tombstones->index(), 0});
+    if (memory_inputs)
+        for (const auto& input : *memory_inputs)
+            for (const auto* table : input.memtables)
+                if (!table->RangeTombstones().empty())
+                    range_sources.push_back({&table->RangeTombstones(), table->SequenceBase()});
+    RangeTombstoneImage::Ptr range_coverage;
+    size_t range_workspace_limit = 128;
+    for (const auto& source : range_sources) {
+        const size_t bytes = source.index->RequestedBytes();
+        if (bytes > (SIZE_MAX - range_workspace_limit) / 3) {
+            error = std::make_error_code(std::errc::file_too_large);
+            return std::nullopt;
+        }
+        range_workspace_limit += 3 * bytes;
+    }
+    if (!range_sources.empty()) {
+        const auto status = MergeRangeTombstoneImages(
+            range_sources, range_workspace_limit, 0, &range_coverage);
+        if (!status.ok()) {
+            error = status.IsBusy() ? std::make_error_code(std::errc::not_enough_memory)
+                                    : std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+    }
+    const uint64_t merge_before = tombstone_gc_before;
+    if (!compaction_filters && !range_coverage && std::none_of(input_metadata.begin(), input_metadata.end(),
+            [](const auto& metadata) { return metadata->has_point_deletions != 0; }))
+        tombstone_gc_before = 0;
+    const bool may_discard = tombstone_gc_before != 0 || range_coverage != nullptr;
     std::vector<std::vector<MemtableSnapshot>> memory_snapshots;
     uint64_t memory_record_count = 0;
     uint64_t memory_estimated_bytes = 0;
@@ -7638,19 +8244,25 @@ std::optional<BucketMetadata> CompactRuns(
             try {
                 if (sort_executor != nullptr)
                     memory_snapshots.push_back(
-                        sort_executor->BuildSortedSnapshots(input.memtables));
+                        sort_executor->BuildSortedSnapshots(input.memtables, nullptr, retention));
                 else {
                     memory_snapshots.emplace_back();
                     auto& set = memory_snapshots.back();
                     set.reserve(input.memtables.size());
                     for (Memtable* memtable : input.memtables)
-                        set.push_back(memtable->SnapshotSorted());
+                        set.push_back(retention ? memtable->SnapshotSortedWithHistory(*retention)
+                                                : memtable->SnapshotSorted());
                 }
             } catch (const std::bad_alloc&) {
                 error = std::error_code(ENOMEM, std::system_category());
                 return std::nullopt;
             }
-            for (Memtable* memtable : input.memtables)
+            if (retention) {
+                for (const auto& snapshot : memory_snapshots.back())
+                    for (const auto& record : snapshot)
+                        memory_estimated_bytes += static_cast<uint64_t>(record.key().len) +
+                            record.value().len + 20;
+            } else for (Memtable* memtable : input.memtables)
                 memory_estimated_bytes += memtable->GetSize();
             for (const MemtableSnapshot& snapshot : memory_snapshots.back()) {
                 memory_record_count += snapshot.size();
@@ -7666,8 +8278,74 @@ std::optional<BucketMetadata> CompactRuns(
     const uint16_t route_output_num = stable_destination_fold
         ? *destination_fold->stable_route_value
         : output_route_value.value_or(output_bucket_uint16);
+    // A whole-cohort fast path can retire route ownership without reconstructing
+    // any point hashes. Restrict it to complete ordinary source levels (and the
+    // stable bottom, when included); a selected resident or fused memory cohort
+    // keeps the normal exact-provenance merge. This changes no level geometry.
+    bool whole_run_deletion = !retention && range_coverage && trl_map && consumed_level_idx >= 0 &&
+        !source_fusion && !destination_fold && !same_tier_coalescence &&
+        input_bucket_ids.size() <= kMaxRunGenerationInputs &&
+        (!memory_inputs || memory_inputs->empty());
+    std::vector<std::pair<uint32_t, uint64_t>> whole_run_levels;
+    uint64_t whole_run_boundary_records = 0, whole_run_pages = 0;
+    if (whole_run_deletion) {
+        whole_run_levels.push_back({static_cast<uint32_t>(consumed_level_idx), 0});
+        if (consumed_level_idx2 >= 0 && consumed_level_idx2 != consumed_level_idx)
+            whole_run_levels.push_back({static_cast<uint32_t>(consumed_level_idx2), 0});
+        trl_map->DrainInsertDelta();
+        auto freeze = trl_map->AcquireSweepWidthFreeze();
+        const auto layout = trl_map->GetLevelLayout();
+        for (auto& [level, count] : whole_run_levels) {
+            if (level >= layout.size()) { whole_run_deletion = false; break; }
+            const auto& cfg = layout[level].cfg;
+            const auto in_level = [&](uint16_t value) {
+                return value >= cfg.valueMin && value <= cfg.valueMax;
+            };
+            // Physical bottom generations share a stable value: a value count
+            // alone cannot prove that an outside fragment is also consumed.
+            for (const auto& id : bucket_id_allocator->GetRecencyOrder()) {
+                uint16_t value = static_cast<uint16_t>(bucket_id_allocator->RouteValue(
+                    bucket_id_allocator->ParseBucketId(id)));
+                if (output_route_value && value >= *output_route_value &&
+                    value <= static_cast<uint32_t>(*output_route_value) + 2)
+                    value = *output_route_value;
+                if (in_level(value) &&
+                    std::find(input_bucket_ids.begin(), input_bucket_ids.end(), id) ==
+                        input_bucket_ids.end()) whole_run_deletion = false;
+            }
+            std::vector<uint16_t> values;
+            for (const auto& id : input_bucket_ids) {
+                uint16_t value = static_cast<uint16_t>(bucket_id_allocator->RouteValue(
+                    bucket_id_allocator->ParseBucketId(id)));
+                if (output_route_value && value >= *output_route_value &&
+                    value <= static_cast<uint32_t>(*output_route_value) + 2)
+                    value = *output_route_value;
+                if (in_level(value)) values.push_back(value);
+            }
+            std::sort(values.begin(), values.end());
+            values.erase(std::unique(values.begin(), values.end()), values.end());
+            count = trl_map->GetLevelPackedEntryCount(level);
+            if (trl_map->CountPackedEntriesForValuesWidthFrozen(values) != count)
+                whole_run_deletion = false;
+        }
+    }
+    if (whole_run_deletion) {
+        for (size_t i = 0; i < disk_input_count; ++i) {
+            if (!RangeCoversEntireRun(input_runs[i], *input_metadata[i],
+                    range_coverage->index(), optional_io,
+                    whole_run_boundary_records, error)) {
+                if (error) return std::nullopt;
+                whole_run_deletion = false;
+                break;
+            }
+            for (const auto& chunk : input_metadata[i]->chunks)
+                whole_run_pages += chunk.end_page_index - chunk.start_page_index;
+        }
+    }
+    if (whole_run_deletion)
+        for (auto& input : input_runs) input.discard_entire_run = true;
     const bool upper_route_transfer =
-        trl_map != nullptr && consumed_level_idx >= 0 &&
+        !whole_run_deletion && trl_map != nullptr && (consumed_level_idx >= 0 || rewrite_cohort) &&
         consumed_level_idx2 < 0 && !output_route_value.has_value();
     // A bottom fold already has a stable route identity for the resident run.
     // Keep the source level authoritative until the complete output is
@@ -7675,7 +8353,7 @@ std::optional<BucketMetadata> CompactRuns(
     // resident bottom; publication is then the safe boundary for clearing the
     // consumed source slot in one operation.
     const bool bottom_route_transfer =
-        trl_map != nullptr && consumed_level_idx >= 0 &&
+        !whole_run_deletion && trl_map != nullptr && consumed_level_idx >= 0 &&
         consumed_level_idx2 >= 0 && output_route_value.has_value();
     size_t physical_bottom_inputs = 0;
     if (bottom_route_transfer) {
@@ -7690,7 +8368,8 @@ std::optional<BucketMetadata> CompactRuns(
         trl_map->DrainInsertDelta();
     if (upper_route_transfer) {
         for (uint32_t source_level : consumed_source_levels)
-            if (trl_map->MinLiveKnownBits(source_level) == 0) {
+            if (trl_map->MinLiveKnownBits(source_level) == 0 &&
+                trl_map->GetLevelPackedEntryCount(source_level) != 0) {
                 std::cerr << "[tiering] FATAL: upper source has no packed information"
                           << std::endl;
                 std::abort();
@@ -7754,7 +8433,7 @@ std::optional<BucketMetadata> CompactRuns(
     if (upper_route_transfer || bottom_route_transfer) {
         route_transient_budget = BuildRouteTransientBudget(
             *trl_map, flip_inputs, routed_inputs, route_output_num,
-            consumed_level_idx, consumed_level_idx2);
+            consumed_level_idx, consumed_level_idx2, rewrite_cohort);
         if (source_fusion != nullptr && source_fusion->lower_disk_input_count == 0) {
             // All mutated levels participate in telemetry/ownership, but the
             // additional full+full source does NOT buy extra transient RAM.
@@ -7771,7 +8450,7 @@ std::optional<BucketMetadata> CompactRuns(
             route_transient_budget.bytes = ordinary_bits / 8u +
                 static_cast<uint64_t>((ordinary_bits & 7u) != 0);
         }
-        const size_t route_mask_bytes = (flip_inputs.size() + 7u) / 8u;
+        const size_t route_mask_bytes = (flip_inputs.size() + static_cast<size_t>(may_discard) + 7u) / 8u;
         inline_journal_limit_bytes = InlineJournalLimitForBudget(
             route_transient_budget.bytes, route_mask_bytes,
             route_worker_capacity, &inline_working_fixed_reserve_bytes);
@@ -7794,8 +8473,8 @@ std::optional<BucketMetadata> CompactRuns(
     // while a third output is partial, so that rare recovery fold stays on the
     // complete-output exact protocol. Legacy direct callers do likewise.
     const size_t exact_route_record_bytes =
-        sizeof(uint64_t) + (flip_inputs.size() + 7u) / 8u;
-    const uint64_t upper_source_routes = upper_route_transfer
+        sizeof(uint64_t) + (flip_inputs.size() + static_cast<size_t>(may_discard) + 7u) / 8u;
+    const uint64_t upper_source_routes = upper_route_transfer && consumed_level_idx >= 0
         ? trl_map->GetLevelPackedEntryCount(
               static_cast<size_t>(consumed_level_idx))
         : 0;
@@ -7814,9 +8493,12 @@ std::optional<BucketMetadata> CompactRuns(
         compaction_executor != nullptr &&
         compaction_executor->route_pipeline() != nullptr;
     const char* streaming_env = std::getenv("AXIOM_ROUTE_STREAMING");
-    const bool streaming_route_transfer = external_route_candidate &&
+    // Same-level maintenance cannot defer retirement to a source-level reset:
+    // its output still lives in that level. Use the existing bounded exact
+    // protocol for this operation, without changing any engine setting.
+    const bool streaming_route_transfer = rewrite_cohort || (external_route_candidate &&
         on_seal_publish != nullptr && streaming_env != nullptr &&
-        std::strcmp(streaming_env, "1") == 0;
+        std::strcmp(streaming_env, "1") == 0);
     if (source_fusion != nullptr && !streaming_route_transfer)
         throw std::logic_error("upper fusion requires bounded streaming retirement");
     // A fresh-value destination fold rewrites resident-only keys too. Such
@@ -7897,7 +8579,7 @@ std::optional<BucketMetadata> CompactRuns(
     const std::vector<uint16_t>& body_flip_inputs =
         inline_route_transfer ? no_body_flip_inputs : flip_inputs;
     // Exact retirement still emits the output witness used by crash recovery.
-    const bool emit_transfer_trl = inline_route_transfer ||
+    const bool emit_transfer_trl = whole_run_deletion || inline_route_transfer ||
         route_epoch_transfer || exact_route_retirement ||
         !(trl_map != nullptr && consumed_level_idx >= 0 && output_tier >= 0);
     const auto t_f1 = std::chrono::steady_clock::now();  // alloc+seq+discover+notify
@@ -7925,7 +8607,7 @@ std::optional<BucketMetadata> CompactRuns(
             refresh_resident_routes = true;
         }
     }
-    if (trl_map != nullptr && resident_input_value.has_value()) {
+    if (!whole_run_deletion && trl_map != nullptr && resident_input_value.has_value()) {
         const uint32_t bottom_level = static_cast<uint32_t>(consumed_level_idx2);
         // Refresh consumes packed old-generation entries.  A bounded tail may
         // still be readable from the insert delta after the preceding fold;
@@ -7936,8 +8618,8 @@ std::optional<BucketMetadata> CompactRuns(
         // Size from the resident population that exists NOW, never from a
         // duplicate-laden resident+source projection.  The next fold catches
         // up any growth after its exact committed count is known.
-        const uint64_t resident_routes = std::max<uint64_t>(
-            1, trl_map->GetLevelPackedEntryCount(bottom_level));
+        const uint64_t resident_routes =
+            trl_map->GetLevelPackedEntryCount(bottom_level);
         // Capacity is based only on resident entries above: allocating for a
         // resident+source projection would turn on-disk version inflation into
         // RAM inflation. Field width is different: it allocates no routes, and
@@ -7981,19 +8663,24 @@ std::optional<BucketMetadata> CompactRuns(
         // can and must repay K consumed by earlier quotient widens.
         const uint32_t resident_keff = trl_map->MinLiveKnownBits(bottom_level);
         const auto bottom_geom = trl_map->GetLevelLayout();
-        uint32_t available_keff = resident_keff;
+        // A covering delete can leave a legal, physically empty resident.
+        // No absent witness constrains the information carried by newcomers.
+        uint32_t available_keff = resident_routes == 0 ? 64 : resident_keff;
         uint32_t incoming_keff = 0;
         if (consumed_level_idx >= 0 &&
             static_cast<uint32_t>(consumed_level_idx) != bottom_level) {
             const uint32_t source_keff = trl_map->MinLiveKnownBits(
                 static_cast<uint32_t>(consumed_level_idx));
+            const uint64_t source_routes = trl_map->GetLevelPackedEntryCount(
+                static_cast<uint32_t>(consumed_level_idx));
             incoming_keff = source_keff;
-            if (available_keff == 0 || source_keff == 0) {
+            if (available_keff == 0 || (source_keff == 0 && source_routes != 0)) {
                 std::cerr << "[tiering] FATAL: bottom transfer generation has no "
                              "packed information" << std::endl;
                 std::abort();
             }
-            available_keff = std::min(available_keff, source_keff);
+            if (source_routes != 0)
+                available_keff = std::min(available_keff, source_keff);
         }
         const uint32_t keff = established_keff;
         std::cerr << "[tiering] bottom live-stream contract resident="
@@ -8013,7 +8700,7 @@ std::optional<BucketMetadata> CompactRuns(
         const uint32_t widened_resident_keff = trl_map->MinLiveKnownBits(bottom_level);
         refresh_resident_routes =
             trl_map->ValueWidthRefreshActive(route_output_num);
-        if (widened_resident_keff < keff && !refresh_resident_routes) {
+        if (resident_routes != 0 && widened_resident_keff < keff && !refresh_resident_routes) {
             if (!trl_map->BeginValueWidthRefresh(route_output_num)) {
                 std::cerr << "[tiering] FATAL: cannot begin resident full-hash K refresh"
                           << " value=" << route_output_num
@@ -8088,7 +8775,7 @@ std::optional<BucketMetadata> CompactRuns(
     }
     const ExternalRouteEpochPlan route_epoch_plan = PlanExternalRouteEpoch(
         merge_workers, aggregate_range_workers, range_input_bytes);
-    size_t desired_partitions = external_route_candidate
+    size_t desired_partitions = whole_run_deletion ? 1 : external_route_candidate
         ? route_epoch_plan.desired_partitions : merge_workers;
     // These owners exist for EVERY ordinal, including queued ranges. The
     // existing4KiB controls cover queue/frontier objects, not PartitionOutput's
@@ -8103,7 +8790,7 @@ std::optional<BucketMetadata> CompactRuns(
     uint64_t stream_ordinal_extra_bytes =
         (static_cast<uint64_t>(ordinal_controls) + 4095u) & ~uint64_t{4095u};
     size_t reader_chunk_bytes = 0;
-    if (source_fusion != nullptr || destination_fold != nullptr) {
+    if (source_fusion != nullptr || (destination_fold != nullptr && !rewrite_cohort)) {
         const size_t ordinary_inputs = source_fusion != nullptr
             ? source_fusion->unfused_disk_input_count
             : destination_fold->upstream_disk_input_count;
@@ -8396,7 +9083,7 @@ std::optional<BucketMetadata> CompactRuns(
             const auto& paths = input_runs[i].sst_paths;
             input_first_keys[i].resize(paths.size());
             for (size_t s = 1; s < paths.size(); ++s) {
-                input_first_keys[i][s] = SstableFirstKey(paths[s]);
+                input_first_keys[i][s] = SstableFirstKey(paths[s], input_runs[i].record_format);
                 if (input_first_keys[i][s].empty()) {
                     input_first_keys[i].clear();
                     break;
@@ -8406,6 +9093,18 @@ std::optional<BucketMetadata> CompactRuns(
     }
     MemtableBudgetController::WorkspaceReservation
         compaction_workspace_reservation;
+    struct TerminalWorkspaceGuard {
+        IoRetryContext* owner;
+        MemtableBudgetController::WorkspaceReservation& reservation;
+        const std::function<void(MemtableBudgetController::WorkspaceReservation&&)>& retain;
+        ~TerminalWorkspaceGuard() {
+            if (owner != nullptr && owner->terminal_routing_stop() && reservation) {
+                if (!retain) std::abort();
+                retain(std::move(reservation));
+            }
+        }
+    } terminal_workspace_guard{current_io_retry_context,
+                              compaction_workspace_reservation, retain_terminal_workspace};
     uint64_t compaction_reader_reservation_bytes = 0;
     uint64_t compaction_writer_reservation_bytes = 0;
     uint64_t compaction_route_reservation_bytes = 0;
@@ -8455,6 +9154,8 @@ std::optional<BucketMetadata> CompactRuns(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - admission_begin).count());
         if (!compaction_workspace_reservation) {
+            if (current_io_retry_context != nullptr)
+                current_io_retry_context->ThrowIfCompactionStopped();
             error = std::make_error_code(std::errc::operation_canceled);
             return std::nullopt;
         }
@@ -8494,27 +9195,36 @@ std::optional<BucketMetadata> CompactRuns(
               << std::endl;
 
     // Id blocks: partition p writes sstable ids from p*id_block. Output
-    // sstables per partition can't exceed its input sstables (dedup only
-    // shrinks; page packing is identical), so the total input count plus
-    // slack bounds every partition. Overflow is a loud abort in the body.
+    // Dedup shrinks the record count, but typed headers can expand a legacy
+    // record or a smaller sequence delta. Five times the input SST count
+    // bounds that expansion even for the smallest legacy record. This reserves
+    // ids only, not storage or routing capacity.
     uint64_t id_block = 4;
     for (size_t i = 0; i < disk_input_count; ++i)
-        id_block += input_runs[i].sst_paths.size();
+        id_block += input_runs[i].sst_paths.size() *
+            (output_record_format == kTypedRecordFormat ? 5u : 1u);
     // Memory inputs add output pages without adding source SSTs. Bound their
     // partition id space from their uncompressed on-disk byte estimate, with
     // one extra SST per generation for packing/partition boundaries.
     id_block += memory_estimated_bytes / (64ull << 20) +
                 (memory_inputs != nullptr ? memory_inputs->size() : 0) + 4;
+    if (compaction_filters || (merges && merge_operators)) {
+        // Callback output size need not be bounded by input size. Partition
+        // the existing 64-bit file/page namespace, not physical capacity, into
+        // disjoint ordered ranges. Published metadata rebases pages to dense
+        // SST ordinals; caches, witnesses and file leases use full-width IDs.
+        // No buffers, pages, routing entries or disk space are reserved here.
+        // Leave two SSTs of arithmetic headroom for an end-page continuation.
+        id_block = static_cast<uint64_t>(INT64_MAX) /
+            BucketMetadata::PAGES_PER_SSTABLE / static_cast<uint64_t>(P_eff) - 2;
+    }
     if (id_block == 0 || static_cast<uint64_t>(P_eff) >
             UINT64_MAX / id_block / BucketMetadata::PAGES_PER_SSTABLE) {
         throw std::length_error("partition SST/page namespace overflows");
     }
 
     auto unlink_output_sstable = [&](uint64_t sid) {
-        std::ostringstream oss;
-        oss << data_directory << "/" << output_bucket_id << "-" << std::hex
-            << std::setfill('0') << std::setw(4) << sid << ".sst";
-        UnlinkSstAndTrl(oss.str());
+        UnlinkSstAndTrl(SstablePath(data_directory, output_bucket_id, sid, output_file_number));
     };
 
     // EAGER SUPERSESSION shared state: one snapshot slot per partition, output
@@ -8533,7 +9243,7 @@ std::optional<BucketMetadata> CompactRuns(
     // the two lets the eager path remove a source route before the exact path's
     // complete-output commit (observed as a sole partial-output candidate with
     // no fence page).  They are therefore mutually exclusive.
-    const bool seal_active = !upper_route_transfer && !bottom_route_transfer &&
+    const bool seal_active = !whole_run_deletion && !upper_route_transfer && !bottom_route_transfer &&
                              consumed_level_idx >= 0 &&
                              on_seal_publish != nullptr && trl_map != nullptr &&
                              !flip_inputs.empty();
@@ -8545,7 +9255,8 @@ std::optional<BucketMetadata> CompactRuns(
         bottom_epoch_transfer.batch =
             bottom_epoch_transfer.pipeline->CreateBatch();
         bottom_epoch_transfer.input_values = flip_inputs;
-        bottom_epoch_transfer.mask_bytes = (flip_inputs.size() + 7u) / 8u;
+        bottom_epoch_transfer.has_discard_bit = may_discard;
+        bottom_epoch_transfer.mask_bytes = (flip_inputs.size() + static_cast<size_t>(may_discard) + 7u) / 8u;
         if (bottom_epoch_transfer.mask_bytes == 0 ||
             bottom_epoch_transfer.mask_bytes >
                 UINT16_MAX - sizeof(uint64_t)) {
@@ -8580,7 +9291,7 @@ std::optional<BucketMetadata> CompactRuns(
             bottom_epoch_transfer.producer_cohorts[partition] = cohort;
             ++bottom_epoch_transfer.cohorts[cohort].expected_producers;
         }
-        const bool stable_reuse = std::find(
+        const bool stable_reuse = bottom_epoch_transfer.has_discard_bit || std::find(
             bottom_epoch_transfer.input_values.begin(),
             bottom_epoch_transfer.input_values.end(),
             bottom_epoch_transfer.output_value) !=
@@ -8930,12 +9641,17 @@ std::optional<BucketMetadata> CompactRuns(
         inline_transfer.output_bucket_number = output_bucket_uint16;
         inline_transfer.output_value = route_output_num;
         inline_transfer.output_max_seq = max_seq;
+        inline_transfer.output_file_number = output_file_number;
+        inline_transfer.record_format = output_record_format;
+        inline_transfer.record_base_seq = min_seq;
+        inline_transfer.range_tombstones = range_coverage;
         inline_transfer.input_values = flip_inputs;
         inline_transfer.routed_inputs = routed_inputs;
         inline_transfer.publish = on_seal_publish;
         inline_transfer.map = trl_map;
-        inline_transfer.mask_bytes = (flip_inputs.size() + 7) / 8;
-        inline_transfer.stable_reuse_possible = std::find(
+        inline_transfer.has_discard_bit = may_discard;
+        inline_transfer.mask_bytes = (flip_inputs.size() + static_cast<size_t>(inline_transfer.has_discard_bit) + 7) / 8;
+        inline_transfer.stable_reuse_possible = inline_transfer.has_discard_bit || std::find(
             flip_inputs.begin(), flip_inputs.end(), route_output_num) !=
             flip_inputs.end();
         inline_transfer.refresh_stable_routes = refresh_resident_routes;
@@ -9057,13 +9773,18 @@ std::optional<BucketMetadata> CompactRuns(
     // bottom fragments mean restart recovery: write the third generation
     // atomically and leave both recovery inputs intact until its exact terminal
     // transfer, preventing crash accumulation.
-    const bool progressive_fragments = !inline_route_transfer &&
+    const bool progressive_fragments = !whole_run_deletion && !inline_route_transfer &&
         on_fragment_commit != nullptr &&
         memory_record_count == 0 &&
         (!bottom_route_transfer || physical_bottom_inputs <= 1);
     if (seal_active || progressive_fragments) {
         seal_shared.output_bucket_id = output_bucket_id;
         seal_shared.output_bucket_number = output_bucket_uint16;
+        seal_shared.record_format = output_record_format;
+        seal_shared.record_base_seq = min_seq;
+        seal_shared.range_tombstones = range_coverage;
+        seal_shared.record_max_seq = max_seq;
+        seal_shared.file_number = output_file_number;
         seal_shared.parts.resize(static_cast<size_t>(std::max(1, P_eff)));
     }
 
@@ -9120,6 +9841,7 @@ std::optional<BucketMetadata> CompactRuns(
                 // only that partition's prior frontier.  The manifest names
                 // it only after the image is durable; existing manifest
                 // entries can observe a monotonic replacement directly.
+                if (!seal_shared.parts[part].any) return;
                 BucketMetadata fragment = BuildSealFragment(seal_shared, part);
                 const std::optional<uint64_t> fragment_bytes =
                     fragment.runmeta_encoded_bytes();
@@ -9163,7 +9885,7 @@ std::optional<BucketMetadata> CompactRuns(
                         std::error_code rec;
                         if (bucket_id_allocator->RegisterCompactedRun(
                                 output_id, min_seq, max_seq, rec,
-                                /*complete=*/false))
+                                /*complete=*/false, std::nullopt, output_file_number))
                             break;
                         if (rec && rec != std::errc::io_error) {
                             std::cerr << "[tiering] FATAL: fragment registration rejected for "
@@ -9219,7 +9941,11 @@ std::optional<BucketMetadata> CompactRuns(
                 commit.output = std::move(snap);
                 commit.retire_source_files =
                     !whole_source_level_retirement && source_fusion == nullptr;
-                std::vector<std::vector<std::string>> retired_sst_paths;
+                struct RetiredPrefix {
+                    std::shared_ptr<PhysicalRunFiles> files;
+                    std::vector<std::string> paths;
+                };
+                std::vector<RetiredPrefix> retired_sst_paths;
                 struct MetadataAdvance {
                     size_t input_index;
                     size_t absolute_sst_frontier;
@@ -9247,9 +9973,12 @@ std::optional<BucketMetadata> CompactRuns(
                                   << input_runs[i].sst_paths.size() << std::endl;
                         std::abort();
                     }
-                    const size_t candidate_page =
+                    size_t candidate_page =
                         input_metadata[i]->find_candidate_page(
                             *durable_key_frontier);
+                    if (candidate_page != SIZE_MAX && input_metadata[i]->has_multi_versions)
+                        RewindCompactionVersionGroup(*input_metadata[i], input_runs[i].sst_paths,
+                            *durable_key_frontier, candidate_page, metadata_base);
                     size_t raw = candidate_page == SIZE_MAX
                         ? metadata_base
                         : metadata_base +
@@ -9311,7 +10040,8 @@ std::optional<BucketMetadata> CompactRuns(
                         std::vector<std::string> retired_paths;
                         for (size_t s = metadata_base; s < target; ++s)
                             retired_paths.push_back(input_runs[i].sst_paths[s]);
-                        retired_sst_paths.push_back(std::move(retired_paths));
+                        retired_sst_paths.push_back({input_metadata[i]->physical_files,
+                                                     std::move(retired_paths)});
                     }
                 }
 
@@ -9341,12 +10071,20 @@ std::optional<BucketMetadata> CompactRuns(
                     trl_map->SetValueReadSuppressed(route_output_num, false);
                     output_value_read_guard.active = false;
                 }
-                for (const auto& paths : retired_sst_paths) {
-                    for (const std::string& path : paths)
-                        UnlinkSstAndTrl(path);
+                for (const auto& prefix : retired_sst_paths) {
+                    for (const std::string& path : prefix.paths)
+                        RetireSstAndTrl(path, prefix.files);
                 }
                 if (source_file_updates != 0)
                     progressive_source_committed = true;
+                if (current_io_retry_context != nullptr) {
+                    current_io_retry_context->NotifyForTesting("compaction-durable-fragment");
+                    if (source_file_updates != 0)
+                        current_io_retry_context->NotifyForTesting("compaction-source-prefix-retired");
+                    // This committed fragment is also a bounded terminal
+                    // producer boundary, including a partition's final seal.
+                    current_io_retry_context->ThrowIfCompactionStopped();
+                }
                 std::cerr << "[tiering] fragment-commit out=" << output_bucket_id
                           << " sealed-ssts=" << sealed_sstables
                           << " source-view-updates=" << source_view_updates
@@ -9462,7 +10200,18 @@ std::optional<BucketMetadata> CompactRuns(
                             cooperative_read_pipeline,
                             inline_transfer_ptr, 0,
                             bottom_epoch_transfer_ptr, reader_chunk_bytes,
-                            weighted_reader_buffers, optional_io)) {
+                            weighted_reader_buffers, optional_io,
+                            output_record_format, min_seq,
+                            (trl_map == nullptr || inline_route_transfer || route_epoch_transfer ||
+                             exact_route_retirement)
+                                ? tombstone_gc_before : 0,
+                            (trl_map == nullptr || inline_route_transfer || route_epoch_transfer ||
+                             exact_route_retirement) && range_coverage
+                                ? &range_coverage->index() : nullptr, output_file_number, retention,
+                                merge_operators, (!range_coverage || trl_map == nullptr || inline_route_transfer ||
+                                    route_epoch_transfer || exact_route_retirement) ? merge_before : 0,
+                                compaction_filters, output_tier >= 0 &&
+                                    static_cast<size_t>(output_tier) + 1 == bucket_id_allocator->NumTiers())) {
             // Environmental refusals block-and-retry INSIDE the body
             // (io_retry.h), so a false return can only be a violated
             // invariant. Removals may already have fired behind published
@@ -9488,6 +10237,7 @@ std::optional<BucketMetadata> CompactRuns(
             if (i >= disk_input_count) return input_runs[i];
             const auto& paths = input_runs[i].sst_paths;
             const size_t m = paths.size();
+            if (m == 0) return input_runs[i];
             size_t s_lo = 0, s_hi = 0;
             const bool have_sst_keys = i < input_first_keys.size() &&
                 input_first_keys[i].size() == m;
@@ -9504,29 +10254,40 @@ std::optional<BucketMetadata> CompactRuns(
                 s_lo = 0;
                 s_hi = m - 1;
             }
+            static const bool seek_disabled =
+                std::getenv("AXIOM_NO_MERGE_SEEK") != nullptr;
+            size_t candidate = SIZE_MAX;
+            if (!lo.empty() && input_meta_ok[i] &&
+                (!seek_disabled || input_meta[i]->has_multi_versions)) {
+                candidate = input_meta[i]->find_candidate_page(lo);
+                if (candidate != SIZE_MAX && input_meta[i]->has_multi_versions) {
+                    RewindCompactionVersionGroup(*input_meta[i], paths, lo, candidate);
+                    s_lo = std::min(s_lo, candidate / BucketMetadata::PAGES_PER_SSTABLE);
+                }
+            }
             const size_t s_end = std::min(s_hi + 1, m - 1);
             PartitionInputRun run;
             run.vpmeta_path = input_runs[i].vpmeta_path;
             run.recency_rank = input_runs[i].recency_rank;
+            run.record_format = input_runs[i].record_format;
+            run.record_base_seq = input_runs[i].record_base_seq;
+            run.legacy_sequence = input_runs[i].legacy_sequence;
             run.skip_leading_partial = input_runs[i].skip_leading_partial || (s_lo > 0);
             run.source_sst_begin = s_lo;
             run.sst_paths.assign(paths.begin() + static_cast<ptrdiff_t>(s_lo),
                                  paths.begin() + static_cast<ptrdiff_t>(s_end + 1));
             // Skip straight to the page holding the lower bound instead of
             // reading every page before it off the device to discard it.
-            // find_candidate_page returns the RIGHTMOST page whose fence key is
-            // <= lo, so it lands at or before the first needed record; page
+            // The candidate has been rewound to the newest member of a
+            // multi-page version group when necessary. Page
             // indices are run-global, the reader's are subset-relative, hence the
             // s_lo rebase. SIZE_MAX means lo precedes every page => start at 0.
-            static const bool seek_disabled =
-                std::getenv("AXIOM_NO_MERGE_SEEK") != nullptr;
-            if (!lo.empty() && input_meta_ok[i] && !seek_disabled) {
-                const size_t cand = input_meta[i]->find_candidate_page(lo);
-                if (cand != SIZE_MAX) {
+            if (!seek_disabled) {
+                if (candidate != SIZE_MAX) {
                     const uint64_t base =
                         static_cast<uint64_t>(s_lo) * BucketMetadata::PAGES_PER_SSTABLE;
-                    if (static_cast<uint64_t>(cand) > base)
-                        run.start_page = static_cast<uint64_t>(cand) - base;
+                    if (static_cast<uint64_t>(candidate) > base)
+                        run.start_page = static_cast<uint64_t>(candidate) - base;
                 }
             }
             if (weighted_reader_buffers) {
@@ -9536,12 +10297,12 @@ std::optional<BucketMetadata> CompactRuns(
                     ? UINT64_MAX : base + run.start_page;
                 uint64_t end_page = UINT64_MAX;
                 if (!hi.empty()) {
-                    const size_t candidate = input_meta[i]->find_candidate_page(hi);
+                    const size_t end_candidate = input_meta[i]->find_candidate_page(hi);
                     // SIZE_MAX means hi precedes this run. Inspecting the
                     // initial page still costs one refill; it does not assign
                     // this input the bytes of its entire out-of-range suffix.
-                    end_page = candidate == SIZE_MAX ? first_page
-                        : static_cast<uint64_t>(candidate) + 1u;
+                    end_page = end_candidate == SIZE_MAX ? first_page
+                        : static_cast<uint64_t>(end_candidate) + 1u;
                 }
                 run.reader_page_weight = detail::EstimateReaderPageWeight(
                     input_meta[i]->chunks.begin(), input_meta[i]->chunks.end(),
@@ -9578,7 +10339,10 @@ std::optional<BucketMetadata> CompactRuns(
         auto dispatch_begin = std::chrono::steady_clock::now();
         std::atomic<uint64_t> first_start_ns{UINT64_MAX};
         std::atomic<uint64_t> last_start_ns{0};
+        IoRetryContext* const merge_retry_context = current_io_retry_context;
         auto merge_task = [&](size_t ordinal) {
+          IoRetryScope retry_scope(merge_retry_context);
+          try {
             const uint64_t delay_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - dispatch_begin).count());
@@ -9615,7 +10379,25 @@ std::optional<BucketMetadata> CompactRuns(
                 reader_prefetch, cooperative_read_pipeline,
                 inline_transfer_ptr, ordinal,
                 bottom_epoch_transfer_ptr, reader_chunk_bytes,
-                weighted_reader_buffers, optional_io) ? 1 : 0;
+                weighted_reader_buffers, optional_io,
+                output_record_format, min_seq,
+                (trl_map == nullptr || inline_route_transfer || route_epoch_transfer ||
+                 exact_route_retirement)
+                    ? tombstone_gc_before : 0,
+                (trl_map == nullptr || inline_route_transfer || route_epoch_transfer ||
+                 exact_route_retirement) && range_coverage
+                    ? &range_coverage->index() : nullptr, output_file_number, retention,
+                    merge_operators, (!range_coverage || trl_map == nullptr || inline_route_transfer ||
+                        route_epoch_transfer || exact_route_retirement) ? merge_before : 0,
+                    compaction_filters, output_tier >= 0 &&
+                        static_cast<size_t>(output_tier) + 1 == bucket_id_allocator->NumTiers()) ? 1 : 0;
+          } catch (const IoShutdownError& failure) {
+              perrs[ordinal] = failure.code();
+              pok[ordinal] = 0;
+          } catch (const CompactionStopped&) {
+              perrs[ordinal] = std::make_error_code(std::errc::operation_canceled);
+              pok[ordinal] = 0;
+          }
         };
         if (compaction_executor != nullptr) {
             try {
@@ -9629,6 +10411,10 @@ std::optional<BucketMetadata> CompactRuns(
                 else
                     compaction_executor->Run(static_cast<size_t>(P_eff), merge_task,
                         work_class);
+            } catch (const IoShutdownError&) {
+                throw;
+            } catch (const CompactionStopped&) {
+                throw;
             } catch (const std::exception& ex) {
                 std::cerr << "[tiering] FATAL: cooperative merge executor: "
                           << ex.what() << std::endl;
@@ -9662,6 +10448,7 @@ std::optional<BucketMetadata> CompactRuns(
         // the failure mode itself.
         for (int p = 0; p < P_eff; ++p) {
             if (!pok[static_cast<size_t>(p)]) {
+                if (merge_retry_context != nullptr) merge_retry_context->ThrowIfCompactionStopped();
                 std::cerr << "[tiering] FATAL: merge partition " << p << " of "
                           << P_eff << " failed (" << output_bucket_id << "): "
                           << perrs[static_cast<size_t>(p)].message() << std::endl;
@@ -9692,6 +10479,10 @@ std::optional<BucketMetadata> CompactRuns(
             // deferred source reclamation are complete.  Return shared
             // pipeline headroom before commit-only metadata work.
             compaction_workspace_reservation.Reset();
+        } catch (const IoShutdownError&) {
+            throw;
+        } catch (const CompactionStopped&) {
+            throw;
         } catch (const std::exception& ex) {
             std::cerr << "[tiering] FATAL: route-epoch pipeline: "
                       << ex.what() << std::endl;
@@ -10297,22 +11088,27 @@ std::optional<BucketMetadata> CompactRuns(
     {
         std::vector<size_t> live;
         for (size_t p = 0; p < parts.size(); ++p) {
-            if (parts[p].chunk_objects.empty()) {
-                // Empty partition (skewed splitters): drop its empty files.
-                for (uint64_t sid : parts[p].sstable_ids) unlink_output_sstable(sid);
+            if (parts[p].chunk_objects.empty() && parts[p].keys_consumed == 0) {
+                // Empty partitions are removed after choosing whether the
+                // entire output needs one empty physical run for its clock.
                 continue;
             }
             live.push_back(p);
         }
         if (live.empty()) {
-            error = std::make_error_code(std::errc::invalid_argument);
-            return std::nullopt;
+            // A run with no keys still persists its sequence frontier. No
+            // record, route, or recovery witness is created for a deletion.
+            live.push_back(0);
         }
+        for (size_t p = 0; p < parts.size(); ++p)
+            if (std::find(live.begin(), live.end(), p) == live.end())
+                for (uint64_t sid : parts[p].sstable_ids) unlink_output_sstable(sid);
         uint64_t base_slot = 0;
         const std::vector<uint8_t>* prev_last = nullptr;
         for (size_t li = 0; li < live.size(); ++li) {
             PartitionOutput& part = parts[live[li]];
-            const uint64_t delta_pages = (part.sstable_ids.front() - base_slot) * 16384ULL;
+            const uint64_t delta_pages = part.sstable_ids.empty() ? 0 :
+                (part.sstable_ids.front() - base_slot) * 16384ULL;
             for (ChunkEntry& c : part.chunk_objects) {
                 c.start_page_index -= delta_pages;
                 c.end_page_index -= delta_pages;
@@ -10320,7 +11116,7 @@ std::optional<BucketMetadata> CompactRuns(
                     c.readable_end_page_index -= delta_pages;
                 all_chunks.push_back(std::move(c));
             }
-            if (prev_last != nullptr) {
+            if (prev_last != nullptr && !part.chunk_objects.empty()) {
                 // Partition-boundary chunk separator: same rule as the writer's
                 // in-stream separators (common prefix plus one differentiating
                 // byte of the NEXT key).
@@ -10342,12 +11138,40 @@ std::optional<BucketMetadata> CompactRuns(
             base_slot += part.sstable_ids.size();
             all_sstable_ids.insert(all_sstable_ids.end(),
                                    part.sstable_ids.begin(), part.sstable_ids.end());
-            prev_last = &part.last_key;
+            if (!part.chunk_objects.empty()) prev_last = &part.last_key;
         }
     }
     BucketMetadata metadata;
     metadata.bucket_id = output_bucket_id;
     metadata.bucket_number = output_bucket_uint16;
+    metadata.record_format = output_record_format;
+    metadata.file_number = output_file_number;
+    metadata.record_base_seq = min_seq;
+    metadata.record_max_seq = max_seq;
+    metadata.point_max_seq = 0;
+    metadata.range_tombstones = range_coverage;
+    // Progressive snapshots retain ALL input ranges: a marker can cover keys
+    // beyond the current readable frontier. Only the completed output may GC
+    // markers whose older outside versions and admitted writers are excluded.
+    if (range_coverage && tombstone_gc_before != 0 &&
+        (whole_run_deletion || trl_map == nullptr || inline_route_transfer ||
+         route_epoch_transfer || exact_route_retirement)) {
+        if (range_coverage->index().MaxSequence() < tombstone_gc_before) {
+            metadata.range_tombstones.reset();
+        } else if (range_coverage->index().MinSequence() < tombstone_gc_before) {
+            const auto status = MergeRangeTombstoneImages(
+                {{&range_coverage->index(), 0}}, range_workspace_limit,
+                tombstone_gc_before, &metadata.range_tombstones);
+            if (!status.ok()) {
+                error = std::make_error_code(std::errc::not_enough_memory);
+                return std::nullopt;
+            }
+        }
+    }
+    for (const auto& part : parts) metadata.has_point_deletions |= part.has_point_deletions;
+    for (const auto& part : parts) metadata.has_multi_versions |= part.has_multi_versions;
+    for (const auto& part : parts) metadata.has_merge_operands |= part.has_merge_operands;
+    for (const auto& part : parts) metadata.point_max_seq = std::max(metadata.point_max_seq, part.point_max_seq);
     metadata.prefix_length = 2;
     metadata.valid_pages_bitmap = std::move(output_valid_pages);
     metadata.sstable_ids = std::move(all_sstable_ids);
@@ -10381,8 +11205,13 @@ std::optional<BucketMetadata> CompactRuns(
     }
     const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
     commit_trace.Mark("merge-metadata");
+    if (range_coverage && metadata.range_tombstones != range_coverage) {
+        error = BucketMetadata::remove_range_sidecars(
+            data_directory, output_bucket_id, metadata.range_tombstones);
+        if (error) return std::nullopt;
+    }
 
-    if (destination_fold != nullptr || same_tier_coalescence) {
+    if (whole_run_deletion || destination_fold != nullptr || same_tier_coalescence) {
         // A fresh-value absorption also needs exact durable supersession.
         // With an exact carry, all original files survive until final commit.
         // Reopening with both output and its resident source would leave
@@ -10394,11 +11223,14 @@ std::optional<BucketMetadata> CompactRuns(
         generation.route_value = route_output_num;
         generation.min_seq = min_seq;
         generation.max_seq = max_seq;
-        for (const auto& input : input_bucket_ids) {
+        generation.file_number = output_file_number;
+        for (size_t i = 0; i < input_bucket_ids.size(); ++i) {
+            const auto& input = input_bucket_ids[i];
             const uint32_t physical = bucket_id_allocator->ParseBucketId(input);
             const auto sequence = bucket_id_allocator->GetRunSeqRange(physical);
             if (!sequence) throw std::logic_error("generation lost an owned source identity");
-            generation.inputs.push_back({static_cast<uint16_t>(physical), sequence->first, sequence->second});
+            generation.inputs.push_back({static_cast<uint16_t>(physical), sequence->first,
+                                         sequence->second, input_metadata[i]->file_number});
         }
         // Data and complete metadata are durable first. The following marker
         // commits the binding AND this exact supersession set atomically.
@@ -10429,7 +11261,8 @@ std::optional<BucketMetadata> CompactRuns(
             std::error_code rec2;
             if (!InjectIoFailure("register-run") &&
                 bucket_id_allocator->RegisterCompactedRun(output_id, min_seq, max_seq, rec2,
-                    true, stable_destination_fold ? destination_fold->stable_route_value : std::nullopt))
+                    true, stable_destination_fold ? destination_fold->stable_route_value : std::nullopt,
+                    output_file_number))
                 break;
             // io_error = the marker write refused (the id returns to pending,
             // so the retry re-consumes it); anything else is a lifecycle bug.
@@ -10465,6 +11298,11 @@ std::optional<BucketMetadata> CompactRuns(
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
     commit_trace.Mark("merge-register-publish");
 
+    if (whole_run_deletion) {
+        const char* crash = std::getenv("AXIOM_RANGE_DELETE_CRASH_AFTER_REGISTRATION");
+        if (crash && std::strcmp(crash, "1") == 0) ::_exit(88);
+    }
+
     // Deterministic crash coverage for the extra source ownership set: the
     // complete output is durable and discoverable, but all original source
     // generations must still be independently recoverable at this boundary.
@@ -10479,6 +11317,33 @@ std::optional<BucketMetadata> CompactRuns(
         const char* crash = std::getenv(
             "AXIOM_PRETERMINAL_FOLD_CRASH_AFTER_OUTPUT_REGISTRATION");
         if (crash != nullptr && std::strcmp(crash, "1") == 0) ::_exit(88);
+    }
+
+    if (whole_run_deletion) {
+        // Complete empty output and its exact supersession binding are durable
+        // and visible. The existing claims exclude writes into these levels;
+        // old readers retain their range image and file leases until quiesce.
+        // Population verification ensures this reset cannot hide a foreign
+        // route. No per-key provenance or persistence-only .trl read is needed.
+        uint64_t retired = 0;
+        for (const auto& [level, expected] : whole_run_levels) {
+            auto freeze = trl_map->AcquireSweepWidthFreeze();
+            if (trl_map->GetLevelPackedEntryCount(level) != expected)
+                throw std::logic_error("whole-run deletion lost exclusive route ownership");
+            trl_map->ResetLevelSlot(level);
+            if (trl_map->GetLevelPackedEntryCount(level) != 0)
+                throw std::logic_error("whole-run route retirement left entries");
+            retired += expected;
+        }
+        g_range_whole_jobs.fetch_add(1, std::memory_order_relaxed);
+        g_range_whole_runs.fetch_add(disk_input_count, std::memory_order_relaxed);
+        g_range_skipped_pages.fetch_add(whole_run_pages, std::memory_order_relaxed);
+        g_range_boundary_records.fetch_add(whole_run_boundary_records, std::memory_order_relaxed);
+        g_range_retired_routes.fetch_add(retired, std::memory_order_relaxed);
+        std::cerr << "[tiering] range-whole-run-deletion out=" << output_bucket_id
+                  << " runs=" << disk_input_count << " merge-pages-skipped=" << whole_run_pages
+                  << " boundary-records=" << whole_run_boundary_records
+                  << " routes-retired=" << retired << '\n';
     }
 
     if (exact_route_retirement) {
@@ -10837,6 +11702,10 @@ std::optional<BucketMetadata> CompactRuns(
                         axiom::storage::unlink(part.output_domain_paths[b].c_str());
                         axiom::storage::unlink(part.source_domain_paths[b].c_str());
                     }
+                // Capture the published physical owner before withdrawing
+                // metadata. A preleased reader may still need this output.
+                const auto canceled_image = input_metadata_lookup
+                    ? input_metadata_lookup(output_bucket_id) : nullptr;
                 if (on_output_rollback) on_output_rollback(metadata);
                 auto remove_output_artifact = [&](const std::string& path) {
                     std::error_code ec;
@@ -10883,14 +11752,18 @@ std::optional<BucketMetadata> CompactRuns(
                     std::abort();
                 }
                 for (uint64_t sid : metadata.sstable_ids) {
-                    std::ostringstream sst;
-                    sst << data_directory << "/" << output_bucket_id << "-"
-                        << std::hex << std::setfill('0') << std::setw(4) << sid
-                        << ".sst";
-                    remove_output_artifact(sst.str());
-                    const std::string sst_path = sst.str();
-                    remove_output_artifact(
-                        sst_path.substr(0, sst_path.size() - 4) + ".trl");
+                    const std::string sst_path = SstablePath(data_directory, output_bucket_id,
+                                                             sid, output_file_number);
+                    RetireSstAndTrl(sst_path,
+                        canceled_image ? canceled_image->physical_files : nullptr);
+                }
+                if (range_coverage) {
+                    if (auto ec = BucketMetadata::remove_range_sidecars(
+                            data_directory, output_bucket_id)) {
+                        std::cerr << "[tiering] FATAL: canceled range-sidecar cleanup failed: "
+                                  << ec.message() << std::endl;
+                        std::abort();
+                    }
                 }
                 remove_output_artifact(
                     data_directory + "/" + output_bucket_id + ".bmeta");
@@ -11178,7 +12051,9 @@ std::optional<BucketMetadata> CompactRuns(
                         static_cast<uint16_t>(bucket_id_allocator->RouteValue(destination_fold->resident_value))});
             uint64_t expected_resident = 0;
             if (stable_destination_fold)
-                for (const auto& part : parts) expected_resident += part.keys_seen_for_overlap;
+                for (const auto& part : parts)
+                    expected_resident += part.keys_seen_for_overlap -
+                        part.tombstones_dropped - part.range_keys_dropped;
             if (resident_remaining != expected_resident) {
                 std::cerr << "[tiering] FATAL: destination-fold resident retirement incomplete"
                           << " resident=" << destination_fold->resident_value
@@ -11299,7 +12174,14 @@ std::optional<BucketMetadata> CompactRuns(
             std::abort();
         }
         for (size_t s = 0; s < input_runs[j].sst_paths.size(); ++s)
-            UnlinkSstAndTrl(input_runs[j].sst_paths[s]);
+            RetireSstAndTrl(input_runs[j].sst_paths[s], input_metadata[j]->physical_files);
+        if (input_metadata[j]->range_tombstones) {
+            if (auto range_ec = BucketMetadata::remove_range_sidecars(data_directory, bucket_id)) {
+                std::cerr << "[tiering] FATAL: source range-sidecar cleanup failed: "
+                          << range_ec.message() << std::endl;
+                std::abort();
+            }
+        }
         axiom::storage::fs::remove(data_directory + "/" + bucket_id + ".bmeta", ec);
         axiom::storage::fs::remove(data_directory + "/" + bucket_id + ".csmeta", ec);
     }
@@ -11363,7 +12245,7 @@ std::optional<BucketMetadata> CompactRuns(
 // Reads two pages so a key spanning page 0's payload still parses. Returns
 // empty on any error — callers fall back to fewer/no splitters or an
 // unpartitioned merge, never to a wrong boundary.
-std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
+std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format) {
     std::vector<uint8_t> key;
     const int fd = axiom::storage::open(sst_path.c_str(), O_RDONLY);
     if (fd < 0) return key;
@@ -11371,7 +12253,7 @@ std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
     const ssize_t n = axiom::storage::read(fd, raw, sizeof(raw));
     axiom::storage::close(fd);
     if (n < static_cast<ssize_t>(kPageSize)) return key;
-    const size_t h = (static_cast<size_t>(raw[0]) << 8) | raw[1];
+    const size_t h = RecordPageOffset(raw, record_format);
     if (h < 2 || h >= kPageSize) return key;  // continuation-only or corrupt page
     // Logical stream from the first fresh record (page 1's header stripped).
     std::vector<uint8_t> logical;
@@ -11380,8 +12262,9 @@ std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
     if (n >= static_cast<ssize_t>(2 * kPageSize)) {
         logical.insert(logical.end(), raw + kPageSize + 2, raw + 2 * kPageSize);
     }
-    const auto decoded = DecodeVarint(logical.data(), logical.size());
-    const uint32_t klen = decoded.first;
+    const auto decoded = DecodeVarint64(logical.data(), logical.size());
+    if (decoded.first == 0) return key;
+    const uint64_t klen = decoded.first - (record_format == kTypedRecordFormat ? 1u : 0u);
     const size_t vbytes = decoded.second;
     if (vbytes == 0 || klen == 0 || vbytes + klen > logical.size()) return key;
     key.assign(logical.begin() + static_cast<long>(vbytes),

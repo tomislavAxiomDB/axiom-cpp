@@ -10,16 +10,19 @@
 #include <system_error>
 #include <optional>
 #include "bucket_metadata.h"
+#include "memtable_budget.h"
 
 namespace axiom {
 
 class TRLMap;
 class BucketIdAllocator;
+class FileNumberAllocator;
 class Memtable;
 class MemtableBudgetController;
 class FlushSortExecutor;
 class CompactionExecutor;
 class OptionalCompactionIo;
+class VersionRetention;
 
 // A sealed, still-memory-resident generation consumed directly by a
 // size-tiered promotion. Inputs must be ordered oldest to newest. The merge
@@ -83,6 +86,15 @@ size_t UpperCompactionFusionReadChunkBytes(size_t ordinary_inputs,
 // Once-per-range telemetry used to prove that the exact-K buffer policy ran.
 // No per-record instrumentation or change to the reader/route memory limits.
 uint64_t WeightedCompactionReaderRangeCount();
+
+struct RangeDeletionStats {
+    uint64_t whole_run_jobs = 0;
+    uint64_t whole_runs = 0;
+    uint64_t merge_pages_skipped = 0;
+    uint64_t boundary_records_read = 0;
+    uint64_t routes_retired = 0;
+};
+RangeDeletionStats GetRangeDeletionStats();
 
 struct CompactionFragmentCommit {
     BucketMetadata output;
@@ -383,10 +395,27 @@ std::optional<BucketMetadata> CompactRuns(
         range_dispatch_gate = nullptr,
     // The I/O gate above paces this merge's bytes; true keeps the merge in
     // the executor's REQUIRED class (a gated required merge is not optional).
-    bool io_gate_required_work = false);
+    bool io_gate_required_work = false,
+    // Exclusive sequence boundary below which no snapshot, outside run,
+    // memtable or unfinished writer can hold an older version. Zero disables
+    // reclamation. The Database supplies this only for a bottom compaction.
+    uint64_t tombstone_gc_before = 0,
+    FileNumberAllocator* file_numbers = nullptr,
+    const VersionRetention* retention = nullptr,
+    const class MergeOperatorRegistry* merge_operators = nullptr,
+    const class CompactionFilterRegistry* compaction_filters = nullptr,
+    // Explicit maintenance of a complete non-L0 cohort in its existing tier,
+    // including a single bottom run. Reuse one logical value through a fresh
+    // physical generation; exact streaming retirement preserves the level.
+    // The caller claims the entire tier and supplies publication callbacks.
+    bool rewrite_cohort = false,
+    // Retain this admitted reservation after terminal failure until the
+    // partially mutated routing map physically retires. Must not throw.
+    const std::function<void(MemtableBudgetController::WorkspaceReservation&&)>&
+        retain_terminal_workspace = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
-std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);
+std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format = 1);
 
 }  // namespace axiom
 

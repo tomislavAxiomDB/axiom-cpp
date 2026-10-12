@@ -244,9 +244,91 @@ bool CheckIndependentProducerAliasFrontiers() {
            ExpectRoute(map, slow_hash, destination, true, "both producers");
 }
 
+bool CheckTombstoneRetirement() {
+    constexpr uint64_t dead = UINT64_C(0x91a2c00000001234);
+    constexpr uint64_t live = UINT64_C(0x91a2c00000002345);
+    constexpr uint64_t later = UINT64_C(0x91a2c00000003456);
+    for (size_t inputs_count : {1u, 8u, 9u, 16u}) {
+        for (bool stable : {false, true}) {
+            for (bool refresh : {false, true}) {
+                if (refresh && !stable) continue;
+                axiom::TRLMap map(uint64_t{1} << 14, 4, 5, 1, "", false);
+                map.SetInsertDeltaCap(0);
+                const uint16_t destination = stable ? 0 : 31;
+                std::vector<uint16_t> inputs(inputs_count);
+                for (size_t i = 0; i < inputs.size(); ++i) {
+                    inputs[i] = static_cast<uint16_t>(i);
+                    map.NotifyBucketCreated(inputs[i]);
+                }
+                if (!stable) map.NotifyBucketCreated(destination);
+                std::vector<uint64_t> resident{dead, live, later};
+                map.PutHashBatch(resident.data(), resident.size(), 0, std::string());
+                if (refresh) {
+                    if (!map.EnsureLevelCapacity(0, 20000)) return false;
+                    const auto layout = map.GetLevelLayout();
+                    map.SetLevelEffectiveK(0, layout[0].cfg.bitSpacePower +
+                        layout[0].cfg.lookaheadBits + 1u);
+                    if (!map.BeginValueWidthRefresh(destination)) return false;
+                }
+                const size_t bytes = (inputs_count + 8u) / 8u;
+                std::vector<uint64_t> output{dead, live};
+                std::vector<uint8_t> masks(output.size() * bytes, 0);
+                masks[0] = masks[bytes] = 1;
+                masks[inputs_count / 8] |= uint8_t{1} << (inputs_count % 8);
+                {
+                    auto freeze = map.AcquireSweepWidthFreeze();
+                    const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+                        output.data(), masks.data(), output.size(), bytes,
+                        destination, inputs, -1, true, 0, true);
+                    if (stats.discarded_records != 1 || stats.source_routes != 2 ||
+                        stats.inserted_routes != static_cast<unsigned>(!stable) ||
+                        stats.reused_routes != static_cast<unsigned>(stable) ||
+                        stats.removed_routes != (stable ? 1u : 2u) ||
+                        map.CountPackedEntriesForValuesWidthFrozen({0}) != (stable ? 2u : 1u))
+                        return false;
+                }
+                // The unprocessed key aliases the discarded key in the map.
+                // Exact multiplicity must preserve its source witness.
+                if (!ExpectRoute(map, later, 0, true, "discarded alias neighbor")) return false;
+                uint64_t remaining = later;
+                std::vector<uint8_t> remaining_mask(bytes, 0);
+                remaining_mask[0] = 1;
+                {
+                    auto freeze = map.AcquireSweepWidthFreeze();
+                    (void)map.RelocatePublishedHashBatchWidthFrozen(
+                        &remaining, remaining_mask.data(), 1, bytes,
+                        destination, inputs, -1, true, 0, true);
+                }
+                if (refresh) map.FinishValueWidthRefresh(destination);
+                {
+                    auto freeze = map.AcquireSweepWidthFreeze();
+                    if (map.CountPackedEntriesForValuesWidthFrozen({destination}) != 2)
+                        return false;
+                    std::vector<uint64_t> gone{live, later};
+                    std::vector<uint8_t> deleted(gone.size(), 3); // contributor + discard
+                    const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+                        gone.data(), deleted.data(), gone.size(), 1,
+                        destination, {destination}, -1, true, 0, true);
+                    if (stats.discarded_records != 2 || stats.removed_routes != 2 ||
+                        stats.inserted_routes != 0 || stats.reused_routes != 0 ||
+                        map.CountPackedEntriesForValuesWidthFrozen({destination}) != 0)
+                        return false;
+                }
+                if (!map.GetByHash(live).empty() || !map.GetByHash(later).empty()) return false;
+            }
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
+    if (!CheckTombstoneRetirement()) {
+        std::cerr << "covered tombstone route retirement failed\n";
+        return 1;
+    }
+
     if (!CheckCompactProvenanceCounts() ||
         !CheckOrdinaryFifteenInputProvenance()) return 1;
     if (!CheckIndependentProducerAliasFrontiers()) return 1;

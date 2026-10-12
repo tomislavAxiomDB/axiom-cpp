@@ -1,0 +1,149 @@
+{
+  "state": "PASS_ROOT_NORMAL_FULL_CLOSURE_ARCHIVE_SHA_RETIREMENT_AND_PROCESSES",
+  "utc": "2026-10-12T00:46:14.755444+00:00",
+  "normal_profile_status_sha256": "1612fffbe42434a540df11b5164b826540d689276586c404b6674b5c1412cd62",
+  "completed_full_comparison_sha256": "be0dece7220d1ebd3e3db6c7a580659dbeb22145a98e3633cd6c51935b6309d2",
+  "archive": {
+    "state": "PASS_WHOLE_SUCCESSFUL_FULL_ARCHIVE_BEFORE_EXACT_DATA_RETIREMENT",
+    "packet": "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500",
+    "archive": "/mnt/ebs-archive/axiom-scan-empty-owner-release-full.20261011.233500.full-completed.tar.zst",
+    "archive_sha256": "aa85ece2adfc912c01b398a9fe90d41e3b5b2bd9b981f194c364ea7cea833bd1",
+    "archive_bytes": 145934562,
+    "create_actual_numeric_wait": 0,
+    "create_reaped": true,
+    "compare_actual_numeric_wait": 0,
+    "compare_reaped": true,
+    "packet_inventory_sha256": "a7ffb51d47bab38a546c935e381dae95abb4fe1ed864a70890b077d9f56e7583",
+    "completion": {
+      "profile_status_sha256": "1612fffbe42434a540df11b5164b826540d689276586c404b6674b5c1412cd62",
+      "passive_status_sha256": "875b9b4364d05830327719fee0c1222882854f633180f167fdfdc4a29cad9f70",
+      "stage_coverage_sha256": "43d827e83b2a7e4e0fb401ec7eed96a0deb42634eb1a5ccc50b24b754ccc520b",
+      "packet_manifest_sha256": "2fd4324158e7f448cfe0f5eaaf54c6f1307e9f62c7242fde521029055cd37275"
+    },
+    "parent_complete": false
+  },
+  "retirement": {
+    "state": "PASS_AUTOMATIC_SUCCESSFUL_FULL_ARCHIVE_AND_EXACT_DATA_RECLAMATION_KEEP_ALL_LOGS",
+    "removed_files": 10708,
+    "freed_bytes": 360504623104,
+    "raw_free_bytes": 2197501771776,
+    "preserved_logs": 108,
+    "remaining_nodes": 2483,
+    "all_unlisted_catalog_nodes_and_extents_identical": true,
+    "all_preserved_log_bytes_identical": true,
+    "geometry_unchanged": true,
+    "permissions_unchanged": true,
+    "packet": "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500",
+    "exact_catalog_prefix": "axiom-scan-empty-owner-release-full.20261011.233500/",
+    "completed_archive": {
+      "state": "PASS_WHOLE_SUCCESSFUL_FULL_ARCHIVE_BEFORE_EXACT_DATA_RETIREMENT",
+      "packet": "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500",
+      "archive": "/mnt/ebs-archive/axiom-scan-empty-owner-release-full.20261011.233500.full-completed.tar.zst",
+      "archive_sha256": "aa85ece2adfc912c01b398a9fe90d41e3b5b2bd9b981f194c364ea7cea833bd1",
+      "archive_bytes": 145934562,
+      "create_actual_numeric_wait": 0,
+      "create_reaped": true,
+      "compare_actual_numeric_wait": 0,
+      "compare_reaped": true,
+      "packet_inventory_sha256": "a7ffb51d47bab38a546c935e381dae95abb4fe1ed864a70890b077d9f56e7583",
+      "completion": {
+        "profile_status_sha256": "1612fffbe42434a540df11b5164b826540d689276586c404b6674b5c1412cd62",
+        "passive_status_sha256": "875b9b4364d05830327719fee0c1222882854f633180f167fdfdc4a29cad9f70",
+        "stage_coverage_sha256": "43d827e83b2a7e4e0fb401ec7eed96a0deb42634eb1a5ccc50b24b754ccc520b",
+        "packet_manifest_sha256": "2fd4324158e7f448cfe0f5eaaf54c6f1307e9f62c7242fde521029055cd37275"
+      },
+      "parent_complete": false
+    },
+    "all_logs_source_native_archives_preserved": true,
+    "all_owned_commands_reaped": true,
+    "source_index_sha256": "2bc4c5243c226f66f5fbd02a4035d7c3d1f2511302c17328d702e4c9d4735306",
+    "verified_utc": "2026-10-12T00:45:12.862153+00:00",
+    "parent_complete": false
+  },
+  "canonical_receipt_sha256": "927b0fd516a0a03c64baff2cc8227fa8857bdb7022e91a27dd8fd7d934bf9a32",
+  "processes": {
+    "native": {
+      "pid": 1455549,
+      "start_ticks": "217354167",
+      "same_identity_live": false
+    },
+    "runner": {
+      "pid": 1455524,
+      "start_ticks": "217354066",
+      "same_identity_live": false
+    },
+    "watcher": {
+      "pid": 1455509,
+      "start_ticks": "217353958",
+      "same_identity_live": false
+    }
+  },
+  "all_postrun_commands_reaped": true,
+  "postrun_commands_count": 112,
+  "expected_negative_commands": [
+    {
+      "label": "before-findmnt",
+      "wait": 1,
+      "command": [
+        "findmnt",
+        "-rn",
+        "-S",
+        "/dev/nvme2n1"
+      ]
+    },
+    {
+      "label": "before-fuser",
+      "wait": 1,
+      "command": [
+        "sudo",
+        "-n",
+        "fuser",
+        "-v",
+        "/dev/nvme2n1"
+      ]
+    },
+    {
+      "label": "before-retire-findmnt",
+      "wait": 1,
+      "command": [
+        "findmnt",
+        "-rn",
+        "-S",
+        "/dev/nvme2n1"
+      ]
+    },
+    {
+      "label": "before-retire-fuser",
+      "wait": 1,
+      "command": [
+        "sudo",
+        "-n",
+        "fuser",
+        "-v",
+        "/dev/nvme2n1"
+      ]
+    },
+    {
+      "label": "after-findmnt",
+      "wait": 1,
+      "command": [
+        "findmnt",
+        "-rn",
+        "-S",
+        "/dev/nvme2n1"
+      ]
+    },
+    {
+      "label": "after-fuser",
+      "wait": 1,
+      "command": [
+        "sudo",
+        "-n",
+        "fuser",
+        "-v",
+        "/dev/nvme2n1"
+      ]
+    }
+  ],
+  "parent_complete": false
+}

@@ -64,6 +64,7 @@ public:
                           CompactionRoutePipeline* pipeline = nullptr,
                           bool ordered_pages = true, size_t producers = 0)
         : path_(std::move(path)), mask_bytes_(mask_bytes), pipeline_(pipeline),
+          retry_context_(current_io_retry_context),
           ordered_pages_(ordered_pages), producers_(producers) {
         if (mask_bytes == 0 || mask_bytes > kBlockBytes - sizeof(Header) - 8)
             throw std::invalid_argument("invalid streaming provenance width");
@@ -75,30 +76,38 @@ public:
         if (mapping_ == MAP_FAILED) throw std::bad_alloc();
         write_ = static_cast<uint8_t*>(mapping_);
         read_ = write_ + kBlockBytes;
-        for (uint64_t attempt = 0;;) {
+        try { for (uint64_t attempt = 0;;) {
             fd_ = axiom::storage::open(path_.c_str(), O_RDWR | O_CREAT | O_EXCL | O_DIRECT |
                                        O_CLOEXEC, 0644);
             if (fd_ >= 0) break;
             const int error = errno;
             if (error == EEXIST || IoErrnoIsBug(error)) {
-                ::munmap(mapping_, kResidentBytes);
                 throw std::system_error(error, std::system_category(), path_);
             }
             IoRetryBackoff("stream-route-open", error, ++attempt, path_.c_str());
-        }
+        } } catch (...) { ::munmap(mapping_, kResidentBytes); mapping_ = MAP_FAILED; throw; }
     }
 
     StreamingRouteJournal(const StreamingRouteJournal&) = delete;
     StreamingRouteJournal& operator=(const StreamingRouteJournal&) = delete;
     ~StreamingRouteJournal() {
+        IoRetryScope retry_scope(retry_context_);
         if (fd_ >= 0) axiom::storage::close(fd_);
+        bool unlinked = false;
         for (uint64_t attempt = 0;;) {
-            if (axiom::storage::unlink(path_.c_str()) == 0 || errno == ENOENT) break;
+            if (axiom::storage::unlink(path_.c_str()) == 0 || errno == ENOENT) {
+                unlinked = true;
+                break;
+            }
             const int error = errno;
             if (IoErrnoIsBug(error)) std::abort();
+            if (retry_context_ != nullptr && retry_context_->closing()) {
+                retry_context_->RecordCloseError(error);
+                break;
+            }
             IoRetryBackoff("stream-route-unlink", error, ++attempt, path_.c_str());
         }
-        if (pipeline_ != nullptr)
+        if (pipeline_ != nullptr && unlinked)
             pipeline_->AccountScratchUnlink(physical_written_.load(std::memory_order_relaxed));
         ::munmap(mapping_, kResidentBytes);
     }
@@ -479,10 +488,13 @@ private:
     }
     void Transfer(uint8_t* buffer, uint64_t offset, bool writing,
                   size_t transfer_bytes = kBlockBytes) const {
+        IoRetryScope retry_scope(retry_context_);
         ValidateTransferOffset(offset, transfer_bytes);
         size_t done = 0;
         for (uint64_t attempt = 0; done != transfer_bytes;) {
-            const ssize_t bytes = writing
+            if (retry_context_ != nullptr) retry_context_->ThrowIfCompactionStopped();
+            const bool refused = InjectIoFailure(writing ? "stream-route-write" : "stream-route-read");
+            const ssize_t bytes = refused ? -1 : writing
                 ? axiom::storage::pwrite(fd_, buffer + done, transfer_bytes - done,
                            static_cast<off_t>(offset + done))
                 : axiom::storage::pread(fd_, buffer + done, transfer_bytes - done,
@@ -507,6 +519,7 @@ private:
     std::string path_;
     size_t mask_bytes_;
     CompactionRoutePipeline* pipeline_;
+    IoRetryContext* retry_context_;
     bool ordered_pages_;
     size_t producers_;
     size_t header_bytes_;

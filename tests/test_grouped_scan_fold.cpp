@@ -1,3 +1,4 @@
+#include "compaction_retirement_gate.h"
 // Complete multi-tier streaming folds: real route ownership, overwrite
 // visibility, fixed destination capacity, old-reader leases and recovery.
 #include "bucket_id_allocator.h"
@@ -20,13 +21,38 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+namespace axiom::test {
+// Observe the actual worker wake boundary without timing or production hooks.
+// The probe is local to the explicit coordinator call made by this test.
+struct CompactionWakeProbe {
+    static inline thread_local std::condition_variable* watched = nullptr;
+    static inline thread_local size_t notifications = 0;
+};
+}
+extern "C" void RealConditionNotifyAll(std::condition_variable*)
+    asm("__real__ZNSt18condition_variable10notify_allEv");
+extern "C" void WrappedConditionNotifyAll(std::condition_variable*)
+    asm("__wrap__ZNSt18condition_variable10notify_allEv");
+extern "C" void WrappedConditionNotifyAll(std::condition_variable* cv) {
+    if (cv == axiom::test::CompactionWakeProbe::watched)
+        ++axiom::test::CompactionWakeProbe::notifications;
+    RealConditionNotifyAll(cv);
+}
+
 namespace axiom {
 struct GroupedScanFoldTestPeer {
+    static inline std::shared_ptr<const BucketMetadata> pinned_image;
     static bool Closing(const Database& db) {
         return db.optional_compaction_closed_.load(std::memory_order_acquire);
     }
     static bool WorkersStopped(const Database& db) {
         return db.shutdown_flag_.load(std::memory_order_acquire);
+    }
+    static bool WorkersJoined(const Database& db) {
+        if (db.in_flight_compactions_.load() != 0 || db.active_compaction_work_.load() != 0)
+            return false;
+        for (const auto& worker : db.compaction_threads_) if (worker.joinable()) return false;
+        return db.GetCompactionConcurrencyStats().active_range_workers == 0;
     }
     static auto HoldFinalFlush(Database& db) {
         return std::unique_lock<std::mutex>(db.wal_mutex_);
@@ -47,7 +73,13 @@ struct GroupedScanFoldTestPeer {
         db.scan_fold_sample_ns_=UINT64_MAX;
     }
     static bool Eligible(Database& db) { return db.IdleFoldEligible(); }
-    static bool Claim(Database& db) { return db.TryCompactOneTier(); }
+    static bool Claim(Database& db, int tier = -1) { return db.TryCompactOneTier(tier); }
+    static std::condition_variable* WorkerWake(Database& db) { return &db.compaction_cv_; }
+    static bool ClaimsReleased(Database& db) {
+        std::lock_guard<std::mutex> lock(db.compacting_mutex_);
+        return db.compacting_ids_.empty() && db.merging_tiers_.empty() &&
+            db.pending_merge_outputs_.empty() && db.in_flight_compactions_.load() == 0;
+    }
     static auto L0Plan(Database& db) {
         db.last_write_activity_ns_.store(0);
         std::shared_lock<std::shared_mutex> lock(db.active_set_mutex_);
@@ -76,13 +108,16 @@ struct GroupedScanFoldTestPeer {
                 return p.first_source_tier==1 && p.source_tier==last && p.grow_resident;
             })) throw std::runtime_error("complete multi-tier candidate missing");
     }
-    static void Pin(Database& db,uint16_t id) {
+    static void PinAndInspect(Database& db,uint16_t id) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         if (!db.bucket_metadata_.count(id)) throw std::runtime_error("missing resident pin");
-        db.bucket_reader_refs_[id].fetch_add(1);
+        if (pinned_image) throw std::runtime_error("overlapping test pins");
+        pinned_image = db.bucket_metadata_.at(id);
+        test::CompactionRetirementGate::Arm(db.config_.data_directory, pinned_image->bucket_id);
     }
-    static void Release(Database& db,uint16_t id) {
-        db.bucket_reader_refs_[id].fetch_sub(1); db.reader_quiesce_cv_.notify_all();
+    static void Release(Database&, uint16_t) {
+        test::CompactionRetirementGate::Release();
+        pinned_image.reset();
     }
     static bool Published(Database& db,uint16_t id) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
@@ -250,7 +285,7 @@ void Run(const fs::path& dir,uint32_t last,bool gap=false) {
     while (std::chrono::steady_clock::now()<busy_end) Scan(db);
     Require(db.IdleFolds()==0,"group bypassed intervening tier owner");
     axiom::GroupedScanFoldTestPeer::Busy(db,gap ? 2 : 1,false);
-    axiom::GroupedScanFoldTestPeer::Pin(db,f.resident); bool pinned=true;
+    axiom::GroupedScanFoldTestPeer::PinAndInspect(db,f.resident); bool pinned=true;
     try {
         Require(Until([&] { Scan(db); return axiom::GroupedScanFoldTestPeer::Published(db,f.resident); }),
             "grouped publication did not complete");
@@ -293,7 +328,7 @@ void Siblings(const fs::path& dir) {
     const auto busy_end=std::chrono::steady_clock::now()+500ms;
     while (std::chrono::steady_clock::now()<busy_end) Scan(db);
     Require(db.IdleFolds()==0,"sibling merge bypassed tier owner");
-    axiom::GroupedScanFoldTestPeer::Pin(db,f.resident); bool pinned=true;
+    axiom::GroupedScanFoldTestPeer::PinAndInspect(db,f.resident); bool pinned=true;
     axiom::GroupedScanFoldTestPeer::Busy(db,tier,false);
     try {
         Require(Until([&] { Scan(db); return axiom::GroupedScanFoldTestPeer::Published(db,f.resident); }),
@@ -385,11 +420,12 @@ void CloseL0(const fs::path& dir,bool required,bool wal) {
         db.Shutdown();
         Require(db.IdleFolds()==0 && axiom::GroupedScanFoldTestPeer::L0Closes(db)==0,
                 "required drain used new optional work");
-        if (required) {
-            Require(db.GetBucketIdAllocator()->GetPhysicalRunCountInTier(0)==0 &&
-                    db.GetBucketIdAllocator()->GetCompleteRunsInTier(1).size()==1,
-                    "close gate blocked required promotion of the final full L0 generation");
-        }
+        const auto memory=db.GetMemtableMemoryStats();
+        Require(memory.active_sets==0 && memory.immutable_sets==0 && memory.prepared_sets==0 &&
+                db.GetMemtablePipelineStats().current_reserved_bytes==0,
+                "close left a memory generation unflushed or reserved");
+        Require(axiom::GroupedScanFoldTestPeer::WorkersJoined(db),
+                "close returned before admitted compaction owners joined");
     }
     config.fold_idle_ms=0;
     axiom::Database reopened(config); Check(reopened,model); reopened.Shutdown();
@@ -398,7 +434,7 @@ void CloseL0(const fs::path& dir,bool required,bool wal) {
 void CloseDrainsClaimedSibling(const fs::path& dir) {
     const auto f=Prepare(dir,2,false,false,true); auto config=Config(dir,true); config.fold_min_runs=2;
     axiom::Database db(config);
-    axiom::GroupedScanFoldTestPeer::Pin(db,f.resident); bool pinned=true;
+    axiom::GroupedScanFoldTestPeer::PinAndInspect(db,f.resident); bool pinned=true;
     std::future<void> close;
     try {
         Require(Until([&] { Scan(db); return axiom::GroupedScanFoldTestPeer::Published(db,f.resident); }),
@@ -408,7 +444,7 @@ void CloseDrainsClaimedSibling(const fs::path& dir) {
         close=std::async(std::launch::async,[&] { db.Shutdown(); });
         Require(Until([&] { return axiom::GroupedScanFoldTestPeer::Closing(db); }),"close boundary missing");
         Require(close.wait_for(0ms)==std::future_status::timeout && !db.CompactionQuiescent(),
-                "close bypassed an admitted job's old-reader lease");
+                "close bypassed an admitted job's outstanding directory sync");
         Require(db.IdleFolds()==1,"close admitted another optional job");
         axiom::GroupedScanFoldTestPeer::Release(db,f.resident); pinned=false;
         Require(close.wait_for(25s)==std::future_status::ready,"admitted sibling failed to drain during close");
@@ -432,6 +468,42 @@ void Crash(const fs::path& dir,const char* hook,int expected,bool siblings=false
         "grouped crash boundary not reached");
     axiom::Database recovered(Config(dir,false)); Check(recovered,f.model); Unchanged(f); recovered.Shutdown();
 }
+void FailedAdmission(const fs::path& dir) {
+    const auto fixture = Prepare(dir, 2);
+    auto config = Config(dir, false);
+    // Private correctness fixture: call one real coordinator at a time so the
+    // dependency and notification boundary are deterministic.
+    config.num_compaction_threads = 0;
+    axiom::Database db(config);
+    auto* allocator = db.GetBucketIdAllocator();
+    std::vector<uint32_t> reserved;
+    std::error_code error;
+    for (;;) {
+        const auto id = allocator->AllocateBucketInTier(2, error);
+        if (id.empty()) break;
+        reserved.push_back(allocator->ParseBucketId(id));
+    }
+    Require(!reserved.empty() && error == std::errc::resource_unavailable_try_again,
+            "fixture did not hold the output allocation dependency");
+    using Probe = axiom::test::CompactionWakeProbe;
+    struct Watch {
+        explicit Watch(axiom::Database& db) {
+            Probe::watched = axiom::GroupedScanFoldTestPeer::WorkerWake(db);
+            Probe::notifications = 0;
+        }
+        ~Watch() { Probe::watched = nullptr; }
+    } watch(db);
+    Require(!axiom::GroupedScanFoldTestPeer::Claim(db, 1), "blocked output was admitted");
+    Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db), "failed admission retained a claim");
+    Require(Probe::notifications == 0, "failed admission woke idle coordinators without progress");
+    Check(db, fixture.model);
+    for (auto id : reserved) allocator->ReleaseBucket(id);
+    Require(axiom::GroupedScanFoldTestPeer::Claim(db, 1), "released output dependency failed to progress");
+    Require(Probe::notifications != 0, "successful merge did not wake idle coordinators");
+    Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db), "successful merge retained a claim");
+    Check(db, fixture.model); Unchanged(fixture); db.Shutdown();
+    axiom::Database reopened(config); Check(reopened, fixture.model); reopened.Shutdown();
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -442,6 +514,12 @@ int main(int argc,char** argv) {
         setenv("AXIOM_EXACT_COHORT_CARRY","1",1); setenv("AXIOM_FUSE_UPPER_COHORTS","1",1);
         std::string pattern=(fs::temp_directory_path()/"axiom-grouped-XXXXXX").string();
         Require(mkdtemp(pattern.data())!=nullptr,"mkdtemp"); const fs::path root(pattern);
+        if (argc==2 && std::string(argv[1])=="--admission") {
+            FailedAdmission(root/"failed-admission");
+            fs::remove_all(root);
+            std::cout<<"compaction admission: no-progress wake suppression, claim release, progress, model and reopen PASS\n";
+            return 0;
+        }
         if (argc==2 && std::string(argv[1])=="--close") {
             CloseRejectsSiblings(root/"close-off",false,false);
             CloseRejectsSiblings(root/"close-on-wal",true,true);

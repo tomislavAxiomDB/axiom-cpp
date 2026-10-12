@@ -1,4 +1,6 @@
 #include "sorted_run_reader.h"
+#include "record_page.h"
+#include "bucket_metadata.h"
 #include "storage_io.h"
 #include "compaction_read_pipeline.h"
 #include "optional_compaction_io.h"
@@ -17,6 +19,7 @@
 #include <chrono>
 #include <iostream>
 #include <iomanip>
+#include <filesystem>
 
 namespace axiom {
 
@@ -49,8 +52,37 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
                            bool skip_leading_partial, uint64_t start_page,
                            bool enable_prefetch,
                            CompactionReadPipeline* read_pipeline,
-                           size_t read_chunk_bytes, OptionalCompactionIo* optional_io) {
+                           size_t read_chunk_bytes, OptionalCompactionIo* optional_io,
+                           uint32_t record_format, uint64_t record_base_seq,
+                           uint64_t legacy_sequence) {
     Close();
+    status_.clear();
+    if (record_format == 0) {
+        record_format = kLegacyRecordFormat;
+        const std::filesystem::path path(vpmeta_path);
+        const std::string directory = path.parent_path().string();
+        const std::string bucket = path.stem().string();
+        std::error_code ec;
+        const bool image = axiom::storage::fs::is_regular_file(
+            directory + "/" + bucket + ".rmeta", ec);
+        const bool manifest = axiom::storage::fs::is_regular_file(
+            directory + "/" + bucket + ".rmanifest", ec);
+        if (image || manifest) {
+            BucketMetadata metadata;
+            status_ = metadata.load_from_disk(directory, bucket);
+            if (status_) return false;
+            record_format = metadata.record_format;
+            record_base_seq = metadata.record_base_seq;
+            legacy_sequence = metadata.record_max_seq;
+        }
+    }
+    record_format_ = record_format;
+    record_base_seq_ = record_base_seq;
+    legacy_sequence_ = legacy_sequence;
+    if (record_format != kLegacyRecordFormat && record_format != kTypedRecordFormat) {
+        status_ = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
         return false;
@@ -380,6 +412,8 @@ void SortedRunReader::PrimePrefetch() {
 }
 
 bool SortedRunReader::RefillBuffer() {
+    if (current_io_retry_context != nullptr)
+        current_io_retry_context->ThrowIfCompactionStopped();
     const auto rf0 = std::chrono::steady_clock::now();
     struct RefillTimer {
         std::chrono::steady_clock::time_point t0;
@@ -520,8 +554,12 @@ bool SortedRunReader::RefillBuffer() {
             // of the first record START (0 = pure continuation page). Bytes
             // before it are the tail of a record that started in a preceding
             // (not opened) sstable — the previous partition's responsibility.
-            const size_t h = (static_cast<size_t>(page[0]) << 8) | page[1];
-            if (h == 0 || h >= kPageSize) continue;  // no record starts here
+            const size_t h = RecordPageOffset(page, record_format_);
+            if (h >= kPageSize) {
+                status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+                return false;
+            }
+            if (h == 0) continue;  // no record starts here
             pending_initial_skip_ = false;
             // The payload buffer is still empty here. Preserve the physical
             // payload coordinate of the first retained byte so padding skips,
@@ -602,7 +640,7 @@ bool SortedRunReader::ReadStreamVarint(uint32_t* value, uint8_t bytes[5],
     uint32_t decoded = 0;
     for (size_t i = 0; i < VARINT_MAX_BYTES; ++i) {
         uint8_t byte = 0;
-        if (!ReadStreamByte(&byte, refilled)) return false;
+        if (!ReadStreamByte(&byte, refilled) || decoded > (UINT32_MAX >> 7)) break;
         bytes[i] = byte;
         decoded = (decoded << 7) | static_cast<uint32_t>(byte & 0x7f);
         if ((byte & 0x80) == 0) {
@@ -611,6 +649,7 @@ bool SortedRunReader::ReadStreamVarint(uint32_t* value, uint8_t bytes[5],
             return true;
         }
     }
+    status_ = std::make_error_code(std::errc::illegal_byte_sequence);
     return false;
 }
 
@@ -619,7 +658,10 @@ bool SortedRunReader::CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
     out->resize(count);
     size_t copied = 0;
     while (copied < count) {
-        if (!EnsurePayload(refilled)) return false;
+        if (!EnsurePayload(refilled)) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+            return false;
+        }
         const size_t available = payload_bytes_ - parse_pos_;
         const size_t take = std::min(count - copied, available);
         std::memcpy(out->data() + copied, read_buffer_ + parse_pos_, take);
@@ -627,6 +669,18 @@ bool SortedRunReader::CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
         copied += take;
     }
     return true;
+}
+
+bool SortedRunReader::ReadStreamVarint64(uint64_t* value, bool* refilled) {
+    uint64_t decoded = 0;
+    for (size_t i = 0; i < 10; ++i) {
+        uint8_t byte;
+        if (!ReadStreamByte(&byte, refilled) || decoded > (UINT64_MAX >> 7)) break;
+        decoded = (decoded << 7) | (byte & 127);
+        if ((byte & 128) == 0) { *value = decoded; return true; }
+    }
+    status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+    return false;
 }
 
 bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& value) {
@@ -640,17 +694,29 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
     while (true) {
         last_key_spanned_pages_ = false;
         last_value_spanned_pages_ = false;
+        last_sequence_ = legacy_sequence_;
+        last_type_ = RecordType::kPut;
 
         if (!EnsurePayload()) return false;
 
         const size_t record_stream_offset = run_stream_offset_ + parse_pos_;
         uint32_t key_len = 0;
+        uint64_t internal_key_len = 0;
         uint8_t key_varint[VARINT_MAX_BYTES]{};
         size_t key_varint_bytes = 0;
-        if (!ReadStreamVarint(&key_len, key_varint, &key_varint_bytes,
-                              &last_key_spanned_pages_))
-            return false;
-        if (key_len == 0) {
+        if (record_format_ == kTypedRecordFormat) {
+            if (!ReadStreamVarint64(&internal_key_len, &last_key_spanned_pages_)) return false;
+            if (internal_key_len > uint64_t{UINT32_MAX} + 1) {
+                status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+                return false;
+            }
+            key_len = internal_key_len ? static_cast<uint32_t>(internal_key_len - 1) : 0;
+        } else {
+            if (!ReadStreamVarint(&key_len, key_varint, &key_varint_bytes,
+                                  &last_key_spanned_pages_)) return false;
+            internal_key_len = key_len;
+        }
+        if (internal_key_len == 0) {
             // Canonical SST records never use a length-0 key; zero is the
             // existing tail-padding sentinel. Historically it appeared only
             // after a file's final record. Page-aligned packing may place it
@@ -668,6 +734,7 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
         }
         last_record_sst_index_ =
             SstIndexForLogicalOffset(record_stream_offset);
+        last_record_page_ = record_stream_offset / (kPageSize - 2);
         if (log_entries_) {
             size_t key_varint_start = LogicalToFileOffset(record_stream_offset);
             std::cerr << "  key_len_varint stream_pos=" << key_varint_start
@@ -686,12 +753,25 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
         if (!CopyStreamBytes(&key, key_len, &last_key_spanned_pages_))
             return false;
 
+        if (record_format_ == kTypedRecordFormat) {
+            uint64_t tag;
+            if (!ReadStreamVarint64(&tag, &last_value_spanned_pages_) ||
+                !DecodeRecordTag(tag, record_base_seq_, last_sequence_, last_type_)) {
+                status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+                return false;
+            }
+        }
+
         uint32_t value_len = 0;
         uint8_t value_varint[VARINT_MAX_BYTES]{};
         size_t value_varint_bytes = 0;
         if (!ReadStreamVarint(&value_len, value_varint, &value_varint_bytes,
                               &last_value_spanned_pages_))
             return false;
+        if (IsDeletion(last_type_) && value_len != 0) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+            return false;
+        }
         if (log_entries_) {
             const size_t value_varint_start =
                 LogicalToFileOffset(run_stream_offset_ + parse_pos_ -
@@ -733,6 +813,8 @@ bool SortedRunReader::NextView(RecordView& view,
         view.key_size = fallback_key.size();
         view.value_data = fallback_value.data();
         view.value_size = fallback_value.size();
+        view.sequence = last_sequence_;
+        view.type = last_type_;
         return true;
     };
     if (log_entries_) return copy_record();
@@ -743,10 +825,10 @@ bool SortedRunReader::NextView(RecordView& view,
         if (!EnsurePayload()) return false;
 
         const size_t record_start = parse_pos_;
-        const auto [key_size, key_varint_size] = DecodeVarint(
+        const auto [internal_key_size, key_varint_size] = DecodeVarint64(
             read_buffer_ + record_start, payload_bytes_ - record_start);
         if (key_varint_size == 0) return copy_record();
-        if (key_size == 0) {
+        if (internal_key_size == 0) {
             // Same zero-tail sentinel as Next: skip one physical page's
             // remaining logical payload, not the rest of the whole chunk.
             parse_pos_ += key_varint_size;
@@ -757,11 +839,24 @@ bool SortedRunReader::NextView(RecordView& view,
             DiscardConsumedPrefix();
             continue;
         }
-        if (!IsCanonicalStreamVarint(read_buffer_ + record_start, key_varint_size))
+        if (record_format_ == kLegacyRecordFormat &&
+            !IsCanonicalStreamVarint(read_buffer_ + record_start, key_varint_size))
             return copy_record();
+        const uint64_t key_size = internal_key_size -
+            (record_format_ == kTypedRecordFormat ? 1 : 0);
+        if (key_size > UINT32_MAX) return copy_record();
         const size_t key_start = record_start + key_varint_size;
         if (key_size > payload_bytes_ - key_start) return copy_record();
-        const size_t value_varint_start = key_start + key_size;
+        size_t value_varint_start = key_start + key_size;
+        last_sequence_ = legacy_sequence_;
+        last_type_ = RecordType::kPut;
+        if (record_format_ == kTypedRecordFormat) {
+            const auto [tag, bytes] = DecodeVarint64(read_buffer_ + value_varint_start,
+                                                    payload_bytes_ - value_varint_start);
+            if (bytes == 0 || !DecodeRecordTag(tag, record_base_seq_, last_sequence_, last_type_))
+                return copy_record();
+            value_varint_start += bytes;
+        }
         const auto [value_size, value_varint_size] = DecodeVarint(
             read_buffer_ + value_varint_start,
             payload_bytes_ - value_varint_start);
@@ -770,9 +865,11 @@ bool SortedRunReader::NextView(RecordView& view,
                                       value_varint_size)) return copy_record();
         const size_t value_start = value_varint_start + value_varint_size;
         if (value_size > payload_bytes_ - value_start) return copy_record();
+        if (IsDeletion(last_type_) && value_size != 0) return copy_record();
 
         last_record_sst_index_ = SstIndexForLogicalOffset(
             run_stream_offset_ + record_start);
+        last_record_page_ = (run_stream_offset_ + record_start) / (kPageSize - 2);
         parse_pos_ = value_start + value_size;
         view.key_data = read_buffer_ + key_start;
         view.key_size = key_size;
@@ -780,6 +877,8 @@ bool SortedRunReader::NextView(RecordView& view,
         view.value_size = value_size;
         view.encoded_data = read_buffer_ + record_start;
         view.encoded_size = parse_pos_ - record_start;
+        view.sequence = last_sequence_;
+        view.type = last_type_;
         // Unlike Next(), do not MADV_DONTNEED the just-consumed prefix here:
         // it contains the returned pointers, possibly across a discard quantum.
         record_view_outstanding_ = true;

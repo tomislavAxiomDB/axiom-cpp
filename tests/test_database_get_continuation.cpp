@@ -43,9 +43,10 @@ Bytes Varint(size_t value) {
         bytes.insert(bytes.begin(), static_cast<uint8_t>(0x80 | (value & 0x7f)));
     return bytes;
 }
-axiom::DatabaseConfig Config(const std::string& path, bool routed) {
+axiom::DatabaseConfig Config(const std::string& path, bool routed, uint32_t format) {
     axiom::DatabaseConfig c;
     c.data_directory = path; c.disable_wal = true;
+    c.record_format_version = format;
     c.size_tiered = true; c.fixed_run_size = true;
     c.align_small_records = false; c.chunk_num_pages = 1;
     c.k_l0 = 16; c.k_general = 16; c.l0_max_generations = 16;
@@ -88,7 +89,9 @@ void CheckGeometry(const std::string& path, const Case& test,
     Require(input.good(), "cannot read fixture SST");
     axiom::BucketMetadata metadata;
     const std::string stem = sst.stem().string();
-    const auto error = metadata.load_from_disk(path, stem.substr(0, stem.rfind('-')));
+    // Metadata belongs to the logical bucket; SST names also carry a durable
+    // physical file number before their final page-file suffix.
+    const auto error = metadata.load_from_disk(path, stem.substr(0, stem.find('-', 7)));
     Require(!error, "cannot load persisted fixture metadata");
 
     size_t cursor = 2;
@@ -105,8 +108,11 @@ void CheckGeometry(const std::string& path, const Case& test,
         if (first_starts[cursor / 4096] == 0)
             first_starts[cursor / 4096] = cursor % 4096;
         if (n == target_index) Require(cursor == test.record_start, "wrong record start");
-        check_bytes(Varint(records[n].key.size()));
+        check_bytes(Varint(records[n].key.size() +
+                           (metadata.record_format == axiom::kTypedRecordFormat)));
         check_bytes(records[n].key);
+        if (metadata.record_format == axiom::kTypedRecordFormat)
+            check_bytes(Varint((n << 3) | 1));
         if (n == target_index)
             Require(cursor == test.value_length_start, "wrong value-varint start");
         check_bytes(Varint(records[n].value.size()));
@@ -144,8 +150,8 @@ void CheckReads(axiom::Database& db, const std::vector<Record>& records, bool ro
         Require(db.GetReadStats().page_reads > before.page_reads,
                 "padding miss never reached the on-disk scanner");
 }
-void Run(const std::string& path, const Case& test, bool routed) {
-    const auto config = Config(path, routed);
+void Run(const std::string& path, const Case& test, bool routed, uint32_t format) {
+    const auto config = Config(path, routed, format);
     std::vector<Record> records;
     if (test.prefix_value_bytes)
         records.push_back({Key(1, 0x10), Pattern(test.prefix_value_bytes, 0x63)});
@@ -168,7 +174,7 @@ void Run(const std::string& path, const Case& test, bool routed) {
         CheckReads(reopened, records, routed);
     }
     std::cout << "get-continuation passed case=" << test.name
-              << " routed=" << routed << " reopen=1\n";
+              << " routed=" << routed << " format=" << format << " reopen=1\n";
 }
 }  // namespace
 
@@ -193,10 +199,21 @@ int main() {
             {"multi-page-value", 0, 16, 12419, 2, 19, 12446},
             {"tail-padding", 0, 16, 31, 2, 19, 51},
         };
-        for (bool routed : {false, true}) for (const auto& test : cases)
-            Run((directory / (std::string(test.name) + (routed ? "-routed" : "-cold"))).string(),
-                test, routed);
-        std::cout << "database Get continuation tests passed: 14 cases, 14 reopens\n";
+        const Case typed_cases[] = {
+            {"key-length-varint-crosses", 4088, 128, 257, 4095, 4228, 4487},
+            {"matching-key-crosses", 4080, 32, 257, 4087, 4123, 4382},
+            {"value-length-varint-crosses", 4070, 16, 257, 4077, 4095, 4356},
+            {"key-ends-at-boundary", 4072, 16, 257, 4079, 4099, 4358},
+            {"value-ends-at-boundary", 0, 16, 4074, 2, 20, 4098},
+            {"multi-page-value", 0, 16, 12419, 2, 20, 12447},
+            {"tail-padding", 0, 16, 31, 2, 20, 52},
+        };
+        for (uint32_t format : {axiom::kLegacyRecordFormat, axiom::kTypedRecordFormat})
+            for (bool routed : {false, true})
+                for (const auto& test : (format == axiom::kLegacyRecordFormat ? cases : typed_cases))
+                    Run((directory / (std::string(test.name) + (routed ? "-routed-" : "-cold-") +
+                                      std::to_string(format))).string(), test, routed, format);
+        std::cout << "database Get continuation tests passed: 28 cases, 28 reopens\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "get-continuation test: " << error.what() << '\n';

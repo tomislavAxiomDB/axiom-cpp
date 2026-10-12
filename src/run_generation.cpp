@@ -18,10 +18,12 @@
 namespace axiom {
 namespace {
 
-constexpr uint64_t kMagic = 0x314e45474d4f4958ULL;  // XIOMGEN1, little-endian.
-constexpr size_t kMaxInputs = 64;
-constexpr size_t kHeaderBytes = 40;
-constexpr size_t kInputBytes = 24;
+constexpr uint64_t kMagicV1 = 0x314e45474d4f4958ULL;  // XIOMGEN1, little-endian.
+constexpr size_t kMaxInputs = kMaxRunGenerationInputs;
+constexpr uint64_t kMagicV2 = 0x324e45474d4f4958ULL;  // XIOMGEN2.
+constexpr size_t kHeaderV1 = 40, kInputV1 = 24;
+constexpr size_t kHeaderV2 = 48, kInputV2 = 32;
+constexpr size_t kMaxBytes = kHeaderV2 + kMaxInputs * kInputV2 + 8;
 constexpr size_t kChecksumBytes = 8;
 
 std::error_code Invalid() {
@@ -54,11 +56,12 @@ std::error_code SyncDirectory(const std::string& directory) {
 
 bool Valid(const RunGeneration& generation) {
     if (generation.inputs.empty() || generation.inputs.size() > kMaxInputs ||
-        generation.min_seq > generation.max_seq) return false;
+        generation.min_seq > generation.max_seq || generation.file_number == UINT64_MAX) return false;
     std::set<uint16_t> inputs;
     uint64_t minimum = UINT64_MAX, maximum = 0;
     for (const auto& input : generation.inputs) {
         if (input.physical == generation.physical || input.min_seq > input.max_seq ||
+            input.file_number == UINT64_MAX ||
             !inputs.insert(input.physical).second) return false;
         minimum = std::min(minimum, input.min_seq);
         maximum = std::max(maximum, input.max_seq);
@@ -80,22 +83,16 @@ bool Ends(std::string_view text, std::string_view suffix) {
 }
 
 bool Marker(std::string_view name, RunGenerationInput& identity) {
-    if (!Starts(name, "bucket-") || !Ends(name, ".marker")) return false;
-    name.remove_prefix(7);
-    name.remove_suffix(7);
-    const size_t first = name.find('-'), second = name.find('-', first + 1);
-    if (first == std::string_view::npos || second == std::string_view::npos) return false;
-    uint64_t id = 0;
-    if (!Number(name.substr(0, first), id) || id > UINT16_MAX ||
-        !Number(name.substr(first + 1, second - first - 1), identity.min_seq) ||
-        !Number(name.substr(second + 1), identity.max_seq) ||
-        identity.min_seq > identity.max_seq) return false;
-    identity.physical = static_cast<uint16_t>(id);
+    const auto marker = ParseRunMarker(name);
+    if (!marker || marker->bucket > UINT16_MAX || marker->file_number == UINT64_MAX) return false;
+    identity = {static_cast<uint16_t>(marker->bucket), marker->min_seq,
+                marker->max_seq, marker->file_number};
     return true;
 }
 
 bool Same(const RunGenerationInput& a, const RunGenerationInput& b) {
-    return a.physical == b.physical && a.min_seq == b.min_seq && a.max_seq == b.max_seq;
+    return a.physical == b.physical && a.min_seq == b.min_seq && a.max_seq == b.max_seq &&
+        a.file_number == b.file_number;
 }
 
 std::error_code DeleteCommittedInput(const std::string& directory, uint16_t id) {
@@ -123,7 +120,8 @@ std::error_code DeleteCommittedInput(const std::string& directory, uint16_t id) 
         const std::string extension = entry.path().extension().string();
         if (extension == ".sst" || extension == ".trl" || extension == ".marker" ||
             extension == ".bmeta" || extension == ".csmeta" || extension == ".rbind" ||
-            extension == ".l0gen" || Starts(name, stem + ".rfrag-"))
+            extension == ".l0gen" || Starts(name, stem + ".rfrag-") ||
+            Starts(name, stem + ".rdel-"))
             files.push_back(entry.path());
     }
     if (error) return error;
@@ -139,19 +137,26 @@ std::error_code DeleteCommittedInput(const std::string& directory, uint16_t id) 
 std::error_code SaveRunGeneration(const std::string& directory,
                                  const RunGeneration& generation) {
     if (!Valid(generation)) return Invalid();
-    std::array<uint8_t, kHeaderBytes + kMaxInputs * kInputBytes + kChecksumBytes> bytes{};
-    const size_t payload = kHeaderBytes + generation.inputs.size() * kInputBytes;
-    Put64(bytes.data(), kMagic);
+    const bool modern = generation.file_number != 0 ||
+        std::any_of(generation.inputs.begin(), generation.inputs.end(),
+                    [](const auto& input) { return input.file_number != 0; });
+    const size_t header = modern ? kHeaderV2 : kHeaderV1;
+    const size_t input_bytes = modern ? kInputV2 : kInputV1;
+    std::array<uint8_t, kMaxBytes> bytes{};
+    const size_t payload = header + generation.inputs.size() * input_bytes;
+    Put64(bytes.data(), modern ? kMagicV2 : kMagicV1);
     Put64(bytes.data() + 8, uint64_t{generation.physical} |
         (uint64_t{generation.route_value} << 16));
     Put64(bytes.data() + 16, generation.min_seq);
     Put64(bytes.data() + 24, generation.max_seq);
     Put64(bytes.data() + 32, generation.inputs.size());
+    if (modern) Put64(bytes.data() + 40, generation.file_number);
     for (size_t i = 0; i < generation.inputs.size(); ++i) {
-        uint8_t* out = bytes.data() + kHeaderBytes + i * kInputBytes;
+        uint8_t* out = bytes.data() + header + i * input_bytes;
         Put64(out, generation.inputs[i].physical);
         Put64(out + 8, generation.inputs[i].min_seq);
         Put64(out + 16, generation.inputs[i].max_seq);
+        if (modern) Put64(out + 24, generation.inputs[i].file_number);
     }
     Put64(bytes.data() + payload, XXH3_64bits(bytes.data(), payload));
     const std::string path = Path(directory, generation.physical), temporary = path + ".tmp";
@@ -181,16 +186,20 @@ std::error_code LoadRunGeneration(const std::string& directory, uint16_t physica
     const uint64_t size = storage::fs::file_size(path, error);
     if (error == std::errc::no_such_file_or_directory) return {};
     if (error) return error;
-    if (size < kHeaderBytes + kInputBytes + kChecksumBytes ||
-        size > kHeaderBytes + kMaxInputs * kInputBytes + kChecksumBytes) return Invalid();
-    std::array<uint8_t, kHeaderBytes + kMaxInputs * kInputBytes + kChecksumBytes> bytes{};
+    if (size < kHeaderV1 + kInputV1 + kChecksumBytes || size > kMaxBytes) return Invalid();
+    std::array<uint8_t, kMaxBytes> bytes{};
     storage::ifstream input(path, std::ios::binary);
     input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
     if (!input) return std::make_error_code(std::errc::io_error);
+    const uint64_t magic = Get64(bytes.data());
+    if (magic != kMagicV1 && magic != kMagicV2) return Invalid();
+    const bool modern = magic == kMagicV2;
+    const size_t header = modern ? kHeaderV2 : kHeaderV1;
+    const size_t input_bytes = modern ? kInputV2 : kInputV1;
     const uint64_t identity = Get64(bytes.data() + 8), count = Get64(bytes.data() + 32);
-    if (Get64(bytes.data()) != kMagic || (identity >> 32) != 0 ||
+    if ( (identity >> 32) != 0 ||
         static_cast<uint16_t>(identity) != physical || count == 0 || count > kMaxInputs ||
-        size != kHeaderBytes + count * kInputBytes + kChecksumBytes ||
+        size != header + count * input_bytes + kChecksumBytes ||
         Get64(bytes.data() + size - kChecksumBytes) !=
             XXH3_64bits(bytes.data(), size - kChecksumBytes)) return Invalid();
     RunGeneration result;
@@ -198,10 +207,12 @@ std::error_code LoadRunGeneration(const std::string& directory, uint16_t physica
     result.route_value = static_cast<uint16_t>(identity >> 16);
     result.min_seq = Get64(bytes.data() + 16);
     result.max_seq = Get64(bytes.data() + 24);
+    result.file_number = modern ? Get64(bytes.data() + 40) : 0;
     for (size_t i = 0; i < count; ++i) {
-        const uint8_t* in = bytes.data() + kHeaderBytes + i * kInputBytes;
+        const uint8_t* in = bytes.data() + header + i * input_bytes;
         if (Get64(in) > UINT16_MAX) return Invalid();
-        result.inputs.push_back({static_cast<uint16_t>(Get64(in)), Get64(in + 8), Get64(in + 16)});
+        result.inputs.push_back({static_cast<uint16_t>(Get64(in)), Get64(in + 8), Get64(in + 16),
+                                 modern ? Get64(in + 24) : 0});
     }
     if (!Valid(result)) return Invalid();
     generation = std::move(result);
@@ -243,7 +254,7 @@ std::error_code RecoverRunGenerations(const std::string& directory) {
             if (error) return error;
             continue;
         }
-        if (!Same(output->second, {generation.physical, generation.min_seq, generation.max_seq}))
+        if (!Same(output->second, {generation.physical, generation.min_seq, generation.max_seq, generation.file_number}))
             return Invalid();
         const bool pending = std::any_of(generation.inputs.begin(), generation.inputs.end(),
             [&](const auto& input) {
@@ -253,7 +264,8 @@ std::error_code RecoverRunGenerations(const std::string& directory) {
         if (!pending) continue;
         BucketMetadata metadata;
         if (auto ec = metadata.load_from_disk(directory, Stem(generation.physical))) return ec;
-        if (metadata.leading_partial || !metadata.published_key_ranges.empty() ||
+        if (metadata.file_number != generation.file_number ||
+            metadata.leading_partial || !metadata.published_key_ranges.empty() ||
             metadata.sstable_ids.empty()) return Invalid();
         // A registered replacement is complete, never a progressive fragment.
         for (size_t index = 0; index < metadata.sstable_ids.size(); ++index) {

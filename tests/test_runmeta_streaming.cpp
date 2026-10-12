@@ -14,7 +14,7 @@
 namespace {
 
 constexpr char kMagic[8] = {'A', 'X', 'R', 'M', 'E', 'T', 'A', '1'};
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 
 template <typename T>
 void AppendScalar(std::vector<uint8_t>* bytes, T value) {
@@ -34,10 +34,10 @@ uint64_t Checksum(const uint8_t* data, size_t size) {
 }
 
 std::vector<uint8_t> ReferenceEncoding(
-    const axiom::BucketMetadata& metadata) {
+    const axiom::BucketMetadata& metadata, uint32_t version = kVersion) {
     std::vector<uint8_t> bytes;
     bytes.insert(bytes.end(), std::begin(kMagic), std::end(kMagic));
-    AppendScalar<uint32_t>(&bytes, kVersion);
+    AppendScalar<uint32_t>(&bytes, version);
     AppendScalar<uint32_t>(&bytes,
                            static_cast<uint32_t>(metadata.prefix_length));
     AppendScalar<uint8_t>(&bytes, metadata.leading_partial ? 1 : 0);
@@ -70,6 +70,13 @@ std::vector<uint8_t> ReferenceEncoding(
     }
     bytes.insert(bytes.end(), metadata.valid_pages_bitmap.begin(),
                  metadata.valid_pages_bitmap.end());
+    if (version >= 4) {
+        AppendScalar<uint32_t>(&bytes, metadata.record_format);
+        AppendScalar<uint64_t>(&bytes, metadata.record_base_seq);
+        AppendScalar<uint64_t>(&bytes, metadata.record_max_seq);
+        AppendScalar<uint32_t>(&bytes,
+            metadata.has_point_deletions | (metadata.has_multi_versions << 1));
+    }
     AppendScalar<uint64_t>(&bytes, Checksum(bytes.data(), bytes.size()));
     return bytes;
 }
@@ -105,7 +112,12 @@ bool SameDurableFields(const axiom::BucketMetadata& lhs,
         lhs.chunk_separators != rhs.chunk_separators ||
         lhs.published_key_ranges != rhs.published_key_ranges ||
         lhs.valid_pages_bitmap != rhs.valid_pages_bitmap ||
-        lhs.chunks.size() != rhs.chunks.size())
+        lhs.chunks.size() != rhs.chunks.size() ||
+        lhs.record_format != rhs.record_format ||
+        lhs.record_base_seq != rhs.record_base_seq ||
+        lhs.record_max_seq != rhs.record_max_seq ||
+        lhs.has_point_deletions != rhs.has_point_deletions ||
+        lhs.has_multi_versions != rhs.has_multi_versions)
         return false;
     for (size_t i = 0; i < lhs.chunks.size(); ++i) {
         if (!SameChunk(lhs.chunks[i], rhs.chunks[i])) return false;
@@ -146,6 +158,11 @@ int main() {
     axiom::BucketMetadata metadata;
     metadata.bucket_id = "bucket-23";
     metadata.bucket_number = 23;
+    metadata.record_format = 2;
+    metadata.record_base_seq = 123;
+    metadata.record_max_seq = 99999;
+    metadata.has_point_deletions = 1;
+    metadata.has_multi_versions = 1;
     metadata.prefix_length = 2;
     metadata.leading_partial = true;
     metadata.sstable_ids = {0, 1};
@@ -175,7 +192,7 @@ int main() {
     const std::filesystem::path path = data_dir / "bucket-23.rmeta";
     const std::vector<uint8_t> encoded = ReadFile(path);
     if (encoded != reference) {
-        std::cerr << "streamed metadata changed the v3 byte format: encoded="
+        std::cerr << "streamed metadata differs from the v4 byte format: encoded="
                   << encoded.size() << " reference=" << reference.size()
                   << '\n';
         return 1;
@@ -222,6 +239,23 @@ int main() {
     }
     if (!(ec = loaded.load_from_disk(data_dir.string(), metadata.bucket_id))) {
         std::cerr << "recovery accepted truncated metadata\n";
+        return 1;
+    }
+
+    // The version bump must preserve reading historical v3 metadata, whose
+    // records have implicit sequence/type and no appended codec fields.
+    const auto legacy = ReferenceEncoding(metadata, 3);
+    {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(reinterpret_cast<const char*>(legacy.data()), legacy.size());
+    }
+    metadata.record_format = 1;
+    metadata.record_base_seq = metadata.record_max_seq = 0;
+    metadata.has_point_deletions = 0;
+    metadata.has_multi_versions = 0;
+    if ((ec = loaded.load_from_disk(data_dir.string(), metadata.bucket_id)) ||
+        !SameDurableFields(metadata, loaded)) {
+        std::cerr << "legacy v3 metadata recovery failed: " << ec.message() << '\n';
         return 1;
     }
 

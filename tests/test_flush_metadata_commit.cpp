@@ -21,7 +21,10 @@ namespace {
 
 size_t key_count = 4096;
 bool parallel = false;
-enum class CrashPoint { None, Separators, PartialBitmap, BeforeRename, AfterRename };
+bool typed = false;
+enum class CrashPoint {
+    None, Separators, PartialBitmap, BeforeRename, AfterRename, BeforeFormat, AfterFormat
+};
 CrashPoint crash_point = CrashPoint::None;
 
 bool EndsWith(const char* path, const char* suffix) {
@@ -55,6 +58,7 @@ std::array<uint8_t, 8> Key(size_t index) {
 }
 
 std::vector<uint8_t> Value(size_t index) {
+    if (typed && index % 127 == 0) return {}; // A typed point tombstone.
     std::vector<uint8_t> value(134, static_cast<uint8_t>(index));
     const auto key = Key(index);
     std::copy(key.begin(), key.end(), value.begin());
@@ -71,7 +75,8 @@ void FlushChild(const std::filesystem::path& directory, CrashPoint point) {
     for (size_t i = key_count; i-- > 0;) {
         const auto key = Key(i);
         const auto value = Value(i);
-        Require(table.Put(key.data(), key.size(), value.data(), value.size(), i) ==
+        Require(table.Put(key.data(), key.size(), value.data(), value.size(), i,
+                    typed && i % 127 == 0 ? axiom::RecordType::kDelete : axiom::RecordType::kPut) ==
                     axiom::Memtable::PutResult::kInserted, "test memtable filled");
     }
     std::unique_ptr<axiom::TRLMap> routes;
@@ -86,7 +91,8 @@ void FlushChild(const std::filesystem::path& directory, CrashPoint point) {
     // needs fewer than one chunk per page at 65K keys; sixteen-page chunks
     // still force many inter-chunk separators and a multi-byte bitmap.
     auto metadata = axiom::FlushMemtables({&table}, "bucket-0", directory.string(),
-        16, parallel ? 16 : 1, 3, routes.get(), error, executor.get());
+        16, parallel ? 16 : 1, 3, routes.get(), error, executor.get(), false, 0,
+        typed ? axiom::kTypedRecordFormat : axiom::kLegacyRecordFormat);
     Require(metadata && !error, "flush failed: " + error.message());
     Require(metadata->chunks.size() > 8 &&
                 metadata->chunk_separators.size() + 1 == metadata->chunks.size(),
@@ -105,8 +111,12 @@ void CheckCase(const std::filesystem::path& directory, CrashPoint point,
     int status = 0;
     Require(::waitpid(child, &status, 0) == child && WIFEXITED(status) &&
                 WEXITSTATUS(status) == expected_exit, "wrong crash result");
-    Require(std::filesystem::exists(directory / "bucket-0.vpmeta") == committed,
-            "unfinished flush exposed a recovery commit: " + directory.string());
+    const bool bitmap_committed = point == CrashPoint::AfterRename || point == CrashPoint::None;
+    Require(std::filesystem::exists(directory / "bucket-0.vpmeta") == bitmap_committed,
+            "legacy bitmap committed before the format image: " + directory.string());
+    if (typed)
+        Require(std::filesystem::exists(directory / "bucket-0.rmeta") == committed,
+                "typed recovery commit is missing or premature: " + directory.string());
     size_t sst_files = 0;
     for (const auto& entry : std::filesystem::directory_iterator(directory))
         sst_files += entry.path().extension() == ".sst";
@@ -133,11 +143,15 @@ void CheckCase(const std::filesystem::path& directory, CrashPoint point,
     axiom::BucketMetadata metadata;
     Require(!metadata.load_from_disk(directory.string(), "bucket-0"),
             "committed metadata did not pass recovery validation");
+    Require(metadata.record_format ==
+                (typed ? axiom::kTypedRecordFormat : axiom::kLegacyRecordFormat),
+            "recovery decoded the run with the wrong record format");
     Require(metadata.chunks.size() > 8 &&
                 metadata.chunk_separators.size() + 1 == metadata.chunks.size(),
             "committed fence image is incomplete");
-    Require(!std::filesystem::exists(directory / "bucket-0.vpmeta.tmp"),
-            "successful commit left its temporary image behind");
+    if (bitmap_committed)
+        Require(!std::filesystem::exists(directory / "bucket-0.vpmeta.tmp"),
+                "successful bitmap commit left its temporary image behind");
     axiom::SortedRunReader reader;
     std::vector<std::string> paths;
     for (uint64_t id : metadata.sstable_ids) {
@@ -154,12 +168,15 @@ void CheckCase(const std::filesystem::path& directory, CrashPoint point,
         const auto expected = Key(i);
         Require(reader.Next(key, value) && key.size() == expected.size() &&
                     std::equal(key.begin(), key.end(), expected.begin()) &&
-                    value == Value(i), "committed data mismatch");
+                    value == Value(i) && (!typed ||
+                        (reader.LastSequence() == i && axiom::IsDeletion(reader.LastType()) == (i % 127 == 0))),
+                "committed value, sequence or deletion mismatch");
     }
     Require(!reader.Next(key, value), "unexpected duplicate output records");
     reader.Close();
-    // In the post-rename crash there is no rmeta yet. The fallback split image
-    // must retain sparse parallel SST ordinals and support actual fence seeks.
+    // Legacy post-bitmap crashes use the split image; typed crashes require
+    // the authoritative format image. Both retain sparse SST ordinals and
+    // support actual fence seeks.
     for (size_t index : {size_t{0}, size_t{1}, key_count / 2 - 1,
                          key_count / 2, key_count / 2 + 1, key_count - 1}) {
         const auto encoded = Key(index);
@@ -202,14 +219,21 @@ extern "C" ssize_t __wrap_write(int fd, const void* data, size_t size) {
 extern "C" int __real_rename(const char*, const char*);
 extern "C" int __wrap_rename(const char* from, const char* to) {
     const bool commit = EndsWith(from, ".vpmeta.tmp") && EndsWith(to, ".vpmeta");
+    const bool format = EndsWith(from, ".rmeta.tmp") && EndsWith(to, ".rmeta");
     if (commit && crash_point == CrashPoint::BeforeRename) ::_exit(93);
+    if (format && crash_point == CrashPoint::BeforeFormat) ::_exit(95);
     const int result = __real_rename(from, to);
     if (result == 0 && commit && crash_point == CrashPoint::AfterRename) ::_exit(94);
+    if (result == 0 && format && crash_point == CrashPoint::AfterFormat) ::_exit(96);
     return result;
 }
 
 int main(int argc, char** argv) {
-    parallel = argc == 2 && std::strcmp(argv[1], "--parallel") == 0;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--parallel") == 0) parallel = true;
+        else if (std::strcmp(argv[i], "--typed") == 0) typed = true;
+        else Require(false, "unknown option");
+    }
     key_count = parallel ? 65536 : 4096;
     const auto directory = std::filesystem::temp_directory_path() /
         ("axiom-flush-metadata-commit-" + std::to_string(::getpid()));
@@ -220,9 +244,13 @@ int main(int argc, char** argv) {
             std::filesystem::remove_all(path, error);
         }
     } cleanup{directory};
+    if (typed) {
+        CheckCase(directory / "before-format", CrashPoint::BeforeFormat, 95, false);
+        CheckCase(directory / "after-format", CrashPoint::AfterFormat, 96, true);
+    }
     CheckCase(directory / "separator-gap", CrashPoint::Separators, 91, false);
-    CheckCase(directory / "partial-bitmap", CrashPoint::PartialBitmap, 92, false);
-    CheckCase(directory / "before-commit", CrashPoint::BeforeRename, 93, false);
+    CheckCase(directory / "partial-bitmap", CrashPoint::PartialBitmap, 92, typed);
+    CheckCase(directory / "before-commit", CrashPoint::BeforeRename, 93, typed);
     CheckCase(directory / "after-commit", CrashPoint::AfterRename, 94, true);
     CheckCase(directory / "complete", CrashPoint::None, 0, true);
     std::cout << "flush metadata commit crash boundaries passed\n";

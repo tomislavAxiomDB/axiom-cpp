@@ -50,7 +50,7 @@ FlushSortExecutor::~FlushSortExecutor() {
 
 std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
     const std::vector<Memtable*>& memtables,
-    std::vector<size_t>* max_key_lengths) {
+    std::vector<size_t>* max_key_lengths, const VersionRetention* retention) {
     std::vector<MemtableSnapshot> snapshots(memtables.size());
     if (max_key_lengths != nullptr) max_key_lengths->assign(memtables.size(), 0);
     if (memtables.empty()) return snapshots;
@@ -60,8 +60,10 @@ std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
             if (memtables[i] == nullptr) {
                 throw std::invalid_argument("null memtable in flush sort batch");
             }
-            snapshots[i] = memtables[i]->SnapshotSorted(
-                max_key_lengths != nullptr ? &(*max_key_lengths)[i] : nullptr);
+            auto* length = max_key_lengths != nullptr ? &(*max_key_lengths)[i] : nullptr;
+            snapshots[i] = retention
+                ? memtables[i]->SnapshotSortedWithHistory(*retention, length)
+                : memtables[i]->SnapshotSorted(length);
         }
         return snapshots;
     }
@@ -81,7 +83,7 @@ std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
                     throw std::invalid_argument("null memtable in flush sort batch");
                 }
                 queue_.push_back(Task{memtables[i], &snapshots, i, &batch,
-                                      nullptr, max_key_lengths});
+                                      nullptr, max_key_lengths, retention});
                 ++batch.remaining;
             }
         } catch (...) {
@@ -180,6 +182,7 @@ void FlushSortExecutor::WorkerMain() {
 
         std::exception_ptr error;
         try {
+            IoRetryScope retry_scope(task.batch->retry_context);
             // The parent flush scope already accounts this interval's wall
             // time. Charge only delegated on-CPU time here so nested parallel
             // work is visible without double-counting wall time.
@@ -187,9 +190,11 @@ void FlushSortExecutor::WorkerMain() {
             if (task.function != nullptr)
                 (*task.function)(task.output_index);
             else {
-                (*task.output)[task.output_index] = task.memtable->SnapshotSorted(
-                    task.max_key_lengths != nullptr
-                        ? &(*task.max_key_lengths)[task.output_index] : nullptr);
+                auto* length = task.max_key_lengths != nullptr
+                    ? &(*task.max_key_lengths)[task.output_index] : nullptr;
+                (*task.output)[task.output_index] = task.retention
+                    ? task.memtable->SnapshotSortedWithHistory(*task.retention, length)
+                    : task.memtable->SnapshotSorted(length);
             }
         } catch (...) {
             error = std::current_exception();

@@ -3,6 +3,18 @@
 Status: plan, 2026-10-05. Written for an execution agent. Author approval of the direction: 2026-10-05
 ("let's do all the other stuff"). The Layer integration is explicitly out of scope here.
 
+**Execution priority, revised by the author on 2026-10-05:** prove the functionality and
+performance of **M3-M8 first**, starting with database semantics. Complete the remaining M0-M2
+hardening afterwards. Historical performance-optimization work is complete; its handoffs are
+background and evidence, not an active optimization backlog.
+
+Milestone ids are retained for traceability, but their numeric order is no longer the execution
+order. Pull forward only the parts of M0-M2 that a feature actually needs, such as record types,
+per-record sequences and read visibility. Do not make the complete foundations, recovery or
+integrity programs prerequisites for starting M3. Section 5 gives the revised dependency order.
+The requirements and final production-grade acceptance criteria remain in force: a functionality
+and performance proof does not by itself establish crash durability or complete production readiness.
+
 Goal: turn Axiom from a benchmark-proven point-read engine into a general-purpose, production-grade
 embedded key-value engine that relational layers (tables plus secondary indexes plus transactions)
 and graph layers (adjacency lists, property lookups, traversals) can sit on. Axiom must keep what
@@ -108,6 +120,12 @@ whenever `trlmap_governor_fpr > 0`.
   silently unreadable today.
 
 ### 2.2 Durability: there is no WAL replay
+- **Existing functionality versus deferred hardening.** Axiom already has WAL writing, write
+  completion and fsync machinery. The missing capability described here is record replay on open,
+  together with the explicit recovery guarantees required by DUR. Code review on 2026-10-05
+  confirmed that `LoadWALMetadata` calls `WAL::ReadSequenceNumberRange` (header/footer only), and
+  startup restores the sequence clock before creating a fresh active memtable set. This is not a
+  reason to postpone the M3-M8 functionality proof.
 - **Put path.** A global sequence number is assigned at `src/database.cpp:2408` before both the WAL
   write and the memtable choice.
   - Entries up to 232 bytes go to a lock-free ring (`WalRingEnqueue`, :9334).
@@ -319,10 +337,23 @@ section 6.2.
 ### 3.5 Multi-version semantics (MV)
 - **MV-1** Every record (memtable, WAL and SST) carries a sequence number and type (section 4.1).
 - **MV-2** Compaction keeps, for each user key, the newest version plus the newest version visible to
-  each live snapshot. It drops the rest.
-- **MV-3** Point tombstones are dropped only when no older data for the key can exist below the output
-  and no live snapshot needs them. Below the output means the merge includes the bottom, or the key is
-  outside every lower run's key range.
+  each live snapshot, subject to the tombstone reclamation rules below. It drops the rest.
+- **MV-3** Point tombstones propagate through flush and intermediate compactions while they are
+  needed to suppress older values. They may be dropped only when no older version outside the
+  compaction inputs can become visible and no live snapshot needs the tombstone or the covered
+  versions.
+  - **Author requirement, 2026-10-05:** when a bottom compaction covers all older versions of a key,
+    the winning record is a tombstone, and no live snapshot needs the history, the output must omit
+    both the tombstone and all covered values. Deleted keys must not occupy the compacted bottom
+    indefinitely. This is required reclamation, not an optional optimization.
+  - Reaching the bottom alone is insufficient for a partial or rolling compaction: an older version
+    in another overlapping live run still requires the tombstone. A proven absence of older versions
+    outside the inputs can also permit earlier removal.
+  - Emit no output TRLMap route or durable witness entry on behalf of a fully removed key. Retire
+    the obsolete input routes through the normal compaction publication protocol. Reclaim input
+    files when their reader references permit it; pinned files are reported separately.
+  - A later Put can recreate the key and must survive compaction. Once snapshots needing deleted
+    history are released, a subsequent eligible compaction must reclaim that history.
 - **MV-4** Range tombstones are dropped under the same rule, applied per fragment.
 - **MV-5** Routing memory per physical entry stays at v4's level when no snapshots are live (within
   0.05 bits per entry on the 5B protocol).
@@ -442,9 +473,13 @@ section 6.2.
 
 ## 4. Design decisions (recommended; finalize in spec docs before coding)
 
-Each decision gets its own short spec in `docs/` that the author reviews before implementation
-starts. Specs to write: `docs/format_v2.md`, `docs/wal_v2.md`, `docs/mvcc.md`,
-`docs/column_families.md`, `docs/transactions.md` and `docs/error_model.md`.
+Each decision gets its own short spec in `docs/` that the author reviews before the corresponding
+implementation starts. Write these incrementally with the feature that needs them; completing all
+six is not an M0 gate on starting semantics work. Specs to write: `docs/format_v2.md`,
+`docs/wal_v2.md`, `docs/mvcc.md`, `docs/column_families.md`, `docs/transactions.md` and
+`docs/error_model.md`. Start with the record/type and visibility decisions needed by M3. The full
+WAL recovery spec follows with deferred M1; define error behavior with the APIs that need it and
+complete the error-model spec for M7.
 
 ### 4.1 Record format v2: sequence and type in every record
 
@@ -526,17 +561,21 @@ The new SST record encoding applies to runs with format_version 2:
 
 ### 4.3 Visibility and atomic batches
 
-- Add a **last-visible sequence** (`visible_seq_`).
-  - A batch reserves `count` sequences with a `fetch_add`, inserts into the memtable, then publishes.
-  - `visible_seq_` advances to the highest sequence below which every reservation has completed. Use a
-    completion ring indexed by sequence, or per-writer slots, with a lock-free contiguous-prefix
-    advance.
-- Implicit reads (no snapshot) read at `visible_seq_`. Memtable lookups skip records with
-  `seq > read_seq`.
-- **Risk: this sits on the Put hot path.** Prototype it first and measure Put throughput on the 5B
-  load phase (2.71-2.80M Puts per second today) before building on it. If the cost exceeds the
-  run-to-run spread, use a cheaper design: for example, visibility checked only for batch members via
-  a batch-in-progress bit, with single Puts visible immediately as today.
+- A batch owns a contiguous sequence range and becomes visible atomically. Its acknowledgement
+  follows publication of every operation. Reads and version reclamation must agree on that boundary.
+- **Rejected prototype, 2026-10-05:** a global completed prefix made every ordinary Put/Delete wait
+  for unrelated unfinished writers. Completion scanned a mutex-protected registry and broadcast a
+  shared condition variable. The measured load regression and removal are recorded in
+  `bench/checkpoints/20261005-semantics-visibility/DECISION.md` and
+  `bench/checkpoints/20261005-point-writes/DECISION.md`. Do not restore that barrier.
+- The corrected point-write path clears only its own reservation after memtable publication.
+  Reclamation scans reservations when deciding which tombstones are safe to discard. This provides
+  delayed-writer coverage; it does not yet implement batch publication or snapshots.
+- Settle and test a replacement batch-publication design before exposing `Database::Write`.
+  Preserve independent point-write acknowledgement, bounded memory and the existing TRLMap.
+  Show the ordering against concurrent conflicting writes, readers, rotation and reclamation;
+  a batch-in-progress flag alone is not that proof. Retain the ordinary point-read fast path when
+  no batch requires visibility checks. Measure the resulting design with the existing controls.
 
 ### 4.4 Range tombstones
 
@@ -672,10 +711,64 @@ The new SST record encoding applies to runs with format_version 2:
 
 ## 5. Milestones and implementation tasks
 
-Each milestone ends with every listed test passing, a short result note in
-`docs/production/M<n>-result.md`, and the author's go-ahead before the next milestone. Milestones
-marked **[perf gate]** need the 5B growth protocol against v4 controls before they are accepted
-(section 6.7).
+### Active execution order: functionality and performance first
+
+The author revised the priority on 2026-10-05: **M3 -> M4 -> M5 -> M6 -> M7 -> M8**, followed by
+the remaining **M0-M2** work. Bring the M8 workload harness forward incrementally so each feature
+has a functional test and a representative performance measurement when it lands. Do not wait
+until the end of M8 to find out whether the new semantics perform adequately.
+
+| Stage | Functionality to establish | Evidence |
+|---|---|---|
+| M3 | Point/range deletes and atomic batches | Model comparisons through flush, compaction and clean reopen; concurrent batch visibility; delete/batch workloads |
+| M4 | Snapshots, bounded forward/reverse iterators, MultiGet and GetWithSeq | Snapshot model, reader/compaction lifetime tests, short scans, batched reads and snapshot-pinned churn |
+| M5 | Persistent column families and atomic cross-family batches | Isolation, registry/clean-reopen tests, drop and reclamation workloads |
+| M6 | Transactions, merge operators, filters, TTL and manual compaction | Conflict/isolation tests, read-your-own-writes, relational and graph workloads |
+| M7 | Ingest, checkpoints, backups, options, metrics and operational APIs | Functional round trips, consistent checkpoint/restore reads, observable state and applicable error tests |
+| M8 | C API, binding compatibility, encodings and complete workload coverage | Binding tests, graph/relational/delete workloads, performance reports and capability documentation |
+
+Bring forward only feature-enabling pieces from M0-M2, and implement reader lifetime with M4:
+
+- **API support from M0:** introduce the Status/Slice/options/header pieces needed by the current
+  feature, plus its focused tests. Broad CI/sanitizer/fuzzer integration and unrelated suite hygiene
+  remain later work. Existing failures stay recorded; do not claim a green suite without testing it.
+- **Ordering from M1:** resolve sequence-versus-set ordering and define atomic visibility when
+  implementing batches and snapshots. Recovery, durable watermarks, WAL retention fixes, sync-write
+  guarantees and power-loss testing remain in M1 unless a specific feature needs part of them.
+- **Semantic representation from M2:** carry record type and sequence through memtables, flush,
+  persisted records, readers and compaction. Supply format discrimination and metadata needed to
+  read those records safely. Deletes must survive flush/compaction/clean reopen, and snapshots must
+  preserve the versions they need. A per-key side map is not an acceptable substitute. The complete
+  checksumming, integrity-tooling and upgrade-qualification program remains in M2.
+- **Reader lifetime from M4:** implement safe pinning and deferred deletion with snapshots and
+  iterators, including the separation between recycled routing ids and physical file identity.
+  Long-lived readers must not stall compaction during the functionality proof.
+
+Use the existing WAL machinery where its encoding supports the operation. New operation types
+must have an unambiguous log representation, or their prototype must explicitly require WAL to be
+disabled and reject unsupported WAL-enabled calls. Do not silently log deletes or batches as
+ordinary Puts. Live-reader batch atomicity is part of M3; recovery atomicity and durable transaction
+commit are still required, but their proof belongs to the later M1 phase. Checkpoints and backups
+must still produce consistent, openable copies; a design relying on replaying a WAL tail needs
+that replay capability before its checkpoint/restore claim can pass.
+
+The first implementation slice is **point Delete end to end**: record-type support, memtable,
+flush, compaction, Get/Scan suppression, clean reopen and a mixed Put/Delete reference-model test.
+Then implement atomic WriteBatch and DeleteRange before progressing to M4. Design and test each
+slice against its actual semantics; do not introduce the rest of M0-M2 as an upfront project.
+
+Each milestone ends with the applicable functional tests passing, a short result note in
+`docs/production/M<n>-result.md`, and the author's go-ahead before the next milestone. The result
+note must distinguish functionality/performance evidence from outstanding recovery, integrity and
+production qualification. Deferred requirements remain open and owned by M0-M2. Milestones marked
+**[perf gate]** need the 5B growth protocol against existing v4 controls before their performance
+is accepted (section 6.7). New baselines still require approval under section 1.
+
+### Deferred hardening and original milestone task lists
+
+The lists below retain their ids and detailed tasks. Apply the execution order above; complete
+any feature-enabling item with its consuming milestone and record that fact so it is not repeated
+when the remaining M0-M2 work begins.
 
 ### M0: Foundations and hygiene (no behaviour change)
 1. **Make the suite green.** Investigate `young_run_fold` (fails on main: "capacity progress waited
@@ -731,8 +824,13 @@ marked **[perf gate]** need the 5B growth protocol against v4 controls before th
    comes in M3.
 
 ### M3: Write API [perf gate]
+Start here under the revised execution order. Include the API, typed-record and ordering
+prerequisites identified above; completing M0, M1 and M2 in full is not a prerequisite.
+
 1. `Delete` (WR-1), with tombstones in the memtable, WAL, flush (routed), compaction (MV-3 GC), Get
    (stop at a tombstone), and Scan (suppress).
+   - Include bottom-level reclamation in this first feature: a winning tombstone and its covered
+     versions disappear from eligible compacted output, including their output routes (MV-3).
 2. Visibility and atomic `WriteBatch` (section 4.3; prototype and measure first), WR-4.
 3. `DeleteRange` with the range-tombstone index (section 4.4), WR-2. Include the whole-run deletion
    fast path.
@@ -779,6 +877,8 @@ API, and `DropColumnFamily` via range tombstone plus whole-run deletion.
 8. Configuration consolidation and production `Options` (OP-1, section 4.11).
 
 ### M8: Ecosystem and workloads
+Build the relevant workload drivers alongside M3-M7, then finish coverage and qualification here.
+
 1. The C API (API-2), with full coverage tests.
 2. **The RocksDB C-API shim library (API-3).**
    - Pick the targets: the rust-rocksdb (`librocksdb-sys`) test suite subset and the grocksdb test
@@ -796,7 +896,12 @@ API, and `DropColumnFamily` via range tombstone plus whole-run deletion.
      10, 100 and 1000 next calls, multireadrandom, deleterandom, writebatch.
    - It runs against Axiom (C++ API) and against RocksDB (the repo already builds RocksDB under
      `third_party/rocksdb-*`) with matched memory. **Running RocksDB baselines needs author approval**
-     (rule 1).
+     (rule 1). The author requested the equivalent-functionality RocksDB comparison at 1B records
+     on 2026-10-06. On 2026-10-07 the author clarified that reaching representative
+     equivalent-functionality evaluation is the purpose of this work and directed execution.
+     First graph/relational comparisons needed by this plan are authorized; do not ask again
+     based on the earlier snapshot-pair wording. Preserve the established configuration;
+     this does not authorize tuning sweeps or unjustified repeat controls.
 5. **Short-scan study:** quantify per-run seek cost (reads per short scan against runs per scan) and
    propose options within the constraints, then present them to the author:
    - skipping runs by per-run key range (already in `.rmeta` v4);
@@ -810,6 +915,13 @@ API, and `DropColumnFamily` via range tombstone plus whole-run deletion.
 
 ## 6. Testing plan
 
+During the M3-M8 functionality/performance phase, run focused semantic, model and concurrency
+tests and the applicable performance gates with each feature. Include normal flush, compaction and
+clean reopen in persisted-feature tests. The full crash/power-loss, corruption, sanitizer/fuzzer,
+upgrade and soak qualification below remains required for production-grade v1, and is completed
+with the deferred hardening. Mark each unrun or unsupported gate explicitly; do not report the
+functionality proof as passing that gate.
+
 ### 6.1 Unit tests (per milestone)
 Every new component gets focused tests in the existing style: an executable plus `add_test` with a
 timeout, `TestPeer` friends for white-box checks, and temporary directories under `TMPDIR`.
@@ -822,8 +934,14 @@ Minimums:
   live snapshots.
 - **Tombstone garbage collection:**
   - a tombstone survives non-bottom merges;
-  - it is dropped at the bottom with no snapshots;
-  - it is kept while a snapshot needs it;
+  - after a covering bottom compaction with no snapshots, inspect the output to prove that neither
+    the tombstone nor older values nor routes/witness entries for that removed key were emitted;
+    Get and Scan still show absence after clean reopen;
+  - a partial/rolling bottom compaction retains the tombstone when an older value remains in an
+    overlapping live run outside the inputs, preventing resurrection;
+  - it and the required older values are kept while a snapshot needs them, then reclaimed by an
+    eligible compaction after snapshot release;
+  - Put/Delete/Put preserves the final Put through compaction and clean reopen;
   - SingleDelete semantics.
 - **Range tombstones:**
   - fragmentation;
@@ -903,8 +1021,11 @@ fuzzer that maps bytes to operation sequences against the model (6.2) on a tiny 
 Corpora live in `tests/fuzz/corpus/`.
 
 ### 6.7 Performance regression gates
-- **Micro** (`bench/workloads/micro`, every milestone): `db_bench`-like suite against the M0
-  baseline. Report the throughput and p99 change per operation.
+- **Micro** (`bench/workloads/micro`, each relevant feature): bring this M8 harness forward with
+  the semantics work. Use an applicable existing baseline; M0 completion is not required. Report
+  throughput and p99, and changes where a valid comparison exists. A new operation with no old
+  implementation gets absolute results and its semantic/durability configuration, not an invented
+  speedup. New control/baseline runs still require author approval under section 1.
 - **5B growth protocol** (existing harness, unchanged, adapters compiled against the new headers)
   after M1, M2, M3 and M4. Compare with v4 clr6tdyu and vdpeyybi using the existing scripts:
   `bench/checkpoints/20261005-derived-fill/final_derived.py` is a template that also reports routing
@@ -939,6 +1060,9 @@ checkpoint every hour (verified by opening it). Track memory (RSS flat apart fro
 budgets), file counts and space amplification.
 
 ### 6.10 Acceptance for "production-grade v1"
+This is the final gate after both the M3-M8 functionality/performance phase and the remaining
+M0-M2 hardening. It is not the gate for beginning database-semantics implementation.
+
 All of the following:
 - every requirement in section 3 implemented, or explicitly deferred with author sign-off;
 - suites 6.1 to 6.6 green;

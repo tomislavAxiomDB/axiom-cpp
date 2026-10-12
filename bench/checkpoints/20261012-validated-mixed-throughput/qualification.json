@@ -1,0 +1,142 @@
+{
+  "state": "PASS_EXACT_SOURCE_AND_EXISTING_FULL_RUN_QUALIFICATION_BOUND_FOR_REQUESTED_COMMIT",
+  "created_utc": "2026-10-12T01:26:16.918871+00:00",
+  "implementation_parent_commit": "d4e70187478d399ccabaa742cd1adcaa5d73916d",
+  "source_files_verified_exact": 425,
+  "source_manifest_sha256": "d1cb46a4bff4d22194eb89b7c134d97732051c844ea14f59f81d0c644581e4b7",
+  "native_binary_sha256": "93916499f199ab2f30f0c46999e34d7d621085dd06eafa8b8a3a99e0cb2460ee",
+  "full_packet": "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500",
+  "qualified_source": "/mnt/nvme1/axiom-scan-empty-owner-release.20261011.233500/provenance/source",
+  "qualification_receipts": {
+    "ordinary-build-final": {
+      "sha256": "619497940dba0eb4631ed4da490fa32aef0eb91cfa3f230c4f05309c99559551",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:53:25.637754+00:00"
+    },
+    "sanitizer-build-final": {
+      "sha256": "3e3d9a58616d0b0b3ea58a0d75c18aa16b5d4611ffb8b93416d41473b68fbf08",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:54:45.244857+00:00"
+    },
+    "workload-build-final": {
+      "sha256": "0037945c45cb93578c2c605e543a49fe5d850934476acca16e3b6f4417ee863c",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:50:51.439009+00:00"
+    },
+    "ordinary-checks": {
+      "sha256": "f39fe516567faad55df41bd32831365a250f4d0b0dd0ef7f8553fc69f82badec",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:56:56.284827+00:00"
+    },
+    "sanitizer-checks": {
+      "sha256": "0d0b784de6d59693f154af80567bfd26f5d8b707d3782294cae96613f6e2cb1a",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:58:12.258586+00:00"
+    },
+    "workload-checks": {
+      "sha256": "e70e6cfa66748fe834377baa7ad539f2ed664823165f1aa5414cae2d6a2a1095",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:51:01.322058+00:00"
+    },
+    "supplement-compile": {
+      "sha256": "c31c2f0b3a7d4c557ec4fc5f20f02021a512d3b8c1d4891e624b4f40a24587cf",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:49:06.970255+00:00"
+    },
+    "supplement-link": {
+      "sha256": "f11a67e7ca9289509d78de4da2d8d115b298160658aa161def4b5fc79fbc6d5e",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:54:51.531892+00:00"
+    },
+    "supplement-run": {
+      "sha256": "d0aabd6f73be85c468f12631b36d56c86be7a106c996d963eac5f5ca1b3bb566",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:54:52.494390+00:00"
+    },
+    "full-config-preflight-approved-env": {
+      "sha256": "40ef72adbd99b454c0361a3ebd957683dda077c8f16a81de56d11e22f0150e05",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:58:41.326287+00:00"
+    },
+    "raw-readiness-final": {
+      "sha256": "9b9be9180c7615c650477b7379a32516c04f652c5cdf2424bd47a0b7ecac0e85",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:58:42.407432+00:00"
+    },
+    "full-admission-final": {
+      "sha256": "ef14c85a5e606c95829d714da6f8da47915beb6218904e2be3f07825edc229d1",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:58:43.328897+00:00"
+    },
+    "ordinary-new-fixture-smoke": {
+      "sha256": "5d52425f3b27a97dc7192dbb0233819ed04ea534faf3ae2843d809b7fcc98793",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:53:26.494009+00:00"
+    },
+    "sanitizer-new-fixture-smoke": {
+      "sha256": "014921e962b59ae8f1e90b0216544a270fb2d2beeb27b002c4dcaf30290ec1ca",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:54:47.813249+00:00"
+    },
+    "ordinary-owner-release-smoke": {
+      "sha256": "750277cf9a8ee063979b6daff0cd502668cdf6bfc5efc8b8839a93cbb981c777",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:53:27.097429+00:00"
+    },
+    "sanitizer-owner-release-smoke": {
+      "sha256": "37647da2b3ea9711945b26879ac57acb038535cdb2e1fcc8778bea4595d1f002",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:54:48.819041+00:00"
+    },
+    "ordinary-scan-empty-owner-smoke": {
+      "sha256": "7b0a5d704d70960a43d8a65e7fa149c5557bccc8cdc77c4dda97409b1a599787",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:53:28.833338+00:00"
+    },
+    "sanitizer-scan-empty-owner-smoke": {
+      "sha256": "73c3adaff608bafdc9207d601641b375a6a61fb6f8b94c968d195fd3751a74e8",
+      "actual_numeric_wait": 0,
+      "reaped": true,
+      "finished_utc": "2026-10-11T23:54:51.388962+00:00"
+    }
+  },
+  "release_selected_tests": 42,
+  "sanitizer_selected_tests": 39,
+  "native_commands": 14,
+  "separate_history_batch_smokes_each": 3,
+  "separate_point_owner_smokes_each": 2,
+  "separate_scan_owner_smokes_each": 2,
+  "isolated_sanitizer_flush_pass": true,
+  "storage_backend": "raw /dev/nvme2n1 O_DIRECT",
+  "records": 999561142,
+  "warmup_seconds_required": 600,
+  "measurement_seconds_required": 1800,
+  "all_model_reopen_and_normal_lifecycle_checks_pass": true,
+  "diagnostic_instrumentation_included": false,
+  "benchmark_configuration_changed": false,
+  "single_pass_causality_or_repeatability_established": false,
+  "parent_performance_objective_complete": false,
+  "evidence_files_sha256": {
+    "source-manifest.json": "d1cb46a4bff4d22194eb89b7c134d97732051c844ea14f59f81d0c644581e4b7",
+    "full-run-result.json": "f86b0dd49df20c34bf2ab7e67c131be7c1a33e2ef22f45ea926505e36837a0cc",
+    "normal-closure.json": "301ac2f5d470783ef70574d96e7047dc60d9ac96e005e79aed952cc88bc4dac7",
+    "profile-status.json": "1612fffbe42434a540df11b5164b826540d689276586c404b6674b5c1412cd62"
+  }
+}

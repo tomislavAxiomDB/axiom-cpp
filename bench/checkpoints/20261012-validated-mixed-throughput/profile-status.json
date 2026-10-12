@@ -1,0 +1,212 @@
+{
+  "state": "PASS",
+  "unit": "axiom-ycsb-eval-relational-scan-empty-owner-release-full-233500.service",
+  "service_pid": 1455524,
+  "service_start_ticks": "217354066",
+  "started_utc": "2026-10-11T23:58:58Z",
+  "steps": [
+    {
+      "name": "diagnostic",
+      "command": [
+        "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500/axiom-relational-mixed",
+        "--db",
+        "/mnt/nvme1/axiom-snapshot-throughput.20261006.ide_rx2y/axiom/representative/db/axiom-scan-empty-owner-release-full.20261011.233500",
+        "--profile",
+        "validated-production-v1",
+        "--profile-lock",
+        "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500/snapshot_production_profile.json",
+        "--target-records",
+        "1000000000",
+        "--districts",
+        "10",
+        "--customers",
+        "3000",
+        "--items",
+        "100000",
+        "--orders",
+        "3000",
+        "--lines",
+        "10",
+        "--stock-window",
+        "20",
+        "--stock-threshold",
+        "20",
+        "--writers",
+        "16",
+        "--readers",
+        "96",
+        "--seconds",
+        "1800",
+        "--queries",
+        "10000",
+        "--value-bytes",
+        "128",
+        "--validation-keys",
+        "10000",
+        "--mixed-profile",
+        "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500/relational_mixed_profile.json"
+      ],
+      "started_utc": "2026-10-11T23:58:59Z",
+      "process_group": {
+        "schema": 1,
+        "signals": [],
+        "reaped_children": [],
+        "pid": 1455549,
+        "start_ticks": "217354167",
+        "pgid": 1455549,
+        "started_utc": "2026-10-11T23:58:59.887483+00:00",
+        "cleanup_timeout_seconds": 90.0,
+        "scope": "exclusive arm group; escaped adopted children rejected",
+        "popen_pid": 1455549,
+        "independent_children": [
+          {
+            "pid": 1455550,
+            "state": "R",
+            "ppid": 1455524,
+            "pgid": 1455550,
+            "start_ticks": "217354168"
+          }
+        ],
+        "drain_started_utc": "2026-10-11T23:58:59.888186+00:00",
+        "returncode": 0,
+        "leader_reaped_utc": "2026-10-12T00:44:48.955540+00:00",
+        "state": "DRAINED",
+        "drained_utc": "2026-10-12T00:44:48.955555+00:00"
+      },
+      "pid": 1455549,
+      "start_ticks": "217354167",
+      "pgid": 1455549,
+      "returncode": 0,
+      "finished_utc": "2026-10-12T00:44:48Z"
+    }
+  ],
+  "scope": "Original qualified macro0 native; fresh load +600s warmup +1800s measurement; passive resources.",
+  "representative_acceptance": false,
+  "source_trial_accepted": false,
+  "parent_complete": false,
+  "pool_reformatted": false,
+  "retained_root_replaced": false,
+  "perf_launched": false,
+  "capacity": {
+    "nvme_free_bytes": 2006717935616,
+    "existing_nvme_headroom_floor_bytes": 429496729600,
+    "nvme_scratch_budget_bytes": 8589934592,
+    "root_free_bytes": 12362571776,
+    "root_floor_bytes": 1191182336,
+    "archive_destination": "/mnt/ebs-archive",
+    "archive_free_bytes": 67851235328,
+    "archive_budget_bytes": 116391936,
+    "budget_is_not_a_proven_trace_or_compression_upper_bound": true
+  },
+  "idle_before": [
+    {
+      "command": [
+        "findmnt",
+        "-rn",
+        "-S",
+        "/dev/nvme2n1"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "sudo",
+        "-n",
+        "fuser",
+        "-v",
+        "/dev/nvme2n1"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "stage_timing_enabled": false,
+  "native_process_group": {
+    "schema": 1,
+    "signals": [],
+    "reaped_children": [],
+    "pid": 1455549,
+    "start_ticks": "217354167",
+    "pgid": 1455549,
+    "started_utc": "2026-10-11T23:58:59.887483+00:00",
+    "cleanup_timeout_seconds": 90.0,
+    "scope": "exclusive arm group; escaped adopted children rejected",
+    "popen_pid": 1455549,
+    "independent_children": [
+      {
+        "pid": 1455550,
+        "state": "R",
+        "ppid": 1455524,
+        "pgid": 1455550,
+        "start_ticks": "217354168"
+      }
+    ],
+    "drain_started_utc": "2026-10-11T23:58:59.888186+00:00",
+    "returncode": 0,
+    "leader_reaped_utc": "2026-10-12T00:44:48.955540+00:00",
+    "state": "DRAINED",
+    "drained_utc": "2026-10-12T00:44:48.955555+00:00"
+  },
+  "passive_supervisor": {
+    "command": [
+      "/usr/bin/python3",
+      "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500/passive_supervisor.py",
+      "--packet",
+      "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500",
+      "--native-pid",
+      "1455549",
+      "--native-start-ticks",
+      "217354167",
+      "--cleanup-seconds",
+      "90.0"
+    ],
+    "pid": 1455550,
+    "registered": true,
+    "start_ticks": "217354168",
+    "state": "R",
+    "pgid": 1455550,
+    "returncode": 0,
+    "finished_utc": "2026-10-12T00:44:49Z"
+  },
+  "native_completion": {
+    "delivered_orders": 5706413,
+    "event": "complete",
+    "new_orders": 64536746,
+    "payment_cents": 15366525366530,
+    "payments": 61469163,
+    "peak_rss_kib": 5408252,
+    "status": "PASS"
+  },
+  "diagnostic_output_sha256": "2b854d95978bfabde97666025f3402e45e83a3d5888839cf427c3a323f41f818",
+  "stage_coverage_sha256": "43d827e83b2a7e4e0fb401ec7eed96a0deb42634eb1a5ccc50b24b754ccc520b",
+  "idle_after": [
+    {
+      "command": [
+        "findmnt",
+        "-rn",
+        "-S",
+        "/dev/nvme2n1"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "sudo",
+        "-n",
+        "fuser",
+        "-v",
+        "/dev/nvme2n1"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-12T00:44:49Z"
+}

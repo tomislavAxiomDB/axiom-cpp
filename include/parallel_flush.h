@@ -19,6 +19,10 @@ std::optional<BucketMetadata> FlushSortedRanges(
     size_t chunk_num_pages, int zstd_compression_level, TRLMap* trl_map,
     FlushSortExecutor& executor, bool align_small_records, PhaseTrace& trace,
     FlushProfileStats& profile, bool& selected, std::error_code& error,
-    size_t reserved_workspace_bytes = 0);
+    size_t reserved_workspace_bytes = 0,
+    uint32_t record_format = kLegacyRecordFormat,
+    uint64_t record_base_seq = 0, uint64_t record_max_seq = 0,
+    RangeTombstoneImage::Ptr range_tombstones = {}, uint64_t file_number = 0,
+    const VersionRetention* retention = nullptr);
 
 }  // namespace axiom

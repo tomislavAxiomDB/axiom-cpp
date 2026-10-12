@@ -22,7 +22,7 @@ struct TRLMapFlushLazyBatchTestAccess {
     static std::vector<uint8_t> Authority(TRLMap& map) {
         auto freeze = map.AcquireSweepWidthFreeze();
         std::lock_guard<std::mutex> writer(map.widen_mutex_);
-        const auto* migration = map.layout_->mig;
+        const auto* migration = map.layout_->levels.at(0).migration;
         if (migration == nullptr || !migration->lazy_regeneration_widen)
             throw std::runtime_error("fixture has no lazy authority namespace");
         std::vector<uint8_t> result(migration->old_num_chunks);
@@ -35,10 +35,11 @@ struct TRLMapFlushLazyBatchTestAccess {
         auto freeze = map.AcquireSweepWidthFreeze();
         std::lock_guard<std::mutex> writer(map.widen_mutex_);
         const auto& layout = *map.layout_;
-        if (layout.mig == nullptr || parent >= layout.mig->old_num_chunks)
+        const auto* migration = layout.levels.at(0).migration;
+        if (migration == nullptr || parent >= migration->old_num_chunks)
             throw std::runtime_error("invalid fixture parent");
         return map.MigrateLazyWidenParentWidthFrozen(
-            layout, 0, layout.mig->old_chunk_base + parent, true);
+            layout, 0, layout.levels[0].baseChunk + parent, true);
     }
 
     static void Scalar(TRLMap& map, std::vector<uint64_t> hashes, uint16_t value) {
@@ -85,7 +86,7 @@ struct TRLMapFlushLazyBatchTestAccess {
         TRLMap& map, uint64_t hash, uint16_t value) {
         auto freeze = map.AcquireSweepWidthFreeze();
         std::lock_guard<std::mutex> writer(map.widen_mutex_);
-        const auto* migration = map.layout_->mig;
+        const auto* migration = map.layout_->levels.at(0).migration;
         if (migration == nullptr || !migration->lazy_regeneration_widen)
             throw std::runtime_error("replacement fixture has no staged namespace");
         uint32_t level_index = 0;
@@ -149,8 +150,9 @@ struct TRLMapFlushLazyBatchTestAccess {
             }
         };
         for (const auto& level : map.layout_->levels) capture(level);
-        if (map.layout_->mig != nullptr)
-            for (const auto& level : map.layout_->mig->staging_levels) capture(level);
+        for (size_t li = 0; li < map.layout_->levels.size(); ++li)
+            if (const auto* migration = map.layout_->levels[li].migration)
+                capture(migration->staging_levels[li]);
         return result;
     }
 };

@@ -21,7 +21,7 @@ struct TRLMapInPlaceInsertTestAccess {
         auto freeze = map.AcquireSweepWidthFreeze();
         std::lock_guard<std::mutex> writer(map.widen_mutex_);
         const auto& level = map.layout_->levels.at(0);
-        if (map.layout_->mig != nullptr) throw std::runtime_error("unexpected fixture migration");
+        if (level.migration != nullptr) throw std::runtime_error("unexpected fixture migration");
         std::vector<State> result;
         for (uint64_t local = 0; local < level.chunkCount; ++local) {
             const auto index = level.baseChunk + local;

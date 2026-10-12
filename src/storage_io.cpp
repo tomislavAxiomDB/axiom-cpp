@@ -1030,6 +1030,14 @@ int rename(const char* from, const char* to) {
         return 0;
     });
 }
+int link(const char* from, const char* to) {
+    return Posix([&]() {
+        std::string source, destination;
+        if (FindVolume(from, &source) || FindVolume(to, &destination))
+            Fail(EXDEV, "hard link involving a pool backend");
+        return ::link(from, to);
+    });
+}
 int ftruncate(int fd, off_t size) {
     if (!IsPoolFd(fd)) return ::ftruncate(fd, size);
     return Posix([&]() {

@@ -8,6 +8,8 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <system_error>
+#include "record_format.h"
 
 namespace axiom {
 
@@ -53,7 +55,11 @@ public:
               bool enable_prefetch = true,
               CompactionReadPipeline* read_pipeline = nullptr,
               size_t read_chunk_bytes = 0,
-              OptionalCompactionIo* optional_io = nullptr);
+              OptionalCompactionIo* optional_io = nullptr,
+              // Zero discovers the codec from the run metadata, retaining
+              // legacy decoding for raw SST fixtures without metadata.
+              uint32_t record_format = 0,
+              uint64_t record_base_seq = 0, uint64_t legacy_sequence = 0);
 
     // Issue the first chunk without consuming it. Cooperative MergePartition
     // calls this on every opened cursor before asking any cursor for its first
@@ -65,6 +71,9 @@ public:
     // Stream the next key-value pair. key and value are overwritten.
     // Returns true if a pair was read; false when the run is exhausted or on error.
     bool Next(std::vector<uint8_t>& key, std::vector<uint8_t>& value);
+    uint64_t LastSequence() const { return last_sequence_; }
+    RecordType LastType() const { return last_type_; }
+    std::error_code Status() const { return status_; }
 
     struct RecordView {
         const uint8_t* key_data = nullptr;
@@ -76,6 +85,8 @@ public:
         // headers already stripped. No second encoded-record buffer exists.
         const uint8_t* encoded_data = nullptr;
         size_t encoded_size = 0;
+        uint64_t sequence = 0;
+        RecordType type = RecordType::kPut;
 
         bool IsBorrowed() const { return encoded_data != nullptr; }
     };
@@ -109,6 +120,7 @@ public:
     // Unlike GetCurrentSstIndex this never points beyond a prefetched but not
     // yet emitted cursor key, so it is a safe source-retirement frontier.
     size_t GetLastRecordSstIndex() const { return last_record_sst_index_; }
+    size_t GetLastRecordPage() const { return last_record_page_; }
 
     bool IsOpen() const { return !sst_paths_.empty() && read_buffer_ != nullptr; }
 
@@ -173,6 +185,7 @@ private:
     bool ReadStreamByte(uint8_t* byte, bool* refilled = nullptr);
     bool ReadStreamVarint(uint32_t* value, uint8_t bytes[5],
                           size_t* byte_count, bool* refilled = nullptr);
+    bool ReadStreamVarint64(uint64_t* value, bool* refilled = nullptr);
     bool CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
                          bool* refilled = nullptr);
     void ReleaseRecordView() noexcept;
@@ -183,6 +196,12 @@ private:
     size_t LogicalToFileOffset(size_t logical_offset) const;
 
     std::vector<std::string> sst_paths_;
+    uint32_t record_format_ = kLegacyRecordFormat;
+    uint64_t record_base_seq_ = 0;
+    uint64_t legacy_sequence_ = 0;
+    uint64_t last_sequence_ = 0;
+    RecordType last_type_ = RecordType::kPut;
+    std::error_code status_;
     std::vector<uint64_t> sst_page_offsets_;  // cumulative pages before each file
     uint64_t total_pages_ = 0;
 
@@ -225,6 +244,7 @@ private:
     int current_fd_ = -1;
     uint64_t global_page_ = 0;
     size_t last_record_sst_index_ = 0;
+    size_t last_record_page_ = 0;
 
     uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned; payload compacted in place
     size_t read_chunk_bytes_ = 0;         // exact allocation/read size for this cursor

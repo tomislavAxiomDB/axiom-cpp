@@ -189,6 +189,32 @@ struct PackedRouteRunSpan {
     uint32_t runends = 0;
 };
 
+// Return the entry immediately after the requested continuation bit, or the
+// valid extent on underrun. The caller supplies its existing periodic masks:
+// bit zero of each entry is a continuation, including entries wider than a
+// machine word. Retain the word rank and select within the last word instead
+// of recounting the packed prefix entry by entry. No padding or scratch exists.
+inline uint32_t FindPackedRouteRunEnd(
+    const uint8_t* data, uint32_t entries, uint32_t bits_per_entry,
+    uint32_t requested_runends, const uint64_t* masks, size_t mask_count) {
+    if (requested_runends == 0 || entries == 0) return 0;
+    if (bits_per_entry == 0 || mask_count == 0) return entries;
+    const size_t total_bits = static_cast<size_t>(entries) * bits_per_entry;
+    uint32_t remaining = requested_runends;
+    for (size_t bit = 0, word = 0; bit < total_bits; bit += 64, ++word) {
+        const auto width = static_cast<uint32_t>(std::min<size_t>(64, total_bits - bit));
+        uint64_t ends = LoadPackedRouteWord(data, bit, width) & masks[word % mask_count];
+        const auto found = static_cast<uint32_t>(__builtin_popcountll(ends));
+        if (found < remaining) {
+            remaining -= found;
+            continue;
+        }
+        while (remaining > 1) { ends &= ends - 1u; --remaining; }
+        return static_cast<uint32_t>((bit + __builtin_ctzll(ends)) / bits_per_entry + 1u);
+    }
+    return entries;
+}
+
 // Copy through exactly the requested runend using the same loaded word for
 // run discovery and output. The valid source extent is available_entries,
 // not a padded machine word. Bits outside the copied destination span survive.

@@ -1,3 +1,4 @@
+#include "compaction_retirement_gate.h"
 // A tiny proactive cohort must grow the resident preterminal run, not occupy
 // its last slot and manufacture demand for a rewrite of the large bottom.
 // Use real durable SSTs and the normal scheduler; repeat after reopen while
@@ -28,6 +29,7 @@
 
 namespace axiom {
 struct YoungRunFoldTestPeer {
+    static inline std::shared_ptr<const BucketMetadata> pinned_image;
     static void CheckBottomTopologyPlan(Database& db) {
         const size_t tiers = db.bucket_id_allocator_->NumTiers();
         const auto plans = db.SnapshotScanFoldTopology(tiers);
@@ -62,17 +64,19 @@ struct YoungRunFoldTestPeer {
         if (plans.front().target.work_pages != 2 * pages)
             throw std::runtime_error("production topology cost omitted resident or included giant sibling");
     }
-    static uint16_t Pin(Database& db) {
+    static uint16_t PinAndInspect(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         const auto runs = db.bucket_id_allocator_->GetCompleteRunsInTier(2);
         if (runs.size() != 2) throw std::runtime_error("missing young resident");
         const uint16_t physical = static_cast<uint16_t>(runs.back().id);
-        db.bucket_reader_refs_[physical].fetch_add(1, std::memory_order_acq_rel);
+        if (pinned_image) throw std::runtime_error("overlapping test pins");
+        pinned_image = db.bucket_metadata_.at(physical);
+        test::CompactionRetirementGate::Arm(db.config_.data_directory, pinned_image->bucket_id);
         return physical;
     }
-    static void Release(Database& db, uint16_t physical) {
-        db.bucket_reader_refs_[physical].fetch_sub(1, std::memory_order_acq_rel);
-        db.reader_quiesce_cv_.notify_all();
+    static void Release(Database&, uint16_t) {
+        test::CompactionRetirementGate::Release();
+        pinned_image.reset();
     }
     static bool Published(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
@@ -355,7 +359,7 @@ void RunRound(const std::filesystem::path& directory, size_t round,
         config.fold_idle_ms = 60000;
         axiom::Database database(config);
         axiom::YoungRunFoldTestPeer::CheckTopologyPlan(database);
-        const uint16_t pinned = axiom::YoungRunFoldTestPeer::Pin(database);
+        const uint16_t pinned = axiom::YoungRunFoldTestPeer::PinAndInspect(database);
         old_physical = pinned;
         // Even with a foldable cohort and an expired idle timer, point-only
         // traffic must leave the two residents and all feeder data untouched.
@@ -552,7 +556,7 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
     config.fold_idle_ms = 0; // Required work must not consult scan demand at all.
     {
         axiom::Database database(config);
-        const uint16_t pinned = axiom::YoungRunFoldTestPeer::Pin(database);
+        const uint16_t pinned = axiom::YoungRunFoldTestPeer::PinAndInspect(database);
         const size_t first_key = model.rbegin()->first + 1;
         try {
             for (size_t flush = 0; flush < 2; ++flush) {
@@ -664,7 +668,7 @@ void CheckOptionalBottomProgress(const std::filesystem::path& directory) {
                 "full penultimate cohort rewrote bottom for point-only traffic");
         CheckBottomUnchanged(original_files);
         const auto bottom_before = database.GetTRLMap()->GetLevelLayout()[4].cfg;
-        const uint16_t pinned = axiom::YoungRunFoldTestPeer::Pin(database);
+        const uint16_t pinned = axiom::YoungRunFoldTestPeer::PinAndInspect(database);
         std::atomic<bool> done{false}, reader_ok{true};
         std::atomic<size_t> observations{0};
         std::thread reader([&] {

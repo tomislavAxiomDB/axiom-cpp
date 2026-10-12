@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <map>
 #include <random>
@@ -25,6 +26,39 @@ namespace axiom {
 // streaming-seal publication helper, using real flushed SSTs. No timing hooks,
 // fake readers, or changes to the tiering engine.
 struct ScanCoverageTestPeer {
+    static bool CachedPageAvoidsDescriptorWait(Database& db) {
+        std::shared_ptr<const BucketMetadata> metadata;
+        {
+            std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            if (db.bucket_metadata_.size() != 1) return false;
+            metadata = db.bucket_metadata_.begin()->second;
+        }
+        if (metadata->sstable_ids.empty()) return false;
+        alignas(4096) std::array<uint8_t, 4096> expected{}, actual{};
+        Database::ScanPageRead warm{metadata.get(), 0, 1, expected.data()};
+        db.ReadScanPages(&warm, 1);
+        if (warm.result != static_cast<ssize_t>(expected.size())) return false;
+        const Database::FdCache::Key key{metadata->fd_cache_incarnation,
+                                        metadata->sstable_ids.front()};
+        auto& shard = db.fd_cache_->shards[Database::FdCache::ShardOf(key)];
+        std::unique_lock<std::mutex> held(shard.mu);
+        std::promise<void> entered;
+        auto started = entered.get_future();
+        auto read = std::async(std::launch::async, [&] {
+            Database::ScanPageRead request{metadata.get(), 0, 1, actual.data()};
+            entered.set_value();
+            db.ReadScanPages(&request, 1);
+            return request.result;
+        });
+        started.wait();
+        const bool independent = read.wait_for(std::chrono::seconds(1)) ==
+                                 std::future_status::ready;
+        held.unlock(); // Always drain the failed baseline before destroying DB.
+        const auto bytes = read.get();
+        if (!independent) std::cerr << "cached scan waited on descriptor shard\n";
+        return independent && bytes == static_cast<ssize_t>(expected.size()) && actual == expected;
+    }
+
     static std::vector<uint16_t> Buckets(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         std::vector<uint16_t> result;
@@ -254,6 +288,14 @@ struct ScanCoverageTestPeer {
         BucketMetadata snapshot = *db.bucket_metadata_.at(output);
         snapshot.pending_compaction_max_seq = enable
             ? std::optional<uint64_t>(range->second) : std::nullopt;
+        if (enable && snapshot.record_format == kTypedRecordFormat) {
+            // This fixture has one record per run, whose encoded delta is
+            // zero. A real compaction preserves its source sequence. Adjust
+            // the decode base as well as the legacy run-recency hint.
+            const auto& original = *db.bucket_metadata_.at(source);
+            snapshot.record_base_seq = original.record_base_seq;
+            snapshot.record_max_seq = original.record_max_seq;
+        }
         db.PublishBucketMetadataLocked(output, std::move(snapshot));
     }
 };
@@ -378,6 +420,25 @@ axiom::DatabaseConfig Config(const std::string& dir, bool aligned,
     c.trlmap_lookahead_bits = 8;
     c.malloc_trim_interval_ms = 0;
     return c;
+}
+
+bool CheckCachedScanDescriptor() {
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("axiom-cached-scan-descriptor-" + std::to_string(::getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } cleanup{dir};
+    auto config = Config(dir.string(), true, 4096);
+    axiom::Database db(config);
+    Model model;
+    for (uint32_t i = 0; i < 128; ++i) {
+        if (!Put(db, model, i, 0, 128)) return false;
+    }
+    db.ForceFlush();
+    const bool passed = axiom::ScanCoverageTestPeer::CachedPageAvoidsDescriptorWait(db);
+    db.Shutdown();
+    return passed;
 }
 
 bool CheckCoveredSources(bool streaming_seal = false) {
@@ -603,7 +664,6 @@ bool CheckUnpublishedScanPages(bool continuation) {
     axiom::Database db(config);
     Model model;
     const uint64_t key_count = continuation ? 3 : 24;
-    const size_t value_len = continuation ? 9000 : 4083;
     std::vector<uint16_t> known;
     const auto write_run = [&]() -> uint16_t {
         const bool output_pass = !known.empty();
@@ -614,7 +674,11 @@ bool CheckUnpublishedScanPages(bool continuation) {
             // the authoritative source value outside published coverage.
             if (!Put(db, output_pass ? unpublished_output : model, key,
                      continuation && output_pass && key == 1 ? 99 : 1,
-                     value_len)) return UINT16_MAX;
+                     // Keep one complete typed record per page in the gap
+                     // fixture, including the sequence tag's variable width.
+                     continuation ? 9000 :
+                         4083 - axiom::RecordVarint64Size((key << 3) | 1)))
+                return UINT16_MAX;
         db.ForceFlush();
         auto now = axiom::ScanCoverageTestPeer::Buckets(db);
         std::vector<uint16_t> added;
@@ -664,14 +728,15 @@ bool CheckUnpublishedScanPages(bool continuation) {
     return true;
 }
 
-bool CheckPendingRecency() {
+bool CheckPendingRecency(uint32_t format) {
     const auto dir = std::filesystem::temp_directory_path() /
-        ("axiom-pending-recency-" + std::to_string(::getpid()));
+        ("axiom-pending-recency-" + std::to_string(format) + "-" + std::to_string(::getpid()));
     struct Cleanup {
         std::filesystem::path path;
         ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path, ec); }
     } cleanup{dir};
     auto config = Config(dir.string(), true);
+    config.record_format_version = format;
     config.k_l0 = 8;
     config.k_general = 8;
     config.l0_max_generations = 8;
@@ -730,10 +795,11 @@ bool CheckScanStopsAtLimit() {
     axiom::Database db(Config(dir.string(), true));
     Model model;
     // One record fills the 4094-byte page payload exactly: key varint (1),
-    // key (8), value varint (2), value (4083). Advancing past any emitted
+    // key (8), sequence/type tag (1), value varint (2), value (4082).
+    // Advancing past any emitted
     // record therefore decodes a new page. No cache or concurrent writers.
     for (uint64_t key = 0; key < 16; ++key) {
-        if (!Put(db, model, key, 1, 4083)) return false;
+        if (!Put(db, model, key, 1, 4082)) return false;
     }
     db.ForceFlush();
 
@@ -759,6 +825,19 @@ bool CheckScanStopsAtLimit() {
                   << " decoded=" << decoded << " waves=" << waves << '\n';
     }
 
+    // Train both iterators on a short walk before introducing a later error.
+    // Their next seeks may speculate, but already verified records must remain
+    // readable and the error must surface at the actual failing boundary.
+    auto forward = db.NewIterator();
+    auto reverse = db.NewIterator();
+    const Key first = EncodeKey(0), fourth = EncodeKey(3), third = EncodeKey(2);
+    forward->Seek(axiom::Slice(first.data(), first.size()));
+    for (size_t i = 0; i < 3 && forward->Valid(); ++i) forward->Next();
+    reverse->SeekForPrev(axiom::Slice(fourth.data(), fourth.size()));
+    for (size_t i = 0; i < 2 && reverse->Valid(); ++i) reverse->Prev();
+    if (!forward->Valid() || !reverse->Valid() ||
+        !forward->status().ok() || !reverse->status().ok()) return false;
+
     // Corrupt ONLY the second page of this test's private SST. A one-record
     // result is already complete on page zero and must still succeed; asking
     // for two records must continue to surface the decoder error. This also
@@ -782,6 +861,34 @@ bool CheckScanStopsAtLimit() {
         ::fsync(fd) == 0;
     const int close_result = ::close(fd);
     if (!corrupted || close_result != 0) return false;
+    const auto at = [](const axiom::Iterator& cursor, const Key& key) {
+        return cursor.Valid() && cursor.status().ok() &&
+            cursor.key().compare(axiom::Slice(key.data(), key.size())) == 0;
+    };
+    forward->Seek(axiom::Slice(first.data(), first.size()));
+    if (!at(*forward, first)) {
+        std::cerr << "lookahead error invalidated a valid seek prefix\n";
+        return false;
+    }
+    forward->Next();
+    if (forward->Valid() || forward->status().ok()) {
+        std::cerr << "iterator hid the deferred forward error\n";
+        return false;
+    }
+    forward->Seek(axiom::Slice(third.data(), third.size()));
+    if (!at(*forward, third)) {
+        std::cerr << "fresh seek retained an unrelated deferred error\n";
+        return false;
+    }
+    reverse->SeekForPrev(axiom::Slice(fourth.data(), fourth.size()));
+    if (!at(*reverse, fourth)) return false;
+    reverse->Prev();
+    if (!at(*reverse, third)) return false;
+    reverse->Prev();
+    if (reverse->Valid() || reverse->status().ok()) {
+        std::cerr << "iterator hid the deferred reverse error\n";
+        return false;
+    }
     if (!CheckScan(db, model, EncodeKey(0), 1, "unneeded-corrupt-page"))
         return false;
     std::vector<axiom::Database::ScanRecord> got;
@@ -925,6 +1032,8 @@ int main(int argc, char** argv) {
     ::setenv("AXIOM_WAL_DIRECT", "0", 1);
     ::setenv("AXIOM_WAL_SFR", "0", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
+    if (argc == 2 && std::string(argv[1]) == "--check-cached-scan-descriptor")
+        return CheckCachedScanDescriptor() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-small-cache") {
         // Exercise real cache-backed reads through flush/merge/reopen with
         // tiny budgets, including values spanning multiple physical pages.
@@ -935,7 +1044,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--check-pending-recency")
-        return CheckPendingRecency() ? 0 : 1;
+        return CheckPendingRecency(axiom::kLegacyRecordFormat) &&
+               CheckPendingRecency(axiom::kTypedRecordFormat) ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-scan-coverage") {
         ::setenv("AXIOM_IO_SCHED_MODE", "off", 1);
         return CheckCoveredSources() ? 0 : 1;

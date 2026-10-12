@@ -1,0 +1,45 @@
+{
+  "graph": {
+    "records": 1000000000,
+    "degree": 100,
+    "writers": 16,
+    "readers": 96,
+    "read-seconds": 60,
+    "queries": 10000,
+    "value-bytes": 128,
+    "validation-keys": 10000,
+    "scan-lengths": "10,100"
+  },
+  "relational-mixed": {
+    "target-records": 1000000000,
+    "districts": 10,
+    "customers": 3000,
+    "items": 100000,
+    "orders": 3000,
+    "lines": 10,
+    "stock-window": 20,
+    "stock-threshold": 20,
+    "writers": 16,
+    "readers": 96,
+    "seconds": 1800,
+    "queries": 10000,
+    "value-bytes": 128,
+    "validation-keys": 10000
+  },
+  "relational": {
+    "target-records": 1000000000,
+    "districts": 10,
+    "customers": 3000,
+    "items": 100000,
+    "orders": 3000,
+    "lines": 10,
+    "stock-window": 20,
+    "stock-threshold": 20,
+    "writers": 16,
+    "readers": 96,
+    "seconds": 60,
+    "queries": 10000,
+    "value-bytes": 128,
+    "validation-keys": 10000
+  }
+}

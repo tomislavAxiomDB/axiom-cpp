@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <set>
+#include <map>
 #include <system_error>
 #include <mutex>
 #include <optional>
@@ -18,9 +19,10 @@ namespace axiom {
 // Tiers (size-tiered compaction): the ID space is partitioned into disjoint
 // per-tier ranges. Logical order need not equal physical-ID order: geometric
 // deepening appends fresh IDs but can publish their range at any logical
-// position. A run's tier membership is implicit in its bucket ID.
+// position. A replacement generation belongs to its bound logical route's tier.
 // L0 runs draw from tier 0; compaction outputs draw from an explicit tier.
 class BucketIdAllocator {
+  friend struct DatabaseSequenceReadTestPeer;
 public:
   // A live run described for tier scheduling.
   struct TierRun {
@@ -33,6 +35,7 @@ public:
     // physical L0 run.  Ordinary flushes use one; coalesced flushes use more.
     uint32_t generation_span = 1;
     uint32_t route_value = UINT32_MAX;
+    uint64_t file_number = 0;
   };
 
   // data_directory: where marker files live (e.g. same as DB data dir).
@@ -66,7 +69,13 @@ public:
                             uint64_t generation_seq, uint32_t generation_slot,
                             uint32_t generation_span,
                             uint32_t runs_per_generation,
-                            uint32_t max_generations, std::error_code& ec);
+                            uint32_t max_generations, std::error_code& ec,
+                            uint64_t file_number = 0, bool defer_marker = false);
+
+  // Commit an ingestion reservation only after every run file is durable.
+  // A false result after rename is ambiguous: published is then true and
+  // the caller must preserve the complete run for recovery.
+  bool CommitL0(uint32_t bucket_id, bool& published, std::error_code& ec);
 
   // Call when an L0 run has completed (advances next_seq and marks the run complete,
   // making it eligible for tier compaction scheduling).
@@ -85,11 +94,13 @@ public:
 
   // A spare PHYSICAL generation of an existing value. It does not enlarge the
   // routing window. The caller exclusively owns replacement of that value.
+  // A complete manual rewrite uses detached IDs above all tier ranges, so a
+  // full logical tier can be replaced without consuming another routing slot.
   std::string AllocateRunGeneration(uint32_t tier, uint16_t route_value,
-                                    std::error_code& ec);
+                                    std::error_code& ec, bool detached = false);
   uint32_t RouteValue(uint32_t physical) const;
 
-  // Tier index owning this bucket ID, or -1 if the ID is out of every tier's range.
+  // Tier of the live/reserved generation's route, otherwise of the numeric ID.
   int TierOfBucket(uint32_t bucket_id) const;
 
   // Number of configured tiers (>= 1; 1 when no explicit ranges were given).
@@ -117,7 +128,7 @@ public:
   // Inclusive [lo, hi] bucket-ID range owned by a tier.
   std::pair<uint32_t, uint32_t> TierRange(uint32_t tier) const;
 
-  // Complete runs whose IDs fall in the given tier, oldest first
+  // Complete runs whose logical routes fall in the given tier, oldest first
   // (max_seq ascending). Runs still being written are excluded.
   std::vector<TierRun> GetCompleteRunsInTier(uint32_t tier) const;
   size_t GetPhysicalRunCountInTier(uint32_t tier) const;
@@ -135,7 +146,8 @@ public:
   // Returns false on error (ec set).
   bool RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq, uint64_t max_seq,
                             std::error_code& ec, bool complete = true,
-                            std::optional<uint16_t> route_value = std::nullopt);
+                            std::optional<uint16_t> route_value = std::nullopt,
+                            uint64_t file_number = 0);
 
   // Make an incrementally published output eligible for normal tier
   // selection after its final seal. A crash forgets only this scheduling bit;
@@ -163,7 +175,7 @@ public:
   // Format bucket ID string from numeric id.
   static std::string BucketIdToString(uint32_t bucket_id);
 
-  // Parse numeric id from bucket_id string (e.g. "bucket-5" -> 5). Returns max_bucket_id+1 on parse failure.
+  // Parse an ordinary or live/reserved detached ID. UINT32_MAX on failure.
   uint32_t ParseBucketId(const std::string& bucket_id) const;
 
 private:
@@ -177,6 +189,7 @@ private:
     uint32_t generation_span = 1;
     uint32_t route_value = UINT32_MAX;
     bool complete = true;  // false only for an L0 run between AllocateForL0 and NotifyL0Complete
+    uint64_t file_number = 0;
   };
 
   std::string data_directory_;
@@ -187,9 +200,11 @@ private:
   std::vector<RunInfo> runs_;           // all live runs (have a marker)
   std::vector<uint32_t> free_set_;     // IDs that do not have a marker
   std::set<uint32_t> pending_ids_;     // IDs reserved by AllocateBucket(), not yet registered
+  std::map<uint32_t, uint16_t> pending_generation_routes_; // one entry per replacement job
 
   bool removeOrphanMarkers(std::error_code& ec);
-  std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq) const;
+  std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq,
+                         uint64_t file_number) const;
   std::string l0GenerationPath(uint32_t id) const;
   int tierOfLocked(uint32_t bucket_id) const;
   std::string allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec);

@@ -257,6 +257,60 @@ void CheckFragmentPrefixIsolation(const std::filesystem::path& temporary,
     }
 }
 
+void CheckEmptyFragments(const std::filesystem::path& temporary,
+                         const std::vector<uint8_t>& fence) {
+    auto require = [](bool good, const char* reason) {
+        if (!good) throw std::runtime_error(reason);
+    };
+    // Leading, interior, trailing and entirely empty consumed ranges must
+    // survive publication without inventing a record page or fence.
+    for (unsigned live_mask = 0; live_mask < 8; ++live_mask) {
+        const auto root = temporary / ("empty-fragments-" + std::to_string(live_mask));
+        std::filesystem::create_directories(root);
+        std::vector<std::vector<uint8_t>> expected_separators;
+        size_t live_parts = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            std::ofstream(SstablePath(root, i * 64), std::ios::binary).put('\0');
+            const uint8_t first = static_cast<uint8_t>(i * 64);
+            auto part = MakeFragment(i * 64, 1, 1, first, first + 31, fence);
+            part.record_format = 2;
+            part.record_base_seq = 17;
+            part.record_max_seq = 900;
+            if ((live_mask & (1u << i)) == 0) {
+                part.chunks.clear();
+                part.valid_pages_bitmap = {0};
+            } else {
+                if (live_parts++ != 0) expected_separators.push_back({first});
+            }
+            require(!part.save_runmeta_fragment_atomic(root.string(), i),
+                    "cannot persist empty fragment fixture");
+        }
+        require(!axiom::BucketMetadata::save_runmeta_manifest_atomic(
+                    root.string(), "bucket-9", {0, 1, 2}),
+                "cannot publish empty fragments");
+        axiom::BucketMetadata loaded;
+        require(!loaded.load_from_disk(root.string(), "bucket-9") &&
+                    loaded.published_key_ranges.size() == 3 &&
+                    loaded.chunks.size() == live_parts &&
+                    loaded.chunk_separators == expected_separators &&
+                    loaded.record_format == 2 && loaded.record_base_seq == 17 &&
+                    loaded.record_max_seq == 900,
+                "empty fragments changed coverage, fences or sequence bounds");
+        loaded.published_key_ranges.clear();
+        require(!loaded.finalize_runmeta_atomic(root.string()) &&
+                    !loaded.load_from_disk(root.string(), "bucket-9") &&
+                    loaded.chunks.size() == live_parts &&
+                    loaded.chunk_separators == expected_separators,
+                "terminal empty fragment round trip");
+        if (live_mask == 0) {
+            loaded.chunk_separators = {{0x11}};
+            require(!loaded.save_runmeta_atomic(root.string()) &&
+                        !!loaded.load_from_disk(root.string(), "bucket-9"),
+                    "empty run accepted a separator without a record page");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -527,6 +581,7 @@ int main() {
 
     try {
         CheckFragmentPrefixIsolation(data_dir, fence);
+        CheckEmptyFragments(data_dir, fence);
     } catch (const std::exception& error) {
         std::cerr << "fragment prefix isolation: " << error.what() << '\n';
         return 1;

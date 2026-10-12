@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include "storage_io.h"
+#include "physical_run_lifetime.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstddef>
@@ -17,13 +18,23 @@
 #include <atomic>
 #include <system_error>
 #include "hazard_slot_domain.h"
+#include "write_sequence_domain.h"
+#include "write_publication_epoch.h"
+#include "snapshot_registry.h"
+#include "snapshot_mutation_gate.h"
+#include "axiom/status.h"
+#include "axiom/options.h"
+#include "axiom/iterator.h"
+#include "axiom/slice.h"
 #include "io_account.h"
+#include "io_retry.h"
 #include "memtable.h"
 #include "flush.h"
 #include "flush_service_rate.h"
 #include "scan_fold_policy.h"
 #include "scan_fold_planner.h"
 #include "wal.h"
+#include "wal_flush_coverage.h"
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
 #include "caller_slack.h"
@@ -38,14 +49,21 @@
 #include <condition_variable>
 #include <exception>
 #include "absl/container/btree_map.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/container/flat_hash_map.h"
 #include "shared_page_cache.h"
 #include "pipeline_cache_policy.h"
 
 namespace axiom {
+struct PreparedExternalRun;
+struct CheckpointImage;
 
 class FlushSortExecutor;
 class CompactionExecutor;
+class WriteBatch;
+class FileNumberAllocator;
+class MergeOperatorRegistry;
+class CompactionFilterRegistry;
 
 // Fixed-point denominator for the L0 admission curve. If x is the fractional
 // count of live generations and F is the full-speed count, admission is
@@ -69,6 +87,17 @@ inline uint64_t L0AdmissionDivisorMilli(
 
 // Configuration options for the database
 struct DatabaseConfig {
+    std::shared_ptr<MergeOperatorRegistry> merge_operators;
+    std::shared_ptr<CompactionFilterRegistry> compaction_filters;
+    std::map<std::string, uint64_t> ttl_seconds;
+    // Internal public-facade key-space marker. The frozen adapter uses plain
+    // keys; opening a prefixed database through that interface fails closed.
+    bool column_family_key_space = false;
+    bool create_if_missing = true;
+    bool error_if_exists = false;
+    // New writes carry type/sequence; legacy runs remain readable. Setting 1
+    // is a compatibility fixture mode and does not support Delete/empty keys.
+    uint32_t record_format_version = kTypedRecordFormat;
     // Initial number of memtables per MemtableSet. Each is its own shared_mutex
     // + arena + map. Writer-affine leases keep a shard core-local within one
     // generation, and the generation-boundary controller can resize the next
@@ -533,12 +562,36 @@ public:
     
     // Destructor: ensures all flushes complete
     ~Database();
-    storage::PoolStats GetStorageStats() const { return storage_mount_.stats(); }
+    storage::PoolStats GetStorageStats() const { return storage_mount_->stats(); }
+    struct ObsoleteFileStats {
+        uint64_t sstables, bytes, reclaimed_sstables, reclamation_errors;
+    };
+    ObsoleteFileStats GetObsoleteFileStats() const {
+        return {physical_file_stats_->obsolete_sstables.load(std::memory_order_relaxed),
+                physical_file_stats_->obsolete_bytes.load(std::memory_order_relaxed),
+                physical_file_stats_->reclaimed_sstables.load(std::memory_order_relaxed),
+                physical_file_stats_->reclamation_errors.load(std::memory_order_relaxed)};
+    }
     
     // Put a key-value pair into the database
     // Returns error code on failure
     std::error_code Put(const uint8_t* key, size_t key_len,
                        const uint8_t* value, size_t value_len);
+    std::error_code Delete(const uint8_t* key, size_t key_len);
+    Status Put(const WriteOptions& options, Slice key, Slice value);
+    Status Merge(const WriteOptions& options, Slice key, Slice operand);
+    Status Delete(const WriteOptions& options, Slice key);
+    // Delete [begin, end). A later Put remains visible. Range writes currently
+    // require WAL-off mode, like other atomic batches.
+    Status DeleteRange(Slice begin, Slice end);
+    Status DeleteRange(const WriteOptions& options, Slice begin, Slice end);
+    // Atomically publish a prepared Put/Delete/DeleteRange batch. WAL batch
+    // framing and nondefault column families are not enabled yet.
+    Status Write(const WriteBatch& batch);
+    Status Write(const WriteOptions& options, const WriteBatch& batch);
+    // Lock-free observations; concurrent progress may change them immediately.
+    // Supported properties are documented in docs/production/write-stalls.md.
+    bool GetIntProperty(Slice name, uint64_t* value) const;
     
     // Get a value by key
     // Returns true if found, false otherwise
@@ -546,6 +599,33 @@ public:
     bool Get(const uint8_t* key, size_t key_len,
              std::vector<uint8_t>& value_out,
              std::error_code& error);
+
+    // The value and sequence come from the same lookup. NotFound returns the
+    // winning retained point/range deletion sequence, or kNoRecordSequence if
+    // no record/marker was observed. Errors also return kNoRecordSequence.
+    // Legacy SST records have the source run's synthetic maximum sequence.
+    static constexpr uint64_t kNoRecordSequence = UINT64_MAX;
+    bool GetWithSeq(const uint8_t* key, size_t key_len,
+                    std::vector<uint8_t>& value_out, uint64_t& sequence_out,
+                    std::error_code& error);
+
+    Snapshot GetSnapshot();
+    void ReleaseSnapshot(Snapshot& snapshot) const { snapshot = {}; }
+    Status Get(const ReadOptions& options, Slice key, std::vector<uint8_t>* value);
+    Status GetWithSeq(const ReadOptions& options, Slice key,
+                      std::vector<uint8_t>* value, uint64_t* sequence);
+    // Validation observes record identity without evaluating user callbacks.
+    Status GetLatestSequence(Slice key, uint64_t* sequence);
+    // A retained snapshot keeps conflict history alive. Runs whose sequence
+    // upper bound predates it cannot contain a conflicting mutation.
+    Status HasWriteSince(Slice key, const Snapshot& snapshot, bool* changed);
+    // Validate an actual transaction's key set with one pinned memory view.
+    // PRECONDITION: the caller excludes mutations of every supplied key from
+    // before this call through its publication (DB's exact-key/range locks).
+    // No values are read on the memory path. Recent disk publications use the
+    // ordinary routed path. Use HasWriteSince when key ownership is not held.
+    Status HasWritesSinceLocked(const Slice* keys, size_t count,
+                                const Snapshot& snapshot, bool* changed);
 
     // ─── RANGE SCAN (docs/range_scan_plan_2026-09-03.md) ───
     // Returns at most `limit` records with key >= start_key in ascending key
@@ -584,6 +664,25 @@ public:
     // Convenience form for tests and callers that want owned records.
     bool Scan(const uint8_t* start_key, size_t start_len, size_t limit,
               std::vector<ScanRecord>& out, std::error_code& error);
+    Status Scan(const ReadOptions& options, Slice start, size_t limit, ScanBuffer* out);
+    std::unique_ptr<Iterator> NewIterator(const ReadOptions& options = {});
+    // One snapshot for the entire call. Output arrays have count elements;
+    // per-key failures are reported in statuses, preserving input order.
+    Status MultiGet(const ReadOptions& options, const Slice* keys, size_t count,
+                    std::vector<uint8_t>* values, Status* statuses);
+    // Internal bounded source for family/transaction wrappers. Prepare is CPU
+    // only: it may run with the preceding window's reads in flight, so it must
+    // neither use the caller's I/O ring nor release the DB lifetime lock.
+    // Its key bytes remain owned until Finish, which runs after the window has
+    // drained and can safely resolve private merges or unwrap TTL values.
+    struct MultiGetSource {
+        void* context;
+        void (*prepare)(void*, size_t begin, size_t count, Slice* keys);
+        void (*finish)(void*, size_t begin, size_t count) = nullptr;
+    };
+    Status MultiGet(const ReadOptions& options, size_t count,
+                    std::vector<uint8_t>* values, Status* statuses,
+                    const MultiGetSource& source);
     // Relaxed counters for the scan path, decomposed so a benchmark can report
     // pages and bytes per scan, memtable work per scan, and where items came
     // from. Read once at the end of a phase and differenced.
@@ -600,6 +699,7 @@ public:
         uint64_t page_bytes = 0;
         uint64_t memtable_cursors = 0;
         uint64_t memtable_tail_records = 0;
+        uint64_t memtable_tail_candidates = 0; // visible in-range entries considered for tail heaps
         uint64_t memtable_index_builds = 0;
         uint64_t waves = 0;   // batched I/O submissions (first wave + refills)
         uint64_t errors = 0;
@@ -611,6 +711,8 @@ public:
         uint64_t admission_wait_ns = 0;
         uint64_t admission_up = 0;
         uint64_t admission_down = 0;
+        uint64_t device_ops = 0; // physical waves, excluding fully cached waves
+        uint64_t device_ns = 0;  // summed service after admission, not elapsed phase time
     };
     ScanStats GetScanStats() const;
     // Complete runs per tier, index 0 = L0 (physical runs), last = bottom.
@@ -714,6 +816,7 @@ public:
     // Force flush of all memtables to SSTables (blocks until complete)
     // Useful for testing and ensuring data is persisted to disk
     void ForceFlush();
+    Status CompactRange(std::optional<Slice> begin = {}, std::optional<Slice> end = {});
     
     // Once foreground clients have stopped, prevent new optional compactions
     // before collecting close-time diagnostics or waiting on other owners.
@@ -913,6 +1016,8 @@ public:
         // second source (e.g. a merge's insert-before-remove duplicate window)
         // and the tier it lives on.
         std::array<uint64_t, 16> probe_fp_tier;
+        uint64_t device_ops = 0; // point requests, excluding page-cache hits
+        uint64_t device_ns = 0;  // summed service after admission
     };
     ReadStats GetReadStats() const {
         ReadStats rs{stat_gets_.load(std::memory_order_relaxed),
@@ -928,6 +1033,8 @@ public:
                      {}};
         for (size_t t = 0; t < rs.probe_fp_tier.size(); ++t)
             rs.probe_fp_tier[t] = stat_probe_fp_tier_[t].load(std::memory_order_relaxed);
+        rs.device_ops = stat_get_device_ops_.load(std::memory_order_relaxed);
+        rs.device_ns = stat_get_device_ns_.load(std::memory_order_relaxed);
         return rs;
     }
 
@@ -1135,22 +1242,96 @@ public:
     std::string EffectiveKDiagString() const;
 
 private:
+    friend class DatabaseIterator;
+    friend class DB;
+    friend class Transaction;
+    // Only the facade may supply this proof: every conflicting point/range
+    // mutation owns exact-key access through the lifetime of this call.
+    Status WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch);
+    Status PrepareExternalFile(const std::string& directory, uint32_t family, uint64_t ttl,
+                               std::unique_ptr<struct PreparedExternalRun>* output);
+    Status IngestExternalFile(struct PreparedExternalRun& prepared);
+    Status CaptureCheckpoint(CheckpointImage* image);
+    std::function<void(const char*)> ingest_test_hook_;
+    SnapshotMutationGate snapshot_mutations_;
+    bool OwnsSnapshot(const Snapshot& snapshot) const;
+    void ResolveReadCandidates(const uint8_t* key, size_t key_len,
+        std::vector<uint16_t>& candidates, absl::InlinedVector<uint16_t, 8>& bucket_order,
+        bool& had_unresolved);
+    std::error_code WriteRecord(const uint8_t* key, size_t key_len,
+                                const uint8_t* value, size_t value_len,
+                                RecordType type);
+    template<bool NoSlowdown>
+    std::error_code WriteRecordImpl(const uint8_t* key, size_t key_len,
+                                    const uint8_t* value, size_t value_len,
+                                    RecordType type);
+    Status WriteWithOptions(const WriteOptions& options, Slice key, Slice value,
+                            RecordType type);
+    Status WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch,
+                          bool key_owned = false);
+    Status WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
+                              size_t bytes, bool has_merges, bool key_owned);
+    std::unique_lock<std::shared_mutex> LockBatchPreparation(bool no_wait = false);
+    std::shared_lock<std::shared_mutex> LockSharedBatchPreparation(bool no_wait);
+    bool GetOnce(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
+                 uint64_t& sequence_out, std::error_code& error, uint64_t read_before,
+                 RecordType* type_out = nullptr, uint64_t minimum_sequence = 0);
+    bool GetAtReadBefore(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
+                         uint64_t& sequence_out, std::error_code& error, uint64_t read_before,
+                         RecordType* type_out = nullptr, uint64_t minimum_sequence = 0);
+    struct ReadResolution {
+        const Slice* exact_key = nullptr;
+        uint64_t sequence = kNoRecordSequence;
+        Status status;
+        // Iterator lookahead may return a verified prefix before surfacing an
+        // error at its next record. Point and bounded Scan callers stay atomic.
+        bool preserve_scan_prefix = false;
+    };
+    Status ResolveMergeRead(uint64_t read_before, Slice key, std::vector<uint8_t>* value,
+                             uint64_t* sequence);
+    bool ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit,
+                  ScanBuffer& out, std::error_code& error, uint64_t read_before = UINT64_MAX,
+                  const ReadOptions* options = nullptr, Slice prefix = {},
+                  size_t max_bytes = SIZE_MAX, bool reverse = false,
+                  bool exclusive_start = false, bool unbounded_start = false,
+                  ReadResolution* resolution = nullptr);
+    // Logical batches and external-run publication change this epoch. Latest
+    // reads retry a crossing publication; fixed snapshots use their sequence
+    // boundary and retained versions without depending on later publication.
+    WritePublicationEpoch range_write_epoch_;
+    std::mutex range_publication_mutex_;
+    bool ReclaimRetiredBatchEmpty(bool wait);
+    std::atomic<uint64_t> no_slowdown_rejections_{0};
+    uint64_t TombstoneGcBefore(const std::vector<std::string>& inputs);
     friend struct FdCacheEpochTestPeer;
     friend struct FlushOwnershipTestPeer;
     friend struct ScanCoverageTestPeer;
     friend struct GetBoundaryTestPeer;
+    friend struct DatabaseSequenceReadTestPeer;
+    friend struct DatabaseFileLifetimeTestPeer;
+    friend struct DatabaseDeleteTestPeer;
+    friend struct DatabaseBatchTestPeer;
+    friend struct DatabaseSnapshotTestPeer;
+    friend struct DatabaseRangeDeleteTestPeer;
+    friend struct WriteStallTestPeer;
     friend struct YoungRunFoldTestPeer;
     friend struct RollingResidentFoldTestPeer;
     friend struct RollingSizingTestPeer;
     friend struct GroupedScanFoldTestPeer;
     friend struct ScanFoldPolicyTestPeer;
+    friend struct StagingMigrationProgressTestPeer;
     friend struct SharedPipelineCacheTestPeer;
+    friend struct ShutdownTestPeer;
 
     // Configuration
     DatabaseConfig config_;
     // Declared before every owner of a logical fd: destroyed after WAL, TRL,
     // compaction pipelines, and the descriptor cache have drained and closed.
-    storage::Mount storage_mount_;
+    std::shared_ptr<storage::Mount> storage_mount_;
+    std::unique_ptr<FileNumberAllocator> file_numbers_;
+    std::shared_ptr<PhysicalFileStats> physical_file_stats_ =
+        std::allocate_shared<PhysicalFileStats>(
+            TrackedHeapAllocator<PhysicalFileStats, TrackedHeapTag::kPhysicalFiles>{});
     std::unique_ptr<MemtableBudgetController> memtable_budget_;
     std::unique_ptr<MemtableShardPolicy> memtable_shard_policy_;
     size_t memtable_shard_limit_ = 1;
@@ -1178,6 +1359,28 @@ private:
     mutable std::mutex memtable_prepare_mutex_;
     std::condition_variable memtable_prepare_cv_;
     std::unique_ptr<MemtableSet> prepared_memtable_set_;
+    // Fitting single-shard appends share admission. Capacity changes, spanning
+    // appends, snapshot fallback and ingestion exclude preparation before
+    // acquiring a publication fence. An exclusive waiter stops new shared
+    // admissions, so a stream of fitting appends cannot starve that boundary.
+    std::shared_mutex batch_write_mutex_;
+    // Fitting callers wait for shared admission without joining the exclusive
+    // waiter census. Otherwise one capacity event can perpetuate exclusion.
+    std::mutex batch_admission_mutex_;
+    std::condition_variable batch_admission_cv_;
+    std::atomic<size_t> batch_exclusive_waiters_{0};
+    std::atomic<size_t> batch_shared_waiters_{0};
+    std::atomic<bool> batch_write_active_{false};
+    mutable std::mutex batch_state_mutex_;
+    MemtableSet* preparing_batch_set_ = nullptr;
+    MemtableSet* batch_empty_predecessor_ = nullptr;
+    // At most one empty predecessor awaits short readers. It keeps its existing
+    // pipeline reservation and is reported through batch_empty_predecessor_.
+    std::unique_ptr<MemtableSet> retired_batch_empty_;
+    std::atomic<bool> retired_batch_empty_pending_{false};
+    std::function<void()> batch_prepared_test_hook_;
+    std::function<void(uint64_t)> point_batch_publication_test_hook_;
+    std::function<void(uint64_t)> snapshot_cut_test_hook_;
     size_t prepared_memtable_set_bytes_ = 0;
     size_t prepared_memtable_shards_ = 0;
     size_t requested_memtable_set_bytes_ = 0;
@@ -1350,6 +1553,10 @@ private:
     std::atomic<uint64_t> flush_bps_stamp_ns_{0}; // last successful retirement
     
     // Background flush threads
+    IoRetryContext shutdown_io_;
+    std::atomic<bool> shutdown_complete_{false};
+    std::mutex terminal_compaction_memory_mutex_;
+    std::vector<MemtableBudgetController::WorkspaceReservation> terminal_compaction_memory_;
     std::unique_ptr<FlushSortExecutor> flush_sort_executor_;
     std::vector<std::thread> flush_threads_;
     // Separate from worker termination: close must still flush, finish admitted
@@ -1408,6 +1615,8 @@ private:
     // available; see the FATAL handler). Reset on any successful merge.
     std::atomic<uint32_t> enospc_retries_{0};
     mutable std::mutex compacting_mutex_;  // mutable: TierHasRoomFor is a const query
+    std::mutex manual_compaction_mutex_;
+    std::atomic<bool> manual_compaction_active_{false};
     // In-flight merges (for quiescence checks in tests/shutdown)
     std::atomic<size_t> in_flight_compactions_{0};
     // Actual merge windows, from the first authoritative route mutation until
@@ -1585,6 +1794,27 @@ private:
             std::lock_guard<std::mutex> lk(s.mu);
             if (--ent->refs == 0 && ent->doomed) { axiom::storage::close(ent->fd); delete ent; }
         }
+        void DropFile(const Key& key) {
+            Shard& s = shards[ShardOf(key)];
+            std::lock_guard<std::mutex> lk(s.mu);
+            const auto found = s.map.find(key);
+            if (found == s.map.end()) return;
+            Ent* entry = found->second;
+            if (entry->refs == 0) { axiom::storage::close(entry->fd); delete entry; }
+            else entry->doomed = true;
+            s.map.erase(found);
+        }
+        void DropIncarnation(uint64_t incarnation) {
+            for (auto& s : shards) {
+                std::lock_guard<std::mutex> lk(s.mu);
+                for (auto it = s.map.begin(); it != s.map.end();) {
+                    if (it->first.bucket_incarnation != incarnation) { ++it; continue; }
+                    if (it->second->refs == 0) { axiom::storage::close(it->second->fd); delete it->second; }
+                    else it->second->doomed = true;
+                    it = s.map.erase(it);
+                }
+            }
+        }
         // Doom (or close, if unpinned) every entry of `bucket`; called when a
         // run's metadata is retired. Also used with doom-only semantics for a
         // read error (possible truly-stale fd).
@@ -1605,10 +1835,10 @@ private:
                 for (auto& kv : s.map) { axiom::storage::close(kv.second->fd); delete kv.second; }
         }
     };
-    mutable FdCache fd_cache_;
+    std::shared_ptr<FdCache> fd_cache_ = std::make_shared<FdCache>();
     // Optional page cache (DatabaseConfig::page_cache_bytes). Keyed by the
     // FdCache's file identity plus page offset; see include/page_cache.h.
-    std::unique_ptr<SharedPageCache> page_cache_;
+    std::shared_ptr<SharedPageCache> page_cache_;
     // Started last, stopped before shutdown's flush/drain boundary. No sampler
     // holds a database mutex while changing cache capacity or taking admission.
     std::thread page_cache_thread_;
@@ -1633,6 +1863,7 @@ private:
 
     // WAL for durability (one per active memtable set)
     std::unique_ptr<WAL> wal_;
+    std::unique_ptr<WalFlushCoverage> wal_flush_coverage_;
     // Path of the WAL segment currently accepting appends. Guarded by
     // wal_mutex_, and it MUST stay that way: CreateNewWAL is a SECOND writer of
     // both this field and next_wal_id_ (it decides whether to reuse an existing
@@ -1735,6 +1966,8 @@ private:
     std::atomic<bool> wal_drain_stop_{false};
     void WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                         const uint8_t* value, size_t value_len, uint64_t op_seq);
+    bool TryWalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
+                           const uint8_t* value, size_t value_len, uint64_t op_seq);
     void WalDrainThreadMain();
     void WalSyncThreadMain();
     bool TryScheduleWalSync();
@@ -1749,6 +1982,25 @@ private:
     
     // Global sequence number generator (atomic for thread safety)
     std::atomic<uint64_t> next_sequence_number_;
+    WriteSequenceDomain write_sequences_;
+    SnapshotRegistry snapshots_;
+    // Only calls overlapping an unfinished boundary may share its registration.
+    // Non-fencing groups validate the captured clock before each join; guarded
+    // groups close before releasing their fence. Completed cuts are never
+    // cached for later callers. Waiters own the group independently.
+    struct SnapshotGroup {
+        std::mutex mutex;
+        std::condition_variable cv;
+        Snapshot snapshot;
+        std::exception_ptr failure;
+        // Guarded by snapshot_group_mutex_, independently of delivery.
+        std::optional<uint64_t> captured_before;
+        bool ready = false;
+    };
+    std::mutex snapshot_group_mutex_;
+    std::shared_ptr<SnapshotGroup> snapshot_group_;
+    Snapshot CreateSnapshot(const std::shared_ptr<SnapshotGroup>& group);
+    void CloseSnapshotGroup(const std::shared_ptr<SnapshotGroup>& group);
     
     // WAL ID counter for generating unique WAL file names
     std::atomic<uint64_t> next_wal_id_;
@@ -1785,6 +2037,11 @@ private:
     absl::flat_hash_map<uint16_t, BucketMetadataPtr,
                         absl::Hash<uint16_t>, std::equal_to<uint16_t>,
                         BucketMetadataMapAllocator> bucket_metadata_;
+    using RangeRunMapValue = std::pair<const uint16_t, RangeTombstoneImage::Ptr>;
+    absl::flat_hash_map<uint16_t, RangeTombstoneImage::Ptr,
+        absl::Hash<uint16_t>, std::equal_to<uint16_t>,
+        TrackedHeapAllocator<RangeRunMapValue, TrackedHeapTag::kRangeTombstones>>
+        range_tombstone_runs_; // Only marker-owning runs; metadata mutex.
     // Commit-window redirects used while packed routes move from consumed
     // levels into a compacted output. Bounded by merge-input count; protected
     // by bucket_metadata_mutex_.
@@ -1815,13 +2072,16 @@ private:
     // entry and this counter together; that lockstep is what makes an
     // incremental counter safe where a cache would drift.
     std::atomic<uint64_t> disk_pages_total_{0};
+    // Conservative upper bound over every published point/range mutation,
+    // including retired runs. Updated before metadata becomes discoverable.
+    // Conflict checks newer than this bound need only their pinned memtables.
+    std::atomic<uint64_t> published_record_max_seq_{0};
     // shared_mutex: Get holds it SHARED across its whole bucket-probe section
     // (including disk reads), so concurrent readers scale; flush/compaction
     // metadata updates take it exclusive for microseconds.
     mutable std::shared_mutex bucket_metadata_mutex_;
-    // Per-physical-run read leases. Compaction changes routes first, then
-    // waits for the old generation's leases to drain before unlinking it.
-    // The fixed 16-bit ID domain costs 256 KiB independent of database size.
+    // Diagnostic active-call counts only. Physical files belong to immutable
+    // metadata views; compaction never waits on this recycled routing domain.
     std::array<std::atomic<uint32_t>, 1u << 16> bucket_reader_refs_{};
     // Direct route-resolution lifetime boundary. Readers hold shared only
     // from TRL lookup through physical lease acquisition (never across I/O);
@@ -1831,8 +2091,6 @@ private:
     // files.  Disjoint compactions therefore serialize only this short
     // visibility transition, not their merge construction or route transfer.
     mutable std::shared_mutex routed_resolver_lifetime_mutex_;
-    mutable std::mutex reader_quiesce_mutex_;
-    mutable std::condition_variable reader_quiesce_cv_;
     
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
     // Default bitSpaceSize: 2^24 (16,777,216)
@@ -1845,6 +2103,10 @@ private:
     // than adding another hot-path counter. In particular, a scan must never
     // count as competing point-read demand in the optional-fold policy.
     mutable std::atomic<uint64_t> stat_get_page_reads_{0};
+    // Policy inputs, not optional diagnostics: completed physical requests and
+    // their service time after scheduler admission, local to this database.
+    mutable std::atomic<uint64_t> stat_get_device_ns_{0};
+    mutable std::atomic<uint64_t> stat_get_device_ops_{0};
     mutable std::atomic<uint64_t> stat_scan_page_reads_{0};
     mutable std::atomic<uint64_t> stat_fallback_passes_{0};
     // Wasted-probe attribution (see the accounting in Get). Three causes, three fixes:
@@ -1874,7 +2136,10 @@ private:
         uint8_t* buf = nullptr;
         ssize_t result = -1;
     };
-    void ReadScanPages(ScanPageRead* reads, size_t n);
+    // Optional independent CPU preparation overlaps the first submitted read
+    // group. Exceptions are deferred until requests drain and fd pins release.
+    void ReadScanPages(ScanPageRead* reads, size_t n,
+                       void (*prepare)(void*) = nullptr, void* context = nullptr);
     // Scan-path counters (see ScanStats).
     mutable std::atomic<uint64_t> scan_stat_waves_{0};
     mutable std::atomic<uint64_t> scan_stat_cache_pages_{0};
@@ -1891,8 +2156,11 @@ private:
     mutable std::atomic<uint64_t> scan_stat_pages_{0};
     mutable std::atomic<uint64_t> scan_stat_page_bytes_{0};
     mutable std::atomic<uint64_t> scan_stat_device_bytes_{0};
+    mutable std::atomic<uint64_t> scan_stat_device_ns_{0};
+    mutable std::atomic<uint64_t> scan_stat_device_ops_{0};
     mutable std::atomic<uint64_t> scan_stat_memtable_cursors_{0};
     mutable std::atomic<uint64_t> scan_stat_tail_records_{0};
+    mutable std::atomic<uint64_t> scan_stat_tail_candidates_{0};
     mutable std::atomic<uint64_t> scan_stat_index_builds_{0};
     mutable std::atomic<uint64_t> scan_stat_errors_{0};
 
@@ -2118,10 +2386,12 @@ private:
     void DropRetiredRunCaches(const RetiredRunCaches& run);
     void EnsureActiveMemtableSet();
     MemtableSet* AllocateMemtableSet(size_t set_bytes, size_t shard_count);
-    void ActivateMemtableSet(MemtableSet* set);
+    void ActivateMemtableSet(MemtableSet* set, const MemtableSet* reuse_empty = nullptr);
     MemtableSet* NewMemtableSet(size_t set_bytes, size_t shard_count);
     MemtableSet* AcquirePreparedMemtableSet(size_t set_bytes,
-                                            size_t shard_count);
+                                            size_t shard_count, bool no_wait = false);
+    MemtableSet* TakePreparedMemtableSet(size_t set_bytes, size_t shard_count,
+                                        bool no_wait = false);
     void MemtablePrepareThreadMain();
     void StartMemtablePrepareThread();
     void StopMemtablePrepareThread();
@@ -2137,10 +2407,11 @@ private:
     void ObserveL0LogicalRuns();
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
-    bool TryCompactOneTier();
-    // Diagnostic log: a required claim was refused because its destination
-    // needs the TRL staging namespace another claim's migration holds.
-    void NoteRequiredStagingWait(size_t tier, const char* reason);
+    bool TryCompactOneTier(int manual_tier = -1, bool rewrite_cohort = false);
+    void ForceFlushImpl(bool close_generation, uint64_t* closed_before,
+                        bool terminal = false);
+    void NotifyShutdownIoFailure();
+    void RetireTerminalRouting();
     // Verify that the structural boundary already established the requested
     // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);

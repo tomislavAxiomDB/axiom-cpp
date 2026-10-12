@@ -4,11 +4,44 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <chrono>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+thread_local size_t allocation_calls = 0;
+thread_local size_t reclamation_calls = 0;
+}
+void* operator new(std::size_t bytes) {
+    ++allocation_calls;
+    if (void* memory = std::malloc(bytes ? bytes : 1)) return memory;
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept {
+    if (memory) ++reclamation_calls;
+    std::free(memory);
+}
+void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
+void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
+void operator delete[](void* memory) noexcept { ::operator delete(memory); }
+void operator delete[](void* memory, std::size_t) noexcept { ::operator delete(memory); }
+
+namespace axiom {
+struct PageCacheTestPeer {
+    static void HoldCopy(PageCache& cache, const PageCache::Key& key,
+                         std::promise<void>& entered, std::future<void>& release) {
+        auto& shard = cache.shards_[cache.ShardOf(PageCache::KeyHash{}(key))];
+        std::lock_guard<std::mutex> lock(shard.mu);
+        entered.set_value();
+        release.wait();
+    }
+};
+}
 
 namespace {
 
@@ -153,6 +186,86 @@ void TestSingleSlotEviction() {
     CHECK(stats.inserts == 2 && stats.evictions == 1);
 }
 
+void TestSingleSlotReplacementWithoutAllocation(size_t budget) {
+    Cache cache(budget);
+    const auto keys = CollidingKeys(ExpectedShards(budget), 2);
+    const auto first = Contents(keys[0]);
+    const auto second = Contents(keys[1]);
+    Page output{};
+    const size_t allocated = allocation_calls;
+    const size_t reclaimed = reclamation_calls;
+    for (size_t i = 0; i < 512; ++i) {
+        const size_t which = i % keys.size();
+        const auto& data = which ? second : first;
+        cache.Insert(keys[which], data.data());
+        CHECK(cache.Lookup(keys[which], output.data()) && output == data);
+        CHECK(!cache.Lookup(keys[1 - which], output.data()));
+    }
+    // Duplicate insert must preserve the original page, even if the caller's
+    // buffer differs. Neither a hit nor replacement allocates a map node.
+    cache.Insert(keys[1], first.data());
+    CHECK(cache.Lookup(keys[1], output.data()) && output == second);
+    CHECK(allocation_calls == allocated && reclamation_calls == reclaimed);
+    const auto full = cache.GetStats();
+    CHECK(full.resident == 1 && full.inserts == 512 && full.evictions == 511);
+
+    cache.DropFile(keys[1].incarnation, keys[1].sstable_id + 1);
+    CHECK(cache.Lookup(keys[1], output.data()) && output == second);
+    cache.DropFile(keys[1].incarnation, keys[1].sstable_id);
+    CHECK(!cache.Lookup(keys[1], output.data()));
+    CHECK(cache.GetStats().resident == 0 && cache.GetStats().drops == 1);
+    cache.DropFile(keys[1].incarnation, keys[1].sstable_id);
+    cache.Insert(keys[1], second.data());
+    const auto refilled = cache.GetStats();
+    CHECK(refilled.resident == 1 && refilled.drops == 1 &&
+          refilled.inserts == 513 && refilled.evictions == 512);
+    CHECK(allocation_calls == allocated && reclamation_calls == reclaimed);
+}
+
+void TestZeroIdentityIsNotEmpty() {
+    Cache cache(kPageBytes);
+    const Cache::Key zero{};
+    const auto contents = Contents(zero);
+    Page output{};
+    CHECK(!cache.Lookup(zero, output.data()));
+    cache.Insert(zero, contents.data());
+    CHECK(cache.Lookup(zero, output.data()) && output == contents);
+    cache.DropFile(0, 1);
+    CHECK(cache.Lookup(zero, output.data()));
+    cache.DropFile(0, 0);
+    CHECK(!cache.Lookup(zero, output.data()));
+    CHECK(cache.GetStats().resident == 0 && cache.GetStats().drops == 1);
+}
+
+void TestIndependentMissDoesNotWaitForCopy() {
+    Cache cache(64 * kKiB);
+    const auto keys = CollidingKeys(ExpectedShards(64 * kKiB), 2);
+    CHECK(Cache::KeyHash{}(keys[0]) != Cache::KeyHash{}(keys[1]));
+    const auto page = Contents(keys[0]);
+    cache.Insert(keys[0], page.data());
+    std::promise<void> entered, release;
+    auto released = release.get_future();
+    auto held = std::async(std::launch::async, [&] {
+        axiom::PageCacheTestPeer::HoldCopy(cache, keys[0], entered, released);
+    });
+    entered.get_future().wait();
+    auto miss = std::async(std::launch::async, [&] {
+        Page output{};
+        return cache.Lookup(keys[1], output.data());
+    });
+    auto hit = std::async(std::launch::async, [&] {
+        Page output{};
+        return cache.Lookup(keys[0], output.data()) && output == page;
+    });
+    const bool progressed = miss.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    const bool protected_copy = hit.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout;
+    // Release before checks/get, so failure cannot strand async teardown.
+    release.set_value();
+    held.get();
+    CHECK(progressed && !miss.get());
+    CHECK(protected_copy && hit.get());
+}
+
 void TestClockSecondChance() {
     // Four slots per legacy shard let us distinguish second chance from FIFO.
     Cache cache(1024 * kKiB);
@@ -273,6 +386,10 @@ int main() {
         CHECK(!zero_page_size.enabled());
         CHECK(zero_page_size.GetStats().slots == 0);
         TestSingleSlotEviction();
+        for (size_t budget : {4 * kKiB, 64 * kKiB, 256 * kKiB})
+            TestSingleSlotReplacementWithoutAllocation(budget);
+        TestZeroIdentityIsNotEmpty();
+        TestIndependentMissDoesNotWaitForCopy();
         TestClockSecondChance();
         TestIdentityAndRetirement();
         for (size_t budget : {4 * kKiB, 64 * kKiB, 256 * kKiB}) {
