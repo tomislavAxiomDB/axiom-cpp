@@ -702,6 +702,30 @@ uint64_t Memtable::LatestSequence(MemSpan key, uint64_t hash) const {
     }
 }
 
+bool Memtable::FindLatestBatch(const MemSpan* keys, const uint64_t* hashes,
+                                size_t count, const MemtableSlot** results) const {
+    if (count == 0) return true;
+    if (count > kLatestProbeBatch || !keys || !hashes || !results) return false;
+    std::array<bool, kLatestProbeBatch> eligible;
+    for (size_t i = 0; i < count; ++i) {
+        eligible[i] = NfMaybePresent(hashes[i]);
+        if (!eligible[i]) NfSkip().fetch_add(1, std::memory_order_relaxed);
+#if AXIOM_INSTRUMENT
+        else ++MyCounters().sh_acq;
+#endif
+    }
+    return ProbeLatestBatch(keys, hashes, count, slot_mask_, eligible.data(), results,
+        [this](size_t slot) { return slots_[slot].load(std::memory_order_acquire); },
+        [this](SlotId id) { return RecordForId(id); },
+        [this](size_t slot) { __builtin_prefetch(&slots_[slot], 0, 1); },
+        [this](SlotId id) {
+            const size_t index = static_cast<size_t>(id - 1);
+            __builtin_prefetch(&rec_block_index_[index / kRecordsPerBlock], 0, 1);
+        },
+        [](const MemtableSlot* record) { __builtin_prefetch(record, 0, 1); },
+        [](const uint8_t* key) { __builtin_prefetch(key, 0, 1); });
+}
+
 bool Memtable::GetAtSequence(const uint8_t* key, size_t key_len, uint64_t read_sequence,
                              std::vector<uint8_t>& value_out, uint64_t& seq_out,
                              RecordType* type_out) const {

@@ -4893,7 +4893,11 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
     // flight to disk continuously findable.
     struct SetReaderGuard {
         absl::InlinedVector<MemtableSet*, 8> sets;
-        ~SetReaderGuard() { for (MemtableSet* s : sets) s->ReleaseReader(); }
+        void Reset() {
+            for (MemtableSet* s : sets) s->ReleaseReader();
+            sets.clear();
+        }
+        ~SetReaderGuard() { Reset(); }
     } reader_guard;
     std::optional<uint64_t> covering_range;
     const auto include_range = [&](std::optional<uint64_t> sequence) {
@@ -5072,6 +5076,10 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
     // Import uses the existing logical publication fence. Compaction cannot
     // introduce newer versions, and retirement never lowers the bound.
     const uint64_t disk_upper_bound = published_record_max_seq_.load(std::memory_order_acquire);
+    // Every memory point value and the covering range sequence are owned above.
+    // The acquire-load completes the memory-to-disk handoff check, so no arena
+    // borrow remains. Do not retain flush credits through unrelated disk I/O.
+    reader_guard.Reset();
     if (minimum_sequence > disk_upper_bound || (have_best && best_sequence >= disk_upper_bound)) {
         const auto elapsed = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -6658,31 +6666,6 @@ void Database::CompactionWorkerThread() {
     }
 }
 
-void Database::NoteRequiredStagingWait(size_t tier, const char* reason) {
-    const uint64_t owner = trl_map_ != nullptr ? trl_map_->StagingMigrationOwner() : 0;
-    if (owner == 0) return;
-    // Do not let a delayed observation replace a newer request. No new
-    // migration inherits this request: admission also checks its live epoch
-    // and modified level. This does not change routing authority or capacity.
-    uint64_t requested = required_staging_migration_owner_.load(std::memory_order_relaxed);
-    while (requested < owner &&
-           !required_staging_migration_owner_.compare_exchange_weak(
-               requested, owner, std::memory_order_release, std::memory_order_relaxed)) {}
-    static std::atomic<uint64_t> waits{0};
-    const uint64_t n = waits.fetch_add(1, std::memory_order_relaxed);
-    if (n % 200 == 0) {
-        std::cerr << "[tiering] required tier " << tier << " " << reason
-                  << " waits on staging migration owner=" << owner
-                  << " (event " << n << ")" << std::endl;
-    }
-}
-
-bool Database::RequiredStagingMigrationProgress(uint32_t output_level) const {
-    const uint64_t requested = required_staging_migration_owner_.load(std::memory_order_acquire);
-    return requested != 0 && trl_map_ != nullptr &&
-        trl_map_->StagingMigrationOwner(output_level) == requested;
-}
-
 bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
     IoRetryScope retry_scope(&shutdown_io_);
     shutdown_io_.ThrowIfCompactionStopped();
@@ -8054,10 +8037,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     const TRLMap::EmptyLevelBirth birth = trl_map_->BirthEmptyLevel(
                         dst_li, bsp, la, /*wait_for_shared_freeze=*/false);
                     if (!TRLMap::EmptyLevelBirthSettled(birth)) {
-                        // Only an undersized slot still needs the base-moving
-                        // resize; that genuinely waits for the migration owner.
-                        if (birth == TRLMap::EmptyLevelBirth::kMigrationBase && !c.fold)
-                            NoteRequiredStagingWait(t, "empty-birth");
+                        // A deferred birth changes no routing state. Release
+                        // both claims before retrying this level's publication.
                         merging_tiers_.erase(static_cast<uint32_t>(t));
                         // The claim reserved both source and destination
                         // tiers above. This pre-unclaim retry path must roll
@@ -8112,11 +8093,9 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                             &bottom_regeneration_keff);
                     if (capacity ==
                         TRLMap::RegenerationCapacityResult::kDeferred) {
-                        // Another geometry migration won the single staging
-                        // namespace. This cohort is still wholly live and no
-                        // route or file has changed: release it and let the
-                        // scheduler retry after that migration commits.
-                        if (!c.fold) NoteRequiredStagingWait(t, "bottom-regeneration");
+                        // This level's publication could not proceed. Its
+                        // cohort is wholly live: release the unchanged claim
+                        // and retry without promoting unrelated optional I/O.
                         merging_tiers_.erase(static_cast<uint32_t>(t));
                         if (bottom_claimed) {
                             merging_tiers_.erase(
@@ -8238,10 +8217,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     }
                     if (prepared !=
                         TRLMap::RegenerationCapacityResult::kReady) {
-                        // Deferred with a migration published: this
-                        // destination must grow, and growth needs the staging
-                        // namespace that migration's owner holds.
-                        if (!c.fold) NoteRequiredStagingWait(t, "incoming-growth");
+                        // Retry this destination's geometry boundary; another
+                        // level's migration keeps its ordinary dynamic pacing.
                         return false;
                     }
                     // A packed-only geometry split preserves both values but
@@ -8459,9 +8436,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         //    of foreground ingest arrive).
         // Saturated foreground -> relieving work unlimited, the rest at its
         // deadline; idle foreground -> every range, unlimited. Shutdown and
-        // forced flush admit everything. A merge holding staging state which
-        // has refused required work also inherits progress: feeder-byte slack
-        // cannot price a dependency on another level's routing namespace.
+        // forced flush admit everything. Disjoint routing migrations do not
+        // promote unrelated optional work past these dynamic controls.
         struct MergePace {
             std::mutex mutex;
             uint64_t ingest0 = 0, last_ramp_ns = 0;
@@ -8521,7 +8497,6 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         const uint32_t pace_removed_runs = input_ids.empty() ? 0u
             : static_cast<uint32_t>(std::min<size_t>(input_ids.size() - 1, UINT32_MAX));
         const size_t pace_workers = compaction_executor_ ? compaction_executor_->thread_count() : 1;
-        const uint32_t pace_output_level = static_cast<uint32_t>(merge_out_li);
         OptionalCompactionIo* pace_io = nullptr;
         // One measurement feeds both gates: the byte gate takes the rate, the
         // range gate the rate's share of device reads (merge_pace.h).
@@ -8543,7 +8518,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         };
         const std::function<bool(size_t, size_t, size_t)> range_gate =
             [this, merge_pace, pace_now_ns, pace_source_tier, upstream_run_bytes, pace_workers,
-             pace_sample, pace_output_level](size_t submitted, size_t running, size_t total) -> bool {
+             pace_sample](size_t submitted, size_t running, size_t total) -> bool {
                 MergePace& p = *merge_pace;
                 {
                     std::lock_guard<std::mutex> lock(p.mutex);
@@ -8551,10 +8526,6 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     if (shutdown_flag_.load(std::memory_order_relaxed) ||
                         force_flush_active_.load(std::memory_order_relaxed)) {
                         ++p.close_admits;
-                        return true;
-                    }
-                    if (RequiredStagingMigrationProgress(pace_output_level)) {
-                        ++p.staging_admits;
                         return true;
                     }
                     if (running == 0) { ++p.serial_admits; return true; }
@@ -8599,7 +8570,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         {
             const uint32_t first_source = grouped ? c.first_source_tier : static_cast<uint32_t>(t);
             const bool fold = c.fold;
-            optional_io = std::make_unique<OptionalCompactionIo>([this, first_source, fold, pace_output_level,
+            optional_io = std::make_unique<OptionalCompactionIo>([this, first_source, fold,
                 merge_pace, pace_sample,
                 &optional_close_samples, &optional_dependency_samples,
                 &optional_geometry_samples, &optional_legacy_samples,
@@ -8607,10 +8578,6 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 const bool closing = shutdown_flag_.load(std::memory_order_relaxed) ||
                     force_flush_active_.load(std::memory_order_relaxed);
                 double share = 1;
-                if (RequiredStagingMigrationProgress(pace_output_level)) {
-                    ++required_staging_samples;
-                    return 1.0; // Both byte pacing and optional concurrency.
-                }
                 if (fold) {
                     const auto escape = OptionalCompactionProgressEscape(
                         config_.optional_compaction_mode, closing,

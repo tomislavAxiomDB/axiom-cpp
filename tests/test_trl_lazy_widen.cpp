@@ -574,22 +574,12 @@ bool CheckPreparedBottomDuringUnrelatedMigration(bool recovered_debt,
         std::cerr << "already-prepared bottom falsely deferred behind unrelated migration\n";
         return false;
     }
-    // Readiness must not waive real capacity or contract debt, or manufacture
-    // a second migration. These refusals must leave the held owner intact.
-    established = 123;
+    // The held upper migration still excludes a second operation on THAT
+    // level. Independent bottom growth is now legal and is covered by the
+    // disjoint-level test; do not mutate this refresh fixture's geometry here.
     if (map.PrepareLevelCapacityForRegeneration(
-            0, uint64_t{3} << (before[0].cfg.bitSpacePower - 1),
-            target_k, &established) != Result::kDeferred || established != 0) {
-        std::cerr << "insufficient bottom capacity was incorrectly accepted\n";
-        return false;
-    }
-    established = 123;
-    if (map.PrepareLevelCapacityForRegeneration(
-            0, resident.size(), target_k + 1, &established) !=
-            Result::kDeferred || established != 0 ||
-        map.PrepareLevelCapacityForRegeneration(
             1, 1, target_k, nullptr) != Result::kDeferred) {
-        std::cerr << "unavailable contract/migration was incorrectly accepted\n";
+        std::cerr << "same-level migration was incorrectly accepted\n";
         return false;
     }
     map.SetLevelEffectiveK(0, target_k);  // Already-established geometry: no repack.
@@ -1016,8 +1006,8 @@ int main() {
     }
     if (k_only_map.PrepareLevelCapacityForRegeneration(
             1, 1, 20, nullptr) !=
-        axiom::TRLMap::RegenerationCapacityResult::kDeferred) {
-        std::cerr << "occupied migration namespace was not reported deferred\n";
+        axiom::TRLMap::RegenerationCapacityResult::kImpossible) {
+        std::cerr << "stable-bottom API accepted a multi-value upper level\n";
         return 1;
     }
     const auto k_only_pending = k_only_map.GetLevelLayout();

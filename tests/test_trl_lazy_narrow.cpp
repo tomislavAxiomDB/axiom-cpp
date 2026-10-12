@@ -30,7 +30,7 @@ struct TRLMapNarrowMigrationTestAccess {
         }
     };
     static void Narrow(TRLMap& map) { map.NarrowLevelBitspace(0); }
-    static bool Drain(TRLMap& map) { return map.DrainLazyWidenMigration(); }
+    static bool Drain(TRLMap& map) { return map.SettleReleasedMigrationForSource(0); }
     static bool Migrate(TRLMap& map, uint64_t local) {
         auto freeze = map.AcquireSweepWidthFreeze();
         std::lock_guard<std::mutex> writer(map.widen_mutex_);
@@ -41,7 +41,7 @@ struct TRLMapNarrowMigrationTestAccess {
     static std::vector<uint8_t> Authority(TRLMap& map) {
         auto freeze = map.AcquireSweepWidthFreeze();
         std::lock_guard<std::mutex> writer(map.widen_mutex_);
-        const auto* mig = map.layout_->mig;
+        const auto* mig = map.layout_->levels.at(0).migration;
         if (mig == nullptr) return {};
         std::vector<uint8_t> result(mig->old_num_chunks);
         for (size_t i = 0; i < result.size(); ++i)
@@ -51,10 +51,9 @@ struct TRLMapNarrowMigrationTestAccess {
     static uint64_t LiveCredit(TRLMap& map) {
         auto freeze = map.AcquireSweepWidthFreeze();
         std::lock_guard<std::mutex> writer(map.widen_mutex_);
-        auto* mig = map.layout_->mig;
+        auto* mig = map.layout_->levels.at(0).migration;
         if (mig == nullptr) return 0;
-        std::lock_guard<std::mutex> credit(mig->narrow_credit_mutex);
-        return mig->narrow_credit_live;
+        return mig->transient_credit_live.load(std::memory_order_acquire);
     }
 };
 } // namespace axiom
@@ -178,7 +177,8 @@ bool PairVisibilityAndDrain() {
     map.SetMigrationRoutePipeline(nullptr);
     const auto memory = map.GetMemoryBreakdown();
     if (memory.migrating ||
-        after.submitted - before.submitted != pipeline.worker_count() ||
+        after.submitted == before.submitted ||
+        after.completed - before.completed != after.submitted - before.submitted ||
         memory.lazy_widen_drain_peak_bytes > memory.lazy_widen_drain_limit_bytes ||
         map.GetLevelPackedEntryCount(0) != count_before - removed.size() + 1 ||
         map.GetLevelLayout()[1].cfg.bitSpacePower != 11 ||

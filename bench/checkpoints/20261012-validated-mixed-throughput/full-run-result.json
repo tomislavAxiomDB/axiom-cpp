@@ -1,0 +1,1928 @@
+{
+  "state": "CLOSED_FULL_VALID_STRONGEST_OBSERVED_QUALIFIED_CANDIDATE_PARENT_UNFULFILLED",
+  "utc": "2026-10-12T00:48:31.333182+00:00",
+  "packet": "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500",
+  "candidate_source_sha256": "d1cb46a4bff4d22194eb89b7c134d97732051c844ea14f59f81d0c644581e4b7",
+  "full_comparison_sha256": "be0dece7220d1ebd3e3db6c7a580659dbeb22145a98e3633cd6c51935b6309d2",
+  "load": {
+    "records": 999561142,
+    "seconds": 252.669869933,
+    "records_per_second": 3955996.582675456
+  },
+  "warmup": {
+    "elapsed_seconds": 600.013138068,
+    "begin_monotonic_ns": 2173799768082115,
+    "end_monotonic_ns": 2174399781220183,
+    "attempts": 37654145,
+    "committed": 37462773,
+    "by_type": {
+      "new-order": {
+        "attempts": 16942434,
+        "committed": 16876550,
+        "attempted": {
+          "mean_us": 1399.8192316789311,
+          "p95_upper_us": 3407.871,
+          "p99_upper_us": 5898.239
+        },
+        "committed_latency": {
+          "mean_us": 1398.5387093780423,
+          "p95_upper_us": 3407.871,
+          "p99_upper_us": 5898.239
+        }
+      },
+      "payment": {
+        "attempts": 16189951,
+        "committed": 16075813,
+        "attempted": {
+          "mean_us": 506.5288097393253,
+          "p95_upper_us": 1572.863,
+          "p99_upper_us": 4849.663
+        },
+        "committed_latency": {
+          "mean_us": 502.931734849802,
+          "p95_upper_us": 1572.863,
+          "p99_upper_us": 4849.663
+        }
+      },
+      "order-status": {
+        "attempts": 1507704,
+        "committed": 1507704,
+        "attempted": {
+          "mean_us": 2732.0333569540176,
+          "p95_upper_us": 5505.023,
+          "p99_upper_us": 8388.607
+        },
+        "committed_latency": {
+          "mean_us": 2732.0333569540176,
+          "p95_upper_us": 5505.023,
+          "p99_upper_us": 8388.607
+        }
+      },
+      "delivery": {
+        "attempts": 1506736,
+        "committed": 1495386,
+        "attempted": {
+          "mean_us": 2648.8834115943337,
+          "p95_upper_us": 5636.095,
+          "p99_upper_us": 8650.751
+        },
+        "committed_latency": {
+          "mean_us": 2645.285285613213,
+          "p95_upper_us": 5636.095,
+          "p99_upper_us": 8650.751
+        }
+      },
+      "stock-level": {
+        "attempts": 1507320,
+        "committed": 1507320,
+        "attempted": {
+          "mean_us": 11646.546843412149,
+          "p95_upper_us": 20447.231,
+          "p99_upper_us": 26738.687
+        },
+        "committed_latency": {
+          "mean_us": 11646.546843412149,
+          "p95_upper_us": 20447.231,
+          "p99_upper_us": 26738.687
+        }
+      }
+    },
+    "committed_per_second": 62436.587839772124,
+    "attempts_per_second": 62755.534189207414
+  },
+  "measurement": {
+    "elapsed_seconds": 1800.008110601,
+    "begin_monotonic_ns": 2174399768082115,
+    "end_monotonic_ns": 2176199776192716,
+    "attempts": 106306055,
+    "committed": 105770635,
+    "by_type": {
+      "new-order": {
+        "attempts": 47838589,
+        "committed": 47660196,
+        "attempted": {
+          "mean_us": 1503.8097830335255,
+          "p95_upper_us": 3801.087,
+          "p99_upper_us": 6291.455
+        },
+        "committed_latency": {
+          "mean_us": 1502.8409003470738,
+          "p95_upper_us": 3801.087,
+          "p99_upper_us": 6291.455
+        }
+      },
+      "payment": {
+        "attempts": 45712618,
+        "committed": 45393350,
+        "attempted": {
+          "mean_us": 544.9037874622057,
+          "p95_upper_us": 1769.471,
+          "p99_upper_us": 5111.807
+        },
+        "committed_latency": {
+          "mean_us": 541.5094895124286,
+          "p95_upper_us": 1736.703,
+          "p99_upper_us": 5111.807
+        }
+      },
+      "order-status": {
+        "attempts": 4253757,
+        "committed": 4253757,
+        "attempted": {
+          "mean_us": 2784.8371677930827,
+          "p95_upper_us": 5636.095,
+          "p99_upper_us": 8650.751
+        },
+        "committed_latency": {
+          "mean_us": 2784.8371677930827,
+          "p95_upper_us": 5636.095,
+          "p99_upper_us": 8650.751
+        }
+      },
+      "delivery": {
+        "attempts": 4248786,
+        "committed": 4211027,
+        "attempted": {
+          "mean_us": 3214.509221990705,
+          "p95_upper_us": 6684.671,
+          "p99_upper_us": 9961.471
+        },
+        "committed_latency": {
+          "mean_us": 3211.1858709652065,
+          "p95_upper_us": 6684.671,
+          "p99_upper_us": 9961.471
+        }
+      },
+      "stock-level": {
+        "attempts": 4252305,
+        "committed": 4252305,
+        "attempted": {
+          "mean_us": 11851.555096381138,
+          "p95_upper_us": 20447.231,
+          "p99_upper_us": 26738.687
+        },
+        "committed_latency": {
+          "mean_us": 11851.555096381138,
+          "p95_upper_us": 20447.231,
+          "p99_upper_us": 26738.687
+        }
+      }
+    },
+    "committed_per_second": 58761.199117422046,
+    "attempts_per_second": 59058.65333268179
+  },
+  "whole": {
+    "elapsed_seconds": 2400.008110601,
+    "elapsed_policy": "outer native mixed begin to latest phase end; phase durations are NOT added",
+    "attempts": 143960200,
+    "committed": 143233408,
+    "by_type": {
+      "new-order": {
+        "attempts": 64781023,
+        "attempted": {
+          "mean_us": 1476.6127279183443,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        },
+        "committed": 64536746,
+        "committed_latency": {
+          "mean_us": 1475.565568848358,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        }
+      },
+      "payment": {
+        "attempts": 61902569,
+        "attempted": {
+          "mean_us": 534.8672248607485,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        },
+        "committed": 61469163,
+        "committed_latency": {
+          "mean_us": 531.4203856488172,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        }
+      },
+      "order-status": {
+        "attempts": 5761461,
+        "attempted": {
+          "mean_us": 2771.0190551967635,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        },
+        "committed": 5761461,
+        "committed_latency": {
+          "mean_us": 2771.0190551967635,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        }
+      },
+      "delivery": {
+        "attempts": 5755522,
+        "attempted": {
+          "mean_us": 3066.4342478956733,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        },
+        "committed": 5706413,
+        "committed_latency": {
+          "mean_us": 3062.889592247354,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        }
+      },
+      "stock-level": {
+        "attempts": 5759625,
+        "attempted": {
+          "mean_us": 11797.903506240249,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        },
+        "committed": 5759625,
+        "committed_latency": {
+          "mean_us": 11797.903506240249,
+          "p95_upper_us": null,
+          "p99_upper_us": null
+        }
+      }
+    },
+    "committed_per_second": 59680.38498175411,
+    "attempts_per_second": 59983.213958368695
+  },
+  "measurement_percent_vs_put": 12.441859781580167,
+  "whole_percent_vs_put": 9.635123010430679,
+  "measurement_percent_vs_batch": 4.0649316451853545,
+  "whole_percent_vs_batch": 4.817592143784877,
+  "whole_percent_vs_old_repeat": 5.420842443005713,
+  "load_percent_vs_put": -2.126232224057656,
+  "load_percent_vs_batch": 3.8206862727874213,
+  "latency_comparisons_vs_put": {
+    "warmup": {
+      "committed_per_second": {
+        "candidate": 62436.587839772124,
+        "accepted_put": 60962.78498707284,
+        "candidate_over_put": 1.0241754515154091,
+        "change_percent": 2.417545151540912
+      },
+      "candidate_counts": {
+        "attempts": 37654145,
+        "committed": 37462773,
+        "elapsed_seconds": 600.013138068
+      },
+      "put_counts": {
+        "attempts": 36756280,
+        "committed": 36578597,
+        "elapsed_seconds": 600.015189722
+      },
+      "by_type": {
+        "new-order": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 1399.8192316789311,
+              "accepted_put": 1366.0428666393584,
+              "candidate_over_put": 1.0247256992181124,
+              "change_percent": 2.4725699218112407
+            },
+            "p95_upper_us": {
+              "candidate": 3407.871,
+              "accepted_put": 3211.263,
+              "candidate_over_put": 1.0612245088614667,
+              "change_percent": 6.122450886146669
+            },
+            "p99_upper_us": {
+              "candidate": 5898.239,
+              "accepted_put": 5636.095,
+              "candidate_over_put": 1.0465116361594329,
+              "change_percent": 4.651163615943288
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 1398.5387093780423,
+              "accepted_put": 1364.778414854807,
+              "candidate_over_put": 1.0247368321155834,
+              "change_percent": 2.473683211558342
+            },
+            "p95_upper_us": {
+              "candidate": 3407.871,
+              "accepted_put": 3211.263,
+              "candidate_over_put": 1.0612245088614667,
+              "change_percent": 6.122450886146669
+            },
+            "p99_upper_us": {
+              "candidate": 5898.239,
+              "accepted_put": 5636.095,
+              "candidate_over_put": 1.0465116361594329,
+              "change_percent": 4.651163615943288
+            }
+          }
+        },
+        "payment": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 506.5288097393253,
+              "accepted_put": 471.9767366472084,
+              "candidate_over_put": 1.0732071528303815,
+              "change_percent": 7.320715283038148
+            },
+            "p95_upper_us": {
+              "candidate": 1572.863,
+              "accepted_put": 1474.559,
+              "candidate_over_put": 1.0666667118779243,
+              "change_percent": 6.666671187792428
+            },
+            "p99_upper_us": {
+              "candidate": 4849.663,
+              "accepted_put": 3801.087,
+              "candidate_over_put": 1.2758621415400384,
+              "change_percent": 27.58621415400384
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 502.931734849802,
+              "accepted_put": 468.5816757655041,
+              "candidate_over_put": 1.073306449784195,
+              "change_percent": 7.330644978419509
+            },
+            "p95_upper_us": {
+              "candidate": 1572.863,
+              "accepted_put": 1441.791,
+              "candidate_over_put": 1.0909091539619822,
+              "change_percent": 9.090915396198218
+            },
+            "p99_upper_us": {
+              "candidate": 4849.663,
+              "accepted_put": 3801.087,
+              "candidate_over_put": 1.2758621415400384,
+              "change_percent": 27.58621415400384
+            }
+          }
+        },
+        "order-status": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2732.0333569540176,
+              "accepted_put": 2928.390541670433,
+              "candidate_over_put": 0.9329470636097575,
+              "change_percent": -6.705293639024246
+            },
+            "p95_upper_us": {
+              "candidate": 5505.023,
+              "accepted_put": 5898.239,
+              "candidate_over_put": 0.9333333220305248,
+              "change_percent": -6.666667796947523
+            },
+            "p99_upper_us": {
+              "candidate": 8388.607,
+              "accepted_put": 8912.895,
+              "candidate_over_put": 0.9411764639884123,
+              "change_percent": -5.8823536011587745
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2732.0333569540176,
+              "accepted_put": 2928.390541670433,
+              "candidate_over_put": 0.9329470636097575,
+              "change_percent": -6.705293639024246
+            },
+            "p95_upper_us": {
+              "candidate": 5505.023,
+              "accepted_put": 5898.239,
+              "candidate_over_put": 0.9333333220305248,
+              "change_percent": -6.666667796947523
+            },
+            "p99_upper_us": {
+              "candidate": 8388.607,
+              "accepted_put": 8912.895,
+              "candidate_over_put": 0.9411764639884123,
+              "change_percent": -5.8823536011587745
+            }
+          }
+        },
+        "delivery": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2648.8834115943337,
+              "accepted_put": 2801.8404536936605,
+              "candidate_over_put": 0.9454083683110207,
+              "change_percent": -5.459163168897929
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "accepted_put": 5898.239,
+              "candidate_over_put": 0.9555555480203499,
+              "change_percent": -4.444445197965008
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "accepted_put": 8912.895,
+              "candidate_over_put": 0.9705882319942061,
+              "change_percent": -2.9411768005793926
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2645.285285613213,
+              "accepted_put": 2797.9299920514204,
+              "candidate_over_put": 0.9454437005672578,
+              "change_percent": -5.455629943274221
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "accepted_put": 5898.239,
+              "candidate_over_put": 0.9555555480203499,
+              "change_percent": -4.444445197965008
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "accepted_put": 8912.895,
+              "candidate_over_put": 0.9705882319942061,
+              "change_percent": -2.9411768005793926
+            }
+          }
+        },
+        "stock-level": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 11646.546843412149,
+              "accepted_put": 12979.981257547342,
+              "candidate_over_put": 0.8972699276156616,
+              "change_percent": -10.27300723843384
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "accepted_put": 23068.671,
+              "candidate_over_put": 0.8863636314376325,
+              "change_percent": -11.363636856236747
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "accepted_put": 29360.127,
+              "candidate_over_put": 0.9107142826732324,
+              "change_percent": -8.92857173267676
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 11646.546843412149,
+              "accepted_put": 12979.981257547342,
+              "candidate_over_put": 0.8972699276156616,
+              "change_percent": -10.27300723843384
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "accepted_put": 23068.671,
+              "candidate_over_put": 0.8863636314376325,
+              "change_percent": -11.363636856236747
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "accepted_put": 29360.127,
+              "candidate_over_put": 0.9107142826732324,
+              "change_percent": -8.92857173267676
+            }
+          }
+        }
+      }
+    },
+    "measurement": {
+      "committed_per_second": {
+        "candidate": 58761.199117422046,
+        "accepted_put": 52259.1846413484,
+        "candidate_over_put": 1.1244185978158017,
+        "change_percent": 12.441859781580167
+      },
+      "candidate_counts": {
+        "attempts": 106306055,
+        "committed": 105770635,
+        "elapsed_seconds": 1800.008110601
+      },
+      "put_counts": {
+        "attempts": 94518565,
+        "committed": 94067065,
+        "elapsed_seconds": 1800.010192382
+      },
+      "by_type": {
+        "new-order": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 1503.8097830335255,
+              "accepted_put": 1618.2899619388318,
+              "candidate_over_put": 0.9292585497050537,
+              "change_percent": -7.074145029494627
+            },
+            "p95_upper_us": {
+              "candidate": 3801.087,
+              "accepted_put": 4063.231,
+              "candidate_over_put": 0.9354838550897057,
+              "change_percent": -6.451614491029433
+            },
+            "p99_upper_us": {
+              "candidate": 6291.455,
+              "accepted_put": 6553.599,
+              "candidate_over_put": 0.9599999938964834,
+              "change_percent": -4.000000610351662
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 1502.8409003470738,
+              "accepted_put": 1617.191516548655,
+              "candidate_over_put": 0.9292906158414534,
+              "change_percent": -7.0709384158546555
+            },
+            "p95_upper_us": {
+              "candidate": 3801.087,
+              "accepted_put": 4063.231,
+              "candidate_over_put": 0.9354838550897057,
+              "change_percent": -6.451614491029433
+            },
+            "p99_upper_us": {
+              "candidate": 6291.455,
+              "accepted_put": 6553.599,
+              "candidate_over_put": 0.9599999938964834,
+              "change_percent": -4.000000610351662
+            }
+          }
+        },
+        "payment": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 544.9037874622057,
+              "accepted_put": 571.2151271091527,
+              "candidate_over_put": 0.9539379501728091,
+              "change_percent": -4.6062049827190865
+            },
+            "p95_upper_us": {
+              "candidate": 1769.471,
+              "accepted_put": 1933.311,
+              "candidate_over_put": 0.915254193453614,
+              "change_percent": -8.474580654638597
+            },
+            "p99_upper_us": {
+              "candidate": 5111.807,
+              "accepted_put": 5111.807,
+              "candidate_over_put": 1.0,
+              "change_percent": 0.0
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 541.5094895124286,
+              "accepted_put": 567.4725332319007,
+              "candidate_over_put": 0.9542479288440517,
+              "change_percent": -4.575207115594826
+            },
+            "p95_upper_us": {
+              "candidate": 1736.703,
+              "accepted_put": 1900.543,
+              "candidate_over_put": 0.9137930580891882,
+              "change_percent": -8.62069419108118
+            },
+            "p99_upper_us": {
+              "candidate": 5111.807,
+              "accepted_put": 5111.807,
+              "candidate_over_put": 1.0,
+              "change_percent": 0.0
+            }
+          }
+        },
+        "order-status": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2784.8371677930827,
+              "accepted_put": 3269.727120272072,
+              "candidate_over_put": 0.851703235578068,
+              "change_percent": -14.829676442193197
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "accepted_put": 6684.671,
+              "candidate_over_put": 0.8431372314359226,
+              "change_percent": -15.686276856407744
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "accepted_put": 10223.615,
+              "candidate_over_put": 0.8461538311057293,
+              "change_percent": -15.384616889427072
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2784.8371677930827,
+              "accepted_put": 3269.727120272072,
+              "candidate_over_put": 0.851703235578068,
+              "change_percent": -14.829676442193197
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "accepted_put": 6684.671,
+              "candidate_over_put": 0.8431372314359226,
+              "change_percent": -15.686276856407744
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "accepted_put": 10223.615,
+              "candidate_over_put": 0.8461538311057293,
+              "change_percent": -15.384616889427072
+            }
+          }
+        },
+        "delivery": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 3214.509221990705,
+              "accepted_put": 3622.9379997379788,
+              "candidate_over_put": 0.8872658660521344,
+              "change_percent": -11.273413394786559
+            },
+            "p95_upper_us": {
+              "candidate": 6684.671,
+              "accepted_put": 7602.175,
+              "candidate_over_put": 0.8793103289519119,
+              "change_percent": -12.068967104808815
+            },
+            "p99_upper_us": {
+              "candidate": 9961.471,
+              "accepted_put": 11010.047,
+              "candidate_over_put": 0.9047618961117967,
+              "change_percent": -9.52381038882033
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 3211.1858709652065,
+              "accepted_put": 3618.886934566475,
+              "candidate_over_put": 0.8873407567097399,
+              "change_percent": -11.265924329026012
+            },
+            "p95_upper_us": {
+              "candidate": 6684.671,
+              "accepted_put": 7602.175,
+              "candidate_over_put": 0.8793103289519119,
+              "change_percent": -12.068967104808815
+            },
+            "p99_upper_us": {
+              "candidate": 9961.471,
+              "accepted_put": 11010.047,
+              "candidate_over_put": 0.9047618961117967,
+              "change_percent": -9.52381038882033
+            }
+          }
+        },
+        "stock-level": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 11851.555096381138,
+              "accepted_put": 14455.274085880072,
+              "candidate_over_put": 0.8198775772752556,
+              "change_percent": -18.012242272474445
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "accepted_put": 25690.111,
+              "candidate_over_put": 0.7959183594029624,
+              "change_percent": -20.408164059703758
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "accepted_put": 33554.431,
+              "candidate_over_put": 0.7968749939464033,
+              "change_percent": -20.312500605359674
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 11851.555096381138,
+              "accepted_put": 14455.274085880072,
+              "candidate_over_put": 0.8198775772752556,
+              "change_percent": -18.012242272474445
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "accepted_put": 25690.111,
+              "candidate_over_put": 0.7959183594029624,
+              "change_percent": -20.408164059703758
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "accepted_put": 33554.431,
+              "candidate_over_put": 0.7968749939464033,
+              "change_percent": -20.312500605359674
+            }
+          }
+        }
+      }
+    },
+    "whole": {
+      "committed_per_second": {
+        "candidate": 59680.38498175411,
+        "accepted_put": 54435.46132207661,
+        "candidate_over_put": 1.0963512301043068,
+        "change_percent": 9.635123010430679
+      },
+      "candidate_counts": {
+        "attempts": 143960200,
+        "committed": 143233408,
+        "elapsed_seconds": 2400.008110601
+      },
+      "put_counts": {
+        "attempts": 131274845,
+        "committed": 130645662,
+        "elapsed_seconds": 2400.010192382
+      },
+      "by_type": {
+        "new-order": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 1476.6127279183443,
+              "accepted_put": 1547.658376788306,
+              "candidate_over_put": 0.9540947473063175,
+              "change_percent": -4.590525269368251
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 1475.565568848358,
+              "accepted_put": 1546.5217168942745,
+              "candidate_over_put": 0.9541188802777302,
+              "change_percent": -4.588111972226983
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          }
+        },
+        "payment": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 534.8672248607485,
+              "accepted_put": 543.4339179079741,
+              "candidate_over_put": 0.9842359985916883,
+              "change_percent": -1.576400140831169
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 531.4203856488172,
+              "accepted_put": 539.7896523204081,
+              "candidate_over_put": 0.9844953184344796,
+              "change_percent": -1.5504681565520428
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          }
+        },
+        "order-status": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2771.0190551967635,
+              "accepted_put": 3174.1471878644747,
+              "candidate_over_put": 0.8729963959425175,
+              "change_percent": -12.700360405748246
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2771.0190551967635,
+              "accepted_put": 3174.1471878644747,
+              "candidate_over_put": 0.8729963959425175,
+              "change_percent": -12.700360405748246
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          }
+        },
+        "delivery": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 3066.4342478956733,
+              "accepted_put": 3392.903060606269,
+              "candidate_over_put": 0.9037789153185356,
+              "change_percent": -9.62210846814644
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 3062.889592247354,
+              "accepted_put": 3388.734650535816,
+              "candidate_over_put": 0.9038446228780584,
+              "change_percent": -9.615537712194156
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          }
+        },
+        "stock-level": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 11797.903506240249,
+              "accepted_put": 14041.908454279439,
+              "candidate_over_put": 0.8401923103725047,
+              "change_percent": -15.980768962749526
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 11797.903506240249,
+              "accepted_put": 14041.908454279439,
+              "candidate_over_put": 0.8401923103725047,
+              "change_percent": -15.980768962749526
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "accepted_put": null,
+              "candidate_over_put": null,
+              "change_percent": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "latency_comparisons_vs_batch": {
+    "warmup": {
+      "committed_per_second": {
+        "candidate": 62436.587839772124,
+        "reference": 58350.64205102018,
+        "candidate_over_reference": 1.0700240073653227,
+        "change_percent": 7.002400736532266
+      },
+      "candidate_counts": {
+        "attempts": 37654145,
+        "committed": 37462773,
+        "elapsed_seconds": 600.013138068
+      },
+      "reference_counts": {
+        "attempts": 35184884,
+        "committed": 35011086,
+        "elapsed_seconds": 600.012009626
+      },
+      "by_type": {
+        "new-order": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 1399.8192316789311,
+              "reference": 1440.3924498616204,
+              "candidate_over_reference": 0.9718318308412495,
+              "change_percent": -2.8168169158750533
+            },
+            "p95_upper_us": {
+              "candidate": 3407.871,
+              "reference": 3407.871,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            },
+            "p99_upper_us": {
+              "candidate": 5898.239,
+              "reference": 5898.239,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 1398.5387093780423,
+              "reference": 1439.0987425282767,
+              "candidate_over_reference": 0.9718156704945926,
+              "change_percent": -2.818432950540739
+            },
+            "p95_upper_us": {
+              "candidate": 3407.871,
+              "reference": 3407.871,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            },
+            "p99_upper_us": {
+              "candidate": 5898.239,
+              "reference": 5898.239,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            }
+          }
+        },
+        "payment": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 506.5288097393253,
+              "reference": 551.3502366113776,
+              "candidate_over_reference": 0.9187060712125079,
+              "change_percent": -8.129392878749208
+            },
+            "p95_upper_us": {
+              "candidate": 1572.863,
+              "reference": 1572.863,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            },
+            "p99_upper_us": {
+              "candidate": 4849.663,
+              "reference": 4587.519,
+              "candidate_over_reference": 1.057142869599014,
+              "change_percent": 5.7142869599013935
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 502.931734849802,
+              "reference": 547.4811426027761,
+              "candidate_over_reference": 0.9186284160561548,
+              "change_percent": -8.137158394384524
+            },
+            "p95_upper_us": {
+              "candidate": 1572.863,
+              "reference": 1572.863,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            },
+            "p99_upper_us": {
+              "candidate": 4849.663,
+              "reference": 4587.519,
+              "candidate_over_reference": 1.057142869599014,
+              "change_percent": 5.7142869599013935
+            }
+          }
+        },
+        "order-status": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2732.0333569540176,
+              "reference": 3048.113011112184,
+              "candidate_over_reference": 0.8963031708450875,
+              "change_percent": -10.369682915491252
+            },
+            "p95_upper_us": {
+              "candidate": 5505.023,
+              "reference": 6160.383,
+              "candidate_over_reference": 0.8936170040077054,
+              "change_percent": -10.638299599229462
+            },
+            "p99_upper_us": {
+              "candidate": 8388.607,
+              "reference": 9437.183,
+              "candidate_over_reference": 0.8888888771151305,
+              "change_percent": -11.111112288486947
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2732.0333569540176,
+              "reference": 3048.113011112184,
+              "candidate_over_reference": 0.8963031708450875,
+              "change_percent": -10.369682915491252
+            },
+            "p95_upper_us": {
+              "candidate": 5505.023,
+              "reference": 6160.383,
+              "candidate_over_reference": 0.8936170040077054,
+              "change_percent": -10.638299599229462
+            },
+            "p99_upper_us": {
+              "candidate": 8388.607,
+              "reference": 9437.183,
+              "candidate_over_reference": 0.8888888771151305,
+              "change_percent": -11.111112288486947
+            }
+          }
+        },
+        "delivery": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2648.8834115943337,
+              "reference": 2920.249506131376,
+              "candidate_over_reference": 0.9070743462271699,
+              "change_percent": -9.292565377283013
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "reference": 6029.311,
+              "candidate_over_reference": 0.9347825978789286,
+              "change_percent": -6.521740212107141
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "reference": 9175.039,
+              "candidate_over_reference": 0.942857136629065,
+              "change_percent": -5.714286337093499
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2645.285285613213,
+              "reference": 2916.898952628285,
+              "candidate_over_reference": 0.9068827301095456,
+              "change_percent": -9.311726989045443
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "reference": 6029.311,
+              "candidate_over_reference": 0.9347825978789286,
+              "change_percent": -6.521740212107141
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "reference": 9175.039,
+              "candidate_over_reference": 0.942857136629065,
+              "change_percent": -5.714286337093499
+            }
+          }
+        },
+        "stock-level": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 11646.546843412149,
+              "reference": 12799.139955485569,
+              "candidate_over_reference": 0.9099476124112986,
+              "change_percent": -9.005238758870139
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "reference": 22544.383,
+              "candidate_over_reference": 0.9069767400598188,
+              "change_percent": -9.302325994018123
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "reference": 28835.839,
+              "candidate_over_reference": 0.9272727247506134,
+              "change_percent": -7.27272752493866
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 11646.546843412149,
+              "reference": 12799.139955485569,
+              "candidate_over_reference": 0.9099476124112986,
+              "change_percent": -9.005238758870139
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "reference": 22544.383,
+              "candidate_over_reference": 0.9069767400598188,
+              "change_percent": -9.302325994018123
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "reference": 28835.839,
+              "candidate_over_reference": 0.9272727247506134,
+              "change_percent": -7.27272752493866
+            }
+          }
+        }
+      }
+    },
+    "measurement": {
+      "committed_per_second": {
+        "candidate": 58761.199117422046,
+        "reference": 56465.89892334848,
+        "candidate_over_reference": 1.0406493164518535,
+        "change_percent": 4.0649316451853545
+      },
+      "candidate_counts": {
+        "attempts": 106306055,
+        "committed": 105770635,
+        "elapsed_seconds": 1800.008110601
+      },
+      "reference_counts": {
+        "attempts": 102132333,
+        "committed": 101639248,
+        "elapsed_seconds": 1800.011156078
+      },
+      "by_type": {
+        "new-order": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 1503.8097830335255,
+              "reference": 1501.0137017637248,
+              "candidate_over_reference": 1.0018627953006127,
+              "change_percent": 0.18627953006127296
+            },
+            "p95_upper_us": {
+              "candidate": 3801.087,
+              "reference": 3801.087,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            },
+            "p99_upper_us": {
+              "candidate": 6291.455,
+              "reference": 6291.455,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 1502.8409003470738,
+              "reference": 1500.0236369933782,
+              "candidate_over_reference": 1.0018781459733144,
+              "change_percent": 0.18781459733143713
+            },
+            "p95_upper_us": {
+              "candidate": 3801.087,
+              "reference": 3801.087,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            },
+            "p99_upper_us": {
+              "candidate": 6291.455,
+              "reference": 6291.455,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            }
+          }
+        },
+        "payment": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 544.9037874622057,
+              "reference": 541.809109946131,
+              "candidate_over_reference": 1.0057117487677207,
+              "change_percent": 0.5711748767720737
+            },
+            "p95_upper_us": {
+              "candidate": 1769.471,
+              "reference": 1736.703,
+              "candidate_over_reference": 1.0188679353925225,
+              "change_percent": 1.8867935392522517
+            },
+            "p99_upper_us": {
+              "candidate": 5111.807,
+              "reference": 5242.879,
+              "candidate_over_reference": 0.9749999952316275,
+              "change_percent": -2.5000004768372497
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 541.5094895124286,
+              "reference": 538.4599239346228,
+              "candidate_over_reference": 1.0056634959116773,
+              "change_percent": 0.5663495911677252
+            },
+            "p95_upper_us": {
+              "candidate": 1736.703,
+              "reference": 1736.703,
+              "candidate_over_reference": 1.0,
+              "change_percent": 0.0
+            },
+            "p99_upper_us": {
+              "candidate": 5111.807,
+              "reference": 5242.879,
+              "candidate_over_reference": 0.9749999952316275,
+              "change_percent": -2.5000004768372497
+            }
+          }
+        },
+        "order-status": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2784.8371677930827,
+              "reference": 3003.5825824638837,
+              "candidate_over_reference": 0.9271718327480243,
+              "change_percent": -7.282816725197572
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "reference": 6029.311,
+              "candidate_over_reference": 0.9347825978789286,
+              "change_percent": -6.521740212107141
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "reference": 9175.039,
+              "candidate_over_reference": 0.942857136629065,
+              "change_percent": -5.714286337093499
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2784.8371677930827,
+              "reference": 3003.5825824638837,
+              "candidate_over_reference": 0.9271718327480243,
+              "change_percent": -7.282816725197572
+            },
+            "p95_upper_us": {
+              "candidate": 5636.095,
+              "reference": 6029.311,
+              "candidate_over_reference": 0.9347825978789286,
+              "change_percent": -6.521740212107141
+            },
+            "p99_upper_us": {
+              "candidate": 8650.751,
+              "reference": 9175.039,
+              "candidate_over_reference": 0.942857136629065,
+              "change_percent": -5.714286337093499
+            }
+          }
+        },
+        "delivery": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 3214.509221990705,
+              "reference": 3438.2459837906426,
+              "candidate_over_reference": 0.9349270637253041,
+              "change_percent": -6.50729362746959
+            },
+            "p95_upper_us": {
+              "candidate": 6684.671,
+              "reference": 7077.887,
+              "candidate_over_reference": 0.9444444365952721,
+              "change_percent": -5.555556340472789
+            },
+            "p99_upper_us": {
+              "candidate": 9961.471,
+              "reference": 10223.615,
+              "candidate_over_reference": 0.9743589718509549,
+              "change_percent": -2.564102814904512
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 3211.1858709652065,
+              "reference": 3434.6537895186634,
+              "candidate_over_reference": 0.9349372797819095,
+              "change_percent": -6.506272021809045
+            },
+            "p95_upper_us": {
+              "candidate": 6684.671,
+              "reference": 7077.887,
+              "candidate_over_reference": 0.9444444365952721,
+              "change_percent": -5.555556340472789
+            },
+            "p99_upper_us": {
+              "candidate": 9961.471,
+              "reference": 10223.615,
+              "candidate_over_reference": 0.9743589718509549,
+              "change_percent": -2.564102814904512
+            }
+          }
+        },
+        "stock-level": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 11851.555096381138,
+              "reference": 13133.655719234506,
+              "candidate_over_reference": 0.9023805214434162,
+              "change_percent": -9.76194785565838
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "reference": 22544.383,
+              "candidate_over_reference": 0.9069767400598188,
+              "change_percent": -9.302325994018123
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "reference": 29360.127,
+              "candidate_over_reference": 0.9107142826732324,
+              "change_percent": -8.92857173267676
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 11851.555096381138,
+              "reference": 13133.655719234506,
+              "candidate_over_reference": 0.9023805214434162,
+              "change_percent": -9.76194785565838
+            },
+            "p95_upper_us": {
+              "candidate": 20447.231,
+              "reference": 22544.383,
+              "candidate_over_reference": 0.9069767400598188,
+              "change_percent": -9.302325994018123
+            },
+            "p99_upper_us": {
+              "candidate": 26738.687,
+              "reference": 29360.127,
+              "candidate_over_reference": 0.9107142826732324,
+              "change_percent": -8.92857173267676
+            }
+          }
+        }
+      }
+    },
+    "whole": {
+      "committed_per_second": {
+        "candidate": 59680.38498175411,
+        "reference": 56937.37450092039,
+        "candidate_over_reference": 1.0481759214378488,
+        "change_percent": 4.817592143784877
+      },
+      "candidate_counts": {
+        "attempts": 143960200,
+        "committed": 143233408,
+        "elapsed_seconds": 2400.008110601
+      },
+      "reference_counts": {
+        "attempts": 137317217,
+        "committed": 136650334,
+        "elapsed_seconds": 2400.011156078
+      },
+      "by_type": {
+        "new-order": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 1476.6127279183443,
+              "reference": 1485.4806710238702,
+              "candidate_over_reference": 0.9940302534536423,
+              "change_percent": -0.5969746546357735
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 1475.565568848358,
+              "reference": 1484.4148938055328,
+              "candidate_over_reference": 0.9940385097225156,
+              "change_percent": -0.5961490277484383
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          }
+        },
+        "payment": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 534.8672248607485,
+              "reference": 544.2534064176771,
+              "candidate_over_reference": 0.9827540233166214,
+              "change_percent": -1.7245976683378572
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 531.4203856488172,
+              "reference": 540.7707292210122,
+              "candidate_over_reference": 0.9827092276505714,
+              "change_percent": -1.7290772349428551
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          }
+        },
+        "order-status": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 2771.0190551967635,
+              "reference": 3014.997850184195,
+              "candidate_over_reference": 0.919078285587326,
+              "change_percent": -8.092171441267404
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 2771.0190551967635,
+              "reference": 3014.997850184195,
+              "candidate_over_reference": 0.919078285587326,
+              "change_percent": -8.092171441267404
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          }
+        },
+        "delivery": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 3066.4342478956733,
+              "reference": 3305.4238073283555,
+              "candidate_over_reference": 0.9276977557604488,
+              "change_percent": -7.230224423955123
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 3062.889592247354,
+              "reference": 3301.7868994210503,
+              "candidate_over_reference": 0.9276460551661933,
+              "change_percent": -7.235394483380675
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          }
+        },
+        "stock-level": {
+          "attempted": {
+            "mean_us": {
+              "candidate": 11797.903506240249,
+              "reference": 13047.880579362518,
+              "candidate_over_reference": 0.9042007577001184,
+              "change_percent": -9.579924229988157
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          },
+          "committed_latency": {
+            "mean_us": {
+              "candidate": 11797.903506240249,
+              "reference": 13047.880579362518,
+              "candidate_over_reference": 0.9042007577001184,
+              "change_percent": -9.579924229988157
+            },
+            "p95_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            },
+            "p99_upper_us": {
+              "candidate": null,
+              "reference": null,
+              "candidate_over_reference": null,
+              "change_percent": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "resources": {
+    "path": "/mnt/nvme1/axiom-scan-empty-owner-release-full.20261011.233500/telemetry/resource-samples.jsonl",
+    "rss_page_bytes": 4096,
+    "windows": {
+      "warmup": {
+        "samples": 600,
+        "requested_seconds": 600.013138068,
+        "actual_covered_seconds": 599.719788658,
+        "cpu_seconds": 17570.82,
+        "average_cpu_cores": 29.298382898650768,
+        "peak_sampled_rss_bytes": 3215515648,
+        "uncovered_start_seconds": 0.161611512,
+        "uncovered_end_seconds": 0.131737898,
+        "maximum_sample_gap_seconds": 1.007045341,
+        "process_io_deltas": {
+          "cancelled_write_bytes": 0,
+          "syscr": 28712492,
+          "read_bytes": 1086474059776,
+          "write_bytes": 252771360768,
+          "wchar": 252777095817,
+          "syscw": 1744778,
+          "rchar": 128061750109
+        },
+        "host_global_device_io": {
+          "nvme2n1": {
+            "host_global_read_bytes": 896545964032,
+            "host_global_write_bytes": 252768706560
+          },
+          "nvme1n1": {
+            "host_global_read_bytes": 0,
+            "host_global_write_bytes": 10190336
+          }
+        }
+      },
+      "measurement": {
+        "samples": 1797,
+        "requested_seconds": 1800.008110601,
+        "actual_covered_seconds": 1798.131413506,
+        "cpu_seconds": 51758.68,
+        "average_cpu_cores": 28.784703727010047,
+        "peak_sampled_rss_bytes": 4859330560,
+        "uncovered_start_seconds": 0.883248309,
+        "uncovered_end_seconds": 0.993448786,
+        "maximum_sample_gap_seconds": 1.011622735,
+        "process_io_deltas": {
+          "cancelled_write_bytes": 0,
+          "syscr": 84132103,
+          "read_bytes": 3765612232704,
+          "write_bytes": 915801231360,
+          "wchar": 915806631078,
+          "syscw": 5548352,
+          "rchar": 382871813379
+        },
+        "host_global_device_io": {
+          "nvme2n1": {
+            "host_global_read_bytes": 3045516374016,
+            "host_global_write_bytes": 915781177344
+          },
+          "nvme1n1": {
+            "host_global_read_bytes": 0,
+            "host_global_write_bytes": 32665600
+          }
+        }
+      },
+      "whole": {
+        "samples": 2397,
+        "requested_seconds": 2400.008110601,
+        "actual_covered_seconds": 2398.853050303,
+        "cpu_seconds": 69359.67,
+        "average_cpu_cores": 28.91368022365486,
+        "peak_sampled_rss_bytes": 4859330560,
+        "uncovered_start_seconds": 0.161611512,
+        "uncovered_end_seconds": 0.993448786,
+        "maximum_sample_gap_seconds": 1.011622735,
+        "process_io_deltas": {
+          "cancelled_write_bytes": 0,
+          "syscr": 112888207,
+          "read_bytes": 4853054332928,
+          "write_bytes": 1168831082496,
+          "wchar": 1168842218383,
+          "syscw": 7297123,
+          "rchar": 511112190196
+        },
+        "host_global_device_io": {
+          "nvme2n1": {
+            "host_global_read_bytes": 3943030460416,
+            "host_global_write_bytes": 1168808366080
+          },
+          "nvme1n1": {
+            "host_global_read_bytes": 0,
+            "host_global_write_bytes": 42855936
+          }
+        }
+      }
+    },
+    "native_complete_peak_rss_kib": 5408252,
+    "load_window": null,
+    "load_window_reason": "Native load phase has no monotonic begin/end stamps; no inferred interval."
+  },
+  "resource_comparison": {
+    "scope": "Actual per-phase sample windows; inspect edge gaps before interpreting ratios.",
+    "native_complete_peak_rss_kib": {
+      "candidate": 5408252,
+      "accepted_put": 5305908,
+      "candidate_over_put": 1.0192886872520217,
+      "change_percent": 1.9288687252021708
+    },
+    "rss_page_bytes_equal": true,
+    "windows": {
+      "warmup": {
+        "actual_covered_seconds": {
+          "candidate": 599.719788658,
+          "accepted_put": 598.733460853,
+          "candidate_over_put": 1.0016473570787154,
+          "change_percent": 0.1647357078715439
+        },
+        "cpu_seconds": {
+          "candidate": 17570.82,
+          "accepted_put": 17913.25,
+          "candidate_over_put": 0.9808839825269005,
+          "change_percent": -1.9116017473099545
+        },
+        "average_cpu_cores": {
+          "candidate": 29.298382898650768,
+          "accepted_put": 29.918571737212513,
+          "candidate_over_put": 0.9792707738855609,
+          "change_percent": -2.072922611443906
+        },
+        "peak_sampled_rss_bytes": {
+          "candidate": 3215515648,
+          "accepted_put": 3311472640,
+          "candidate_over_put": 0.9710228643169463,
+          "change_percent": -2.897713568305371
+        }
+      },
+      "measurement": {
+        "actual_covered_seconds": {
+          "candidate": 1798.131413506,
+          "accepted_put": 1799.351549583,
+          "candidate_over_put": 0.9993219023390494,
+          "change_percent": -0.06780976609506162
+        },
+        "cpu_seconds": {
+          "candidate": 51758.68,
+          "accepted_put": 52941.35,
+          "candidate_over_put": 0.9776607510008718,
+          "change_percent": -2.2339248999128203
+        },
+        "average_cpu_cores": {
+          "candidate": 28.784703727010047,
+          "accepted_put": 29.42246055934382,
+          "candidate_over_put": 0.9783241503188544,
+          "change_percent": -2.1675849681145554
+        },
+        "peak_sampled_rss_bytes": {
+          "candidate": 4859330560,
+          "accepted_put": 4781912064,
+          "candidate_over_put": 1.0161898619137804,
+          "change_percent": 1.6189861913780357
+        }
+      },
+      "whole": {
+        "actual_covered_seconds": {
+          "candidate": 2398.853050303,
+          "accepted_put": 2399.08735643,
+          "candidate_over_put": 0.9999023353083114,
+          "change_percent": -0.00976646916885926
+        },
+        "cpu_seconds": {
+          "candidate": 69359.67,
+          "accepted_put": 70885.16,
+          "candidate_over_put": 0.9784794165661754,
+          "change_percent": -2.152058343382457
+        },
+        "average_cpu_cores": {
+          "candidate": 28.91368022365486,
+          "accepted_put": 29.54671900963281,
+          "candidate_over_put": 0.9785749887907498,
+          "change_percent": -2.142501120925022
+        },
+        "peak_sampled_rss_bytes": {
+          "candidate": 4859330560,
+          "accepted_put": 4781912064,
+          "candidate_over_put": 1.0161898619137804,
+          "change_percent": 1.6189861913780357
+        }
+      }
+    }
+  },
+  "native_resources_after": {
+    "duplicate_route_entries": 0,
+    "false_probes": 11460338,
+    "get_device_ns": 27053823625326,
+    "get_device_ops": 110167476,
+    "gets": 158559870,
+    "migration_flips_during_walk": 0,
+    "obsolete_file_bytes": 0,
+    "page_reads": 1644923222,
+    "physical_route_entries": 2082639135,
+    "probes": 173412956,
+    "reclamation_errors": 0,
+    "routing_bpe_without_fences": 10.166536792750703,
+    "routing_bytes_without_fences": 2646653424,
+    "runs_per_tier": [
+      3,
+      2,
+      7,
+      2,
+      1
+    ],
+    "scan_calls": 40315108,
+    "scan_device_ns": 82130678210504,
+    "scan_device_ops": 258717572,
+    "scan_memtable_index_builds": 801037910,
+    "scan_memtable_tail_records": 166617818956,
+    "scan_pages_decoded": 781955697,
+    "scan_pages_read": 1081986652,
+    "scan_runs_consulted": 738790570,
+    "scan_waves": 402141690,
+    "shared_pool_allocated_bytes": 361650716672,
+    "shared_pool_capacity_bytes": 2199023255552,
+    "shared_pool_peak_allocated_bytes": 475709571072,
+    "snapshots": 0,
+    "stale_probes": 0
+  },
+  "cleanup": {
+    "normal_completion_cleanup_pass": true,
+    "profile_state": "PASS",
+    "native_pid": 1455549,
+    "native_start_ticks": "217354167",
+    "native_returncode": 0,
+    "group_state": "DRAINED",
+    "leader_reaped_utc": "2026-10-12T00:44:48.955540+00:00",
+    "drained_utc": "2026-10-12T00:44:48.955555+00:00",
+    "passive_returncode": 0,
+    "sampler_returncode": 0,
+    "permission_restore": "PASS",
+    "stage_coverage": {
+      "state": "PASS_UNINSTRUMENTED_FULL_PROTOCOL_COMPLETENESS",
+      "ordinary_validator": {
+        "status": "PASS",
+        "engine": "axiom",
+        "records": 999561142,
+        "new_orders": 64536746,
+        "payments": 61469163
+      },
+      "actual_fresh_load": true,
+      "read_callers": 96,
+      "timed_warmup_seconds": 600,
+      "measurement_seconds": 1800,
+      "stage_timing_enabled": false,
+      "initial_model": "10000 sampled points; no full initial scan",
+      "updated_reopened_model": "exact counters and10000 sampled relations",
+      "full_history_validation": false,
+      "history_scope": "Original production ValidateHistory is a no-op.",
+      "representative_acceptance": false,
+      "source_trial_accepted": false,
+      "parent_complete": false
+    }
+  },
+  "normal_closure": "/mnt/nvme1/axiom-scan-empty-owner-release.20261011.233500/root-normal-full-closure.json",
+  "qualification_all_pass": true,
+  "configuration_changed": false,
+  "single_pass_load_causality_or_repeatability_established": false,
+  "single_pass_transaction_causality_or_repeatability_established": false,
+  "claim_bounds": [
+    "Full sustained observed result; no partial-performance acceptance.",
+    "4.817592% whole and4.064932% measurement increments over Batch are not declared a substantial repeatable parent win.",
+    "All5 measurement and whole attemptedmeans improve versus Put.",
+    "Batch NewOrder and Payment measurementmeans rise0.1862795301% and0.5711748768%; Paymentp95+1.8867935393%, p99-2.5000004768%.",
+    "Complete peakRSS+1.9288687252% versusPut; routes/pool reflect actual different committedcounts.",
+    "Loadtimer ends before loadflush and completecompactiondrain; allloadmeasurements singlepasses.",
+    "Compactiontiming/causality notresolved by these comparisons."
+  ],
+  "next_action": {
+    "mechanism": "Final metadata aliases after ordinarycompactionredirect",
+    "question": "Do reachable duplicatefinalcandidates occur often enough to explain meaningfulphysicalreadwork?",
+    "source_agent": "/root/code_map",
+    "planning": "/mnt/nvme1/axiom-final-route-alias-diagnostic-planning.20261012.005000",
+    "scope": "Minimal macroisolated counters only; no dedup/behaviorchange beforeincidence.",
+    "performance_acceptance": false
+  },
+  "parent_complete": false
+}

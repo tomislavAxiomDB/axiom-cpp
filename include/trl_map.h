@@ -784,7 +784,7 @@ public:
     // the next bottom fold prepares the next K epoch.
     // An unrelated lazy migration does not defer a stable-value level whose
     // live capacity and requested contract are already ready. If either
-    // needs a geometry change, the single staging namespace still defers it.
+    // needs geometry growth, it may publish its own independent migration.
     RegenerationCapacityResult PrepareLevelCapacityForRegeneration(
         uint32_t level_idx, uint64_t n_projected, uint32_t desired_keff = 0,
         uint32_t* established_keff = nullptr);
@@ -889,8 +889,8 @@ public:
     // behind an exclusive freeze holder, and retries on its next pass.
     EmptyLevelBirth BirthEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la,
                                     bool wait_for_shared_freeze = true);
-    // Ownership epoch of the published compaction-owned lazy migration, i.e.
-    // the claim that holds the single staging namespace; 0 when none is.
+    // Oldest published compaction-owned migration epoch, for diagnostics.
+    // Scheduling and release use the exact per-level query below; 0 if none.
     uint64_t StagingMigrationOwner() const;
     // The same ownership snapshot, restricted to the level being migrated.
     // Other levels and a settled migration have no owner for this query.
@@ -1216,7 +1216,7 @@ public:
     uint64_t HashOfKey(const uint8_t* key, size_t keyLen) const;
 
     // Single background thread: each poll period, scans levels in order (one level at a time).
-    // Widen when load exceeds widen_load_threshold (see below). At most one migration at a time.
+    // Widen when load exceeds widen_load_threshold (see below). At most one migration per level.
     //
     // Threshold semantics (same parameter, two ranges):
     //   - If widen_load_threshold <= 1.0 (legacy): widen when
@@ -1312,14 +1312,19 @@ private:
 
     // Multi-level directory (level segmentation).
     // levels_[i] owns slots [baseSlot, baseSlot + (1<<bitSpacePower)).
+    struct MigrationState;
     struct LevelStorage {
         Chunk** chunk_segs = nullptr;
         size_t num_segs = 0;
         std::atomic<uint8_t>* lock_bitmap = nullptr;
         size_t num_chunks = 0;
+        std::mutex migration_drain_mutex;
         ~LevelStorage();
     };
     struct LevelState {
+        // RCU owns this pointer through the layout. Only this physical level
+        // participates; another level may publish or finish independently.
+        MigrationState* migration = nullptr;
         LevelConfig cfg;
         uint64_t baseSlot = 0;
         uint64_t slotCount = 0;      // == 1<<cfg.bitSpacePower
@@ -1394,8 +1399,9 @@ private:
     struct MigrationState {
         std::vector<LevelState> staging_levels;
         size_t num_staging_chunks = 0;
-        // Authority bytes exist only for the level being changed. The byte for
-        // global chunk (old_chunk_base + i) flips 1→0 under that chunk's lock.
+        // Authority bytes use level-local indices. Every snapshot resolves
+        // its own logical base before indexing; unrelated completion may rebase
+        // this level without changing its physical storage or authority.
         std::atomic<uint8_t>* old_chunk_valid = nullptr;
         uint64_t old_chunk_base = 0;
         size_t old_num_chunks = 0;
@@ -1430,13 +1436,15 @@ private:
         // Demand and background pair merges share the existing migration
         // allowance. Reserve from the exact counts while both parents are
         // locked, so intervening route inserts cannot invalidate the charge.
-        std::mutex narrow_credit_mutex;
-        std::condition_variable narrow_credit_cv;
-        uint64_t narrow_credit_limit = 0;
-        uint64_t narrow_credit_live = 0;
-        uint64_t narrow_credit_peak = 0;
-        uint64_t narrow_credit_max_pair = 0;
-        uint64_t narrow_credit_deferrals = 0;
+        uint64_t transient_credit_limit = 0;
+        std::atomic<uint64_t> transient_credit_live{0};
+        std::atomic<uint64_t> transient_credit_peak{0};
+        std::atomic<uint64_t> transient_credit_max_parent{0};
+        std::atomic<uint64_t> transient_credit_deferrals{0};
+        // Protected by the old physical store's migration_drain_mutex. A
+        // background wave advances this local cursor and retries busy parents
+        // on a later pass; it never reserves every level's drain ownership.
+        uint64_t background_next_parent = 0;
         // True only when the lazy widen belongs to a stable-bottom full-hash
         // refresh. Ordinary governor widens preserve K and do not open an
         // alternate-width epoch.
@@ -1460,7 +1468,6 @@ private:
         std::vector<LevelState> levels;
         size_t num_chunks = 0;
         uint64_t bit_space_size = 0;
-        MigrationState* mig = nullptr;  // non-null only while a widen is migrating
     };
     std::vector<uint16_t> GetByHashInLayout(const Layout& layout, uint64_t hash, uint32_t only_level);
     struct FlushBatchSectionStats {
@@ -1481,16 +1488,43 @@ private:
     friend struct TRLMapPackedRetireTestAccess;
     friend struct TRLMapValueVisibilityTestAccess;
     friend struct TRLMapNarrowMigrationTestAccess;
-    static inline bool MigrationTracks(const MigrationState* mig, uint64_t cidx) {
-        return mig != nullptr && cidx >= mig->old_chunk_base &&
-               cidx - mig->old_chunk_base < mig->old_num_chunks;
+    friend struct TRLMapDisjointMigrationTestAccess;
+    friend struct TRLMapMigrationConcurrencyTestAccess;
+    static inline MigrationState* MigrationForLevel(const Layout& lay, size_t li) {
+        return li < lay.levels.size() ? lay.levels[li].migration : nullptr;
     }
-    static inline uint8_t MigrationAuthority(const MigrationState* mig, uint64_t cidx) {
-        return mig->old_chunk_valid[cidx - mig->old_chunk_base].load(
-            std::memory_order_acquire);
+    static inline bool HasMigrations(const Layout& lay) {
+        for (const auto& level : lay.levels)
+            if (level.migration != nullptr) return true;
+        return false;
     }
-    static inline void RetireMigrationChunk(MigrationState* mig, uint64_t cidx) {
-        mig->old_chunk_valid[cidx - mig->old_chunk_base].store(
+    static inline bool HasEagerMigrations(const Layout& lay) {
+        for (const auto& level : lay.levels)
+            if (level.migration != nullptr && !level.migration->lazy_regeneration_widen)
+                return true;
+        return false;
+    }
+    static inline bool MigrationTracks(const LevelState& old,
+                                      const MigrationState* mig, uint64_t cidx) {
+        return mig != nullptr && cidx >= old.baseChunk &&
+               cidx - old.baseChunk < mig->old_num_chunks;
+    }
+    static inline bool MigrationTracks(const Layout& lay,
+                                      const MigrationState* mig, uint64_t cidx) {
+        return mig != nullptr && mig->modified_level < lay.levels.size() &&
+               MigrationTracks(lay.levels[mig->modified_level], mig, cidx);
+    }
+    static inline uint8_t MigrationAuthority(const LevelState& old,
+                                            const MigrationState* mig, uint64_t cidx) {
+        return mig->old_chunk_valid[cidx - old.baseChunk].load(std::memory_order_acquire);
+    }
+    static inline uint8_t MigrationAuthority(const Layout& lay,
+                                            const MigrationState* mig, uint64_t cidx) {
+        return MigrationAuthority(lay.levels[mig->modified_level], mig, cidx);
+    }
+    static inline void RetireMigrationChunk(const Layout& lay, MigrationState* mig,
+                                           uint64_t cidx) {
+        mig->old_chunk_valid[cidx - lay.levels[mig->modified_level].baseChunk].store(
             0, std::memory_order_release);
     }
     static inline Chunk* LoadChunkSegment(Chunk** segs, uint64_t seg_idx) {
@@ -1584,7 +1618,7 @@ private:
     Chunk& StagingChunkForWrite(const MigrationState& mig, uint64_t cidx);
     static void FreeChunkSegs(Chunk** segs, size_t num_segs);
     static bool CompleteMigrationChunkStorageRelease(
-        MigrationState* mig, uint64_t old_chunk_idx);
+        const Layout& lay, MigrationState* mig, uint64_t old_chunk_idx);
     static void CollectCompletedMigrationSegments(
         MigrationState* mig, std::vector<Chunk*>* victims);
     size_t ReclaimCompletedMigrationSegments();
@@ -1728,10 +1762,40 @@ private:
     double level_load_widen_threshold_ = 0.0;
     std::chrono::milliseconds level_load_poll_period_{1000};
 
-    // Only one cold-parent drain may walk a migration at a time. Its route
-    // lanes share an explicit population-derived admission gate, so parallel
-    // draining cannot multiply old/new parent overlap without bound.
-    std::mutex lazy_widen_drain_mutex_;
+    // All active lazy migrations share ONE existing transient allowance:
+    // max(8 MiB, largest captured active-level one-bit-per-route allowance).
+    // The cap is recomputed only at rare publication/retirement boundaries,
+    // never summing per-level floors or scanning populations on parent copies.
+    // Uncontended exact-parent admission/release is atomic. Only a saturated
+    // demand operation waits, after releasing every parent chunk lock.
+    static_assert(std::atomic<uint64_t>::is_always_lock_free,
+                  "migration admission requires lock-free byte counters");
+    std::atomic<uint64_t> migration_credit_live_{0};
+    std::atomic<uint64_t> migration_credit_limit_{0};
+    size_t migration_credit_active_ = 0; // widen_mutex_; no per-parent walk
+    std::atomic<uint64_t> migration_credit_generation_{0};
+    std::atomic<uint32_t> migration_credit_waiters_{0};
+    std::mutex migration_credit_wait_mutex_;
+    std::condition_variable migration_credit_cv_;
+    std::atomic<uint32_t> migration_drain_next_level_{0};
+    void RegisterMigrationTransient(MigrationState& migration);
+    void UnregisterMigrationTransient(MigrationState& migration) noexcept;
+    bool TryReserveMigrationTransient(MigrationState& migration, uint64_t bytes);
+    void WaitForMigrationTransient(uint64_t generation);
+    void ReleaseMigrationTransient(MigrationState& migration, uint64_t bytes) noexcept;
+    struct MigrationTransientReservation {
+        TRLMap* map = nullptr;
+        MigrationState* migration = nullptr;
+        uint64_t bytes = 0;
+        MigrationTransientReservation(TRLMap& owner, MigrationState& state,
+                                      uint64_t charge)
+            : map(&owner), migration(&state), bytes(charge) {}
+        ~MigrationTransientReservation() {
+            if (map != nullptr) map->ReleaseMigrationTransient(*migration, bytes);
+        }
+        MigrationTransientReservation(const MigrationTransientReservation&) = delete;
+        MigrationTransientReservation& operator=(const MigrationTransientReservation&) = delete;
+    };
     std::atomic<uint64_t> lazy_widen_drain_limit_bytes_{0};
     std::atomic<uint64_t> lazy_widen_drain_peak_bytes_{0};
     std::atomic<uint64_t> lazy_widen_drain_max_parent_bytes_{0};
@@ -1910,13 +1974,14 @@ private:
     bool ReplayLegacyCheckpointLog(const std::vector<std::string>& chk_paths,
                                    const std::vector<std::string>& log_paths);
     // Allocates the chunk table + lock bitmap for the given level set and wraps
-    // them in a heap Layout (mig = nullptr). Throws std::bad_alloc on failure.
+    // them in a heap Layout without active migrations. Throws on failure.
     static Layout* BuildLayoutOrThrow(std::vector<LevelState> levels, uint64_t bit_space_size);
     static std::shared_ptr<LevelStorage> BuildLevelStorageOrThrow(size_t num_chunks);
     // Centralized physical access seam. Callers route with a global logical
     // chunk id; these helpers resolve it into the owning level's local
     // storage/lock namespace.
     static void LockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
+    static bool TryLockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
     // Diagnostic variant used only by the published compaction kernels. The
     // lock primitive timestamps the slow path after its initial CAS fails, so
     // uncontended mutation retains the ordinary fast path and `wait_ns`
@@ -1977,9 +2042,8 @@ private:
                                  bool hold_background_drain = false,
                                  std::optional<uint16_t> fresh_output_value = std::nullopt);
     // Publish a geometry/encoding change for a structurally empty level
-    // without entering the map-wide migration namespace. If another level is
-    // lazily migrating, its old-parent base must remain unchanged; completion
-    // adopts this independently published state from the live snapshot.
+    // without opening a migration. Other levels keep level-local authority
+    // across logical rebases and adopt this state at their own completion.
     // Caller holds width_freeze_ exclusively and widen_mutex_.
     bool PublishIndependentEmptyLevelMutationLocked(
         const std::vector<LevelConfig>& new_cfgs, size_t level_index,
@@ -2009,14 +2073,14 @@ private:
                                                      uint32_t level_idx,
                                                      const uint64_t* hashes,
                                                      size_t n);
-    void CompleteLazyWidenMigrationLocked(Layout* migration_layout,
+    void CompleteLazyWidenMigrationLocked(Layout* migration_layout, uint32_t level_idx,
                                           uint64_t* tail_flips,
                                           uint64_t* tail_split_ns);
     // Drain a published quotient widen while ordinary route work remains
     // admitted through the same shared width freeze. Returns true when it
     // observed an incremental migration (completed or still in progress).
     bool DrainLazyWidenMigration();
-    bool DrainLazyWidenMigrationUnlocked();
+    bool DrainLazyWidenMigrationUnlocked(uint32_t level_idx, const LevelStorage* expected_storage);
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
     // One batched removal request for RemoveRoutesByHashBatch. Chunk, slot,
@@ -2123,7 +2187,7 @@ private:
 
     // Layout migration (widen): the old chunk table stays live while chunks are
     // migrated one-by-one into staging; per-chunk routing during the window is
-    // driven by Layout::mig (see MigrationState above). Per-chunk mutual
+    // driven by LevelState::migration (see MigrationState above). Per-chunk mutual
     // exclusion is unchanged: the migration loop holds the live chunk's lock
     // for the copy-out, and all staging writes take the staging chunk's lock.
     void BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,

@@ -336,7 +336,10 @@ Status DB::Put(const WriteOptions& options, const ColumnFamilyHandle& family, Sl
     const TransactionLockManager::Request request{encoded, {}, false};
     Impl::KeyAccessGuard guard(*impl_, &request, 1, options.lock_timeout_ms, options.no_slowdown, lock);
     if (!guard.status.ok()) return guard.status;
-    status = impl_->Family(family, family.owner_.lock());
+    // This scalar guard keeps the family lease while key tracking is disabled.
+    // Close can still publish asynchronously, so retain the readiness check.
+    status = !impl_->key_access_enabled ? impl_->Ready()
+        : impl_->Family(family, family.owner_.lock());
     if (!status.ok()) return status;
     std::vector<uint8_t> ttl_value;
     if (const uint64_t ttl = impl_->Ttl(family.id())) {

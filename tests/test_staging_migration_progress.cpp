@@ -1,160 +1,160 @@
-// Required growth on one routing level must not wait for a paced migration
-// on another level to earn credits from the writes that growth is blocking.
-// Hold actual staging ownership and outstanding I/O permits; prove exact-owner
-// progress, isolation from unrelated work, and expiry across reincarnations.
-#include "database.h"
+// Independent routing growth must remove the dependency on a paced deep
+// compaction. Owning another level never grants an optional I/O pacing escape.
 #include "optional_compaction_io.h"
 #include "trl_map.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <filesystem>
+#include <future>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <thread>
-#include <unistd.h>
-
-namespace axiom {
-struct StagingMigrationProgressTestPeer {
-    static void Install(Database& db, std::unique_ptr<TRLMap> map) {
-        // All database workers have joined; the fixture's map is controlled
-        // solely by this test. The methods under test do not need tier state.
-        db.trl_map_ = std::move(map);
-    }
-    static TRLMap& Map(Database& db) { return *db.trl_map_; }
-    static void RequiredWait(Database& db) { db.NoteRequiredStagingWait(1, "test-growth"); }
-    static bool NeedsProgress(Database& db, uint32_t level) {
-        return db.RequiredStagingMigrationProgress(level);
-    }
-};
-}
+#include <vector>
 
 namespace {
+using Map = axiom::TRLMap;
 using Gate = axiom::OptionalCompactionIo;
-using Peer = axiom::StagingMigrationProgressTestPeer;
-using Result = axiom::TRLMap::RegenerationCapacityResult;
-void Require(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
+using Result = Map::RegenerationCapacityResult;
+using namespace std::chrono_literals;
+
+void Require(bool ok, const char* why) {
+    if (!ok) throw std::runtime_error(why);
+}
 template<class Predicate> bool Until(Predicate predicate) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!predicate() && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::yield();
     return predicate();
 }
-struct Directory {
-    std::filesystem::path path;
-    Directory() {
-        std::string name = (std::filesystem::temp_directory_path() / "axiom-staging-progress.XXXXXX").string();
-        Require(::mkdtemp(name.data()) != nullptr, "fixture directory"); path = name;
-    }
-    ~Directory() { std::filesystem::remove_all(path); }
-};
-axiom::DatabaseConfig Config(const std::filesystem::path& dir) {
-    axiom::DatabaseConfig c;
-    c.data_directory = dir.string(); c.disable_wal = true;
-    c.size_tiered = true; c.fixed_run_size = true;
-    c.k_l0 = 4; c.k_general = 4; c.l0_max_generations = 4;
-    c.num_memtables = 1; c.adaptive_memtable_shards = false;
-    c.max_memtable_size = 1u << 20; c.memtable_pipeline_budget_bytes = 8u << 20;
-    c.num_flush_threads = 1; c.num_flush_sort_threads = 1;
-    c.num_compaction_threads = 1; c.merge_partitions = 1;
-    c.trlmap_bit_space_power = 16; c.trlmap_lookahead_bits = 8;
-    c.trlmap_governor_fpr = 0; c.malloc_trim_interval_ms = 0; c.fold_idle_ms = 0;
-    return c;
+bool Has(Map& map, uint64_t hash, uint16_t value) {
+    const auto found = map.GetByHash(hash);
+    return std::find(found.begin(), found.end(), value) != found.end();
 }
-axiom::TRLMap::LevelConfig Level(uint32_t bsp, uint32_t k, uint16_t value) {
-    axiom::TRLMap::LevelConfig c;
-    c.bitSpacePower = bsp; c.lookaheadBits = k - bsp;
-    c.valueBits = 1; c.valueMin = value; c.valueMax = value + 1; return c;
+Map::LevelConfig Level(uint32_t bsp, uint32_t k, uint16_t value) {
+    Map::LevelConfig cfg;
+    cfg.bitSpacePower = bsp;
+    cfg.lookaheadBits = k - bsp;
+    cfg.valueBits = 1;
+    cfg.valueMin = value;
+    cfg.valueMax = value + 1;
+    return cfg;
 }
+
 void Check() {
-    Directory dir;
-    axiom::Database db(Config(dir.path)); db.Shutdown();
     constexpr size_t count = 2048;
-    constexpr uint32_t target = 37, tier = 0, bottom = 1;
-    const uint32_t fit = axiom::TRLMap::MemoryOptimalBitSpacePower(2 * count, target);
-    Peer::Install(db, std::make_unique<axiom::TRLMap>(std::vector<axiom::TRLMap::LevelConfig>{
-        Level(fit, target, 2), Level(fit - 1, target, 4)}));
-    auto& map = Peer::Map(db); map.SetInsertDeltaCap(0);
+    constexpr uint32_t target = 37, shallow = 0, deep = 1;
+    const uint32_t fit = Map::MemoryOptimalBitSpacePower(2 * count, target);
+    Map map(std::vector<Map::LevelConfig>{
+        Level(fit - 1, target, 2), Level(fit - 1, target, 4)});
+    map.SetInsertDeltaCap(0);
     std::mt19937_64 random(0x50524f4752455353ULL);
-    std::vector<uint64_t> tier_hashes(count), bottom_hashes(count);
-    for (auto* hashes : {&tier_hashes, &bottom_hashes}) {
-        for (auto& hash : *hashes) hash = random(); std::sort(hashes->begin(), hashes->end());
+    std::vector<uint64_t> shallow_hashes(count), deep_hashes(count);
+    for (auto* hashes : {&shallow_hashes, &deep_hashes}) {
+        for (auto& hash : *hashes) hash = random();
+        std::sort(hashes->begin(), hashes->end());
     }
-    map.NotifyBucketCreated(2); map.PutHashBatch(tier_hashes.data(), count, 2, "");
-    map.NotifyBucketCreated(4); map.PutHashBatch(bottom_hashes.data(), count, 4, "");
-    Peer::RequiredWait(db); // No owner: cannot promote any work.
-    Require(!Peer::NeedsProgress(db, bottom), "quiet map inherited progress");
-    map.MarkMergeTransition({bottom}, {bottom}); map.NotifyBucketCreated(5);
-    uint64_t hold = 0;
-    Require(map.PrepareLevelForActiveIncoming(bottom, 2 * count, target, &hold, 5) == Result::kReady && hold != 0,
-            "owner fixture did not publish migration");
-    Require(map.StagingMigrationOwner(bottom) == hold && map.StagingMigrationOwner(tier) == 0,
-            "migration ownership leaked across levels");
-    Require(!Peer::NeedsProgress(db, bottom), "optional owner promoted before required wait");
+    map.NotifyBucketCreated(2);
+    map.PutHashBatch(shallow_hashes.data(), count, 2, "");
+    map.NotifyBucketCreated(4);
+    map.PutHashBatch(deep_hashes.data(), count, 4, "");
+    map.MarkMergeTransition({deep}, {deep});
+    map.NotifyBucketCreated(5);
+    uint64_t deep_hold = 0;
+    Require(map.PrepareLevelForActiveIncoming(deep, 2 * count, target, &deep_hold, 5) ==
+                Result::kReady && deep_hold != 0,
+            "deep owner fixture did not publish migration");
 
-    std::atomic<bool> finish{false}, owner_acquired{false}, other_acquired{false};
-    auto feedback = [&](uint32_t level) -> Gate::Control {
-        if (finish.load() || Peer::NeedsProgress(db, level)) return 1.0;
-        return {0, 0.0}; // No credits and no concurrency from foreground.
-    };
-    Gate owner([&] { return feedback(bottom); }), other([&] { return feedback(tier); });
-    Gate::Capacity owner_capacity(&owner, 8192), other_capacity(&other, 8192);
-    std::thread owner_thread([&] {
-        auto permit = owner.Acquire(4096); owner_acquired.store(true);
-        while (!finish.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::atomic<bool> allow_io{false}, release_permits{false};
+    Gate io([&]() -> Gate::Control {
+        // Feedback may change in either direction. Migration ownership is
+        // deliberately not an input to this pacing decision.
+        return allow_io.load(std::memory_order_acquire)
+            ? Gate::Control{1.0, std::nullopt} : Gate::Control{0.0, 0.0};
     });
-    std::thread other_thread([&] { auto permit = other.Acquire(4096); other_acquired.store(true); });
-    struct Join {
-        std::atomic<bool>& finish; std::thread& a; std::thread& b;
-        ~Join() { finish.store(true); if (a.joinable()) a.join(); if (b.joinable()) b.join(); }
-    } join{finish, owner_thread, other_thread};
-    Require(Until([&] { return owner.GetStats().waits && other.GetStats().waits; }) &&
-                !owner_acquired.load() && !other_acquired.load(), "zero-rate producer was not held");
-    map.MarkMergeTransition({tier}, {tier}); map.NotifyBucketCreated(3);
-    uint64_t refused = 0;
-    Require(map.PrepareLevelForActiveIncoming(tier, 64 * count, target, &refused, 3) == Result::kDeferred && refused == 0,
-            "required growth did not wait on foreign owner");
-    Peer::RequiredWait(db);
-    Require(Until([&] { return owner_acquired.load(); }), "required staging owner never gained I/O admission");
-    Require(Peer::NeedsProgress(db, bottom) && !Peer::NeedsProgress(db, tier) && !other_acquired.load(),
-            "required wait promoted unrelated optional work");
-    {
-        auto overlapping = owner.Acquire(4096);
-        Require(owner.GetStats().inflight == 8192 && !owner.GetStats().byte_rate,
-                "owner retained byte or concurrency restriction");
-    }
-    finish.store(true); owner_thread.join(); other_thread.join();
-    Require(owner.GetStats().inflight == 0 && other.GetStats().inflight == 0, "I/O credits did not drain");
-    map.UnmarkMergeTransition({tier}, {tier});
-    Require(map.ReleaseActiveIncomingMigration(bottom, hold), "owner release");
-    map.UnmarkMergeTransition({bottom}, {bottom});
-    Require(map.SettleReleasedMigrationForSource(bottom) && !Peer::NeedsProgress(db, bottom),
-            "settled migration retained required progress");
-
-    // A new incarnation on the SAME level does not inherit the old request.
-    map.MarkMergeTransition({bottom}, {bottom});
-    uint64_t next = 0;
-    Require(map.PrepareLevelForActiveIncoming(bottom, 8 * count, target, &next, 5) == Result::kReady && next > hold,
-            "replacement owner fixture");
-    Require(!Peer::NeedsProgress(db, bottom), "stale request promoted a later migration");
-    Peer::RequiredWait(db);
-    Require(Peer::NeedsProgress(db, bottom) && !Peer::NeedsProgress(db, tier), "new required dependency not recognized");
-    Require(map.ReleaseActiveIncomingMigration(bottom, next), "replacement owner release");
-    map.UnmarkMergeTransition({bottom}, {bottom});
-    Require(map.SettleReleasedMigrationForSource(bottom), "replacement owner settle");
-    const auto memory = map.GetMemoryBreakdown();
-    Require(!memory.migrating && memory.staging_entries == 0 && memory.duplicate_entries == 0,
-            "staging memory or duplicate routes retained");
-    for (const auto& [hashes, value] : {std::pair{&tier_hashes, uint16_t{2}}, std::pair{&bottom_hashes, uint16_t{4}}})
-        for (uint64_t hash : *hashes) {
-            const auto found = map.GetByHash(hash);
-            Require(std::find(found.begin(), found.end(), value) != found.end(), "migration lost a route");
+    Gate::Capacity capacity(&io, 8192);
+    std::atomic<bool> first_acquired{false}, second_acquired{false};
+    std::future<void> first, second;
+    struct Release {
+        std::atomic<bool>& allow;
+        std::atomic<bool>& finish;
+        ~Release() {
+            allow.store(true, std::memory_order_release);
+            finish.store(true, std::memory_order_release);
         }
+    } cleanup{allow_io, release_permits};
+    auto request = [&](std::atomic<bool>& acquired) {
+        auto permit = io.Acquire(4096);
+        acquired.store(true, std::memory_order_release);
+        while (!release_permits.load(std::memory_order_acquire))
+            std::this_thread::yield();
+    };
+    first = std::async(std::launch::async, [&] { request(first_acquired); });
+    Require(Until([&] { return io.GetStats().rate_waits != 0; }) &&
+                !first_acquired.load(std::memory_order_acquire),
+            "deep optional I/O did not reach its zero-rate wait boundary");
+
+    // The gate is observably waiting before the required shallow claim.
+    map.MarkMergeTransition({shallow}, {shallow});
+    map.NotifyBucketCreated(3);
+    uint64_t shallow_hold = 0;
+    Require(map.PrepareLevelForActiveIncoming(shallow, 2 * count, target,
+                &shallow_hold, 3) == Result::kReady && shallow_hold != 0 &&
+                shallow_hold != deep_hold && map.StagingMigrationOwner(deep) == deep_hold,
+            "required shallow growth depended on the paced deep owner");
+    const uint64_t incoming = random();
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        map.PutPublishedHashBatchWidthFrozen(&incoming, nullptr, 1, 1, 3, false, nullptr);
+    }
+    Require(map.ReleaseActiveIncomingMigration(shallow, shallow_hold),
+            "shallow owner release failed");
+    map.UnmarkMergeTransition({shallow}, {shallow});
+    Require(map.SettleReleasedMigrationForSource(shallow) && Has(map, incoming, 3),
+            "required shallow growth did not publish and settle independently");
+    Require(map.StagingMigrationOwner(shallow) == 0 &&
+                map.StagingMigrationOwner(deep) == deep_hold &&
+                !map.SettleReleasedMigrationForSource(deep) &&
+                !first_acquired.load(std::memory_order_acquire) &&
+                io.GetStats().inflight == 0 && io.GetStats().byte_rate == 0.0,
+            "independent growth bypassed optional pacing or drained its owner");
+
+    // Only a real feedback change opens I/O. Two requests then overlap within
+    // registered capacity, and releasing them returns all credit.
+    allow_io.store(true, std::memory_order_release);
+    Require(Until([&] { return first_acquired.load(std::memory_order_acquire); }),
+            "dynamic pacing did not react to changed feedback");
+    second = std::async(std::launch::async, [&] { request(second_acquired); });
+    Require(Until([&] { return second_acquired.load(std::memory_order_acquire); }) &&
+                io.GetStats().inflight == 8192 && !io.GetStats().byte_rate,
+            "permitted I/O did not overlap within registered capacity");
+    release_permits.store(true, std::memory_order_release);
+    first.get();
+    second.get();
+    Require(io.GetStats().inflight == 0, "optional I/O credits did not drain");
+    Require(map.ReleaseActiveIncomingMigration(deep, deep_hold), "deep owner release failed");
+    map.UnmarkMergeTransition({deep}, {deep});
+    Require(map.SettleReleasedMigrationForSource(deep), "deep owner did not settle");
+    const auto memory = map.GetMemoryBreakdown();
+    Require(!memory.migrating && memory.staging_entries == 0 &&
+                memory.duplicate_entries == 0 &&
+                memory.lazy_widen_drain_peak_bytes <= memory.lazy_widen_drain_limit_bytes,
+            "migration retained duplicate routing state or exceeded its allowance");
+    for (uint64_t hash : shallow_hashes)
+        Require(Has(map, hash, 2), "shallow route lost");
+    for (uint64_t hash : deep_hashes)
+        Require(Has(map, hash, 4), "deep route lost");
 }
 }
+
 int main() {
-    try { Check(); std::cout << "staging_migration_progress: exact owner, I/O overlap, isolation, expiry and routes OK\n"; }
-    catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+    try {
+        Check();
+        std::cout << "staging_migration_progress: independent growth, dynamic pacing, I/O overlap and routes OK\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }

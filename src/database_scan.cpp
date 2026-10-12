@@ -1243,27 +1243,82 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
             if (range && (!key.range || *range > *key.range)) key.range = range;
         };
         std::vector<uint8_t> value;
-        for (size_t i = 0; i < n; ++i) {
-            auto& key = work[i];
-            const Slice target = batch_keys[i];
-            const uint64_t hash = MemtableSet::KeyShardEnabled() ?
-                MemSpanHash{}(MemSpan{reinterpret_cast<const uint8_t*>(target.data()),
-                                     static_cast<uint32_t>(target.size())}) : 0;
-            const auto probe = [&](const Memtable* table) {
-                uint64_t sequence;
-                RecordType type;
-                if (table->GetAtSequence(reinterpret_cast<const uint8_t*>(target.data()),
-                    target.size(), read_before - 1, value, sequence, &type) &&
-                    (!key.have || sequence > key.sequence)) {
-                    key.have = true; key.sequence = sequence; key.type = type;
-                    values[key.output].swap(value);
+        if (MemtableSet::KeyShardEnabled()) {
+            for (size_t i = 0; i < n; ++i) {
+                auto& key = work[i];
+                const Slice target = batch_keys[i];
+                const uint64_t hash = MemtableSet::KeyShardEnabled() ?
+                    MemSpanHash{}(MemSpan{reinterpret_cast<const uint8_t*>(target.data()),
+                                         static_cast<uint32_t>(target.size())}) : 0;
+                const auto probe = [&](const Memtable* table) {
+                    uint64_t sequence;
+                    RecordType type;
+                    if (table->GetAtSequence(reinterpret_cast<const uint8_t*>(target.data()),
+                        target.size(), read_before - 1, value, sequence, &type) &&
+                        (!key.have || sequence > key.sequence)) {
+                        key.have = true; key.sequence = sequence; key.type = type;
+                        values[key.output].swap(value);
+                    }
+                };
+                for (const auto* set : memory.sets) {
+                    if (!set->GetMemtables().empty())
+                        include_range(key, set->GetMemtables().front()->CoveringRangeSequence(target, read_before));
+                    if (MemtableSet::KeyShardEnabled()) probe(set->MemtableForHash(hash));
+                    else for (const auto* table : set->GetMemtables()) probe(table);
                 }
-            };
+            }
+        } else {
+            static_assert(kBatchKeys <= Memtable::kLatestProbeBatch);
+            std::array<MemSpan, kBatchKeys> probes;
+            std::array<uint64_t, kBatchKeys> hashes;
+            std::array<const MemtableSlot*, kBatchKeys> winners{};
+            std::array<const MemtableSlot*, kBatchKeys> latest;
+            for (size_t i = 0; i < n; ++i) {
+                probes[i] = {reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
+                             static_cast<uint32_t>(batch_keys[i].size())};
+                hashes[i] = MemSpanHash{}(probes[i]);
+            }
+            // Preserve each key's original set/shard precedence while exposing
+            // independent slot and record misses across its demanded peers.
             for (const auto* set : memory.sets) {
-                if (!set->GetMemtables().empty())
-                    include_range(key, set->GetMemtables().front()->CoveringRangeSequence(target, read_before));
-                if (MemtableSet::KeyShardEnabled()) probe(set->MemtableForHash(hash));
-                else for (const auto* table : set->GetMemtables()) probe(table);
+                if (!set->GetMemtables().empty()) {
+                    const auto* ranges = set->GetMemtables().front();
+                    for (size_t i = 0; i < n; ++i)
+                        include_range(work[i], ranges->CoveringRangeSequence(batch_keys[i], read_before));
+                }
+                for (const auto* table : set->GetMemtables()) {
+                    if (!table->FindLatestBatch(probes.data(), hashes.data(), n, latest.data()))
+                        throw std::logic_error("invalid bounded memory probe");
+                    for (size_t i = 0; i < n; ++i) {
+                        const auto* record = latest[i];
+                        if (!record) continue;
+                        auto& key = work[i];
+                        const uint64_t sequence = table->Sequence(*record);
+                        if (sequence >= read_before) {
+                            // Keep the exact historical selector, including
+                            // late older reservations and a busy/refused index.
+                            uint64_t historical_sequence;
+                            RecordType historical_type;
+                            if (table->GetAtSequence(probes[i].data, probes[i].len,
+                                read_before - 1, value, historical_sequence, &historical_type) &&
+                                (!key.have || historical_sequence > key.sequence)) {
+                                key.have = true; key.sequence = historical_sequence;
+                                key.type = historical_type;
+                                values[key.output].swap(value);
+                                winners[i] = nullptr;
+                            }
+                        } else if (!key.have || sequence > key.sequence) {
+                            key.have = true; key.sequence = sequence; key.type = record->type();
+                            winners[i] = record;
+                        }
+                    }
+                }
+            }
+            // Borrowed records never escape the pinned preparation scope. A
+            // historical winner is already owned by the unchanged copy API.
+            for (size_t i = 0; i < n; ++i) {
+                if (const auto* record = winners[i])
+                    values[work[i].output].assign(record->value, record->value + record->value_len());
             }
         }
         // Match scalar Get's memory-winner shortcut. Capture all memory owners
@@ -1516,7 +1571,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     // ── 1. Memtable sets: register as a reader, exactly as Get does. ──
     struct SetReaderGuard {
         absl::InlinedVector<MemtableSet*, 8> sets;
-        ~SetReaderGuard() { for (MemtableSet* s : sets) s->ReleaseReader(); }
+        ~SetReaderGuard() { for (MemtableSet* s : sets) if (s) s->ReleaseReader(); }
     } reader_guard;
     {
         static thread_local HazardSlotDomain<MemtableSet>::Lease reader_lease;
@@ -1660,7 +1715,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
         for (const auto& image : range_images)
             include(image->index().CoveringRange(key, read_before));
         for (const auto* set : reader_guard.sets) {
-            if (set->GetMemtables().empty()) continue;
+            if (!set || set->GetMemtables().empty()) continue;
             const auto* table = set->GetMemtables().front();
             if (read_before <= table->SequenceBase()) continue;
             auto marker = table->RangeTombstones().CoveringRange(key, read_before - table->SequenceBase());
@@ -1801,9 +1856,39 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     const uint64_t builds_before = Memtable::OrderIndexBuilds();
     size_t tail_slot = 0;
     const uint64_t start_prefix = Memtable::KeyPrefix(start_key, static_cast<uint32_t>(start_len));
+    const auto head_within_end = [&](const MemCursor& cursor) {
+        if (!options) return true;
+        const auto& end = reverse ? options->iterate_lower_bound : options->iterate_upper_bound;
+        if (!end) return true;
+        const MemtableSlot* record = cursor.Record();
+        const int cmp = Slice(record->key, record->key_len()).compare(*end);
+        // The positioned head is the remaining minimum (forward) or maximum
+        // key (reverse), even when its newest version is snapshot-invisible.
+        return reverse ? cmp >= 0 : cmp < 0; // lower inclusive, upper exclusive
+    };
     auto prepare_memory = [&] {
         AXIOM_READ_STAGE_SCOPE(memory_stage, ScanMemoryViews);
-        for (MemtableSet* set : reader_guard.sets) {
+        for (MemtableSet*& held_set : reader_guard.sets) {
+            MemtableSet* const set = held_set;
+            if (!set) continue;
+            const size_t first_cursor = mem.size();
+            const size_t first_state = keep_states.size();
+            const size_t first_merged = keep_merged.size();
+            // Range markers are installed privately in the first shard before
+            // publication. Their endpoints and coverage may outlive point
+            // cursors, so keep every range-bearing owner until ScanOnce ends.
+            const bool has_ranges = !set->GetMemtables().empty() &&
+                !set->GetMemtables().front()->RangeTombstones().empty();
+            const auto release_empty_owner = [&] {
+                if (has_ranges || mem.size() != first_cursor) return;
+                // Drop this set's exact captured-view span before returning its
+                // reader credit: retained index arrays must not outlive the
+                // reservation that funded them. No cursor borrows these views.
+                keep_states.resize(first_state);
+                keep_merged.resize(first_merged);
+                held_set = nullptr;
+                set->ReleaseReader();
+            };
             // Immutable sets: one merged cursor for the whole set when available.
             if (auto merged = set->MergedOrder(read_before == UINT64_MAX)) {
                 const std::vector<Memtable*>& shards = set->GetMemtables();
@@ -1833,9 +1918,10 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                     c.count = static_cast<uint32_t>(hi - lo);
                     c.pos = 0;
                     if (reverse) c.ReverseStart();
-                    mem.push_back(c);
+                    if (head_within_end(c)) mem.push_back(c);
                 }
                 keep_merged.push_back(std::move(merged));
+                release_empty_owner();
                 continue;
             }
             for (Memtable* mt : set->GetMemtables()) {
@@ -1870,7 +1956,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                         c.count = static_cast<uint32_t>(hi - lo);
                         c.pos = 0;
                         if (reverse) c.ReverseStart();
-                        mem.push_back(c);
+                        if (head_within_end(c)) mem.push_back(c);
                     }
                     keep_states.push_back(std::move(state));
                 }
@@ -1942,6 +2028,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                     }
                 }
             }
+            release_empty_owner();
         }
         scan_stat_memtable_cursors_.fetch_add(mem.size(), std::memory_order_relaxed);
         scan_stat_tail_records_.fetch_add(tail_records, std::memory_order_relaxed);
@@ -2075,7 +2162,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
         for (const auto& image : range_images)
             include(image->index().CoveringSequence(user_key, read_before));
         for (const auto* set : reader_guard.sets) {
-            if (set->GetMemtables().empty()) continue;
+            if (!set || set->GetMemtables().empty()) continue;
             include(set->GetMemtables().front()->CoveringRangeSequence(user_key, read_before));
         }
         return newest;

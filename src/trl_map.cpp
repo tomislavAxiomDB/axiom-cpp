@@ -815,10 +815,10 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
         Chunk* chunk = LoadLayoutChunk(lay, c);
         if (chunk != nullptr) sum += TrlChunkEntriesCapacity(*chunk);
     }
-    if (lay.mig != nullptr) {
-        for (size_t li = 0; li < lay.mig->staging_levels.size(); ++li) {
-            const LevelState& lv = lay.mig->staging_levels[li];
-            if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
+    for (size_t li = 0; li < lay.levels.size(); ++li) {
+        const auto* migration = MigrationForLevel(lay, li);
+        if (migration != nullptr) {
+            const LevelState& lv = migration->staging_levels[li];
             for (uint64_t local = 0; local < lv.chunkCount; ++local) {
                 Chunk* chunk = LoadChunkAt(lv.storage->chunk_segs, local);
                 if (chunk == nullptr) {
@@ -879,8 +879,14 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     // chunk the migration flips in between is counted on BOTH sides. Capture
     // the flip counter across the whole walk; a nonzero delta labels this
     // sample an upper bound (mig_flips_walk bounds the double-counted chunks).
-    const uint64_t flips_before =
-        lay.mig != nullptr ? lay.mig->flips.load(std::memory_order_relaxed) : 0;
+    const auto total_flips = [&] {
+        uint64_t result = 0;
+        for (const auto& level : lay.levels)
+            if (level.migration != nullptr)
+                result += level.migration->flips.load(std::memory_order_relaxed);
+        return result;
+    };
+    const uint64_t flips_before = total_flips();
     // Read each attached segment once. The previous walk resolved a global
     // chunk index back to its already-known level for every chunk, then made
     // a second full pass just to count useful segments. At billions of routes
@@ -954,15 +960,16 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     // entries / 83 MB while ~200M entries' routing sat in staging, invisible.
     // That hid exactly the instant a migration doubles the skeleton, which is
     // where a real bpe-AND-bytes excursion would live.
-    if (lay.mig != nullptr) {
-        const MigrationState& mig = *lay.mig;
+    for (const auto& level : lay.levels) {
+        if (level.migration == nullptr) continue;
+        const MigrationState& mig = *level.migration;
         const uint64_t entries_before_staging = mb.entries;
         const uint64_t cap_before_staging = mb.buffer_cap_bytes;
         const uint64_t used_before_staging = mb.buffer_used_bytes;
         uint64_t staging_attached_chunks = 0;
         for (size_t li = 0; li < mig.staging_levels.size(); ++li) {
             const auto& lv = mig.staging_levels[li];
-            if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
+            if (li != mig.modified_level) continue;
             account_storage(*lv.storage);
             const auto staging = scan_level(lv, lv.chunkCount);
             staging_attached_chunks += staging.attached_chunks;
@@ -973,27 +980,29 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         }
         attached_total += staging_attached_chunks;
         mb.migrating = true;
-        mb.staging_entries = mb.entries - entries_before_staging;
-        mb.staging_buffer_cap_bytes = mb.buffer_cap_bytes - cap_before_staging;
-        mb.staging_buffer_used_bytes = mb.buffer_used_bytes - used_before_staging;
-        mb.staging_table_bytes = staging_attached_chunks * sizeof(Chunk);
-        mb.migration_authority_requested_bytes =
+        mb.staging_entries += mb.entries - entries_before_staging;
+        mb.staging_buffer_cap_bytes += mb.buffer_cap_bytes - cap_before_staging;
+        mb.staging_buffer_used_bytes += mb.buffer_used_bytes - used_before_staging;
+        mb.staging_table_bytes += staging_attached_chunks * sizeof(Chunk);
+        const uint64_t authority_requested =
             mig.old_num_chunks * sizeof(std::atomic<uint8_t>);
+        mb.migration_authority_requested_bytes += authority_requested;
         const TrlMallocFootprint authority = TrlAllocationFootprint(
-            mig.old_chunk_valid, mb.migration_authority_requested_bytes);
-        mb.migration_authority_allocation_bytes = authority.allocation_bytes;
-        mb.migration_authority_allocator_overhead_bytes =
+            mig.old_chunk_valid, authority_requested);
+        mb.migration_authority_allocation_bytes += authority.allocation_bytes;
+        mb.migration_authority_allocator_overhead_bytes +=
             authority.overhead_bytes;
-        mb.migration_retirement_requested_bytes =
+        const uint64_t retirement_requested =
             mig.old_num_segments * sizeof(std::atomic<uint16_t>);
+        mb.migration_retirement_requested_bytes += retirement_requested;
         const TrlMallocFootprint retirement = TrlAllocationFootprint(
             mig.old_segment_remaining,
-            mb.migration_retirement_requested_bytes);
-        mb.migration_retirement_allocation_bytes =
+            retirement_requested);
+        mb.migration_retirement_allocation_bytes +=
             retirement.allocation_bytes;
-        mb.migration_retirement_allocator_overhead_bytes =
+        mb.migration_retirement_allocator_overhead_bytes +=
             retirement.overhead_bytes;
-        mb.migration_old_segments_detached =
+        mb.migration_old_segments_detached +=
             mig.old_segments_detached.load(std::memory_order_relaxed);
         mb.migration_old_segment_bytes_detached =
             mb.migration_old_segments_detached * mb.seg_bytes;
@@ -1017,7 +1026,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         mb.topology_malloc_allocation_bytes;
     if (mb.migrating) {
         mb.mig_flips_walk =
-            lay.mig->flips.load(std::memory_order_relaxed) - flips_before;
+            total_flips() - flips_before;
     }
     return mb;
 }
@@ -1101,12 +1110,13 @@ TRLMap::~TRLMap() {
         Layout* lay = layout_;
         layout_ = nullptr;
         if (lay != nullptr) {
-            if (lay->mig == nullptr) FreeLayoutEntriesInAllocationOrder(lay);
-            if (lay->mig != nullptr) {
-                // Defensive: a widen died mid-flight without cleaning up.
-                FreeMigrationState(lay->mig);
-                delete lay->mig;
-                lay->mig = nullptr;
+            if (!HasMigrations(*lay)) FreeLayoutEntriesInAllocationOrder(lay);
+            for (auto& level : lay->levels) {
+                if (level.migration == nullptr) continue;
+                UnregisterMigrationTransient(*level.migration);
+                FreeMigrationState(level.migration);
+                delete level.migration;
+                level.migration = nullptr;
             }
             FreeLayoutTables(lay);
             delete lay;
@@ -1534,6 +1544,14 @@ void TRLMap::LockLayoutChunk(const Layout& lay, uint64_t chunk_idx) {
     LockLevelChunk(lay.levels[li], chunk_idx);
 }
 
+bool TRLMap::TryLockLayoutChunk(const Layout& lay, uint64_t chunk_idx) {
+    const uint32_t li = LevelForChunkIdxStatic(lay.levels, chunk_idx);
+    const LevelState& level = lay.levels[li];
+    uint8_t expected = 0;
+    return level.storage->lock_bitmap[chunk_idx - level.baseChunk].compare_exchange_strong(
+        expected, 1, std::memory_order_acquire, std::memory_order_relaxed);
+}
+
 void TRLMap::LockLayoutChunkProfiled(
     const Layout& lay, uint64_t chunk_idx,
     PublishedChunkLockStats* stats) {
@@ -1696,13 +1714,13 @@ void TRLMap::FreeChunkSegs(Chunk** segs, size_t num_segs) {
 }
 
 bool TRLMap::CompleteMigrationChunkStorageRelease(
-    MigrationState* mig, uint64_t old_chunk_idx) {
+    const Layout& lay, MigrationState* mig, uint64_t old_chunk_idx) {
     if (mig == nullptr || mig->old_segment_remaining == nullptr ||
-        !MigrationTracks(mig, old_chunk_idx)) {
+        !MigrationTracks(lay, mig, old_chunk_idx)) {
         std::abort();
     }
     const size_t local = static_cast<size_t>(
-        old_chunk_idx - mig->old_chunk_base);
+        old_chunk_idx - lay.levels[mig->modified_level].baseChunk);
     const size_t segment = local >> kChunkSegLog2;
     if (segment >= mig->old_num_segments) std::abort();
     const uint16_t before =
@@ -1757,8 +1775,9 @@ size_t TRLMap::ReclaimCompletedMigrationSegments() {
         // atomic exchange, so concurrent reclaimers cannot own the same map.
         RcuReadGuard rcu;
         Layout* lay = rcu_dereference(layout_);
-        if (lay == nullptr || lay->mig == nullptr) return 0;
-        CollectCompletedMigrationSegments(lay->mig, &victims);
+        if (lay == nullptr) return 0;
+        for (const auto& level : lay->levels)
+            CollectCompletedMigrationSegments(level.migration, &victims);
     }
     if (victims.empty()) return 0;
 
@@ -2020,18 +2039,19 @@ std::vector<TRLMap::LevelLayout> TRLMap::GetLevelLayout() const {
     const Layout* lay = rcu_dereference(layout_);
     const auto& levels = lay->levels;
     out.reserve(levels.size());
+    uint64_t logical_base = 0;
     for (uint32_t i = 0; i < static_cast<uint32_t>(levels.size()); i++) {
         const LevelState& level =
-            lay->mig != nullptr && lay->mig->lazy_regeneration_widen &&
-                    lay->mig->modified_level == i
-                ? lay->mig->staging_levels[i] : levels[i];
+            MigrationForLevel(*lay, i) != nullptr && MigrationForLevel(*lay, i)->lazy_regeneration_widen &&
+                    MigrationForLevel(*lay, i)->modified_level == i
+                ? MigrationForLevel(*lay, i)->staging_levels[i] : levels[i];
         LevelLayout ll;
         ll.levelIdx = i;
         ll.cfg = level.cfg;
         ll.cfg.read_suppressed_values = ValueReadSuppressionMask(level.cfg);
-        ll.baseSlot = level.baseSlot;
+        ll.baseSlot = logical_base;
         ll.slotCount = level.slotCount;
-        ll.baseChunk = level.baseChunk;
+        ll.baseChunk = logical_base / kTrlSlotsPerChunk;
         ll.chunkCount = level.chunkCount;
         ll.bitsPerEntry = level.bitsPerEntry;
         if (!level.value_widths.empty()) {
@@ -2040,6 +2060,7 @@ std::vector<TRLMap::LevelLayout> TRLMap::GetLevelLayout() const {
             ll.minValueWidth = *mm.first;
             ll.maxValueWidth = *mm.second;
         }
+        logical_base += level.slotCount;
         out.push_back(ll);
     }
     return out;
@@ -3983,8 +4004,8 @@ uint32_t TRLMap::LevelForChunkIdxInLayout(uint64_t chunk_idx,
 bool TRLMap::LevelHasPendingShift(size_t level_index) const {
     RcuReadGuard rcu;
     const Layout* lay = rcu_dereference(layout_);
-    return lay != nullptr && lay->mig != nullptr &&
-           lay->mig->modified_level == level_index;
+    return lay != nullptr && MigrationForLevel(*lay, level_index) != nullptr &&
+           MigrationForLevel(*lay, level_index)->modified_level == level_index;
 }
 
 
@@ -4210,6 +4231,21 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             std::memset(output.dst, 0, heap);
         }
     } catch (...) {
+        // No authority has changed. Roll back every partial child allocation
+        // under its lock, leaving the old parent and retry path intact.
+        for (ChildOutput& output : children) {
+            if (!output.locked) continue;
+            Chunk& child = StagingChunkForWrite(mig, gc0 + output.local);
+            if (output.dst != nullptr) {
+                ReleaseEntries(child.entries_handle);
+                output.dst = nullptr;
+            }
+            if (child.entries_handle != 0) TrlEntriesFree(child.entries_handle);
+            child.entries_handle = 0;
+            TrlChunkSetEntriesCapacity(child, 0);
+            child.elementCount = 0;
+            child.bitmap = {};
+        }
         release_child_locks();
         throw;
     }
@@ -4454,169 +4490,287 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     return true;
 }
 
+void TRLMap::RegisterMigrationTransient(MigrationState& migration) {
+    // Called only by the layout writer before this lazy state is published.
+    // Capture this level's existing allowance once, not an O(levels) population
+    // scan at every old-parent copy. Concurrent migrations share the maximum
+    // capture rather than receiving another minimum or summing populations.
+    const uint32_t li = migration.modified_level;
+    if (!migration.lazy_regeneration_widen || li >= kTrlMaxLevels ||
+        migration.transient_credit_limit != 0) std::abort();
+    migration.transient_credit_limit = MigrationTransientLimitBytes(
+        level_packed_entry_counts_[li].load(std::memory_order_acquire));
+    if (migration_credit_active_ == 0) {
+        if (migration_credit_live_.load(std::memory_order_acquire) != 0)
+            std::abort();
+        migration_credit_limit_.store(migration.transient_credit_limit,
+                                      std::memory_order_release);
+    } else {
+        const uint64_t limit = migration_credit_limit_.load(std::memory_order_relaxed);
+        migration_credit_limit_.store(std::max(limit, migration.transient_credit_limit),
+                                      std::memory_order_release);
+    }
+    ++migration_credit_active_;
+    lazy_widen_drain_limit_bytes_.store(
+        migration_credit_limit_.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+}
+
+void TRLMap::UnregisterMigrationTransient(MigrationState& migration) noexcept {
+    // Retirement holds exclusive geometry admission (or is terminal), so every
+    // remaining reservation has drained. Recompute the maximum CURRENT active
+    // capture at this rare writer boundary, never once per copied parent.
+    if (migration.transient_credit_limit == 0) return;
+    if (migration_credit_active_ == 0 ||
+        migration.transient_credit_live.load(std::memory_order_acquire) != 0 ||
+        migration_credit_live_.load(std::memory_order_acquire) != 0)
+        std::abort();
+    --migration_credit_active_;
+    migration.transient_credit_limit = 0;
+    uint64_t limit = 0;
+    if (layout_ != nullptr) {
+        for (const auto& level : layout_->levels) {
+            const auto* active = level.migration;
+            if (active != nullptr && active != &migration)
+                limit = std::max(limit, active->transient_credit_limit);
+        }
+    }
+    migration_credit_limit_.store(limit, std::memory_order_release);
+}
+
+bool TRLMap::TryReserveMigrationTransient(MigrationState& migration, uint64_t bytes) {
+    if (bytes == 0) return true;
+    const uint64_t limit = migration_credit_limit_.load(std::memory_order_acquire);
+    if (bytes == UINT64_MAX || bytes > limit) {
+        throw std::length_error("TRLMap parent exceeds the captured migration allowance");
+    }
+    uint64_t live = migration_credit_live_.load(std::memory_order_relaxed);
+    for (;;) {
+        if (live > limit - bytes) {
+            migration.transient_credit_deferrals.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (migration_credit_live_.compare_exchange_weak(
+                live, live + bytes, std::memory_order_acq_rel,
+                std::memory_order_relaxed)) break;
+    }
+    const uint64_t local = migration.transient_credit_live.fetch_add(
+        bytes, std::memory_order_relaxed) + bytes;
+    auto maximum = [](std::atomic<uint64_t>& target, uint64_t value) {
+        uint64_t current = target.load(std::memory_order_relaxed);
+        while (value > current && !target.compare_exchange_weak(
+                   current, value, std::memory_order_relaxed)) {}
+    };
+    maximum(migration.transient_credit_peak, local);
+    maximum(migration.transient_credit_max_parent, bytes);
+    maximum(lazy_widen_drain_peak_bytes_, live + bytes);
+    return true;
+}
+
+void TRLMap::WaitForMigrationTransient(uint64_t generation) {
+    // Only the actually saturated demand path enters this mutex. A release
+    // increments the generation before inspecting waiters; the SC handshake
+    // makes a release either visible to the predicate or responsible for a
+    // notification after this wait atomically drops its mutex. There are no
+    // parent/chunk locks held here, and credit holders never need a layout
+    // publication or RCU grace period in order to release their reservation.
+    std::unique_lock<std::mutex> wait(migration_credit_wait_mutex_);
+    migration_credit_waiters_.fetch_add(1, std::memory_order_seq_cst);
+    migration_credit_cv_.wait(wait, [&] {
+        return migration_credit_generation_.load(std::memory_order_seq_cst) != generation;
+    });
+    migration_credit_waiters_.fetch_sub(1, std::memory_order_seq_cst);
+}
+
+void TRLMap::ReleaseMigrationTransient(MigrationState& migration, uint64_t bytes) noexcept {
+    if (bytes == 0) return;
+    const uint64_t local = migration.transient_credit_live.fetch_sub(
+        bytes, std::memory_order_relaxed);
+    const uint64_t live = migration_credit_live_.fetch_sub(bytes, std::memory_order_release);
+    if (local < bytes || live < bytes) std::abort();
+    migration_credit_generation_.fetch_add(1, std::memory_order_seq_cst);
+    if (migration_credit_waiters_.load(std::memory_order_seq_cst) != 0) {
+        std::lock_guard<std::mutex> wait(migration_credit_wait_mutex_);
+        migration_credit_cv_.notify_all();
+    }
+}
+
 bool TRLMap::MigrateLazyWidenParentWidthFrozen(
     const Layout& lay, uint32_t level_idx, uint64_t old_chunk_idx,
     bool demand, const PublishedSplitInsertion* insertion) {
-    MigrationState* mig = lay.mig;
+    MigrationState* mig = MigrationForLevel(lay, level_idx);
     if (mig == nullptr || !mig->lazy_regeneration_widen ||
         mig->modified_level != level_idx ||
-        !MigrationTracks(mig, old_chunk_idx)) {
-        return false;
-    }
+        !MigrationTracks(lay, mig, old_chunk_idx)) return false;
     if (mig->lazy_narrow) {
         if (insertion != nullptr) std::abort();
-        return MigrateLazyNarrowPairWidthFrozen(
-            lay, level_idx, old_chunk_idx, demand);
+        return MigrateLazyNarrowPairWidthFrozen(lay, level_idx, old_chunk_idx, demand);
     }
-    if (MigrationAuthority(mig, old_chunk_idx) == 0) return false;
+    if (MigrationAuthority(lay, mig, old_chunk_idx) == 0) return false;
 
     const auto begin = std::chrono::steady_clock::now();
-    LockLayoutChunk(lay, old_chunk_idx);
-    if (MigrationAuthority(mig, old_chunk_idx) == 0) {
-        UnlockLayoutChunk(lay, old_chunk_idx);
-        return false;
-    }
-
-    // Authority remains OLD for the whole copy.  Readers which observed 1
-    // wait on this parent lock and recheck after the release flip; no explicit
-    // SPLITTING byte and no wait structure are necessary.
-    Chunk* parent = LoadLayoutChunk(lay, old_chunk_idx);
-    if (insertion != nullptr && (parent == nullptr || parent->elementCount == 0)) {
-        UnlockLayoutChunk(lay, old_chunk_idx);
-        return false;
-    }
-    if (parent != nullptr && parent->elementCount != 0) {
-        if (!SplitRepackWidenedChunk(
-                const_cast<Layout&>(lay), *mig, level_idx, old_chunk_idx, insertion)) {
-            UnlockLayoutChunk(lay, old_chunk_idx);
+    for (;;) {
+        // A background wave must not retain map-wide shared admission behind
+        // an unrelated busy parent. Demand callers retain same-parent waiting.
+        if (demand) LockLayoutChunk(lay, old_chunk_idx);
+        else if (!TryLockLayoutChunk(lay, old_chunk_idx)) return false;
+        struct ParentLock {
+            const Layout& layout;
+            uint64_t chunk;
+            bool held = true;
+            ~ParentLock() { if (held) TRLMap::UnlockLayoutChunk(layout, chunk); }
+            void Release() {
+                TRLMap::UnlockLayoutChunk(layout, chunk);
+                held = false;
+            }
+        } parent_lock{lay, old_chunk_idx};
+        if (MigrationAuthority(lay, mig, old_chunk_idx) == 0) return false;
+        Chunk* parent = LoadLayoutChunk(lay, old_chunk_idx);
+        if (insertion != nullptr && (parent == nullptr || parent->elementCount == 0))
             return false;
+        uint64_t reserve = 0;
+        if (parent != nullptr && parent->elementCount != 0) {
+            const auto& old = lay.levels[level_idx];
+            const auto& successor = mig->staging_levels[level_idx];
+            const uint64_t fanout = uint64_t{1} <<
+                (successor.cfg.bitSpacePower - old.cfg.bitSpacePower);
+            reserve = LazyWidenParentTransientUpperBound(
+                parent->elementCount, successor.bitsPerEntry, fanout);
+            if (insertion != nullptr) {
+                // The fused kernel proves its full child/scratch footprint
+                // against the resident bound plus this newcomer's packed
+                // floor before allocating. Charge that complete bound here
+                // too, including standalone callers without a compaction
+                // debt gate. If fusion cannot fit, its unchanged plain-split
+                // and insertion fallback remains available.
+                const unsigned __int128 fused =
+                    static_cast<unsigned __int128>(reserve) +
+                    static_cast<unsigned __int128>(insertion->count) *
+                        successor.bitsPerEntry / 8u;
+                if (fused > migration_credit_limit_.load(std::memory_order_acquire))
+                    return false;
+                reserve = static_cast<uint64_t>(fused);
+            }
         }
-    }
-    RetireMigrationChunk(mig, old_chunk_idx);
-    mig->flips.fetch_add(1, std::memory_order_relaxed);
-    if (parent != nullptr) {
-        if (parent->entries_handle != 0)
-            TrlEntriesFree(parent->entries_handle);
-        parent->entries_handle = 0;
-        TrlChunkSetEntriesCapacity(*parent, 0);
-        parent->elementCount = 0;
-        parent->bitmap = {};
-    }
-    UnlockLayoutChunk(lay, old_chunk_idx);
-    (void)CompleteMigrationChunkStorageRelease(mig, old_chunk_idx);
+        // Capture BEFORE attempting admission; a racing release cannot be
+        // lost between the failed CAS and the saturated-path registration.
+        const uint64_t generation = migration_credit_generation_.load(std::memory_order_seq_cst);
+        if (!TryReserveMigrationTransient(*mig, reserve)) {
+            parent_lock.Release();
+            if (!demand) return false;
+            WaitForMigrationTransient(generation);
+            continue; // authority and exact counts may have changed
+        }
+        MigrationTransientReservation reservation(*this, *mig, reserve);
+        if (parent != nullptr && parent->elementCount != 0 &&
+            !SplitRepackWidenedChunk(const_cast<Layout&>(lay), *mig, level_idx,
+                                    old_chunk_idx, insertion)) return false;
 
-    if (demand) {
-        mig->demand_flips.fetch_add(1, std::memory_order_relaxed);
-        mig->demand_split_ns.fetch_add(
-            static_cast<uint64_t>(
+        // OLD remains authoritative under its lock until all children exist.
+        // No publication or reclaim wait lies between admission and release.
+        RetireMigrationChunk(lay, mig, old_chunk_idx);
+        if (parent != nullptr) {
+            if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
+            parent->entries_handle = 0;
+            TrlChunkSetEntriesCapacity(*parent, 0);
+            parent->elementCount = 0;
+            parent->bitmap = {};
+        }
+        mig->flips.fetch_add(1, std::memory_order_release);
+        parent_lock.Release();
+        (void)CompleteMigrationChunkStorageRelease(lay, mig, old_chunk_idx);
+        if (demand) {
+            mig->demand_flips.fetch_add(1, std::memory_order_relaxed);
+            mig->demand_split_ns.fetch_add(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - begin).count()),
-            std::memory_order_relaxed);
+                std::memory_order_relaxed);
+        }
+        return true;
     }
-    return true;
 }
 
 bool TRLMap::MigrateLazyNarrowPairWidthFrozen(
     const Layout& lay, uint32_t level_idx, uint64_t old_chunk_idx,
     bool demand) {
-    MigrationState* mig = lay.mig;
-    if (mig == nullptr || !mig->lazy_narrow ||
-        mig->modified_level != level_idx ||
-        !MigrationTracks(mig, old_chunk_idx)) return false;
-    const uint64_t local = (old_chunk_idx - mig->old_chunk_base) & ~uint64_t{1};
-    const uint64_t first = mig->old_chunk_base + local;
+    MigrationState* mig = MigrationForLevel(lay, level_idx);
+    if (mig == nullptr || !mig->lazy_narrow || mig->modified_level != level_idx ||
+        !MigrationTracks(lay, mig, old_chunk_idx)) return false;
+    const uint64_t local = (old_chunk_idx - lay.levels[level_idx].baseChunk) & ~uint64_t{1};
+    const uint64_t first = lay.levels[level_idx].baseChunk + local;
     const uint64_t second = first + 1;
-    if (!MigrationTracks(mig, second)) std::abort();
-    if (MigrationAuthority(mig, first) == 0) return false;
-
+    if (!MigrationTracks(lay, mig, second)) std::abort();
     const auto begin = std::chrono::steady_clock::now();
-    LockLayoutChunk(lay, first);
-    LockLayoutChunk(lay, second);
-    auto unlock = [&] {
-        UnlockLayoutChunk(lay, second);
-        UnlockLayoutChunk(lay, first);
-    };
-    if (MigrationAuthority(mig, first) == 0) {
-        if (MigrationAuthority(mig, second) != 0) std::abort();
-        unlock();
-        return false;
-    }
-    if (MigrationAuthority(mig, second) == 0) std::abort();
-    Chunk* parents[] = {LoadLayoutChunk(lay, first),
-                        LoadLayoutChunk(lay, second)};
-    const uint64_t count =
-        (parents[0] == nullptr ? 0 : uint64_t{parents[0]->elementCount}) +
-        (parents[1] == nullptr ? 0 : uint64_t{parents[1]->elementCount});
-    if (count > UINT32_MAX) std::abort();
-    const auto& successor = mig->staging_levels[level_idx];
-    const uint64_t reserve = LazyWidenParentTransientUpperBound(
-        static_cast<uint32_t>(count), successor.bitsPerEntry, 1);
-    if (reserve == UINT64_MAX || reserve > mig->narrow_credit_limit)
-        std::abort();
-    {
-        std::unique_lock<std::mutex> credit(mig->narrow_credit_mutex);
-        if (reserve > mig->narrow_credit_limit - mig->narrow_credit_live)
-            ++mig->narrow_credit_deferrals;
-        mig->narrow_credit_cv.wait(credit, [&] {
-            return reserve <= mig->narrow_credit_limit - mig->narrow_credit_live;
-        });
-        mig->narrow_credit_live += reserve;
-        mig->narrow_credit_peak = std::max(
-            mig->narrow_credit_peak, mig->narrow_credit_live);
-        mig->narrow_credit_max_pair = std::max(
-            mig->narrow_credit_max_pair, reserve);
-    }
-    auto release_credit = [&] {
-        {
-            std::lock_guard<std::mutex> credit(mig->narrow_credit_mutex);
-            if (mig->narrow_credit_live < reserve) std::abort();
-            mig->narrow_credit_live -= reserve;
+    for (;;) {
+        if (MigrationAuthority(lay, mig, first) == 0) return false;
+        if (demand) LockLayoutChunk(lay, first);
+        else if (!TryLockLayoutChunk(lay, first)) return false;
+        if (demand) LockLayoutChunk(lay, second);
+        else if (!TryLockLayoutChunk(lay, second)) {
+            UnlockLayoutChunk(lay, first);
+            return false;
         }
-        mig->narrow_credit_cv.notify_all();
-    };
-    try {
-        if (count != 0) {
-            MergeRepackNarrowedChunk(
-                const_cast<Layout&>(lay), *mig, level_idx, local / 2);
+        struct PairLock {
+            const Layout& layout;
+            uint64_t first;
+            bool held = true;
+            ~PairLock() { if (held) Release(); }
+            void Release() {
+                TRLMap::UnlockLayoutChunk(layout, first + 1);
+                TRLMap::UnlockLayoutChunk(layout, first);
+                held = false;
+            }
+        } pair_lock{lay, first};
+        if (MigrationAuthority(lay, mig, first) == 0) {
+            if (MigrationAuthority(lay, mig, second) != 0) std::abort();
+            return false;
         }
-    } catch (...) {
-        // Neither authority byte changed. Both parents and the published
-        // migration remain valid, so another route operation can retry.
-        release_credit();
-        unlock();
-        throw;
+        if (MigrationAuthority(lay, mig, second) == 0) std::abort();
+        Chunk* parents[] = {LoadLayoutChunk(lay, first), LoadLayoutChunk(lay, second)};
+        const uint64_t count =
+            (parents[0] == nullptr ? 0 : uint64_t{parents[0]->elementCount}) +
+            (parents[1] == nullptr ? 0 : uint64_t{parents[1]->elementCount});
+        if (count > UINT32_MAX) std::abort();
+        const uint64_t reserve = LazyWidenParentTransientUpperBound(
+            static_cast<uint32_t>(count), mig->staging_levels[level_idx].bitsPerEntry, 1);
+        const uint64_t generation = migration_credit_generation_.load(std::memory_order_seq_cst);
+        if (!TryReserveMigrationTransient(*mig, reserve)) {
+            pair_lock.Release();
+            if (!demand) return false;
+            WaitForMigrationTransient(generation);
+            continue;
+        }
+        MigrationTransientReservation reservation(*this, *mig, reserve);
+        if (count != 0)
+            MergeRepackNarrowedChunk(const_cast<Layout&>(lay), *mig, level_idx, local / 2);
+        RetireMigrationChunk(lay, mig, first);
+        RetireMigrationChunk(lay, mig, second);
+        for (Chunk* parent : parents) {
+            if (parent == nullptr) continue;
+            if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
+            parent->entries_handle = 0;
+            TrlChunkSetEntriesCapacity(*parent, 0);
+            parent->elementCount = 0;
+            parent->bitmap = {};
+        }
+        mig->flips.fetch_add(2, std::memory_order_release);
+        pair_lock.Release();
+        (void)CompleteMigrationChunkStorageRelease(lay, mig, first);
+        (void)CompleteMigrationChunkStorageRelease(lay, mig, second);
+        if (demand) {
+            mig->demand_flips.fetch_add(2, std::memory_order_relaxed);
+            mig->demand_split_ns.fetch_add(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - begin).count()),
+                std::memory_order_relaxed);
+        }
+        return true;
     }
-    // The child is complete before either parent can redirect. Retire both
-    // under BOTH old locks; a reader or writer which saw OLD must lock and
-    // recheck. No half-pair can race a later mutation of the shared child.
-    RetireMigrationChunk(mig, first);
-    RetireMigrationChunk(mig, second);
-    for (Chunk* parent : parents) {
-        if (parent == nullptr) continue;
-        if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
-        parent->entries_handle = 0;
-        TrlChunkSetEntriesCapacity(*parent, 0);
-        parent->elementCount = 0;
-        parent->bitmap = {};
-    }
-    mig->flips.fetch_add(2, std::memory_order_release);
-    unlock();
-    (void)CompleteMigrationChunkStorageRelease(mig, first);
-    (void)CompleteMigrationChunkStorageRelease(mig, second);
-    release_credit();
-    if (demand) {
-        mig->demand_flips.fetch_add(2, std::memory_order_relaxed);
-        mig->demand_split_ns.fetch_add(static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - begin).count()),
-            std::memory_order_relaxed);
-    }
-    return true;
 }
 
 bool TRLMap::PrepareLazyWidenParentForHashWidthFrozen(
     const Layout& lay, uint32_t level_idx, uint64_t hash) {
-    const MigrationState* mig = lay.mig;
+    const MigrationState* mig = MigrationForLevel(lay, level_idx);
     if (mig == nullptr || !mig->lazy_regeneration_widen ||
         mig->modified_level != level_idx || level_idx >= lay.levels.size()) {
         return false;
@@ -4632,9 +4786,9 @@ bool TRLMap::PrepareLazyWidenParentForHashWidthFrozen(
 
 void TRLMap::PrepareLazyWidenParentsForHashesWidthFrozen(
     const Layout& lay, uint32_t level_idx, const uint64_t* hashes, size_t n) {
-    if (hashes == nullptr || n == 0 || lay.mig == nullptr ||
-        !lay.mig->lazy_regeneration_widen ||
-        lay.mig->modified_level != level_idx ||
+    if (hashes == nullptr || n == 0 || MigrationForLevel(lay, level_idx) == nullptr ||
+        !MigrationForLevel(lay, level_idx)->lazy_regeneration_widen ||
+        MigrationForLevel(lay, level_idx)->modified_level != level_idx ||
         level_idx >= lay.levels.size()) {
         return;
     }
@@ -4653,16 +4807,15 @@ void TRLMap::PrepareLazyWidenParentsForHashesWidthFrozen(
 }
 
 void TRLMap::CompleteLazyWidenMigrationLocked(
-    Layout* migration_layout, uint64_t* tail_flips,
+    Layout* migration_layout, uint32_t level_idx, uint64_t* tail_flips,
     uint64_t* tail_split_ns) {
     if (tail_flips != nullptr) *tail_flips = 0;
     if (tail_split_ns != nullptr) *tail_split_ns = 0;
-    if (migration_layout == nullptr || migration_layout->mig == nullptr ||
-        !migration_layout->mig->lazy_regeneration_widen) {
+    if (migration_layout == nullptr || MigrationForLevel(*migration_layout, level_idx) == nullptr ||
+        !MigrationForLevel(*migration_layout, level_idx)->lazy_regeneration_widen) {
         return;
     }
-    MigrationState* mig = migration_layout->mig;
-    const uint32_t level_idx = mig->modified_level;
+    MigrationState* mig = MigrationForLevel(*migration_layout, level_idx);
     if (level_idx >= migration_layout->levels.size()) std::abort();
 
     // Allocate the final snapshot before changing another parent.  If this
@@ -4702,32 +4855,16 @@ void TRLMap::CompleteLazyWidenMigrationLocked(
     successor->num_chunks = static_cast<size_t>(
         (successor->bit_space_size + kTrlSlotsPerChunk - 1) /
         kTrlSlotsPerChunk);
-    successor->mig = nullptr;
+    successor->levels[level_idx].migration = nullptr;
 
-    uint64_t tail = 0;
-    const auto tail_begin = std::chrono::steady_clock::now();
-    // A completed demand/background batch has already release-flipped every
-    // parent. Avoid a second O(parent-count) authority scan at the serialized
-    // RCU promotion boundary; a partial caller still receives the historical
-    // bounded tail completion here.
-    if (mig->flips.load(std::memory_order_acquire) !=
-        mig->old_num_chunks) {
-        const uint64_t begin = mig->old_chunk_base;
-        const uint64_t end = begin + mig->old_num_chunks;
-        size_t processed = 0;
-        for (uint64_t cidx = begin; cidx < end; ++cidx) {
-            if (MigrateLazyWidenParentWidthFrozen(
-                    *migration_layout, level_idx, cidx, /*demand=*/false)) {
-                ++tail;
-            }
-            ++processed;
-            if (processed % (16 * kChunksPerSeg) == 0)
-                (void)ReclaimCompletedMigrationSegments();
-        }
-    }
-    const uint64_t tail_ns = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - tail_begin).count());
+    // Completion is a publication boundary only. Cold-parent work always
+    // executes through bounded shared-admission waves, never under this
+    // exclusive layout lock or behind another level's publication.
+    if (mig->flips.load(std::memory_order_acquire) != mig->old_num_chunks ||
+        mig->transient_credit_live.load(std::memory_order_acquire) != 0)
+        std::abort();
+    const uint64_t tail = 0;
+    const uint64_t tail_ns = 0;
 
     // Detach the final partial reclaim group before publication. The existing
     // promotion grace period protects both these segment pointers and the old
@@ -4749,6 +4886,7 @@ void TRLMap::CompleteLazyWidenMigrationLocked(
     const LevelConfig committed = published->levels[level_idx].cfg;
     FreeLayoutTables(migration_layout);
     mig->num_staging_chunks = 0;
+    UnregisterMigrationTransient(*mig);
     FreeMigrationState(mig);
     delete mig;
     delete migration_layout;
@@ -4768,312 +4906,192 @@ void TRLMap::CompleteLazyWidenMigrationLocked(
 }
 
 bool TRLMap::DrainLazyWidenMigration() {
-    std::unique_lock<std::mutex> drain_lock(
-        lazy_widen_drain_mutex_, std::try_to_lock);
-    if (!drain_lock.owns_lock()) return false;
-    // Demand-side compaction may have completed whole old segments while the
-    // migration's background drain was deliberately held. Reclaim those
-    // segments on every poll even when the hold still prevents cold-parent
-    // migration.
+    // Selection retains only physical storage. No layout read-side section,
+    // width freeze or map-wide drain ownership spans pool queueing/waiting.
+    std::vector<std::pair<uint32_t, std::shared_ptr<LevelStorage>>> ready;
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        const uint32_t count = static_cast<uint32_t>(lay.levels.size());
+        const uint32_t start = count == 0 ? 0 :
+            migration_drain_next_level_.load(std::memory_order_relaxed) % count;
+        for (uint32_t offset = 0; offset < count; ++offset) {
+            const uint32_t li = (start + offset) % count;
+            const auto* migration = MigrationForLevel(lay, li);
+            if (migration != nullptr && migration->lazy_regeneration_widen &&
+                !migration->background_drain_held.load(std::memory_order_acquire))
+                ready.emplace_back(li, lay.levels[li].storage);
+        }
+    }
+    for (const auto& [li, storage] : ready) {
+        std::unique_lock<std::mutex> drain(storage->migration_drain_mutex, std::try_to_lock);
+        if (!drain.owns_lock()) continue;
+        migration_drain_next_level_.store(li + 1, std::memory_order_relaxed);
+        if (DrainLazyWidenMigrationUnlocked(li, storage.get())) return true;
+    }
+    // Held producers can still finish old segments on demand. Reclamation
+    // waits on no width/admission lock and cannot reserve an unrelated drain.
     (void)ReclaimCompletedMigrationSegments();
-    return DrainLazyWidenMigrationUnlocked();
+    return false;
 }
 
-bool TRLMap::DrainLazyWidenMigrationUnlocked() {
-    uint32_t level_idx = UINT32_MAX;
-    uint64_t drained = 0;
-    uint64_t drain_ns = 0;
-    uint64_t worker_sum_ns = 0;
-    uint64_t transient_limit_bytes = 0;
-    uint64_t transient_peak_bytes = 0;
-    uint64_t transient_max_parent_bytes = 0;
-    uint64_t transient_deferrals = 0;
-    size_t parallel_workers = 1;
-    size_t parallel_tasks = 1;
+bool TRLMap::DrainLazyWidenMigrationUnlocked(
+    uint32_t level_idx, const LevelStorage* expected_storage) {
+    MigrationState* selected = nullptr; // comparison only outside an RCU guard
+    std::shared_ptr<LevelStorage> storage;
+    uint64_t first = 0, end = 0, parent_step = 1;
+    uint64_t parent_count = 0;
+    CompactionRoutePipeline* pipeline =
+        migration_route_pipeline_.load(std::memory_order_acquire);
+    const size_t configured_workers = pipeline == nullptr ? 1 : pipeline->worker_count();
     {
-        // Route sweeps take the same lock shared, so they continue while the
-        // worker splits untouched parents. A full layout writer is excluded.
-        // RCU protection is deliberately BATCHED below: holding one read-side
-        // section across the whole drain would make it impossible to reclaim
-        // completed old segments until every parent had migrated.
-        std::shared_lock<std::shared_mutex> freeze(width_freeze_);
-        MigrationState* mig = nullptr;
-        uint64_t first = 0;
-        uint64_t end = 0;
-        uint64_t fanout = 0;
-        uint64_t parent_step = 1;
-        uint32_t successor_bpe = 0;
-        {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        selected = MigrationForLevel(lay, level_idx);
+        if (selected == nullptr || !selected->lazy_regeneration_widen ||
+            lay.levels[level_idx].storage.get() != expected_storage ||
+            selected->background_drain_held.load(std::memory_order_acquire))
+            return false;
+        storage = lay.levels[level_idx].storage;
+        parent_step = selected->lazy_narrow ? 2u : 1u;
+        parent_count = selected->old_num_chunks;
+        first = selected->background_next_parent;
+        if (first >= parent_count) first = 0;
+        // One physical segment per configured lane is the existing storage
+        // topology, not a new tunable buffer/batch capacity. No wave creates
+        // more workers or assumes that queue depth proves concurrent work.
+        const uint64_t lanes = std::min<uint64_t>(configured_workers,
+            (parent_count + kChunksPerSeg - 1) / kChunksPerSeg);
+        const uint64_t parents = lanes * kChunksPerSeg;
+        end = first + std::min<uint64_t>(parent_count - first, parents);
+        selected->background_next_parent = end == parent_count ? 0 : end;
+    }
+
+    const auto begin = std::chrono::steady_clock::now();
+    std::atomic<uint64_t> next_parent{first};
+    std::atomic<uint64_t> drained{0};
+    std::atomic<uint64_t> worker_sum_ns{0};
+    auto work = [&] {
+        const auto worker_begin = std::chrono::steady_clock::now();
+        uint64_t local_drained = 0;
+        for (;;) {
+            const uint64_t local = next_parent.fetch_add(parent_step, std::memory_order_relaxed);
+            if (local >= end) break;
+            // Admission begins only when this task actually executes. A queued
+            // task pins neither a global width freeze nor a historical layout.
+            // Resolve the local parent anew: another level may have rebased
+            // this level while the task waited in the pool or between parents.
+            std::shared_lock<std::shared_mutex> freeze(width_freeze_);
             RcuReadGuard rcu;
-            Layout* migration_layout = rcu_dereference(layout_);
-            if (migration_layout == nullptr ||
-                migration_layout->mig == nullptr ||
-                !migration_layout->mig->lazy_regeneration_widen) {
-                return false;
-            }
-            mig = migration_layout->mig;
-            if (mig->background_drain_held.load(std::memory_order_acquire))
-                return false;
-            level_idx = mig->modified_level;
-            if (level_idx >= migration_layout->levels.size()) std::abort();
-            first = mig->old_chunk_base;
-            end = first + mig->old_num_chunks;
-            const LevelState& old_level =
-                migration_layout->levels[level_idx];
-            const LevelState& new_level = mig->staging_levels[level_idx];
-            const uint32_t promoted_bits = mig->lazy_narrow ? 0u :
-                new_level.cfg.bitSpacePower - old_level.cfg.bitSpacePower;
-            if (promoted_bits > kMaxLazyWidenBitsPerMigration) {
-                std::abort();
-            }
-            fanout = uint64_t{1} << promoted_bits;
-            parent_step = mig->lazy_narrow ? 2u : 1u;
-            successor_bpe = new_level.bitsPerEntry;
+            const Layout& lay = *rcu_dereference(layout_);
+            MigrationState* current = MigrationForLevel(lay, level_idx);
+            if (current != selected || lay.levels[level_idx].storage.get() != storage.get() ||
+                current->background_drain_held.load(std::memory_order_acquire)) break;
+            const uint64_t cidx = lay.levels[level_idx].baseChunk + local;
+            // Background attempts skip busy parents/pairs AND saturated byte
+            // credit. Neither condition can retain this global shared freeze.
+            local_drained += MigrateLazyWidenParentWidthFrozen(
+                lay, level_idx, cidx, /*demand=*/false);
         }
-        const auto begin = std::chrono::steady_clock::now();
-        const uint64_t population =
-            level_packed_entry_counts_[level_idx].load(
-                std::memory_order_acquire);
-        transient_limit_bytes = mig->lazy_narrow
-            ? mig->narrow_credit_limit : MigrationTransientLimitBytes(population);
+        drained.fetch_add(local_drained, std::memory_order_relaxed);
+        worker_sum_ns.fetch_add(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - worker_begin).count()),
+            std::memory_order_relaxed);
+    };
+    const size_t tasks = std::max<size_t>(1, std::min<uint64_t>(
+        configured_workers, (end - first) / parent_step));
+    if (pipeline != nullptr && tasks > 1) {
+        const auto batch = pipeline->CreateBatch();
+        std::exception_ptr error;
+        try {
+            for (size_t task = 0; task < tasks; ++task) pipeline->Submit(batch, work);
+        } catch (...) { error = std::current_exception(); }
+        // Accepted tasks capture this stack, so even a partial submission
+        // failure must join them before throwing. No shared freeze or RCU
+        // section spans Submit/Wait; the old physical store alone is pinned.
+        try { pipeline->Wait(batch); }
+        catch (...) { if (!error) error = std::current_exception(); }
+        if (error) std::rethrow_exception(error);
+    } else work();
 
-        std::mutex admission_mutex;
-        std::condition_variable admission_cv;
-        uint64_t transient_live_bytes = 0;
-        auto parent_bound = [&](Layout* migration_layout, uint64_t cidx) {
-            uint32_t entries = 0;
-            LockLayoutChunk(*migration_layout, cidx);
-            if (MigrationAuthority(mig, cidx) != 0) {
-                const Chunk* parent = LoadLayoutChunk(
-                    *migration_layout, cidx);
-                if (parent != nullptr) entries = parent->elementCount;
-            }
-            UnlockLayoutChunk(*migration_layout, cidx);
-            return LazyWidenParentTransientUpperBound(
-                entries, successor_bpe, fanout);
-        };
-        auto migrate_parent = [&](Layout* migration_layout, uint64_t cidx) {
-            if (mig->lazy_narrow) {
-                // The pair kernel admits demand and background work together
-                // from counts protected by its ordered parent locks.
-                return MigrateLazyNarrowPairWidthFrozen(
-                    *migration_layout, level_idx, cidx, /*demand=*/false);
-            }
-            const uint64_t reserve = parent_bound(migration_layout, cidx);
-            if (reserve == UINT64_MAX || reserve > transient_limit_bytes) {
-                std::fprintf(
-                    stderr,
-                    "[trlmap] FATAL lazy-widen parent exceeds transient cap "
-                    "level=%u parent=%llu reserve=%llu cap=%llu\n",
-                    level_idx, static_cast<unsigned long long>(cidx),
-                    static_cast<unsigned long long>(reserve),
-                    static_cast<unsigned long long>(transient_limit_bytes));
-                std::abort();
-            }
-            {
-                std::unique_lock<std::mutex> lock(admission_mutex);
-                if (reserve > transient_limit_bytes - transient_live_bytes)
-                    ++transient_deferrals;
-                admission_cv.wait(lock, [&] {
-                    return reserve <=
-                        transient_limit_bytes - transient_live_bytes;
-                });
-                transient_live_bytes += reserve;
-                transient_peak_bytes = std::max(
-                    transient_peak_bytes, transient_live_bytes);
-                transient_max_parent_bytes = std::max(
-                    transient_max_parent_bytes, reserve);
-            }
-            bool migrated = false;
-            try {
-                migrated = MigrateLazyWidenParentWidthFrozen(
-                    *migration_layout, level_idx, cidx,
-                    /*demand=*/false);
-            } catch (...) {
-                {
-                    std::lock_guard<std::mutex> lock(admission_mutex);
-                    if (transient_live_bytes < reserve) std::abort();
-                    transient_live_bytes -= reserve;
-                }
-                admission_cv.notify_all();
-                throw;
-            }
-            {
-                std::lock_guard<std::mutex> lock(admission_mutex);
-                if (transient_live_bytes < reserve) std::abort();
-                transient_live_bytes -= reserve;
-            }
-            admission_cv.notify_all();
-            return migrated;
-        };
-
-        CompactionRoutePipeline* pipeline =
-            migration_route_pipeline_.load(std::memory_order_acquire);
-        const bool parallel =
-            pipeline != nullptr && pipeline->worker_count() > 1 && end > first;
-        if (parallel) {
-            parallel_workers = std::min<uint64_t>(
-                pipeline->worker_count(), (end - first) / parent_step);
-            parallel_tasks = parallel_workers;
+    uint64_t transient_peak = 0, transient_limit = 0, max_parent = 0, deferrals = 0;
+    bool complete = false;
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        const auto* current = MigrationForLevel(lay, level_idx);
+        if (current == selected && lay.levels[level_idx].storage.get() == storage.get()) {
+            transient_peak = current->transient_credit_peak.load(std::memory_order_relaxed);
+            transient_limit = migration_credit_limit_.load(std::memory_order_relaxed);
+            max_parent = current->transient_credit_max_parent.load(std::memory_order_relaxed);
+            deferrals = current->transient_credit_deferrals.load(std::memory_order_relaxed);
+            complete = current->flips.load(std::memory_order_acquire) == parent_count;
         }
-
-        constexpr uint64_t kMigrationReclaimParents =
-            16 * kChunksPerSeg;
-        for (uint64_t batch_first = first; batch_first < end;) {
-            const uint64_t batch_end = std::min(
-                end, batch_first + kMigrationReclaimParents);
-            {
-                // The main thread owns this guard until every submitted task
-                // completes, keeping the exact Layout object used by those
-                // tasks alive. It is released between batches so the old
-                // segment detach can complete a grace period.
-                RcuReadGuard rcu;
-                Layout* migration_layout = rcu_dereference(layout_);
-                if (migration_layout == nullptr ||
-                    migration_layout->mig != mig) {
-                    std::abort();
-                }
-                if (parallel) {
-                    std::atomic<uint64_t> next_parent{batch_first};
-                    std::atomic<uint64_t> batch_drained{0};
-                    std::atomic<uint64_t> batch_worker_ns{0};
-                    const auto route_batch = pipeline->CreateBatch();
-                    std::exception_ptr error;
-                    try {
-                        for (size_t task = 0; task < parallel_tasks; ++task) {
-                            pipeline->Submit(route_batch,
-                                [&, migration_layout, batch_end] {
-                                const auto worker_begin =
-                                    std::chrono::steady_clock::now();
-                                uint64_t local_drained = 0;
-                                for (;;) {
-                                    const uint64_t cidx = next_parent.fetch_add(
-                                        parent_step, std::memory_order_relaxed);
-                                    if (cidx >= batch_end) break;
-                                    local_drained += migrate_parent(
-                                        migration_layout, cidx);
-                                }
-                                batch_drained.fetch_add(
-                                    local_drained, std::memory_order_relaxed);
-                                batch_worker_ns.fetch_add(
-                                    static_cast<uint64_t>(
-                                        std::chrono::duration_cast<
-                                            std::chrono::nanoseconds>(
-                                            std::chrono::steady_clock::now() -
-                                            worker_begin).count()),
-                                    std::memory_order_relaxed);
-                            });
-                        }
-                    } catch (...) {
-                        error = std::current_exception();
-                    }
-                    // Even a partial Submit failure must join accepted work
-                    // before its captured counters, credits and RCU guard die.
-                    try {
-                        pipeline->Wait(route_batch);
-                    } catch (...) {
-                        if (!error) error = std::current_exception();
-                    }
-                    if (error) std::rethrow_exception(error);
-                    drained += batch_drained.load(std::memory_order_relaxed);
-                    worker_sum_ns +=
-                        batch_worker_ns.load(std::memory_order_relaxed);
-                } else {
-                    const auto worker_begin =
-                        std::chrono::steady_clock::now();
-                    for (uint64_t cidx = batch_first;
-                         cidx < batch_end; cidx += parent_step) {
-                        drained += migrate_parent(migration_layout, cidx);
-                    }
-                    worker_sum_ns += static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now() - worker_begin)
-                            .count());
-                }
-            }
-            if (transient_live_bytes != 0) std::abort();
-            (void)ReclaimCompletedMigrationSegments();
-            batch_first = batch_end;
+    }
+    // No wave-wide freeze is held here. Reclaiming one level cannot prevent
+    // independent publication while its grace period waits on actual readers.
+    (void)ReclaimCompletedMigrationSegments();
+    if (complete) {
+        std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+        std::lock_guard<std::mutex> writer(widen_mutex_);
+        Layout* lay = layout_;
+        MigrationState* current = MigrationForLevel(*lay, level_idx);
+        if (current == selected && lay->levels[level_idx].storage.get() == storage.get() &&
+            current->flips.load(std::memory_order_acquire) == current->old_num_chunks) {
+            uint64_t tail = 0, tail_ns = 0;
+            CompleteLazyWidenMigrationLocked(lay, level_idx, &tail, &tail_ns);
         }
-        if (transient_live_bytes != 0) std::abort();
-        if (mig->lazy_narrow) {
-            std::lock_guard<std::mutex> credit(mig->narrow_credit_mutex);
-            // A demand owner may have flipped its pair but still be releasing
-            // credit. Exclusive promotion below waits for that shared owner.
-            transient_peak_bytes = mig->narrow_credit_peak;
-            transient_max_parent_bytes = mig->narrow_credit_max_pair;
-            transient_deferrals = mig->narrow_credit_deferrals;
-        }
-        drain_ns = static_cast<uint64_t>(
+    }
+    lazy_widen_drain_max_parent_bytes_.store(max_parent, std::memory_order_relaxed);
+    lazy_widen_drain_deferrals_.store(deferrals, std::memory_order_relaxed);
+    if (PhaseTrace::Enabled() || complete) {
+        const uint64_t elapsed = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - begin).count());
+        std::cerr << "[trl-lazy-widen-drain] level=" << level_idx
+                  << " worker_parents=" << drained.load(std::memory_order_relaxed)
+                  << " workers=" << tasks << " tasks=" << tasks
+                  << " transient-limit=" << transient_limit
+                  << " transient-peak=" << transient_peak
+                  << " transient-max-parent=" << max_parent
+                  << " transient-deferrals=" << deferrals
+                  << " worker_s=" << elapsed / 1e9
+                  << " worker_sum_s=" << worker_sum_ns.load(std::memory_order_relaxed) / 1e9
+                  << " completion_tail=0 completion_tail_s=0" << std::endl;
     }
-
-    // Promotion changes only the RCU snapshot and releases the retired
-    // skeleton. All payload copying finished above while route work remained
-    // admitted. The exclusive interval is therefore short and contains no
-    // O(entries) work.
-    uint64_t completion_tail = 0;
-    uint64_t completion_tail_ns = 0;
-    {
-        std::unique_lock<std::shared_mutex> freeze(width_freeze_);
-        std::lock_guard<std::mutex> lock(widen_mutex_);
-        Layout* migration_layout = layout_;
-        if (migration_layout != nullptr && migration_layout->mig != nullptr &&
-            migration_layout->mig->lazy_regeneration_widen &&
-            migration_layout->mig->modified_level == level_idx) {
-            if (migration_layout->mig->lazy_narrow &&
-                migration_layout->mig->narrow_credit_live != 0) std::abort();
-            CompleteLazyWidenMigrationLocked(
-                migration_layout, &completion_tail, &completion_tail_ns);
-        }
-    }
-    lazy_widen_drain_limit_bytes_.store(
-        transient_limit_bytes, std::memory_order_relaxed);
-    lazy_widen_drain_peak_bytes_.store(
-        transient_peak_bytes, std::memory_order_relaxed);
-    lazy_widen_drain_max_parent_bytes_.store(
-        transient_max_parent_bytes, std::memory_order_relaxed);
-    lazy_widen_drain_deferrals_.store(
-        transient_deferrals, std::memory_order_relaxed);
-    std::cerr << "[trl-lazy-widen-drain] level=" << level_idx
-              << " worker_parents=" << drained
-              << " workers=" << parallel_workers
-              << " tasks=" << parallel_tasks
-              << " transient-limit=" << transient_limit_bytes
-              << " transient-peak=" << transient_peak_bytes
-              << " transient-max-parent=" << transient_max_parent_bytes
-              << " transient-deferrals=" << transient_deferrals
-              << " worker_s=" << drain_ns / 1e9
-              << " worker_sum_s=" << worker_sum_ns / 1e9
-              << " completion_tail=" << completion_tail
-              << " completion_tail_s=" << completion_tail_ns / 1e9
-              << std::endl;
     return true;
 }
 
 bool TRLMap::SettleReleasedMigrationForSource(uint32_t level_idx) {
-    std::unique_lock<std::mutex> drain_lock(lazy_widen_drain_mutex_);
+    std::shared_ptr<LevelStorage> storage;
     {
         RcuReadGuard rcu;
-        Layout* lay = rcu_dereference(layout_);
-        if (lay == nullptr || lay->mig == nullptr ||
-            !lay->mig->lazy_regeneration_widen ||
-            lay->mig->modified_level != level_idx) {
-            return true;
-        }
-        if (lay->mig->background_drain_held.load(
-                std::memory_order_acquire)) {
-            return false;
-        }
+        const Layout& lay = *rcu_dereference(layout_);
+        const auto* migration = MigrationForLevel(lay, level_idx);
+        if (migration == nullptr || !migration->lazy_regeneration_widen) return true;
+        if (migration->background_drain_held.load(std::memory_order_acquire)) return false;
+        storage = lay.levels[level_idx].storage;
     }
-
-    (void)DrainLazyWidenMigrationUnlocked();
-
-    RcuReadGuard rcu;
-    Layout* lay = rcu_dereference(layout_);
-    return lay == nullptr || lay->mig == nullptr ||
-           lay->mig->modified_level != level_idx;
+    for (;;) {
+        // Same-level drain ownership lasts one bounded wave, never the full
+        // settlement and never another level's work. No RCU guard spans it.
+        {
+            std::unique_lock<std::mutex> drain(storage->migration_drain_mutex);
+            (void)DrainLazyWidenMigrationUnlocked(level_idx, storage.get());
+        }
+        {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            const auto* migration = MigrationForLevel(lay, level_idx);
+            if (migration == nullptr || lay.levels[level_idx].storage.get() != storage.get())
+                return true;
+            if (migration->background_drain_held.load(std::memory_order_acquire)) return false;
+        }
+        // A busy same-level parent is a real settlement dependency. Relinquish
+        // this caller's timeslice without reserving pool or publication locks.
+        std::this_thread::yield();
+    }
 }
 
 void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
@@ -5327,7 +5345,7 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
         if (parent != nullptr) ReLaRepackChunk(snap, mig, level_index, cidx);
         // Identical publication/retirement ordering to the serial migration:
         // publish staging authority under the old lock, then free the source.
-        RetireMigrationChunk(&mig, cidx);
+        RetireMigrationChunk(snap, &mig, cidx);
         mig.flips.fetch_add(1, std::memory_order_relaxed);
         if (parent != nullptr) {
             if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
@@ -5337,7 +5355,7 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
             parent->bitmap = {};
         }
         UnlockLayoutChunk(snap, cidx);
-        (void)CompleteMigrationChunkStorageRelease(&mig, cidx);
+        (void)CompleteMigrationChunkStorageRelease(snap, &mig, cidx);
         if (pipeline != nullptr) pipeline->ReleaseRouteMemory(0, 0, reserve);
         {
             std::lock_guard<std::mutex> lock(admission_mutex);
@@ -5419,12 +5437,12 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
 
 void TRLMap::NotifyBucketCreated(uint16_t value) {
     // Serialized with widening (and other notifies): layout_ transitions are
-    // single-writer under widen_mutex_, so cur->mig is always null here.
+    // single-writer under widen_mutex_, so MigrationForLevel(*cur, li) is always null here.
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     const uint32_t li = LevelForValue(cur->levels, value);
-    if (cur->mig != nullptr && cur->mig->lazy_regeneration_widen &&
-        cur->mig->modified_level == li) {
+    if (MigrationForLevel(*cur, li) != nullptr && MigrationForLevel(*cur, li)->lazy_regeneration_widen &&
+        MigrationForLevel(*cur, li)->modified_level == li) {
         // Staging metadata is immutable once published. The replacement run
         // may proceed at the successor's already-safe width; a later bucket
         // generation repays any remaining logical-width debt.
@@ -5476,7 +5494,7 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
     next->levels = cur->levels;  // copies value_widths with the rest
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
-    next->mig = cur->mig;
+
     next->levels[li].value_widths[idx] = full;
     next->levels[li].cfg.read_suppressed_values &= ~read_bit;
 
@@ -5493,8 +5511,8 @@ void TRLMap::NotifyBucketCreatedCapped(uint16_t value,
     Layout* cur = layout_;
     const uint32_t li = LevelForValue(cur->levels, value);
     if (li >= cur->levels.size()) return;
-    if (cur->mig != nullptr && cur->mig->lazy_regeneration_widen &&
-        cur->mig->modified_level == li) return;
+    if (MigrationForLevel(*cur, li) != nullptr && MigrationForLevel(*cur, li)->lazy_regeneration_widen &&
+        MigrationForLevel(*cur, li)->modified_level == li) return;
     const LevelState& lv = cur->levels[li];
     if (value < lv.cfg.valueMin || value > lv.cfg.valueMax) return;
     const size_t idx = static_cast<size_t>(value - lv.cfg.valueMin);
@@ -5524,7 +5542,7 @@ void TRLMap::NotifyBucketCreatedCapped(uint16_t value,
     next->levels = cur->levels;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
-    next->mig = cur->mig;
+
     next->levels[li].value_widths[idx] = capped;
     next->levels[li].cfg.read_suppressed_values &= ~read_bit;
     Layout* published = next.release();
@@ -5544,11 +5562,11 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
     Layout* cur = layout_;
     const uint32_t li = LevelForValue(cur->levels, values.front());
     if (li >= cur->levels.size()) return false;
-    if (cur->mig != nullptr) {
-        if (!cur->mig->lazy_regeneration_widen) return false;
-        if (cur->mig->modified_level == li) {
-            if (!cur->mig->full_hash_regeneration) return false;
-            const LevelState& staged = cur->mig->staging_levels[li];
+    if (MigrationForLevel(*cur, li) != nullptr) {
+        if (!MigrationForLevel(*cur, li)->lazy_regeneration_widen) return false;
+        if (MigrationForLevel(*cur, li)->modified_level == li) {
+            if (!MigrationForLevel(*cur, li)->full_hash_regeneration) return false;
+            const LevelState& staged = MigrationForLevel(*cur, li)->staging_levels[li];
             if (!staged.cfg.alt_width_active) return false;
             for (uint16_t value : values) {
                 if (value < staged.cfg.valueMin || value > staged.cfg.valueMax)
@@ -5579,7 +5597,7 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
     // storage. Publish only this live refresh metadata, retaining its owner;
     // lazy completion adopts the latest live state for every other level.
     // This also repays capped recovery witnesses without a second namespace.
-    next->mig = cur->mig;
+
     // The registry names the completed encoding.  alt_width identifies only
     // the pre-epoch resident prefix.  New writes use the registry's full width
     // and append behind that prefix, preserving every run as [old][full].
@@ -5605,45 +5623,56 @@ bool TRLMap::ValueWidthRefreshActive(uint16_t value) const {
     const Layout& lay = *rcu_dereference(layout_);
     const uint32_t li = LevelForValue(lay.levels, value);
     if (li >= lay.levels.size()) return false;
-    if (lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-        lay.mig->full_hash_regeneration &&
-        lay.mig->modified_level == li) {
-        return lay.mig->staging_levels[li].cfg.alt_width_active;
+    if (MigrationForLevel(lay, li) != nullptr && MigrationForLevel(lay, li)->lazy_regeneration_widen &&
+        MigrationForLevel(lay, li)->full_hash_regeneration &&
+        MigrationForLevel(lay, li)->modified_level == li) {
+        return MigrationForLevel(lay, li)->staging_levels[li].cfg.alt_width_active;
     }
     return lay.levels[li].cfg.alt_width_active;
 }
 
 void TRLMap::FinishValueWidthRefresh(uint16_t value) {
-    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
-    std::lock_guard<std::mutex> lock(widen_mutex_);
-    Layout* cur = layout_;
-    if (cur->mig != nullptr && cur->mig->lazy_regeneration_widen &&
-        cur->mig->full_hash_regeneration) {
-        const uint32_t pending_li = cur->mig->modified_level;
-        if (pending_li < cur->mig->staging_levels.size()) {
-            const LevelState& pending = cur->mig->staging_levels[pending_li];
-            if (value >= pending.cfg.valueMin && value <= pending.cfg.valueMax) {
-                uint64_t tail_flips = 0;
-                uint64_t tail_ns = 0;
-                CompleteLazyWidenMigrationLocked(cur, &tail_flips, &tail_ns);
-                cur = layout_;
+    for (;;) {
+        uint32_t pending_li = UINT32_MAX;
+        {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            const uint32_t li = LevelForValue(lay.levels, value);
+            const auto* migration = MigrationForLevel(lay, li);
+            if (migration != nullptr && migration->lazy_regeneration_widen &&
+                migration->full_hash_regeneration) pending_li = li;
+        }
+        if (pending_li != UINT32_MAX) {
+            // The cold tail belongs to this level. Drain it through ordinary
+            // bounded waves BEFORE entering exclusive metadata publication;
+            // another level remains free to publish/settle throughout.
+            if (!SettleReleasedMigrationForSource(pending_li)) {
+                throw std::logic_error("TRLMap full-hash refresh has an unreleased migration owner");
             }
         }
-    }
-    const uint32_t li = LevelForValue(cur->levels, value);
-    if (li >= cur->levels.size() || !cur->levels[li].cfg.alt_width_active) return;
+        std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+        std::lock_guard<std::mutex> lock(widen_mutex_);
+        Layout* cur = layout_;
+        const uint32_t li = LevelForValue(cur->levels, value);
+        const auto* migration = MigrationForLevel(*cur, li);
+        // Recheck after dropping the old snapshot. A new same-level epoch
+        // cannot be cleared on the strength of a prior incarnation's drain.
+        if (migration != nullptr && migration->lazy_regeneration_widen &&
+            migration->full_hash_regeneration) continue;
+        if (li >= cur->levels.size() || !cur->levels[li].cfg.alt_width_active) return;
 
-    auto next = std::make_unique<Layout>();
-    next->levels = cur->levels;
-    next->num_chunks = cur->num_chunks;
-    next->bit_space_size = cur->bit_space_size;
-    next->mig = cur->mig;
-    next->levels[li].cfg.alt_width = 0;
-    next->levels[li].cfg.alt_width_active = false;
-    Layout* published = next.release();
-    rcu_assign_pointer(layout_, published);
-    TrlSynchronizeRcu();
-    delete cur;
+        auto next = std::make_unique<Layout>();
+        next->levels = cur->levels;
+        next->num_chunks = cur->num_chunks;
+        next->bit_space_size = cur->bit_space_size;
+        next->levels[li].cfg.alt_width = 0;
+        next->levels[li].cfg.alt_width_active = false;
+        Layout* published = next.release();
+        rcu_assign_pointer(layout_, published);
+        TrlSynchronizeRcu();
+        delete cur;
+        return;
+    }
 }
 
 bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected) {
@@ -5692,13 +5721,12 @@ TRLMap::PrepareLevelCapacityForRegeneration(
     for (int guard = 0; guard < 24; ++guard) {
         uint8_t bsp = 0, la = 0;
         bool pending_here = false;
-        bool unrelated_lazy_migration = false;
         {
             RcuReadGuard rcu;
             const Layout& lay = *rcu_dereference(layout_);
             if (level_idx >= lay.levels.size())
                 return RegenerationCapacityResult::kImpossible;
-            const MigrationState* mig = lay.mig;
+            const MigrationState* mig = MigrationForLevel(lay, level_idx);
             if (mig != nullptr &&
                 (!mig->lazy_regeneration_widen ||
                  (mig->modified_level == level_idx &&
@@ -5717,7 +5745,6 @@ TRLMap::PrepareLevelCapacityForRegeneration(
                         : RegenerationCapacityResult::kImpossible;
                 bsp = cfg.bitSpacePower;
                 la = cfg.lookaheadBits;
-                unrelated_lazy_migration = mig != nullptr;
             }
         }
         const bool capacity_ready =
@@ -5743,10 +5770,7 @@ TRLMap::PrepareLevelCapacityForRegeneration(
         // Lazy migration owns only its modified level. An already-ready
         // bottom retains its live storage, geometry and any full-hash refresh
         // epoch even when its physical split committed between preparation
-        // and the frozen merge's recheck. Only a needed geometry change must
-        // wait for the unrelated owner of the single staging namespace.
-        if (unrelated_lazy_migration)
-            return RegenerationCapacityResult::kDeferred;
+        // and the frozen merge's recheck. Independent growth may publish here.
         if (bsp >= 60)
             return RegenerationCapacityResult::kImpossible;
         // One bottom regeneration owns one parent namespace. Capacity growth
@@ -5833,9 +5857,9 @@ TRLMap::PrepareLevelForActiveIncoming(
         // with enough capacity is independent work: NotifyBucketCreated has
         // already replenished the fresh value there, and its routes insert
         // under the live geometry exactly as flushes do during a migration.
-        const bool staging_busy = lay.mig != nullptr;
-        if (staging_busy && (!lay.mig->lazy_regeneration_widen ||
-                             lay.mig->modified_level == level_idx)) {
+        const bool staging_busy = MigrationForLevel(lay, level_idx) != nullptr;
+        if (staging_busy && (!MigrationForLevel(lay, level_idx)->lazy_regeneration_widen ||
+                             MigrationForLevel(lay, level_idx)->modified_level == level_idx)) {
             // The fresh output value must be replenished before its migration
             // snapshot is constructed. If somebody else already published a
             // snapshot, wait for it to commit and retry with a fresh output ID;
@@ -5876,9 +5900,7 @@ TRLMap::PrepareLevelForActiveIncoming(
         const uint32_t field_k = level.cfg.bitSpacePower + level.cfg.lookaheadBits;
         if (level.cfg.bitSpacePower >= target_bsp && field_k >= desired_keff)
             return RegenerationCapacityResult::kReady;
-        // Growth needs the single staging namespace; while another level's
-        // migration holds it, no widen can be published by this call.
-        if (staging_busy) target_bsp = 0;
+        // Required growth may publish a migration on this independent level.
         return RegenerationCapacityResult::kDeferred;
     };
 
@@ -5900,14 +5922,14 @@ TRLMap::PrepareLevelForActiveIncoming(
         {
             RcuReadGuard rcu;
             const Layout& lay = *rcu_dereference(layout_);
-            if (lay.mig == nullptr || !lay.mig->lazy_regeneration_widen ||
-                lay.mig->modified_level != level_idx ||
-                !lay.mig->background_drain_held.load(
+            if (MigrationForLevel(lay, level_idx) == nullptr || !MigrationForLevel(lay, level_idx)->lazy_regeneration_widen ||
+                MigrationForLevel(lay, level_idx)->modified_level != level_idx ||
+                !MigrationForLevel(lay, level_idx)->background_drain_held.load(
                     std::memory_order_acquire) ||
-                lay.mig->ownership_epoch == 0) {
+                MigrationForLevel(lay, level_idx)->ownership_epoch == 0) {
                 std::abort();
             }
-            *drain_hold_token = lay.mig->ownership_epoch;
+            *drain_hold_token = MigrationForLevel(lay, level_idx)->ownership_epoch;
         }
         std::cerr << "[trl-active-incoming] level=" << level_idx
                   << " bound=" << active_population_bound
@@ -5927,15 +5949,15 @@ bool TRLMap::ReleaseActiveIncomingMigration(
     if (drain_hold_token == 0) return true;
     RcuReadGuard rcu;
     Layout* lay = rcu_dereference(layout_);
-    if (lay == nullptr || lay->mig == nullptr ||
-        !lay->mig->lazy_regeneration_widen ||
-        lay->mig->full_hash_regeneration ||
-        lay->mig->modified_level != level_idx ||
-        lay->mig->ownership_epoch != drain_hold_token) {
+    if (lay == nullptr || MigrationForLevel(*lay, level_idx) == nullptr ||
+        !MigrationForLevel(*lay, level_idx)->lazy_regeneration_widen ||
+        MigrationForLevel(*lay, level_idx)->full_hash_regeneration ||
+        MigrationForLevel(*lay, level_idx)->modified_level != level_idx ||
+        MigrationForLevel(*lay, level_idx)->ownership_epoch != drain_hold_token) {
         return false;
     }
     bool expected = true;
-    return lay->mig->background_drain_held.compare_exchange_strong(
+    return MigrationForLevel(*lay, level_idx)->background_drain_held.compare_exchange_strong(
         expected, false, std::memory_order_release,
         std::memory_order_relaxed);
 }
@@ -5998,7 +6020,7 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
             std::memory_order_acquire) != 0) {
         return false;
     }
-    if (cur->mig != nullptr) return false;
+    if (MigrationForLevel(*cur, level_index) != nullptr) return false;
     if (full_hash_regeneration) {
         const LevelConfig& cfg = cur->levels[level_index].cfg;
         if (cfg.valueBits != 0 || cfg.valueMin != cfg.valueMax) return false;
@@ -6124,7 +6146,7 @@ bool TRLMap::NarrowLevelBitspace(size_t level_index) {
             std::memory_order_acquire) != 0) {
         return false;
     }
-    if (cur->mig != nullptr) return false;
+    if (MigrationForLevel(*cur, level_index) != nullptr) return false;
     const LevelState& lv = cur->levels[level_index];
     if (lv.cfg.alt_width_active) return false;
     // Need >= 2 chunks to merge pairs, and the narrowed level must keep >= 1
@@ -6187,7 +6209,7 @@ bool TRLMap::RelaLevelBitspace(size_t level_index, uint32_t la_new,
     if (la_new > 56u) la_new = 56u;
     if (bsp + la_new > 64u) la_new = 64u - bsp;
     if (la_new == la_old) return false;
-    if (cur->mig != nullptr) return false;
+    if (MigrationForLevel(*cur, level_index) != nullptr) return false;
 
     std::vector<LevelConfig> new_cfgs;
     new_cfgs.reserve(cur->levels.size());
@@ -6245,7 +6267,7 @@ bool TRLMap::WidenLevelValueSpace(size_t level_index, uint32_t k_new) {
         if (!PublishIndependentEmptyLevelMutationLocked(new_cfgs, level_index))
             return false;
     } else {
-        if (cur->mig != nullptr) return false;
+        if (MigrationForLevel(*cur, level_index) != nullptr) return false;
         RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1,
                                 /*narrowed_level=*/-1,
                                 static_cast<int>(level_index));
@@ -6279,7 +6301,7 @@ bool TRLMap::PublishIndependentEmptyLevelMutationLocked(
             std::memory_order_acquire) != 0) {
         return refuse(EmptyLevelBirth::kRetirementRefs);
     }
-    if (cur->mig != nullptr && cur->mig->modified_level == level_index)
+    if (MigrationForLevel(*cur, level_index) != nullptr && MigrationForLevel(*cur, level_index)->modified_level == level_index)
         return refuse(EmptyLevelBirth::kMigrationBase);
 
     // Close the exact level's writer admission before trusting its zero count.
@@ -6330,18 +6352,6 @@ bool TRLMap::PublishIndependentEmptyLevelMutationLocked(
     uint64_t bit_space_new = 0;
     BuildLevelStatesFromConfigs(new_cfgs, &built, &bit_space_new,
                                 /*enforce_uniform_k=*/false);
-    if (cur->mig != nullptr) {
-        const size_t modified = cur->mig->modified_level;
-        if (modified >= cur->levels.size() || modified >= built.size())
-            std::abort();
-        // Never move the active migration's old-parent namespace. Changes
-        // after it, and encoding-only changes before it, preserve this base.
-        if (built[modified].baseSlot != cur->levels[modified].baseSlot ||
-            built[modified].baseChunk != cur->levels[modified].baseChunk) {
-            return refuse(EmptyLevelBirth::kMigrationBase);
-        }
-    }
-
     for (size_t li = 0; li < built.size(); ++li) {
         if (li == level_index) {
             if (built[li].chunkCount == cur->levels[li].chunkCount) {
@@ -6354,6 +6364,7 @@ bool TRLMap::PublishIndependentEmptyLevelMutationLocked(
             // generation of this proven-empty level.
         } else {
             built[li].storage = cur->levels[li].storage;
+            built[li].migration = cur->levels[li].migration;
             built[li].value_widths = cur->levels[li].value_widths;
         }
     }
@@ -6363,7 +6374,7 @@ bool TRLMap::PublishIndependentEmptyLevelMutationLocked(
     next->bit_space_size = bit_space_new;
     next->num_chunks = static_cast<size_t>(
         (bit_space_new + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
-    next->mig = cur->mig;
+
     Layout* published = next.release();
     rcu_assign_pointer(layout_, published);
     TrlSynchronizeRcu();
@@ -6431,7 +6442,7 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
     next->bit_space_size = bit_space_new;
     next->num_chunks = static_cast<size_t>(
         (bit_space_new + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
-    next->mig = cur->mig;
+
     Layout* published = next.release();
     multi_level_enabled_.store(true, std::memory_order_release);
     // Only the new, validated level's explicit initial bits are seeded. Do
@@ -6534,14 +6545,20 @@ const char* TRLMap::EmptyLevelBirthName(EmptyLevelBirth r) {
 uint64_t TRLMap::StagingMigrationOwner() const {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
-    return lay.mig != nullptr ? lay.mig->ownership_epoch : 0;
+    uint64_t oldest = 0;
+    for (const auto& level : lay.levels) {
+        const auto* migration = level.migration;
+        if (migration != nullptr && migration->ownership_epoch != 0 &&
+            (oldest == 0 || migration->ownership_epoch < oldest))
+            oldest = migration->ownership_epoch;
+    }
+    return oldest;
 }
 
 uint64_t TRLMap::StagingMigrationOwner(uint32_t level_idx) const {
     RcuReadGuard rcu;
-    const Layout& lay = *rcu_dereference(layout_);
-    return lay.mig != nullptr && lay.mig->modified_level == level_idx
-        ? lay.mig->ownership_epoch : 0;
+    const auto* migration = MigrationForLevel(*rcu_dereference(layout_), level_idx);
+    return migration != nullptr ? migration->ownership_epoch : 0;
 }
 
 TRLMap::EmptyLevelBirth TRLMap::BirthEmptyLevel(uint32_t level_idx,
@@ -6777,7 +6794,7 @@ void TRLMap::PublishLevelMutation(const std::function<void(std::vector<LevelStat
     next->levels = cur->levels;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
-    next->mig = cur->mig;
+
     fn(next->levels);
     Layout* published = next.release();
     rcu_assign_pointer(layout_, published);
@@ -6796,7 +6813,7 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
             std::memory_order_acquire) != 0) {
         return false;
     }
-    if (cur->mig != nullptr) return false;   // never true under widen_mutex_, but explicit
+    if (MigrationForLevel(*cur, level_idx) != nullptr) return false;   // never true under widen_mutex_, but explicit
 
     const uint16_t old_value = cur->levels[level_idx].cfg.valueMin;
     // ONE precondition test, shared with CanRelabelLevelValue -- the merge decides whether
@@ -6809,6 +6826,8 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
                                 level_packed_entry_counts_len_,
                                 level_writers_, &sibling))
         return false;
+    if (sibling >= 0 && MigrationForLevel(*cur, static_cast<size_t>(sibling)) != nullptr)
+        return false;
     if (new_value == old_value) return true;   // already there: nothing to do
 
     // Config-only successor: the chunk table, lock bitmap and every entry buffer are SHARED
@@ -6818,7 +6837,7 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     next->levels = cur->levels;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
-    next->mig = nullptr;
+
     next->levels[level_idx].cfg.valueMin = new_value;
     next->levels[level_idx].cfg.valueMax = new_value;
     if (sibling >= 0) {
@@ -7068,7 +7087,7 @@ size_t TRLMap::ReleaseEmptySegmentsInLevel(uint32_t level_idx) {
     {
         std::lock_guard<std::mutex> lock(widen_mutex_);
         Layout* cur = layout_;
-        if (level_idx >= cur->levels.size() || cur->mig != nullptr) return 0;
+        if (level_idx >= cur->levels.size() || MigrationForLevel(*cur, level_idx) != nullptr) return 0;
         // The packed count may be nonzero by design: this is incremental
         // reclamation during retirement. Atomically close the same writer gate
         // used by whole-level release; a load-zero check here has the identical
@@ -7144,7 +7163,11 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     // EMPTY spare slot jumping straight to its populated sibling's geometry
     // at flip time -- nothing to migrate, any multi-bit delta allowed.
     Layout* cur = layout_;
-    if (cur->mig != nullptr) {
+    const int mod_level = (widened_level >= 0)   ? widened_level
+                          : (narrowed_level >= 0) ? narrowed_level
+                          : (relad_level >= 0)    ? relad_level
+                                                  : resized_empty_level;
+    if (mod_level >= 0 && MigrationForLevel(*cur, static_cast<size_t>(mod_level)) != nullptr) {
         std::fprintf(stderr,
                      "[trlmap] FATAL nested geometry migration kind=%llu level=%d\n",
                      static_cast<unsigned long long>(
@@ -7155,10 +7178,6 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                          relad_level >= 0 ? relad_level : resized_empty_level);
         std::abort();
     }
-    const int mod_level = (widened_level >= 0)   ? widened_level
-                          : (narrowed_level >= 0) ? narrowed_level
-                          : (relad_level >= 0)    ? relad_level
-                                                  : resized_empty_level;
     // Logical bases after the modified level may shift, but physical storage
     // is level-local, so unrelated levels require no index relocation.
     // f0: operation (0=widen, 1=narrow, 2=rela, 3=resize-empty,
@@ -7196,11 +7215,6 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     MigrationState* mig = mig_owner.get();
     mig->lazy_regeneration_widen = lazy_regeneration_widen;
     mig->lazy_narrow = lazy_regeneration_widen && narrowed_level >= 0;
-    if (mig->lazy_narrow) {
-        mig->narrow_credit_limit = MigrationTransientLimitBytes(
-            level_packed_entry_counts_[narrowed_level].load(
-                std::memory_order_acquire));
-    }
     mig->full_hash_regeneration = full_hash_regeneration;
     mig->background_drain_held.store(
         hold_background_drain, std::memory_order_relaxed);
@@ -7356,6 +7370,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         for (size_t i = 0; i < mig->staging_levels.size(); ++i) {
             if (i < cur->levels.size() && static_cast<int>(i) != mod_level) {
                 mig->staging_levels[i].storage = cur->levels[i].storage;
+                mig->staging_levels[i].migration = cur->levels[i].migration;
             } else {
                 mig->staging_levels[i].storage = BuildLevelStorageOrThrow(
                     static_cast<size_t>(mig->staging_levels[i].chunkCount));
@@ -7407,33 +7422,40 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         snap2_owner->levels = cur->levels;  // copy: readers of `cur` may still hold refs
         snap2_owner->num_chunks = cur->num_chunks;
         snap2_owner->bit_space_size = cur->bit_space_size;
-        snap2_owner->mig = mig;
+        if (mod_level < 0) std::abort();
+        snap2_owner->levels[static_cast<size_t>(mod_level)].migration = mig;
 
         snap3_owner = std::make_unique<Layout>();
         snap3_owner->levels = mig->staging_levels;  // copy: snap2 readers may hold refs into mig's
         snap3_owner->num_chunks = mig->num_staging_chunks;
         snap3_owner->bit_space_size = bit_space_new;
-        snap3_owner->mig = nullptr;
 
         restore_owner = std::make_unique<Layout>();
         restore_owner->levels = cur->levels;  // copy
         restore_owner->num_chunks = cur->num_chunks;
         restore_owner->bit_space_size = cur->bit_space_size;
-        restore_owner->mig = nullptr;
     } catch (...) {
         // Nothing published: free whatever staging storage got built and bail.
+        UnregisterMigrationTransient(*mig);
         FreeMigrationState(mig);
         RecordTrlEvent(DebugFlightKind::kTrlLayoutBuildAbort,
                        {static_cast<uint64_t>(mod_level + 1)});
         throw;
     }
 
+    for (size_t li = 0; li < mig->staging_levels.size(); ++li) {
+        if (static_cast<int>(li) == mod_level) continue;
+        mig->staging_levels[li].storage.reset();
+        mig->staging_levels[li].migration = nullptr;
+    }
+
     // Publish the migration snapshot and wait one grace period BEFORE moving
     // any data: after this, every reader routes through mig->old_chunk_valid,
     // so no reader still on the steady snapshot can touch a chunk after its
     // entries have been migrated (closes a lost-update window).
+    if (lazy_regeneration_widen) RegisterMigrationTransient(*mig);
     Layout* snap2 = snap2_owner.release();
-    mig_owner.release();  // ownership follows snap2->mig
+    mig_owner.release();  // ownership follows the modified LevelState
     rcu_assign_pointer(layout_, snap2);
     TrlSynchronizeRcu();
     delete cur;  // struct only — its tables live on in snap2 (and restore/snap3 candidates)
@@ -7516,9 +7538,9 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 // "leaves the level's new chunks empty" contract already specifies.
                 // (SIGSEGV here at trl_map.cpp:3022 on the first lazy-segment arm.)
                 if (!LayoutChunkSegmentAttached(*snap2, cidx)) {
-                    RetireMigrationChunk(mig, cidx);
+                    RetireMigrationChunk(*snap2, mig, cidx);
                     UnlockLayoutChunk(*snap2, cidx);
-                    (void)CompleteMigrationChunkStorageRelease(mig, cidx);
+                    (void)CompleteMigrationChunkStorageRelease(*snap2, mig, cidx);
                     reclaim_periodically(step);
                     continue;
                 }
@@ -7531,9 +7553,9 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                  resized_empty_level);
                     std::abort();
                 }
-                RetireMigrationChunk(mig, cidx);
+                RetireMigrationChunk(*snap2, mig, cidx);
                 UnlockLayoutChunk(*snap2, cidx);
-                (void)CompleteMigrationChunkStorageRelease(mig, cidx);
+                (void)CompleteMigrationChunkStorageRelease(*snap2, mig, cidx);
                 reclaim_periodically(step);
                 continue;
             }
@@ -7542,8 +7564,8 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             // chunk, so retire its authority byte without allocating either
             // side. Lazy successor storage remains detached until first write.
             if (!LayoutChunkSegmentAttached(*snap2, cidx)) {
-                RetireMigrationChunk(mig, cidx);
-                (void)CompleteMigrationChunkStorageRelease(mig, cidx);
+                RetireMigrationChunk(*snap2, mig, cidx);
+                (void)CompleteMigrationChunkStorageRelease(*snap2, mig, cidx);
                 reclaim_periodically(step);
                 continue;
             }
@@ -7587,7 +7609,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 Chunk& sch = ChunkAt(*snap2, sib);
                 MergeRepackNarrowedChunk(*snap2, *mig, static_cast<size_t>(narrowed_level),
                                          local_i / 2);
-                RetireMigrationChunk(mig, sib);
+                RetireMigrationChunk(*snap2, mig, sib);
                 mig->flips.fetch_add(1, std::memory_order_relaxed);
                 if (sch.entries_handle != 0) TrlEntriesFree(sch.entries_handle);
                 sch.entries_handle = 0;
@@ -7595,7 +7617,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 sch.elementCount = 0;
                 sch.bitmap = {};
                 UnlockLayoutChunk(*snap2, sib);
-                (void)CompleteMigrationChunkStorageRelease(mig, sib);
+                (void)CompleteMigrationChunkStorageRelease(*snap2, mig, sib);
             } else if (is_widened_level) {
                 // ── Split-repack ─────────────────────────────────────────
                 // Sequential stream split into the two exclusive children;
@@ -7614,7 +7636,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             // lock, so a reader that locked the chunk and rechecked valid
             // cannot race it. Free the repack parent's buffer now (transfer
             // path nulled the handle) so we never hold a duplicate.
-            RetireMigrationChunk(mig, cidx);
+            RetireMigrationChunk(*snap2, mig, cidx);
             if (is_widened_level) {
                 const uint64_t local_i = cidx - mig->widen_old_base_chunk;
                 // Splits are strictly descending within this level. Publishing
@@ -7633,7 +7655,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             ch.elementCount = 0;
             ch.bitmap = {};
             UnlockLayoutChunk(*snap2, cidx);
-            (void)CompleteMigrationChunkStorageRelease(mig, cidx);
+            (void)CompleteMigrationChunkStorageRelease(*snap2, mig, cidx);
             reclaim_periodically(step);
         }
 
@@ -7656,6 +7678,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         completed_flips = mig->flips.load(std::memory_order_relaxed);
         FreeLayoutTables(snap2);  // releases old level stores after last shared reference
         mig->num_staging_chunks = 0;
+        UnregisterMigrationTransient(*mig);
         FreeMigrationState(mig);  // old_chunk_valid array
         delete mig;
         delete snap2;
@@ -7700,6 +7723,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         Layout* restore = restore_owner.release();
         rcu_assign_pointer(layout_, restore);
         TrlSynchronizeRcu();
+        UnregisterMigrationTransient(*mig);
         FreeMigrationState(mig);  // staging tables + valid array (still owned by mig)
         delete mig;
         delete snap2;  // struct only — live tables transferred to `restore`
@@ -7868,10 +7892,10 @@ void TRLMap::SetLevelEffectiveK(uint32_t level_index, uint32_t keff) {
         std::unique_lock<std::shared_mutex> freeze(width_freeze_);
         std::lock_guard<std::mutex> lock(widen_mutex_);
         Layout* cur = layout_;
-        if (cur->mig != nullptr && cur->mig->lazy_regeneration_widen &&
-            cur->mig->full_hash_regeneration &&
-            cur->mig->modified_level == level_index) {
-            const LevelState& staged = cur->mig->staging_levels[level_index];
+        if (MigrationForLevel(*cur, level_index) != nullptr && MigrationForLevel(*cur, level_index)->lazy_regeneration_widen &&
+            MigrationForLevel(*cur, level_index)->full_hash_regeneration &&
+            MigrationForLevel(*cur, level_index)->modified_level == level_index) {
+            const LevelState& staged = MigrationForLevel(*cur, level_index)->staging_levels[level_index];
             bsp = staged.cfg.bitSpacePower;
             uint32_t la = keff > bsp ? keff - bsp : 1u;
             if (bsp + la > 64u) la = 64u - bsp;
@@ -7931,7 +7955,7 @@ void TRLMap::LevelLoadWorkerMain() {
         // A published quotient migration is valid for ordinary readers and route
         // writers. Finish its remaining parents here under shared admission,
         // then let the next poll derive the next geometry decision. This keeps
-        // one migration namespace in flight and removes the former O(N)
+        // each level's migration independent and removes the former O(N)
         // exclusive rewrite from the governor action.
         try {
             if (DrainLazyWidenMigration()) {
@@ -8619,16 +8643,16 @@ std::vector<uint16_t> TRLMap::GetByHashInLayout(const Layout& lay, uint64_t hash
         const uint64_t slotOld = st_live.baseSlot + localSlotOld;
         const uint64_t chunkIdxOld = TrlSlotChunkIndex(slotOld);
 
-        const MigrationState* mig = lay.mig;
-        bool use_staging_chunk = MigrationTracks(mig, chunkIdxOld) &&
-                                 MigrationAuthority(mig, chunkIdxOld) == 0;
+        const MigrationState* mig = MigrationForLevel(lay, li);
+        bool use_staging_chunk = MigrationTracks(lay, mig, chunkIdxOld) &&
+                                 MigrationAuthority(lay, mig, chunkIdxOld) == 0;
 
         if (!use_staging_chunk) {
             LockLayoutChunk(lay, chunkIdxOld);
             // The migration loop flips valid 1→0 under this same chunk lock;
             // recheck once now that we hold it. Monotonic, so no loop.
-            if (MigrationTracks(mig, chunkIdxOld) &&
-                MigrationAuthority(mig, chunkIdxOld) == 0) {
+            if (MigrationTracks(lay, mig, chunkIdxOld) &&
+                MigrationAuthority(lay, mig, chunkIdxOld) == 0) {
                 UnlockLayoutChunk(lay, chunkIdxOld);
                 use_staging_chunk = true;
             }
@@ -9042,14 +9066,14 @@ uint64_t TRLMap::PublishedRelocationMapTransientUpperBound(
         const LevelState& main = lay.levels[level_idx];
         const auto [main_begin, main_end] = domain_chunk_range(main);
         const bool modified =
-            lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-            lay.mig->modified_level == level_idx;
+            MigrationForLevel(lay, level_idx) != nullptr && MigrationForLevel(lay, level_idx)->lazy_regeneration_widen &&
+            MigrationForLevel(lay, level_idx)->modified_level == level_idx;
         const LevelState* successor = modified
-            ? &lay.mig->staging_levels[level_idx] : nullptr;
+            ? &MigrationForLevel(lay, level_idx)->staging_levels[level_idx] : nullptr;
         for (uint64_t chunk_idx = main_begin;
              chunk_idx < main_end; ++chunk_idx) {
             const bool authoritative = modified &&
-                MigrationAuthority(lay.mig, chunk_idx) != 0;
+                MigrationAuthority(lay, MigrationForLevel(lay, level_idx), chunk_idx) != 0;
             observe_chunk(main, chunk_idx, authoritative, successor);
         }
         if (!modified) continue;
@@ -9378,7 +9402,7 @@ TRLMap::BeginPublishedRouteSourceRetirement(uint32_t source_level) {
         throw std::invalid_argument(
             "published source-retirement epoch level is outside the layout");
     }
-    if (cur->mig != nullptr && cur->mig->modified_level == source_level) {
+    if (MigrationForLevel(*cur, source_level) != nullptr && MigrationForLevel(*cur, source_level)->modified_level == source_level) {
         throw std::logic_error(
             "published source-retirement epoch level is migrating");
     }
@@ -9448,8 +9472,8 @@ uint64_t TRLMap::RetirePublishedRouteSourceDomain(
         RcuReadGuard rcu;
         const Layout* cur = rcu_dereference(layout_);
         if (cur == nullptr || impl->source_level >= cur->levels.size() ||
-            (cur->mig != nullptr &&
-             cur->mig->modified_level == impl->source_level)) {
+            (MigrationForLevel(*cur, impl->source_level) != nullptr &&
+             MigrationForLevel(*cur, impl->source_level)->modified_level == impl->source_level)) {
             throw std::logic_error(
                 "published source-domain epoch lost stable source geometry");
         }
@@ -9701,10 +9725,10 @@ unsigned TRLMap::MinChunkPrefixBitsWidthFrozen(
     for (uint16_t value : values) {
         const uint32_t li = LevelForValue(lay.levels, value);
         const LevelState& st =
-            (!include_lazy_parents || (lay.mig != nullptr && lay.mig->lazy_narrow)) &&
-                    lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-                    lay.mig->modified_level == li
-                ? lay.mig->staging_levels[li] : lay.levels[li];
+            (!include_lazy_parents || (MigrationForLevel(lay, li) != nullptr && MigrationForLevel(lay, li)->lazy_narrow)) &&
+                    MigrationForLevel(lay, li) != nullptr && MigrationForLevel(lay, li)->lazy_regeneration_widen &&
+                    MigrationForLevel(lay, li)->modified_level == li
+                ? MigrationForLevel(lay, li)->staging_levels[li] : lay.levels[li];
         const unsigned bsp = st.cfg.bitSpacePower;
         result = std::min(result,
                           bsp > kTrlSlotsPerChunkLog2
@@ -9750,19 +9774,19 @@ uint64_t TRLMap::CountPackedEntriesForValuesWidthFrozen(
         for (uint16_t value : values)
             relevant = relevant || LevelForValue(lay.levels, value) == li;
         if (!relevant) continue;
-        if (lay.mig == nullptr || !lay.mig->lazy_regeneration_widen ||
-            lay.mig->modified_level != li) {
+        if (MigrationForLevel(lay, li) == nullptr || !MigrationForLevel(lay, li)->lazy_regeneration_widen ||
+            MigrationForLevel(lay, li)->modified_level != li) {
             for (uint64_t lc = 0; lc < old.chunkCount; ++lc)
                 count_chunk(old, old.baseChunk + lc);
             continue;
         }
-        const LevelState& staged = lay.mig->staging_levels[li];
-        if (lay.mig->lazy_narrow) {
+        const LevelState& staged = MigrationForLevel(lay, li)->staging_levels[li];
+        if (MigrationForLevel(lay, li)->lazy_narrow) {
             for (uint64_t lc = 0; lc < old.chunkCount; lc += 2) {
                 const uint64_t first = old.baseChunk + lc;
                 LockLevelChunk(old, first);
                 LockLevelChunk(old, first + 1);
-                const bool authoritative = MigrationAuthority(lay.mig, first) != 0;
+                const bool authoritative = MigrationAuthority(lay, MigrationForLevel(lay, li), first) != 0;
                 if (authoritative) {
                     count_chunk_locked(old, first);
                     count_chunk_locked(old, first + 1);
@@ -9779,7 +9803,7 @@ uint64_t TRLMap::CountPackedEntriesForValuesWidthFrozen(
         const uint64_t fanout = uint64_t{1} << delta;
         for (uint64_t lc = 0; lc < old.chunkCount; ++lc) {
             const uint64_t old_chunk = old.baseChunk + lc;
-            if (MigrationAuthority(lay.mig, old_chunk) != 0) {
+            if (MigrationAuthority(lay, MigrationForLevel(lay, li), old_chunk) != 0) {
                 count_chunk(old, old_chunk);
             } else {
                 const uint64_t first = staged.baseChunk + fanout * lc;
@@ -10238,7 +10262,6 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
     {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
-    const MigrationState* mig = lay.mig;
 
     // Route the first hash to pin down the (single) level for this value; all
     // hashes share it because routing by value is hash-independent.
@@ -10246,6 +10269,7 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
     uint64_t localSlot = 0;
     (void)GlobalSlotForHashAndValueWithLevels(hashes[0], value, lay.levels, &levelIdx, &localSlot);
     const LevelState& st = lay.levels[levelIdx];
+    const MigrationState* mig = MigrationForLevel(lay, levelIdx);
     // Register BEFORE any chunk_segs load: ReleaseLevelSegments must either see us and
     // decline, or have already nulled the pointer so our load takes the EnsureSegment path
     // into a segment it is not holding. Registering after the load would reopen the window.
@@ -10745,11 +10769,11 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
         size_t ge = g + 1;
         const uint64_t cidx = chunk_for(g);
         while (ge < n && chunk_for(ge) == cidx) ++ge;
-        bool redirected = MigrationTracks(mig, cidx) &&
-                          MigrationAuthority(mig, cidx) == 0;
+        bool redirected = MigrationTracks(lay, mig, cidx) &&
+                          MigrationAuthority(lay, mig, cidx) == 0;
         if (!redirected) {
             LockLayoutChunk(lay, cidx);
-            if (MigrationTracks(mig, cidx) && MigrationAuthority(mig, cidx) == 0) {
+            if (MigrationTracks(lay, mig, cidx) && MigrationAuthority(lay, mig, cidx) == 0) {
                 UnlockLayoutChunk(lay, cidx);
                 redirected = true;
             }
@@ -10877,7 +10901,7 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
 
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
-    if (lay.mig != nullptr && !lay.mig->lazy_regeneration_widen) {
+    if (HasEagerMigrations(lay)) {
         std::fprintf(stderr,
                      "[trlmap] FATAL published destination insertion saw migration\n");
         std::abort();
@@ -10888,18 +10912,18 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     (void)GlobalSlotForHashAndValueWithLevels(
         hashes[0], value, lay.levels, &level_idx, &ignored_slot);
     const bool use_staging =
-        lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-        lay.mig->modified_level == level_idx;
+        MigrationForLevel(lay, level_idx) != nullptr && MigrationForLevel(lay, level_idx)->lazy_regeneration_widen &&
+        MigrationForLevel(lay, level_idx)->modified_level == level_idx;
     const bool try_fused_split = use_staging && allow_fused_lazy_split &&
         retained_actions == nullptr &&
-        lay.mig->staging_levels[level_idx].cfg.bitSpacePower ==
+        MigrationForLevel(lay, level_idx)->staging_levels[level_idx].cfg.bitSpacePower ==
             lay.levels[level_idx].cfg.bitSpacePower + 1u;
     if (use_staging && !try_fused_split) {
         PrepareLazyWidenParentsForHashesWidthFrozen(
             lay, level_idx, hashes, n);
     }
     const LevelState& st = use_staging
-        ? lay.mig->staging_levels[level_idx] : lay.levels[level_idx];
+        ? MigrationForLevel(lay, level_idx)->staging_levels[level_idx] : lay.levels[level_idx];
     LevelWriterGuard writer(
         level_idx < kTrlMaxLevels ? &level_writers_[level_idx] : nullptr);
     if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
@@ -11517,7 +11541,7 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     // Matching predicates are side-specific: the staging LevelState carries
     // the staging cfg (bsp/la/value widths), so lookahead extraction and
     // width-clamped comparison are automatically in staging terms.
-    const MigrationState* mig = lay.mig;
+    const MigrationState* mig = MigrationForLevel(lay, level_idx);
     if (mig == nullptr) {
         const LevelState& only = lay.levels[level_idx];
         (void)RemoveMatchingFromLevelSide(only, only.storage->chunk_segs,
@@ -11529,8 +11553,8 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     const uint64_t local =
         (st.cfg.bitSpacePower == 0) ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
     const uint64_t chunkIdx = TrlSlotChunkIndex(st.baseSlot + local);
-    const bool flipped = MigrationTracks(mig, chunkIdx) &&
-                         MigrationAuthority(mig, chunkIdx) == 0;
+    const bool flipped = MigrationTracks(lay, mig, chunkIdx) &&
+                         MigrationAuthority(lay, mig, chunkIdx) == 0;
     if (!flipped) {
         if (RemoveMatchingFromLevelSide(st, st.storage->chunk_segs,
                                         st.storage->lock_bitmap,
@@ -11567,8 +11591,8 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
     // under this same lock, so holding it and seeing valid==1 makes this chunk
     // authoritative for the whole operation. If it flipped before we locked,
     // the entries now live in staging — the caller retries there.
-    if (MigrationTracks(recheck_mig, chunkIdx) &&
-        MigrationAuthority(recheck_mig, chunkIdx) == 0) {
+    if (MigrationTracks(st, recheck_mig, chunkIdx) &&
+        MigrationAuthority(st, recheck_mig, chunkIdx) == 0) {
         UnlockChunkAt(lock_table, physicalChunkIdx);
         return false;
     }
@@ -11767,9 +11791,9 @@ uint8_t TRLMap::GetValueWidth(uint16_t value) const {
     const Layout& lay = *rcu_dereference(layout_);
     const uint32_t li = LevelForValue(lay.levels, value);
     const LevelState& st =
-        lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-                lay.mig->modified_level == li
-            ? lay.mig->staging_levels[li] : lay.levels[li];
+        MigrationForLevel(lay, li) != nullptr && MigrationForLevel(lay, li)->lazy_regeneration_widen &&
+                MigrationForLevel(lay, li)->modified_level == li
+            ? MigrationForLevel(lay, li)->staging_levels[li] : lay.levels[li];
     if (value < st.cfg.valueMin || value > st.cfg.valueMax) return 255;
     const size_t local = static_cast<size_t>(value - st.cfg.valueMin);
     if (local >= st.value_widths.size()) return 255;
@@ -12035,7 +12059,7 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     const uint8_t laBits = st.cfg.lookaheadBits;
     const uint8_t vBits = st.cfg.valueBits;
     const uint32_t bpe = st.bitsPerEntry;
-    const MigrationState* mig = forced_side == nullptr ? lay.mig : nullptr;
+    const MigrationState* mig = forced_side == nullptr ? MigrationForLevel(lay, level_idx) : nullptr;
     const auto item_slot = [&](const RemoveBatchItem& item) {
         const uint64_t local = st.cfg.bitSpacePower == 0
             ? 0 : (item.hash >> (64 - st.cfg.bitSpacePower));
@@ -12108,11 +12132,11 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
             continue;
         }
 
-        bool redirected = MigrationTracks(mig, cidx) &&
-                          MigrationAuthority(mig, cidx) == 0;
+        bool redirected = MigrationTracks(lay, mig, cidx) &&
+                          MigrationAuthority(lay, mig, cidx) == 0;
         if (!redirected) {
             LockLevelChunk(st, cidx);
-            if (MigrationTracks(mig, cidx) && MigrationAuthority(mig, cidx) == 0) {
+            if (MigrationTracks(lay, mig, cidx) && MigrationAuthority(lay, mig, cidx) == 0) {
                 UnlockLevelChunk(st, cidx);
                 redirected = true;
             }
@@ -12438,14 +12462,14 @@ bool TRLMap::RefreshRoutesBySortedHashBatchWidthFrozen(
     const Layout& lay = *rcu_dereference(layout_);
     const uint32_t li = LevelForValue(lay.levels, value);
     const bool use_staging =
-        lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-        lay.mig->modified_level == li;
-    if (lay.mig != nullptr && !lay.mig->lazy_regeneration_widen) return false;
+        MigrationForLevel(lay, li) != nullptr && MigrationForLevel(lay, li)->lazy_regeneration_widen &&
+        MigrationForLevel(lay, li)->modified_level == li;
+    if (MigrationForLevel(lay, li) != nullptr && !MigrationForLevel(lay, li)->lazy_regeneration_widen) return false;
     if (use_staging) {
         PrepareLazyWidenParentsForHashesWidthFrozen(lay, li, hashes, n);
     }
     const LevelState& st = use_staging
-        ? lay.mig->staging_levels[li] : lay.levels[li];
+        ? MigrationForLevel(lay, li)->staging_levels[li] : lay.levels[li];
     const std::vector<uint16_t> values{value};
     RemoveBatchItems items;
     size_t begin = 0;
@@ -12525,7 +12549,7 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
     {
         RcuReadGuard rcu;
         const Layout& lay = *rcu_dereference(layout_);
-        if (lay.mig != nullptr || source_level >= lay.levels.size() ||
+        if ((MigrationForLevel(lay, source_level) != nullptr || MigrationForLevel(lay, destination_level) != nullptr) || source_level >= lay.levels.size() ||
             destination_level >= lay.levels.size()) return false;
         const LevelState& src = lay.levels[source_level];
         const LevelState& dst = lay.levels[destination_level];
@@ -12745,7 +12769,7 @@ bool TRLMap::CanTransferLevelFingerprints(uint32_t source_level,
     std::shared_lock<std::shared_mutex> freeze(width_freeze_);
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
-    if (lay.mig != nullptr || source_level >= lay.levels.size() ||
+    if ((MigrationForLevel(lay, source_level) != nullptr || MigrationForLevel(lay, destination_level) != nullptr) || source_level >= lay.levels.size() ||
         destination_level >= lay.levels.size()) return false;
     const LevelState& src = lay.levels[source_level];
     const LevelState& dst = lay.levels[destination_level];
@@ -12778,7 +12802,7 @@ uint32_t TRLMap::MinLiveKnownBits(uint32_t level_idx) {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     if (level_idx >= lay.levels.size()) return 0;
-    const MigrationState* mig = lay.mig;
+    const MigrationState* mig = MigrationForLevel(lay, level_idx);
     if (mig != nullptr && !mig->lazy_regeneration_widen) return 0;
     // A lazy widen changes one level only; every other level retains the same
     // store and encoding on both snapshots and remains directly scannable.
@@ -12857,7 +12881,7 @@ uint32_t TRLMap::MinLiveKnownBits(uint32_t level_idx) {
             const uint64_t first = old.baseChunk + lc;
             LockLevelChunk(old, first);
             LockLevelChunk(old, first + 1);
-            const bool authoritative = MigrationAuthority(mig, first) != 0;
+            const bool authoritative = MigrationAuthority(lay, mig, first) != 0;
             if (authoritative) {
                 scan_chunk_locked(old, first);
                 if (!complete()) scan_chunk_locked(old, first + 1);
@@ -12874,7 +12898,7 @@ uint32_t TRLMap::MinLiveKnownBits(uint32_t level_idx) {
     const uint64_t fanout = uint64_t{1} << delta;
     for (uint64_t lc = 0; lc < old.chunkCount && !complete(); ++lc) {
         const uint64_t old_chunk = old.baseChunk + lc;
-        if (MigrationAuthority(mig, old_chunk) != 0) {
+        if (MigrationAuthority(lay, mig, old_chunk) != 0) {
             scan_chunk(old, old_chunk);
             continue;
         }
@@ -12978,7 +13002,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
 
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
-    if (lay.mig != nullptr && !lay.mig->lazy_regeneration_widen) {
+    if (HasEagerMigrations(lay)) {
         std::fprintf(stderr,
                      "[trlmap] FATAL fused stable destination saw migration\n");
         std::abort();
@@ -12986,14 +13010,14 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
     const uint32_t output_level = LevelForValue(lay.levels, output_value);
     if (output_level >= lay.levels.size()) std::abort();
     const bool use_staging =
-        lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-        lay.mig->modified_level == output_level;
+        MigrationForLevel(lay, output_level) != nullptr && MigrationForLevel(lay, output_level)->lazy_regeneration_widen &&
+        MigrationForLevel(lay, output_level)->modified_level == output_level;
     if (use_staging) {
         PrepareLazyWidenParentsForHashesWidthFrozen(
             lay, output_level, hashes, n);
     }
     const LevelState& st = use_staging
-        ? lay.mig->staging_levels[output_level]
+        ? MigrationForLevel(lay, output_level)->staging_levels[output_level]
         : lay.levels[output_level];
     if (output_value < st.cfg.valueMin || output_value > st.cfg.valueMax ||
         !st.cfg.alt_width_active || st.cfg.alt_width > st.cfg.lookaheadBits) {
@@ -13554,7 +13578,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
     // stable-bottom lazy widen is different: the shared freeze pins the
     // migration snapshot while this task claims only the old parents named by
     // its hashes and then mutates their successor children.
-    if (lay.mig != nullptr && !lay.mig->lazy_regeneration_widen) {
+    if (HasEagerMigrations(lay)) {
         std::fprintf(stderr,
                      "[trlmap] FATAL direct published-route mutation saw migration\n");
         std::abort();
@@ -13665,14 +13689,14 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         }
 
         const bool use_staging =
-            lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
-            lay.mig->modified_level == li;
+            MigrationForLevel(lay, li) != nullptr && MigrationForLevel(lay, li)->lazy_regeneration_widen &&
+            MigrationForLevel(lay, li)->modified_level == li;
         if (use_staging) {
             PrepareLazyWidenParentsForHashesWidthFrozen(
                 lay, li, hashes, n);
         }
         const LevelState& st = use_staging
-            ? lay.mig->staging_levels[li] : lay.levels[li];
+            ? MigrationForLevel(lay, li)->staging_levels[li] : lay.levels[li];
         const uint8_t la_bits = st.cfg.lookaheadBits;
         const uint8_t value_bits = st.cfg.valueBits;
         const uint32_t bpe = st.bitsPerEntry;
@@ -14529,8 +14553,8 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
     // apply. Decompose onto the redirect-aware general paths, preserving the
     // insert-before-remove superset envelope: insert first, then same-level
     // removals, then foreign.
-    if (MigrationTracks(lay.mig, chunkIdx) &&
-        MigrationAuthority(lay.mig, chunkIdx) == 0) {
+    if (MigrationTracks(lay, MigrationForLevel(lay, levelIdx), chunkIdx) &&
+        MigrationAuthority(lay, MigrationForLevel(lay, levelIdx), chunkIdx) == 0) {
         UnlockLayoutChunk(lay, chunkIdx);
         InsertFromHash(hash, new_value, /*appendToLog=*/false, sstable_id,
                        /*acquire_lock=*/true);
@@ -14802,15 +14826,15 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // needs no retry loop: route, lock, recheck once, insert.
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
-    const MigrationState* mig = lay.mig;
 
     uint32_t levelIdx = 0;
     uint64_t localSlot = 0;
     uint64_t slot = GlobalSlotForHashAndValueWithLevels(hash, value, lay.levels, &levelIdx, &localSlot);
     uint64_t chunkIdxOld = TrlSlotChunkIndex(slot);
+    const MigrationState* mig = MigrationForLevel(lay, levelIdx);
 
-    bool use_staging_chunk = MigrationTracks(mig, chunkIdxOld) &&
-                             MigrationAuthority(mig, chunkIdxOld) == 0;
+    bool use_staging_chunk = MigrationTracks(lay, mig, chunkIdxOld) &&
+                             MigrationAuthority(lay, mig, chunkIdxOld) == 0;
 
     bool live_lock_held = false;
     if (acquire_lock && !use_staging_chunk) {
@@ -14818,8 +14842,8 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         live_lock_held = true;
         // The migration loop flips valid 1→0 under this same chunk lock;
         // recheck once now that we hold it. Monotonic, so no loop.
-        if (MigrationTracks(mig, chunkIdxOld) &&
-            MigrationAuthority(mig, chunkIdxOld) == 0) {
+        if (MigrationTracks(lay, mig, chunkIdxOld) &&
+            MigrationAuthority(lay, mig, chunkIdxOld) == 0) {
             UnlockLayoutChunk(lay, chunkIdxOld);
             live_lock_held = false;
             use_staging_chunk = true;

@@ -1643,10 +1643,6 @@ private:
     // of disjoint workers can keep in_flight_compactions_ perpetually nonzero
     // and starve a valid deepening boundary.
     std::atomic<bool> geometric_deepening_pending_{false};
-    // Exact staging incarnation which has refused required work. Epochs are
-    // monotonic; an old request cannot promote another level or a later owner.
-    // One control-plane scalar, independent of key/run population.
-    std::atomic<uint64_t> required_staging_migration_owner_{0};
     // Realized output/inputs entry ratio of the last merge INTO each tier
     // (dedup factor), indexed by output tier. Birth-time sizing uses it so
     // slot count and fp field both reflect what actually arrives, not the
@@ -2416,10 +2412,6 @@ private:
                         bool terminal = false);
     void NotifyShutdownIoFailure();
     void RetireTerminalRouting();
-    // A required claim needs the staging namespace held by another migration.
-    // Its exact owner inherits progress until that migration releases it.
-    void NoteRequiredStagingWait(size_t tier, const char* reason);
-    bool RequiredStagingMigrationProgress(uint32_t output_level) const;
     // Verify that the structural boundary already established the requested
     // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);

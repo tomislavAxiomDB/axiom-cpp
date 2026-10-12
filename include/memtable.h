@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <vector>
 #include <mutex>
 #include <shared_mutex>
@@ -560,6 +561,88 @@ public:
     bool GetAtSequence(const uint8_t* key, size_t key_len, uint64_t read_sequence,
                        std::vector<uint8_t>& value_out, uint64_t& seq_out,
                        RecordType* type_out = nullptr) const;
+
+    // The caller pins this table for every use of the borrowed records. Hashes
+    // are MemSpanHash(keys[i]); scalar lookup and historical selection are
+    // unchanged. Independent requested keys progress through the dependent
+    // slot/directory/record/key loads together, with no persistent workspace.
+    static constexpr size_t kLatestProbeBatch = 64;
+    bool FindLatestBatch(const MemSpan* keys, const uint64_t* hashes, size_t count,
+                         const MemtableSlot** results) const;
+
+    // The production batch probe uses this allocation-free kernel. Accessors
+    // also let correctness fixtures observe its actual load/recheck schedule.
+    // An absent eligibility array admits every key. Zero count touches nothing;
+    // invalid pointer/count arguments return false before touching outputs.
+    template<class LoadSlot, class LookupRecord, class PrefetchSlot,
+             class PrefetchRecordId, class PrefetchRecord, class PrefetchKey>
+    static bool ProbeLatestBatch(const MemSpan* keys, const uint64_t* hashes,
+                                 size_t count, size_t slot_mask,
+                                 const bool* eligible, const MemtableSlot** results,
+                                 LoadSlot&& load_slot, LookupRecord&& lookup_record,
+                                 PrefetchSlot&& prefetch_slot,
+                                 PrefetchRecordId&& prefetch_record_id,
+                                 PrefetchRecord&& prefetch_record,
+                                 PrefetchKey&& prefetch_key) {
+        if (count == 0) return true;
+        if (count > kLatestProbeBatch || !keys || !hashes || !results) return false;
+        std::array<size_t, kLatestProbeBatch> slots;
+        std::array<SlotId, kLatestProbeBatch> ids;
+        std::array<const MemtableSlot*, kLatestProbeBatch> records;
+        std::array<uint8_t, kLatestProbeBatch> active;
+        size_t active_count = 0;
+        for (size_t i = 0; i < count; ++i) {
+            results[i] = nullptr;
+            if (eligible && !eligible[i]) continue;
+            slots[i] = hashes[i] & slot_mask;
+            active[active_count++] = static_cast<uint8_t>(i);
+            prefetch_slot(slots[i]);
+        }
+        while (active_count != 0) {
+            size_t loaded = 0;
+            for (size_t p = 0; p < active_count; ++p) {
+                const size_t i = active[p];
+                const SlotId id = load_slot(slots[i]);
+                if (id == 0) continue;
+                ids[i] = id;
+                active[loaded++] = static_cast<uint8_t>(i);
+                prefetch_record_id(id);
+            }
+            active_count = loaded;
+            for (size_t p = 0; p < active_count; ++p) {
+                const size_t i = active[p];
+                records[i] = lookup_record(ids[i]);
+                prefetch_record(records[i]);
+            }
+            for (size_t p = 0; p < active_count; ++p) {
+                const auto* record = records[active[p]];
+                if (record->key) prefetch_key(record->key);
+            }
+            size_t retry = 0;
+            for (size_t p = 0; p < active_count; ++p) {
+                const size_t i = active[p];
+                const auto* record = records[i];
+                const auto& key = keys[i];
+                if (record->hash_tag == static_cast<uint32_t>(hashes[i]) &&
+                    record->key_len() == key.len &&
+                    (key.len == 0 || std::memcmp(record->key, key.data, key.len) == 0)) {
+                    // A matching acquired record is immutable. Revalidate the
+                    // same slot before returning it, retrying in place on a
+                    // concurrent replacement just as the scalar probe does.
+                    if (load_slot(slots[i]) == ids[i]) {
+                        results[i] = record;
+                        continue;
+                    }
+                } else {
+                    slots[i] = (slots[i] + 1) & slot_mask;
+                }
+                active[retry++] = static_cast<uint8_t>(i);
+                prefetch_slot(slots[i]);
+            }
+            active_count = retry;
+        }
+        return true;
+    }
 
     // Only for a privately prepared, sealed set before any reader can acquire
     // it. This metadata remains immutable until reader quiescence and Reset.

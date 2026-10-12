@@ -94,8 +94,9 @@ void Settle(Map& map, uint32_t level, uint64_t hold) {
     map.UnmarkMergeTransition({level}, {level});
     Require(map.SettleReleasedMigrationForSource(level), "migration did not settle");
     const auto memory = map.GetMemoryBreakdown();
-    Require(!memory.migrating && memory.staging_entries == 0 && memory.duplicate_entries == 0,
-            "migration retained duplicate routing state");
+    if (!memory.migrating)
+        Require(memory.staging_entries == 0 && memory.duplicate_entries == 0,
+                "migration retained duplicate routing state");
     Require(memory.lazy_widen_drain_peak_bytes <= memory.lazy_widen_drain_limit_bytes,
             "migration exceeded transient budget");
 }
@@ -137,20 +138,17 @@ void Check(uint32_t quotient, uint32_t field, uint32_t oldest_width,
     map.NotifyBucketCreated(3);
     map.MarkMergeTransition({0}, {0});
     const auto fresh_value = fresh ? std::optional<uint16_t>{3} : std::nullopt;
+    uint64_t foreign_hold = 0, foreign_hash = 0;
     if (foreign) {
-        uint64_t h = rng(), foreign_hold = 0;
+        foreign_hash = rng();
         map.NotifyBucketCreated(4);
-        map.PutHashBatch(&h, 1, 4, "");
+        map.PutHashBatch(&foreign_hash, 1, 4, "");
         map.MarkMergeTransition({1}, {1});
         Require(map.PrepareLevelForActiveIncoming(1, 8192, quotient + field,
                 &foreign_hold, 5) == Result::kReady && foreign_hold != 0,
                 "could not establish foreign migration");
-        uint64_t refused = 123;
-        Require(map.PrepareLevelForActiveIncoming(0, bound, target_k, &refused,
-                fresh_value) == Result::kDeferred && refused == 0,
-                "foreign migration must defer without stealing its ownership");
-        Settle(map, 1, foreign_hold);
-        Require(Has(map, h, 4), "foreign route lost");
+        Require(map.StagingMigrationOwner(1) == foreign_hold,
+                "foreign migration owner is not exact");
     }
     const bool needs_migration = expected_quotient != quotient || target_k > quotient + field;
     if (needs_migration) {
@@ -168,7 +166,9 @@ void Check(uint32_t quotient, uint32_t field, uint32_t oldest_width,
         owner.join();
         Require(result == Result::kDeferred && refused == 0,
                 "reachable growth must retry a held sweep, not abort or block");
-        Require(!map.GetMemoryBreakdown().migrating, "deferred preparation mutated layout");
+        Require(map.StagingMigrationOwner(0) == 0 &&
+                    (!foreign || map.StagingMigrationOwner(1) == foreign_hold),
+                "deferred preparation changed either migration owner");
     }
     {
         Readers readers(map, runs);
@@ -183,6 +183,9 @@ void Check(uint32_t quotient, uint32_t field, uint32_t oldest_width,
                 map.GetValueWidth(1) + expected_quotient == known[1],
                 "padding incorrectly became valid resident precision");
         Require((hold != 0) == needs_migration, "unnecessary or missing migration");
+        if (foreign)
+            Require(map.StagingMigrationOwner(1) == foreign_hold,
+                    "independent reachable growth stole foreign ownership");
         if (fresh) {
             Require(map.GetValueWidth(3) + expected_quotient == target_k,
                     "fresh output did not receive full target precision");
@@ -200,6 +203,13 @@ void Check(uint32_t quotient, uint32_t field, uint32_t oldest_width,
         Settle(map, 0, hold);
         readers.Finish();
         Require(readers.misses == 0 && readers.checks != 0, "concurrent reader lost a route");
+    }
+    if (foreign) {
+        Require(map.StagingMigrationOwner(1) == foreign_hold &&
+                    Has(map, foreign_hash, 4),
+                "independent completion disturbed held foreign routes or ownership");
+        Settle(map, 1, foreign_hold);
+        Require(Has(map, foreign_hash, 4), "foreign route lost after settlement");
     }
     CheckPrefixes(map, runs, known);
     RoundTrip(map, runs, known);
