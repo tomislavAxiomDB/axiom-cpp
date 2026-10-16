@@ -941,12 +941,35 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
             }
             return level;
         };
-        const auto merge_suffix = [&](size_t first) {
+        // Fresh pieces must never wait for a geometric merge. Near the end of a
+        // memtable's life the merge scratch (two arrays of the merged size) no
+        // longer fits the resident budget while small pieces still do; a merge
+        // that does not fit is skipped and its runs stay separate. The previous
+        // all-or-nothing build threw from the charged allocator and published
+        // nothing, so every later scan retried, threw again and linearly
+        // filtered the whole unindexed tail (measured at 1B relational: 3.3
+        // refused builds and 3,873 tail records per scan call, and no sealed
+        // set ever reached the full coverage MergedOrder requires).
+        const auto merge_suffix = [&](size_t first) -> bool {
             const size_t n = next->runs.size();
             size_t total = 0;
             for (size_t i = first; i < n; ++i) total += next->runs[i].count;
-            auto merged = allocate_entries(total);
-            auto scratch = allocate_entries(total);
+            if (total >= order_merge_refused_entries_) return false;
+            const size_t merge_bytes = 2 * total * sizeof(OrderEntry) +
+                ((n - first + 1) / 2 + 1) * sizeof(size_t);
+            if (!OrderIndexBytesFit(merge_bytes)) {
+                order_merge_refused_entries_ = total;
+                return false;
+            }
+            std::shared_ptr<OrderEntry[]> merged, scratch;
+            try {
+                merged = allocate_entries(total);
+                scratch = allocate_entries(total);
+            } catch (const std::bad_alloc&) {
+                // Concurrent record admission consumed the checked headroom.
+                order_merge_refused_entries_ = total;
+                return false;
+            }
             OrderEntry* out = merged.get();
             OrderEntry* tmp = scratch.get();
             // Merge adjacent pairs, preserving the original temporal run order
@@ -995,6 +1018,7 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
             run.level = level_for(total);
             next->runs.resize(first);
             next->runs.push_back(std::move(run));
+            return true;
         };
         const auto merge_tail = [&]() {
             for (;;) {
@@ -1005,14 +1029,14 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
                 // Collect the entire smaller suffix before copying any of it.
                 while (first != 0 && next->runs[first - 1].level < level) --first;
                 if (first != n - 1) {
-                    merge_suffix(first);
+                    if (!merge_suffix(first)) return;
                     continue;
                 }
                 // Ordered classes make this endpoint check sufficient for all
                 // of the trailing fanout runs to have exactly the same class.
                 if (n >= kOrderMergeFanout &&
                     next->runs[n - kOrderMergeFanout].level == level) {
-                    merge_suffix(n - kOrderMergeFanout);
+                    if (!merge_suffix(n - kOrderMergeFanout)) return;
                     continue;
                 }
                 return;
@@ -1261,7 +1285,9 @@ void MemtablePool::SetCapCount(size_t n) {
 MemtableSet::~MemtableSet() {
     // Shed generation-owned payload before recycling the fixed lookup
     // structures. Sets die only after their run's metadata publishes, so there
-    // are no concurrent users here.
+    // are no concurrent users here. Count the retirement before any memory
+    // can be recycled (see Retirements).
+    RetirementCounter().fetch_add(1, std::memory_order_acq_rel);
     for (Memtable* memtable : memtables_) {
         if (!set_slots_.empty()) {
             // Borrowed views must never escape into the process-global pool.

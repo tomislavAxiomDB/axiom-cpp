@@ -1242,6 +1242,9 @@ public:
     std::string EffectiveKDiagString() const;
 
 private:
+    // Resumable scan state (database_scan.cpp): ScanOnce runs one to its
+    // first result; a forward iterator continues one across refills.
+    class ScanSession;
     friend class DatabaseIterator;
     friend class DB;
     friend class Transaction;
@@ -1306,6 +1309,7 @@ private:
     friend struct FdCacheEpochTestPeer;
     friend struct FlushOwnershipTestPeer;
     friend struct ScanCoverageTestPeer;
+    friend struct ScanSessionTestPeer;
     friend struct GetBoundaryTestPeer;
     friend struct DatabaseSequenceReadTestPeer;
     friend struct DatabaseFileLifetimeTestPeer;

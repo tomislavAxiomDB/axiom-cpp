@@ -4557,6 +4557,18 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
     bucket_order.clear();
     had_unresolved = false;
     absl::InlinedVector<uint16_t, 2> generation_candidates;
+    // Published sequence authority captured under the FIRST metadata guard.
+    // Every routed key used to take this global reader lock again for each
+    // candidate's recency (3-5 rdlock/unlock pairs per key on one shared
+    // cache line); at 1B relational that line was 2.0% of all cycles and
+    // 5.3% once scans stopped dominating. A miss keeps the original guarded
+    // lookup, so a run published after the first guard is still found.
+    absl::InlinedVector<std::pair<uint16_t, uint64_t>, 8> published_seen;
+    const auto capture_published = [&](uint16_t bucket) {
+        const auto it = bucket_metadata_.find(bucket);
+        if (it != bucket_metadata_.end())
+            published_seen.push_back({bucket, it->second->published_max_seq});
+    };
     std::sort(candidates.begin(), candidates.end());
     candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
     {
@@ -4614,13 +4626,17 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
                     }
                 }
                 generation_candidates.push_back(*physical);
+                capture_published(*physical);
                 it = candidates.erase(it);
             } else ++it;
         }
+        for (uint16_t bucket : candidates) capture_published(bucket);
     }
     absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8> by_recency;
     by_recency.reserve(candidates.size());
     auto published_recency = [&](uint16_t bucket) -> std::optional<uint64_t> {
+        for (const auto& [seen, sequence] : published_seen)
+            if (seen == bucket) return sequence;
         {
             std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
             const auto it = bucket_metadata_.find(bucket);

@@ -1021,24 +1021,37 @@ private:
     std::atomic<size_t> published_records_{0};
     std::shared_ptr<const OrderIndexState> order_state_;
     std::mutex order_build_mutex_;
+    // Smallest merge (entries) refused by the resident budget in this
+    // memtable incarnation; guarded by order_build_mutex_.
+    size_t order_merge_refused_entries_ = SIZE_MAX;
     std::shared_ptr<std::atomic<size_t>> order_index_bytes_ =
         std::make_shared<std::atomic<size_t>>(0);
     void ReserveOrderIndexBytes(size_t bytes) {
         // Serialize admission with record/arena growth. Flush workspace stays
         // funded even while builders and retained index versions overlap.
         std::unique_lock<std::shared_mutex> lock(rw_lock_);
+        if (!OrderIndexBytesFitLocked(bytes)) throw std::bad_alloc();
+        order_index_bytes_->fetch_add(bytes, std::memory_order_relaxed);
+    }
+    bool OrderIndexBytesFitLocked(size_t bytes) const {
         const size_t used = ResidentBytesLocked() + range_workspace_bytes_ +
                            SnapshotCandidateCountLocked() * sizeof(MemtableRecord);
-        if (max_resident_bytes_ &&
-            (used > max_resident_bytes_ || bytes > max_resident_bytes_ - used))
-            throw std::bad_alloc();
-        order_index_bytes_->fetch_add(bytes, std::memory_order_relaxed);
+        return !max_resident_bytes_ ||
+               (used <= max_resident_bytes_ && bytes <= max_resident_bytes_ - used);
+    }
+    // A builder asks before a geometric merge instead of letting the charged
+    // allocator throw. Resident bytes of a live memtable only grow, so once a
+    // merge of some size does not fit, no larger merge will fit either.
+    bool OrderIndexBytesFit(size_t bytes) const {
+        std::shared_lock<std::shared_mutex> lock(rw_lock_);
+        return OrderIndexBytesFitLocked(bytes);
     }
     static std::atomic<uint64_t>& OrderIndexBuildCounter() {
         static std::atomic<uint64_t> v{0};
         return v;
     }
     void ResetOrderIndexLocked() {
+        order_merge_refused_entries_ = SIZE_MAX;
         std::atomic_store_explicit(
             &order_state_, std::shared_ptr<const OrderIndexState>{},
             std::memory_order_release);
@@ -1493,8 +1506,19 @@ public:
             std::this_thread::yield();
         }
     }
+    // Process-wide count of destroyed sets, advanced before a set's storage is
+    // released. A suspended iterator holds no reader credit; after it
+    // re-registers, an unchanged count proves that no set it remembers was
+    // destroyed and that no remembered address now names a newer set.
+    static uint64_t Retirements() {
+        return RetirementCounter().load(std::memory_order_acquire);
+    }
 
 private:
+    static std::atomic<uint64_t>& RetirementCounter() {
+        static std::atomic<uint64_t> v{0};
+        return v;
+    }
     void ObserveWriter(size_t writer_slot) {
         // One RMW per writer per generation, never one per Put. The epoch is
         // process-unique, so allocator address reuse cannot suppress a new

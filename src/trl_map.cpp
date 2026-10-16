@@ -8614,12 +8614,13 @@ void TRLMap::GetBatch(const Slice* keys, size_t count, std::vector<uint16_t>* re
     RcuReadGuard rcu;
     const Layout& layout = *rcu_dereference(layout_);
     for (size_t i = 0; i < count; ++i)
-        results[i] = GetByHashInLayout(layout, HashKey(
-            reinterpret_cast<const uint8_t*>(keys[i].data()), keys[i].size()), kAllLevels);
+        GetByHashInLayoutInto(layout, HashKey(
+            reinterpret_cast<const uint8_t*>(keys[i].data()), keys[i].size()), kAllLevels, results[i]);
 }
 
-std::vector<uint16_t> TRLMap::GetByHashInLayout(const Layout& lay, uint64_t hash, uint32_t onlyLevel) {
-    std::vector<uint16_t> result;
+void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t onlyLevel,
+                                   std::vector<uint16_t>& result) {
+    result.clear();
 
     auto scan_level = [&](uint32_t li) {
         if (lay.levels[li].cfg.read_suppressed) return;
@@ -8798,7 +8799,6 @@ std::vector<uint16_t> TRLMap::GetByHashInLayout(const Layout& lay, uint64_t hash
             std::memory_order_acquire);
         return (word & (uint64_t{1} << (value & 63u))) != 0;
     }), result.end());
-    return result;
 }
 
 uint32_t TRLMap::LevelCount() const {

@@ -1469,7 +1469,15 @@ private:
         size_t num_chunks = 0;
         uint64_t bit_space_size = 0;
     };
-    std::vector<uint16_t> GetByHashInLayout(const Layout& layout, uint64_t hash, uint32_t only_level);
+    std::vector<uint16_t> GetByHashInLayout(const Layout& layout, uint64_t hash, uint32_t only_level) {
+        std::vector<uint16_t> result;
+        GetByHashInLayoutInto(layout, hash, only_level, result);
+        return result;
+    }
+    // Replaces `result` with the routes; reuses its capacity, so a batch
+    // caller that keeps its vectors allocates nothing under a chunk lock.
+    void GetByHashInLayoutInto(const Layout& layout, uint64_t hash, uint32_t only_level,
+                               std::vector<uint16_t>& result);
     struct FlushBatchSectionStats {
         uint64_t dense_chunks = 0;
         uint64_t dense_records = 0;
