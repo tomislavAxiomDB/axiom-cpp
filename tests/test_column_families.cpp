@@ -166,6 +166,19 @@ void AtomicFamilies(const std::string& path) {
     Ok(ownership.Put(*a, "key", "value"));
     Require(ownership.Put(*foreign, "key", "value").IsInvalidArgument(), "mixed database handles entered a batch");
     Require(other->Write({}, ownership).IsInvalidArgument(), "foreign bound batch was accepted");
+    // Ownership is decided by owner identity: a live foreign handle is
+    // rejected by direct and transactional operations, an owned one is not.
+    Require(db->Put({}, *foreign, "key", "value").IsInvalidArgument(), "live foreign handle wrote data");
+    std::vector<uint8_t> read;
+    Require(db->Get({}, *foreign, "key", &read).IsInvalidArgument(), "live foreign handle read data");
+    {
+        std::unique_ptr<axiom::Transaction> txn;
+        Ok(db->BeginTransaction({}, {}, &txn));
+        Require(txn->Put(*foreign, "key", "value").IsInvalidArgument(), "transaction buffered a foreign write");
+        Require(txn->Get(*foreign, "key", &read).IsInvalidArgument(), "transaction read a foreign family");
+        Ok(txn->Put(*a, "owned", "value"));
+        Ok(txn->Commit());
+    }
     std::atomic<bool> failed{false};
     std::thread writer([&] {
         for (size_t n = 0; n < 128; ++n) {

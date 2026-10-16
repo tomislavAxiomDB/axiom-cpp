@@ -173,10 +173,17 @@ struct DB::Impl {
         return !Ttl(family) ? Status::OK() : TtlValue::Unwrap(
             snapshot ? snapshot.read_time_micros() : compaction_filters->NowMicros(), value);
     }
-    Status Family(const ColumnFamilyHandle& family, const std::shared_ptr<const void>& owner) const {
+    // Owner equivalence, not owner_.lock() == identity: lock() was a CAS plus a
+    // release on the one identity control block per key operation, from every
+    // caller thread. Equivalent while identity is alive (it is, here); an
+    // empty or foreign handle compares unequal exactly as a null lock() did.
+    bool Owns(const std::weak_ptr<const void>& owner) const {
+        return !owner.owner_before(identity) && !identity.owner_before(owner);
+    }
+    Status Family(const ColumnFamilyHandle& family, const std::weak_ptr<const void>& owner) const {
         auto status = Ready();
         if (!status.ok()) return status;
-        if (owner != identity) return Status::InvalidArgument("column family belongs to another database");
+        if (!Owns(owner)) return Status::InvalidArgument("column family belongs to another database");
         const auto* entry = registry.Find(family.id());
         if (!entry || entry->state != ColumnFamilyRegistry::State::kLive)
             return Status::InvalidArgument("unknown or dropped column family");
@@ -308,7 +315,7 @@ Status DB::ListColumnFamilies(std::vector<ColumnFamilyDescriptor>* families) con
 }
 Status DB::DropColumnFamily(const ColumnFamilyHandle& family) {
     std::unique_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     if (!status.ok()) return status;
     if (family.id() == 0) return Status::InvalidArgument("cannot drop the default family");
     if (!impl_->options.disable_wal) return Status::NotSupported("column family drop requires WAL-off batch support");
@@ -329,7 +336,7 @@ Status DB::Put(const WriteOptions& options, Slice key, Slice value) {
 }
 Status DB::Put(const WriteOptions& options, const ColumnFamilyHandle& family, Slice key, Slice value) {
     std::shared_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     std::string encoded;
     if (status.ok()) status = EncodeKey(family.id(), key, &encoded);
     if (!status.ok()) return status;
@@ -339,7 +346,7 @@ Status DB::Put(const WriteOptions& options, const ColumnFamilyHandle& family, Sl
     // This scalar guard keeps the family lease while key tracking is disabled.
     // Close can still publish asynchronously, so retain the readiness check.
     status = !impl_->key_access_enabled ? impl_->Ready()
-        : impl_->Family(family, family.owner_.lock());
+        : impl_->Family(family, family.owner_);
     if (!status.ok()) return status;
     std::vector<uint8_t> ttl_value;
     if (const uint64_t ttl = impl_->Ttl(family.id())) {
@@ -356,14 +363,14 @@ Status DB::Merge(const WriteOptions& options, Slice key, Slice operand) {
 }
 Status DB::Merge(const WriteOptions& options, const ColumnFamilyHandle& family, Slice key, Slice operand) {
     std::shared_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     std::string encoded;
     if (status.ok()) status = EncodeKey(family.id(), key, &encoded);
     if (!status.ok()) return status;
     const TransactionLockManager::Request request{encoded, {}, false};
     Impl::KeyAccessGuard guard(*impl_, &request, 1, options.lock_timeout_ms, options.no_slowdown, lock);
     if (!guard.status.ok()) return guard.status;
-    status = impl_->Family(family, family.owner_.lock());
+    status = impl_->Family(family, family.owner_);
     if (!status.ok()) return status;
     std::vector<uint8_t> ttl_operand;
     if (const uint64_t ttl = impl_->Ttl(family.id())) {
@@ -378,14 +385,14 @@ Status DB::Merge(const WriteOptions& options, const ColumnFamilyHandle& family, 
 Status DB::Delete(const WriteOptions& options, Slice key) { return Delete(options, default_, key); }
 Status DB::Delete(const WriteOptions& options, const ColumnFamilyHandle& family, Slice key) {
     std::shared_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     std::string encoded;
     if (status.ok()) status = EncodeKey(family.id(), key, &encoded);
     if (!status.ok()) return status;
     const TransactionLockManager::Request request{encoded, {}, false};
     Impl::KeyAccessGuard guard(*impl_, &request, 1, options.lock_timeout_ms, options.no_slowdown, lock);
     if (!guard.status.ok()) return guard.status;
-    status = impl_->Family(family, family.owner_.lock());
+    status = impl_->Family(family, family.owner_);
     if (!status.ok()) return status;
     status = impl_->engine->Delete(options, encoded);
     guard.Published(status);
@@ -396,7 +403,7 @@ Status DB::DeleteRange(const WriteOptions& options, Slice begin, Slice end) {
 }
 Status DB::DeleteRange(const WriteOptions& options, const ColumnFamilyHandle& family, Slice begin, Slice end) {
     std::shared_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     std::string first, last;
     if (status.ok()) status = EncodeKey(family.id(), begin, &first);
     if (status.ok()) status = EncodeKey(family.id(), end, &last);
@@ -404,7 +411,7 @@ Status DB::DeleteRange(const WriteOptions& options, const ColumnFamilyHandle& fa
     const TransactionLockManager::Request request{first, last, true};
     Impl::KeyAccessGuard guard(*impl_, &request, 1, options.lock_timeout_ms, options.no_slowdown, lock);
     if (!guard.status.ok()) return guard.status;
-    status = impl_->Family(family, family.owner_.lock());
+    status = impl_->Family(family, family.owner_);
     if (!status.ok()) return status;
     status = impl_->engine->DeleteRange(options, first, last);
     guard.Published(status);
@@ -415,7 +422,7 @@ Status DB::Write(const WriteOptions& options, const WriteBatch& batch) {
     std::shared_lock<std::shared_mutex> lock(impl_->families);
     auto status = impl_->Ready();
     if (!status.ok()) return status;
-    if (batch.owner_bound_ && batch.owner_.lock() != impl_->identity)
+    if (batch.owner_bound_ && !impl_->Owns(batch.owner_))
         return Status::InvalidArgument("batch family handles belong to another database");
     struct Encoder : WriteBatch::Handler {
         const ColumnFamilyRegistry& registry;
@@ -495,7 +502,7 @@ Status DB::GetWithSeq(const ReadOptions& options, const ColumnFamilyHandle& fami
     if (value) value->clear();
     if (sequence) *sequence = UINT64_MAX;
     std::shared_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     std::string encoded;
     if (status.ok()) status = EncodeKey(family.id(), key, &encoded);
     if (status.ok()) status = impl_->engine->GetWithSeq(options, encoded, value, sequence);
@@ -531,7 +538,7 @@ Status DB::MultiGet(const ReadOptions& options, const ColumnFamilyHandle* const*
         auto& batch = (begin / window) % 2 ? *next : first;
         for (size_t i = 0; i < n; ++i) {
             const auto* family = families ? families[begin + i] : &default_;
-            batch.validation[i] = family ? impl_->Family(*family, family->owner_.lock()) :
+            batch.validation[i] = family ? impl_->Family(*family, family->owner_) :
                 Status::InvalidArgument("null column family");
             if (batch.validation[i].ok())
                 batch.validation[i] = EncodeKey(family->id(), keys[begin + i], &batch.encoded[i]);
@@ -562,7 +569,7 @@ Status DB::MultiGet(const ReadOptions& options, const ColumnFamilyHandle* const*
 std::unique_ptr<Iterator> DB::NewIterator(const ReadOptions& options) { return NewIterator(options, default_); }
 std::unique_ptr<Iterator> DB::NewIterator(const ReadOptions& options, const ColumnFamilyHandle& family) {
     std::shared_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     auto prefix = ColumnFamilyRegistry::Prefix(family.id());
     std::string lower = prefix, upper = ColumnFamilyRegistry::Limit(family.id());
     if (status.ok() && options.iterate_lower_bound) status = EncodeKey(family.id(), *options.iterate_lower_bound, &lower);
@@ -638,7 +645,7 @@ Status DB::IngestExternalFile(const ColumnFamilyHandle& family, const std::strin
         std::unique_ptr<PreparedExternalRun> prepared;
         {
             std::shared_lock<std::shared_mutex> lock(impl_->families);
-            auto status = impl_->Family(family, family.owner_.lock());
+            auto status = impl_->Family(family, family.owner_);
             if (!status.ok()) return status;
             status = impl_->engine->PrepareExternalFile(directory, family.id(), impl_->Ttl(family.id()), &prepared);
             if (!status.ok()) return status;
@@ -652,7 +659,7 @@ Status DB::IngestExternalFile(const ColumnFamilyHandle& family, const std::strin
         } owner{*impl_};
         {
             std::unique_lock<std::shared_mutex> lock(impl_->families);
-            const auto status = impl_->Family(family, family.owner_.lock());
+            const auto status = impl_->Family(family, family.owner_);
             if (!status.ok()) return status;
             owner.id = impl_->transaction_locks.Register();
             if (!owner.id) return Status::ShutdownInProgress("ingest lock owner unavailable");
@@ -664,7 +671,7 @@ Status DB::IngestExternalFile(const ColumnFamilyHandle& family, const std::strin
         std::shared_lock<std::shared_mutex> lock(impl_->families);
         Impl::KeyAccessGuard guard(*impl_, &request, 1, options.lock_timeout_ms, options.no_wait, lock, owner.id);
         if (!guard.status.ok()) return guard.status;
-        auto status = impl_->Family(family, family.owner_.lock());
+        auto status = impl_->Family(family, family.owner_);
         if (!status.ok()) return status;
         status = impl_->engine->IngestExternalFile(*prepared);
         if (status.code() == Status::Code::kIncomplete)
@@ -694,7 +701,7 @@ Status DB::CompactRange(std::optional<Slice> begin, std::optional<Slice> end) {
 Status DB::CompactRange(const ColumnFamilyHandle& family, std::optional<Slice> begin,
                         std::optional<Slice> end) {
     std::shared_lock<std::shared_mutex> lock(impl_->families);
-    auto status = impl_->Family(family, family.owner_.lock());
+    auto status = impl_->Family(family, family.owner_);
     if (!status.ok()) return status;
     if ((begin && !begin->valid()) || (end && !end->valid()))
         return Status::InvalidArgument("invalid compaction bound");
@@ -896,7 +903,7 @@ Status Transaction::Buffer(const ColumnFamilyHandle& family, Slice key, Slice va
     if (!value.valid() || value.size() > UINT32_MAX) return Status::InvalidArgument("invalid transaction value");
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
     auto status = impl_->Ready();
-    if (status.ok()) status = impl_->db->Family(family, family.owner_.lock());
+    if (status.ok()) status = impl_->db->Family(family, family.owner_);
     std::string encoded;
     if (status.ok()) status = EncodeKey(family.id(), key, &encoded);
     if (!status.ok()) return status;
@@ -912,7 +919,7 @@ Status Transaction::Buffer(const ColumnFamilyHandle& family, Slice key, Slice va
                 if (guard.status.code() == Status::Code::kAborted) impl_->Finish();
                 return guard.status;
             }
-            status = impl_->db->Family(family, family.owner_.lock());
+            status = impl_->db->Family(family, family.owner_);
             if (!status.ok()) return status;
         }
         PendingWrite pending;
@@ -965,7 +972,7 @@ Status Transaction::Read(const ColumnFamilyHandle& family, Slice key, std::vecto
     value->clear();
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
     auto status = impl_->Ready();
-    if (status.ok()) status = impl_->db->Family(family, family.owner_.lock());
+    if (status.ok()) status = impl_->db->Family(family, family.owner_);
     std::string encoded;
     if (status.ok()) status = EncodeKey(family.id(), key, &encoded);
     if (!status.ok()) return status;
@@ -978,7 +985,7 @@ Status Transaction::Read(const ColumnFamilyHandle& family, Slice key, std::vecto
                 if (guard.status.code() == Status::Code::kAborted) impl_->Finish();
                 return guard.status;
             }
-            status = impl_->db->Family(family, family.owner_.lock());
+            status = impl_->db->Family(family, family.owner_);
             if (!status.ok()) return status;
         }
         if (for_update) impl_->for_update.insert(encoded);
@@ -1050,7 +1057,7 @@ Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
                 for (size_t i = 0; i < n; ++i) {
                     const auto* family = families ? families[begin + i] : &impl_->default_family;
                     auto& valid = batch.validation[i];
-                    valid = family ? impl_->db->Family(*family, family->owner_.lock()) :
+                    valid = family ? impl_->db->Family(*family, family->owner_) :
                         Status::InvalidArgument("null column family");
                     if (valid.ok()) valid = EncodeKey(family->id(), keys[begin + i], &batch.encoded[i]);
                     batch.pending[i] = nullptr;
@@ -1097,7 +1104,7 @@ Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
             std::array<const PendingWrite*, window> pending{};
             for (size_t i = 0; i < n; ++i) {
                 const auto* family = families ? families[begin + i] : &impl_->default_family;
-                validation[i] = family ? impl_->db->Family(*family, family->owner_.lock()) :
+                validation[i] = family ? impl_->db->Family(*family, family->owner_) :
                     Status::InvalidArgument("null column family");
                 if (validation[i].ok()) validation[i] = EncodeKey(family->id(), keys[begin + i], &encoded[i]);
             }
@@ -1120,7 +1127,7 @@ Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
                 // family validity again after reacquiring its lifetime lock.
                 for (size_t i = 0; i < n; ++i) {
                     const auto* family = families ? families[begin + i] : &impl_->default_family;
-                    if (validation[i].ok()) validation[i] = impl_->db->Family(*family, family->owner_.lock());
+                    if (validation[i].ok()) validation[i] = impl_->db->Family(*family, family->owner_);
                 }
             }
             for (size_t i = 0; i < n; ++i) {
@@ -1336,7 +1343,7 @@ std::unique_ptr<Iterator> Transaction::NewIterator(const ReadOptions& options, c
     const auto failed = [](Status error) { return std::make_unique<FamilyIterator>(nullptr, std::string{}, std::move(error)); };
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
     auto status = impl_->Ready();
-    if (status.ok()) status = impl_->db->Family(family, family.owner_.lock());
+    if (status.ok()) status = impl_->db->Family(family, family.owner_);
     if (options.snapshot) status = Status::InvalidArgument("transaction iterators use the transaction snapshot");
     auto prefix = ColumnFamilyRegistry::Prefix(family.id());
     std::string lower = prefix, upper = ColumnFamilyRegistry::Limit(family.id());
