@@ -6163,7 +6163,9 @@ bool MergePartition(const std::string& data_directory,
                     size_t old_size = separator_acc.size();
                     separator_acc.resize(old_size + separator_varint_size + separator.size());
                     EncodeVarint(separator_acc.data() + old_size, separator_varint_size, separator.size());
-                    std::memcpy(separator_acc.data() + old_size + separator_varint_size, separator.data(), separator.size());
+                    if (separator.size() != 0)
+                        std::memcpy(separator_acc.data() + old_size + separator_varint_size,
+                                    separator.data(), separator.size());
                     num_seps++;
                 }
             }

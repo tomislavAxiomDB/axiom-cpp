@@ -1336,7 +1336,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             size_t varint_size = VarintSize(sep.size());
             EncodeVarint(csmeta_buffer.data() + offset, varint_size, sep.size());
             offset += varint_size;
-            std::memcpy(csmeta_buffer.data() + offset, sep.data(), sep.size());
+            // An empty separator's data() may be null; memcpy requires non-null.
+            if (sep.size() != 0)
+                std::memcpy(csmeta_buffer.data() + offset, sep.data(), sep.size());
             offset += sep.size();
         }
         
