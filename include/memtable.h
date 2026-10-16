@@ -183,6 +183,14 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         return held_bytes_;
     }
+    // Retained slabs are owned here: free them when the process-wide pool goes
+    // away instead of leaving them for exit (LeakSanitizer reported each one).
+    ~SlabPool() {
+        for (auto& [sz, slabs] : pool_) {
+            (void)sz;
+            for (uint8_t* p : slabs) delete[] p;
+        }
+    }
 private:
     SlabPool() = default;
     mutable std::mutex m_;
@@ -405,8 +413,12 @@ public:
     }
     MemoryStats GetMemoryStats() const;
 
+    // Pooled memtables are owned here and deleted with the pool. Their arenas
+    // hand standard slabs back to SlabPool, so that pool must outlive this one.
+    ~MemtablePool();
 private:
-    MemtablePool() = default;
+    // Constructing SlabPool first orders its destruction after this pool's.
+    MemtablePool() { (void)SlabPool::Instance(); }
     mutable std::mutex m_;
     std::vector<Memtable*> pool_;
     size_t cap_ = 8;

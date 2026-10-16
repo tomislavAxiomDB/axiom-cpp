@@ -1228,6 +1228,10 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
     }
 }
 
+MemtablePool::~MemtablePool() {
+    for (Memtable* memtable : pool_) delete memtable;
+}
+
 void MemtablePool::SetCapCount(size_t n) {
     std::vector<Memtable*> victims;
     {
