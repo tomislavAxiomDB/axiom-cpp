@@ -981,11 +981,11 @@ public:
             tl.key_blob.size() == chunk.compressed_data.size() &&
             std::memcmp(tl.key_blob.data(), chunk.compressed_data.data(),
                         tl.key_blob.size()) == 0) {
-            Fence().chunk_hits.fetch_add(1, std::memory_order_relaxed);
+            ++Tally().chunk_hits;
             out = tl.cached;   // hit: one memcpy, no zstd work
             return true;
         }
-        Fence().chunk_misses.fetch_add(1, std::memory_order_relaxed);
+        ++Tally().chunk_misses;
         unsigned long long decompressed_size = ZSTD_getFrameContentSize(
             chunk.compressed_data.data(), chunk.compressed_data.size());
         if (decompressed_size == ZSTD_CONTENTSIZE_ERROR || decompressed_size == ZSTD_CONTENTSIZE_UNKNOWN) {
@@ -1130,15 +1130,45 @@ public:
         static FenceCounters f;
         return f;
     }
+    // The totals above are global cache lines. Every reader thread used to
+    // RMW them four or five times per point lookup; at 1B relational the
+    // instructions after those lock adds held 59% of this function's cycles
+    // (~2% of all CPU, 2026-10-16 profile). Each thread now tallies privately
+    // and publishes to the same totals every kFencePublishCalls calls and at
+    // thread exit, so readers of Fence() lag by at most that many per thread.
+    struct FenceTally {
+        uint64_t calls = 0, chunk_hits = 0, chunk_misses = 0, seps_walked = 0,
+                 linear_path = 0, span_total = 0, chunks_total = 0,
+                 restart_calls = 0, restart_decode_failures = 0;
+        void Publish() noexcept {
+            FenceCounters& f = Fence();
+            const auto add = [](std::atomic<uint64_t>& total, uint64_t& local) {
+                if (local) total.fetch_add(local, std::memory_order_relaxed);
+                local = 0;
+            };
+            add(f.calls, calls); add(f.chunk_hits, chunk_hits);
+            add(f.chunk_misses, chunk_misses); add(f.seps_walked, seps_walked);
+            add(f.linear_path, linear_path); add(f.span_total, span_total);
+            add(f.chunks_total, chunks_total); add(f.restart_calls, restart_calls);
+            add(f.restart_decode_failures, restart_decode_failures);
+        }
+        ~FenceTally() { Publish(); }
+    };
+    static constexpr uint64_t kFencePublishCalls = 256;
+    static FenceTally& Tally() {
+        static thread_local FenceTally tally;
+        return tally;
+    }
 
     // Find the single unique base page that might contain the given key
     // Returns the page index of the base page, or SIZE_MAX if not found
     size_t find_candidate_page(const std::vector<uint8_t>& key) const {
-        Fence().calls.fetch_add(1, std::memory_order_relaxed);
+        FenceTally& tally = Tally();
+        if (++tally.calls == kFencePublishCalls) tally.Publish();
         
         // If chunks haven't been built, fall back to linear search over all pages
         if (chunks.empty()) {
-            Fence().linear_path.fetch_add(1, std::memory_order_relaxed);
+            ++tally.linear_path;
             size_t num_pages = fence_pointers_raw.size() / entry_size();
             if (num_pages == 0) return SIZE_MAX;
             
@@ -1212,28 +1242,24 @@ public:
         }
         
         const ChunkEntry& chunk = chunks[chunk_index];
-        Fence().span_total.fetch_add(chunk.end_page_index - chunk.start_page_index,
-                                     std::memory_order_relaxed);
-        Fence().chunks_total.fetch_add(chunks.size(), std::memory_order_relaxed);
+        tally.span_total += chunk.end_page_index - chunk.start_page_index;
+        tally.chunks_total += chunks.size();
 
         if (RestartFenceEnabled()) {
             uint64_t local_seps = 0;
             const std::optional<uint32_t> ordinal =
                 FindRestartFencePageOrdinal(chunk.compressed_data, key,
                                             &local_seps);
-            Fence().restart_calls.fetch_add(1, std::memory_order_relaxed);
+            ++tally.restart_calls;
             if (local_seps != 0)
-                Fence().seps_walked.fetch_add(local_seps,
-                                              std::memory_order_relaxed);
+                tally.seps_walked += local_seps;
             if (!ordinal || *ordinal > chunk.num_separators) {
-                Fence().restart_decode_failures.fetch_add(
-                    1, std::memory_order_relaxed);
+                ++tally.restart_decode_failures;
                 return SIZE_MAX;
             }
             const size_t page = select_chunk_valid_page(chunk, *ordinal);
             if (page == SIZE_MAX) {
-                Fence().restart_decode_failures.fetch_add(
-                    1, std::memory_order_relaxed);
+                ++tally.restart_decode_failures;
             }
             return page;
         }
@@ -1262,7 +1288,7 @@ public:
         uint64_t local_seps = 0;
         struct SepFlush {
             uint64_t& n;
-            ~SepFlush() { if (n) Fence().seps_walked.fetch_add(n, std::memory_order_relaxed); }
+            ~SepFlush() { Tally().seps_walked += n; }
         } sep_flush{local_seps};
         for (size_t page_idx = chunk.start_page_index;
              page_idx < chunk.end_page_index;
