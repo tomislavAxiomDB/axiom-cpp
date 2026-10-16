@@ -194,25 +194,91 @@ struct PackedRouteRunSpan {
 // bit zero of each entry is a continuation, including entries wider than a
 // machine word. Retain the word rank and select within the last word instead
 // of recounting the packed prefix entry by entry. No padding or scratch exists.
+//
+// Every route probe runs this over half a chunk on average, once per level.
+// Whole words are loaded inline and the periodic mask index advances by
+// wrapping: a per-word modulo compiled to a 64-bit divide, and the per-word
+// call to LoadPackedRouteWord, dominated the probe (profile 2026-10-15). Only
+// the final partial word uses the bounded loader, so no byte past the valid
+// extent is read.
 inline uint32_t FindPackedRouteRunEnd(
     const uint8_t* data, uint32_t entries, uint32_t bits_per_entry,
     uint32_t requested_runends, const uint64_t* masks, size_t mask_count) {
     if (requested_runends == 0 || entries == 0) return 0;
     if (bits_per_entry == 0 || mask_count == 0) return entries;
     const size_t total_bits = static_cast<size_t>(entries) * bits_per_entry;
+    const size_t full_words = total_bits / 64;
     uint32_t remaining = requested_runends;
-    for (size_t bit = 0, word = 0; bit < total_bits; bit += 64, ++word) {
-        const auto width = static_cast<uint32_t>(std::min<size_t>(64, total_bits - bit));
-        uint64_t ends = LoadPackedRouteWord(data, bit, width) & masks[word % mask_count];
+    size_t mask = 0;
+    const auto select = [&](uint64_t ends, size_t word) {
+        while (remaining > 1) { ends &= ends - 1u; --remaining; }
+        return static_cast<uint32_t>((word * 64 + __builtin_ctzll(ends)) / bits_per_entry + 1u);
+    };
+    for (size_t word = 0; word < full_words; ++word) {
+        uint64_t bits;
+        std::memcpy(&bits, data + word * 8, sizeof(bits));
+        const uint64_t ends = bits & masks[mask];
+        if (++mask == mask_count) mask = 0;
         const auto found = static_cast<uint32_t>(__builtin_popcountll(ends));
         if (found < remaining) {
             remaining -= found;
             continue;
         }
-        while (remaining > 1) { ends &= ends - 1u; --remaining; }
-        return static_cast<uint32_t>((bit + __builtin_ctzll(ends)) / bits_per_entry + 1u);
+        return select(ends, word);
+    }
+    const auto tail = static_cast<uint32_t>(total_bits - full_words * 64);
+    if (tail != 0) {
+        const uint64_t ends = LoadPackedRouteWord(data, full_words * 64, tail) & masks[mask];
+        if (static_cast<uint32_t>(__builtin_popcountll(ends)) >= remaining)
+            return select(ends, full_words);
     }
     return entries;
+}
+
+// Same result as FindPackedRouteRunEnd, scanning from whichever end of the
+// chunk is nearer. A chunk holds exactly one run (one set continuation bit)
+// per occupied slot, so the caller's bitmap popcount `total_runends` locates
+// run end r as the (total - r + 1)-th continuation bit counted from the last
+// entry. This halves the average words scanned (a quarter of the chunk
+// instead of half); the backward walk reads only words inside the valid
+// extent, and an underrun (counts disagreeing) falls back to the forward scan.
+inline uint32_t FindPackedRouteRunEndNearest(
+    const uint8_t* data, uint32_t entries, uint32_t bits_per_entry,
+    uint32_t requested_runends, uint32_t total_runends, const uint64_t* masks,
+    size_t mask_count) {
+    if (requested_runends == 0 || entries == 0) return 0;
+    if (bits_per_entry == 0 || mask_count == 0) return entries;
+    if (requested_runends >= total_runends ||
+        static_cast<uint64_t>(requested_runends) * 2 <= total_runends)
+        return FindPackedRouteRunEnd(data, entries, bits_per_entry, requested_runends,
+                                     masks, mask_count);
+    const size_t total_bits = static_cast<size_t>(entries) * bits_per_entry;
+    const size_t full_words = total_bits / 64;
+    const auto tail = static_cast<uint32_t>(total_bits - full_words * 64);
+    size_t word = tail != 0 ? full_words : full_words - 1;
+    size_t mask = word % mask_count;
+    uint32_t remaining = total_runends - requested_runends + 1;
+    for (;;) {
+        uint64_t bits;
+        if (word == full_words) bits = LoadPackedRouteWord(data, word * 64, tail);
+        else std::memcpy(&bits, data + word * 8, sizeof(bits));
+        uint64_t ends = bits & masks[mask];
+        const auto found = static_cast<uint32_t>(__builtin_popcountll(ends));
+        if (found >= remaining) {
+            while (remaining > 1) {
+                ends &= ~(UINT64_C(1) << (63 - __builtin_clzll(ends)));
+                --remaining;
+            }
+            return static_cast<uint32_t>(
+                (word * 64 + 63 - __builtin_clzll(ends)) / bits_per_entry + 1u);
+        }
+        remaining -= found;
+        if (word == 0) break;
+        --word;
+        mask = mask == 0 ? mask_count - 1 : mask - 1;
+    }
+    return FindPackedRouteRunEnd(data, entries, bits_per_entry, requested_runends,
+                                 masks, mask_count);
 }
 
 // Copy through exactly the requested runend using the same loaded word for

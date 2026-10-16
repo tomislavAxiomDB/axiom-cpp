@@ -8716,20 +8716,41 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
             return;
         }
 
-        const uint64_t endByte = bitOffset / 8;
-        const uint64_t endBitPos = bitOffset % 8;
-        int slotCount = 0;
-        for (uint64_t i = 0; i < endByte; i++) slotCount += PopCount8(chunk->bitmap[i]);
-        const uint8_t lastByte = chunk->bitmap[endByte];
-        const uint8_t lastByteStripped = (endBitPos == 0) ? 0 : (lastByte & (0xFF >> (8 - endBitPos)));
-        slotCount += PopCount8(lastByteStripped);
-
-        // Bitmap rank identifies the preceding occupied slots. Select that
-        // continuation directly in the existing packed word scan; the former
-        // backtrack recounted the whole prefix a second time entry by entry.
-        const uint32_t run_start = detail::FindPackedRouteRunEnd(
-            targetArray, elementCount, bitsPerEntry, static_cast<uint32_t>(slotCount),
+        // Bitmap rank identifies the preceding occupied slots; the whole-chunk
+        // count (one run per occupied slot) lets the select start from the
+        // nearer end. Word popcounts over the 2-line bitmap replace the
+        // per-byte loop.
+        static_assert(kTrlChunkBitmapBytes % 8 == 0);
+        uint32_t slotCount = 0;
+        uint32_t occupied = 0;
+        {
+            const uint64_t slot_word = bitOffset / 64;
+            const uint64_t below = (UINT64_C(1) << (bitOffset % 64)) - 1u;
+            for (uint64_t w = 0; w < kTrlChunkBitmapBytes / 8; ++w) {
+                uint64_t bits;
+                std::memcpy(&bits, chunk->bitmap.data() + w * 8, sizeof(bits));
+#if !(defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+                bits = __builtin_bswap64(bits);
+#endif
+                const auto count = static_cast<uint32_t>(__builtin_popcountll(bits));
+                occupied += count;
+                if (w < slot_word) slotCount += count;
+                else if (w == slot_word)
+                    slotCount += static_cast<uint32_t>(__builtin_popcountll(bits & below));
+            }
+        }
+        const uint32_t run_start = detail::FindPackedRouteRunEndNearest(
+            targetArray, elementCount, bitsPerEntry, slotCount, occupied,
             st.continuationBitMask.data(), st.continuationBitMask.size());
+#ifdef AXIOM_TRL_NEAREST_VERIFY
+        if (run_start != detail::FindPackedRouteRunEnd(
+                targetArray, elementCount, bitsPerEntry, slotCount,
+                st.continuationBitMask.data(), st.continuationBitMask.size())) {
+            std::fprintf(stderr, "[trl-nearest-verify] mismatch slot=%llu rank=%u occupied=%u elements=%u\n",
+                         static_cast<unsigned long long>(bitOffset), slotCount, occupied, elementCount);
+            std::abort();
+        }
+#endif
 
         auto scan_run = [&](uint32_t startIdx) {
             for (uint32_t j = startIdx; j < elementCount; j++) {
