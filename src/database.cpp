@@ -1851,7 +1851,7 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
         ShouldFoldPreterminalResident(pages(bottom.front().id), incoming, young, 2);
 }
 
-bool Database::TierWantsMerge(uint32_t tier) const {
+bool Database::TierWantsMerge(uint32_t tier, uint64_t upstream_runs_ahead) const {
     // A tier merges iff it is FULL and something upstream needs room in it. Used by both
     // the compaction scheduler and CompactionQuiescent, deliberately: they must agree on
     // what "work remains" means, or the drain waits for a merge the scheduler will never
@@ -1867,8 +1867,10 @@ bool Database::TierWantsMerge(uint32_t tier) const {
     if (tier == 1 && FusedL0GenerationReady()) return true;
     if (tier - 1 == 0) return L0GenerationReadyOnDisk();
 
+    // upstream_runs_ahead: runs that will have arrived by the time this tier's merge
+    // could finish (RequiredMergeRunwayRuns); zero asks about demand present now.
     const size_t upstream_runs =
-        bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size();
+        bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size() + upstream_runs_ahead;
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     if (config_.rolling_bottom && num_tiers >= 4) {
         const uint32_t feeder = static_cast<uint32_t>(num_tiers - 3);
@@ -2028,22 +2030,88 @@ Database::ForegroundLoad Database::SampleForegroundLoad() {
     return foreground_load_;
 }
 
-uint64_t Database::MergeSlackBytes(uint32_t source_tier,
-                                   uint64_t upstream_run_bytes) const {
+uint64_t Database::L0SlackBytes() const {
     if (!bucket_id_allocator_) return 0;
     // Ingest bytes per future L0 run: the active generation's granted set,
     // i.e. what the next flush will retire. No pipeline budget -> set target.
     uint64_t run_bytes = 0;
     if (memtable_budget_) run_bytes = memtable_budget_->GetSnapshot().last_grant_bytes;
     if (run_bytes == 0) run_bytes = AdaptiveSetBytes();
-    auto saturating_product = [](uint64_t runs, uint64_t bytes) {
-        return bytes != 0 && runs > UINT64_MAX / bytes ? UINT64_MAX : runs * bytes;
-    };
     // The next L0 merge is due when the generation after the one in flight
     // is complete: two generations of logical runs, counting the claimed one.
     const uint64_t l0_runs = bucket_id_allocator_->GetLogicalRunCountInTier(0);
     const uint64_t l0_due = 2ull * config_.k_l0;
-    uint64_t slack = l0_runs < l0_due ? saturating_product(l0_due - l0_runs, run_bytes) : 0;
+    if (l0_runs >= l0_due) return 0;
+    const uint64_t runs = l0_due - l0_runs;
+    return run_bytes != 0 && runs > UINT64_MAX / run_bytes ? UINT64_MAX : runs * run_bytes;
+}
+
+uint64_t Database::RequiredMergeRunwayRuns(uint32_t tier) {
+    // A full tier's merge is demanded once its upstream fills (TierWantsMerge).
+    // Started only then, a deep merge begins with just the L0 ring as runway and
+    // the writers stop for the rest of it. Its inputs cannot change while the tier
+    // is full, so demand is anticipated by exactly the merge's own duration: the
+    // upstream runs that will arrive by the time it could finish. The duration is
+    // the merge that will actually run -- the tier's runs plus the resident the
+    // scheduler's own fold predicates select -- at the last required deep merge's
+    // achieved rate. Nothing is anticipated before that rate has been measured.
+    if (tier < 2 || !bucket_id_allocator_) return 0;
+    if (geometric_deepening_pending_.load(std::memory_order_acquire)) return 0;
+    const uint64_t rate = required_merge_work_bps_.load(std::memory_order_relaxed);
+    if (rate == 0) return 0;
+    const uint32_t k = RunsPerMergeForTier(tier);
+    const auto source = bucket_id_allocator_->GetCompleteRunsInTier(tier);
+    if (k == 0 || source.size() < k) return 0;
+    const auto upstream = bucket_id_allocator_->GetCompleteRunsInTier(tier - 1);
+    const bool young_fold = CanGrowYoungPreterminal(tier);
+    const auto residents = young_fold ? bucket_id_allocator_->GetCompleteRunsInTier(tier + 1)
+                                      : std::vector<BucketIdAllocator::TierRun>{};
+    uint64_t resident_bytes = 0;
+    if (!young_fold) {
+        std::vector<uint32_t> incoming;
+        incoming.reserve(source.size());
+        for (const auto& run : source) incoming.push_back(run.id);
+        std::lock_guard<std::mutex> lock(compacting_mutex_);
+        if (const auto selected = SelectOversizedRollingResident(tier, incoming))
+            resident_bytes = selected->resident_pages * 4096ull;
+    }
+    uint64_t source_bytes = 0, upstream_bytes = 0;
+    {
+        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+        const auto bytes = [&](uint32_t id) -> uint64_t {
+            const auto found = bucket_metadata_.find(static_cast<uint16_t>(id));
+            return found != bucket_metadata_.end() && found->second
+                ? found->second->data_pages() * 4096ull : 0;
+        };
+        for (const auto& run : source) source_bytes += bytes(run.id);
+        for (const auto& run : upstream) upstream_bytes += bytes(run.id);
+        if (!residents.empty()) resident_bytes = bytes(residents.back().id);   // the youngest
+    }
+    if (source_bytes == 0) return 0;
+    // One upstream run's worth of ingest, as the merge pacer counts slack.
+    const uint64_t upstream_run_bytes = !upstream.empty()
+        ? upstream_bytes / upstream.size()
+        : source_bytes / source.size() /
+              std::max<uint64_t>(1, RunsPerMergeForTier(tier - 1));
+    if (upstream_run_bytes == 0) return 0;
+    const double ingest = SampleForegroundLoad().ingest_bps;
+    if (!(ingest > 0)) return 0;
+    const double work = 2.0 * static_cast<double>(source_bytes + resident_bytes);
+    const double arriving = ingest * work / static_cast<double>(rate) -
+        static_cast<double>(L0SlackBytes());
+    if (arriving <= 0) return 0;
+    return static_cast<uint64_t>(std::ceil(arriving / static_cast<double>(upstream_run_bytes)));
+}
+
+uint64_t Database::MergeSlackBytes(uint32_t source_tier,
+                                   uint64_t upstream_run_bytes) const {
+    if (!bucket_id_allocator_) return 0;
+    // Ingest bytes per future L0 run: the active generation's granted set,
+    // i.e. what the next flush will retire. No pipeline budget -> set target.
+    auto saturating_product = [](uint64_t runs, uint64_t bytes) {
+        return bytes != 0 && runs > UINT64_MAX / bytes ? UINT64_MAX : runs * bytes;
+    };
+    uint64_t slack = L0SlackBytes();
     // A source >= 2 claim blocks (source-1) -> source. While geometric
     // deepening is pending no claim of any kind starts, so only L0 slack
     // remains for every in-flight merge.
@@ -6856,6 +6924,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         uint32_t first_source_tier = UINT32_MAX;
         bool same_tier = false;
         bool manual = false, rewrite = false;
+        bool runway = false;   // required only by anticipated demand (RequiredMergeRunwayRuns)
     };
     const bool fold_ok = manual_tier < 0 && IdleFoldEligible();
     std::vector<Cand> cands;
@@ -7045,8 +7114,15 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         // deepest is served first, freeing space from the bottom up. The recursion
         // terminates at the stable bottom; when its ownership trigger fires, one
         // new graded destination is established before the fold proceeds.
-        if (!young_progress && !exact_carry && (below_trigger ||
-            (!fused_ready && !TierWantsMerge(static_cast<uint32_t>(t))))) {
+        //
+        // Demand is anticipated by the merge's own duration: a full tier whose upstream
+        // will fill before its merge could finish is due now (RequiredMergeRunwayRuns).
+        // Its inputs are the same K runs either way; only the stall disappears.
+        const bool demanded = fused_ready || TierWantsMerge(static_cast<uint32_t>(t));
+        const bool runway = !below_trigger && !demanded &&
+            TierWantsMerge(static_cast<uint32_t>(t),
+                           RequiredMergeRunwayRuns(static_cast<uint32_t>(t)));
+        if (!young_progress && !exact_carry && (below_trigger || (!demanded && !runway))) {
             // Not a capacity candidate. All optional edges, including an
             // amortized full penultimate cohort, compete on the topology's
             // complete rewrite cost. L0 retains its separate generation-close
@@ -7074,6 +7150,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         cands.push_back({static_cast<double>(physical_runs) / range,
                          t, k, fused_ready, fold, exact_carry, young_progress,
                          target, false, grow_resident, l0_growth});
+        cands.back().runway = runway;
     }
     // Closing an open L0 generation is an optional topology change, not a
     // privileged first action. Include its flush AND promotion in this same
@@ -9144,6 +9221,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             line << "[merge-pace] source-tier=" << t << " first-source-tier=" << pace_source_tier
                  << " out-tier=" << output_tier
                  << " optional=" << (c.fold ? 1 : 0)
+                 << " runway=" << (c.runway ? 1 : 0)
                  << " seconds=" << static_cast<double>(pace_now_ns() - pace_started_ns) / 1e9
                  << " work-bytes=" << merge_work_bytes
                  << " admitted-bytes=" << io.admitted_bytes
@@ -9165,6 +9243,12 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                  << " min-rate=" << p.min_rate << " max-rate=" << p.max_rate
                  << " rate-waits=" << io.rate_waits << " wait-ns=" << io.wait_ns << '\n';
             std::cerr << line.str();
+            // Required deep work measures the rate its successors anticipate with.
+            const uint64_t elapsed_ns = pace_now_ns() - pace_started_ns;
+            if (metadata_opt && !c.fold && t >= 2 && elapsed_ns != 0)
+                required_merge_work_bps_.store(static_cast<uint64_t>(
+                    static_cast<double>(merge_work_bytes) * 1e9 / static_cast<double>(elapsed_ns)),
+                    std::memory_order_relaxed);
         }
         if (optional_io && optional_io->GetStats().capacity != 0) std::abort();
         if (optional_io && optional_io->GetStats().inflight != 0) std::abort();

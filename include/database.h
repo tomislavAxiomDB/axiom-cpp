@@ -1084,7 +1084,7 @@ public:
     // True when `tier` is full AND something upstream needs room in it -- the
     // demand-driven merge condition. Shared by the scheduler and CompactionQuiescent so
     // "work remains" cannot mean two different things in the two places.
-    bool TierWantsMerge(uint32_t tier) const;
+    bool TierWantsMerge(uint32_t tier, uint64_t upstream_runs_ahead = 0) const;
     // No outstanding write maintenance AND serviceable foreground byte demand.
     // Close disables admission under compacting_mutex_; both disk-fold and
     // voluntary L0-close claims recheck this predicate under that same lock.
@@ -1172,6 +1172,13 @@ public:
     // sources, the upstream tier reaching its own merge trigger. Zero means
     // the merge is already due and runs every remaining range at once.
     uint64_t MergeSlackBytes(uint32_t source_tier, uint64_t upstream_run_bytes) const;
+    // Ingest bytes the L0 generation ring can still absorb (MergeSlackBytes' first term).
+    uint64_t L0SlackBytes() const;
+    // Upstream runs expected to arrive while this full tier's merge runs, beyond what
+    // L0 absorbs: ingest x the merge's measured duration, in upstream-run units.
+    uint64_t RequiredMergeRunwayRuns(uint32_t tier);
+    // Last required deep merge's achieved work rate (read + write bytes per second).
+    std::atomic<uint64_t> required_merge_work_bps_{0};
     // MERGE PACING (relief). Foreground device read bytes/s that a merge
     // claiming `source_tier` frees on completion: the scan startup reads of
     // `removed_runs` plus those of every upstream tier queued behind it (each
