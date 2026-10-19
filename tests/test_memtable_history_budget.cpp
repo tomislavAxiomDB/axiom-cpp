@@ -297,7 +297,7 @@ void IncrementalOrderReuse() {
     constexpr size_t budget = 512u << 10;
     Table table(budget, 128, budget);
     table.ProtectSnapshotBoundary(0);
-    const size_t blocks = Table::kOrderMergeFanout + 3;
+    constexpr size_t blocks = 11;
     const size_t records = blocks * Table::kOrderBlockRecords;
     std::shared_ptr<const Table::OrderIndexState> previous;
     size_t newly_published_entries = 0;
@@ -331,11 +331,10 @@ void IncrementalOrderReuse() {
         }
         previous = std::move(view);
     }
-    size_t levels = 1;
-    for (size_t capacity = Table::kOrderMergeFanout; capacity < blocks;
-         capacity *= Table::kOrderMergeFanout) ++levels;
-    Require(newly_published_entries <= records * levels,
-            "incremental index recopied the growing prefix instead of reusing runs");
+    // No search was counted, so no merge was paid for: every record entered
+    // the index exactly once, in its fresh piece.
+    Require(newly_published_entries == records,
+            "incremental index recopied published pieces no search had paid for");
     // Historical point reads search every run and the tail, including empty
     // keys and versions whose newer head is invisible to the snapshot.
     for (uint64_t boundary : {uint64_t{17}, uint64_t{records / 2}, uint64_t{records}}) {
@@ -348,7 +347,7 @@ void IncrementalOrderReuse() {
             Require(table.GetAtSequence(reinterpret_cast<const uint8_t*>(key.data()), key.size(),
                         boundary - 1, value, sequence) && sequence == expected &&
                         value == std::vector<uint8_t>{static_cast<uint8_t>(expected % 251)},
-                    "geometric ordered view lost a historical point version");
+                    "incremental ordered view lost a historical point version");
         }
     }
     std::cout << "incremental-index records=" << records
@@ -358,7 +357,7 @@ void FreshOrderReuse() {
     constexpr size_t budget = 512u << 10;
     Table table(budget, 128, budget);
     table.ProtectSnapshotBoundary(0);
-    const size_t target = Table::kOrderBlockRecords * (Table::kOrderMergeFanout - 1);
+    const size_t target = Table::kOrderBlockRecords * 7;
     const std::vector<size_t> catchup{
         Table::kOrderBlockRecords + Table::kOrderBuildMinRecords,
         Table::kOrderBuildMinRecords,
@@ -396,19 +395,13 @@ void FreshOrderReuse() {
                 "fresh append changed a reader-owned ordered array");
         size_t position = 0;
         std::vector<bool> seen(end, false);
-        std::map<unsigned, size_t> at_level;
-        unsigned last_level = UINT8_MAX;
         bool shares_previous = false;
         for (const auto& run : view->runs) {
             Require(run.first_index == position && run.count != 0,
                     "fresh runs lost contiguous publication coverage");
-            unsigned level = 0;
-            for (size_t count = run.count; count >= Table::kOrderMergeFanout;
-                 count /= Table::kOrderMergeFanout) ++level;
-            Require(run.level == level && level <= last_level &&
-                    ++at_level[level] < Table::kOrderMergeFanout,
-                    "variable catchup violated the geometric fanout bound");
-            last_level = level;
+            // No search was counted, so every run is one fresh piece.
+            Require(run.count <= Table::kOrderBlockRecords && run.search_cost == 0,
+                    "variable catchup merged runs no search had paid for");
             const bool shared = previous && std::any_of(previous->runs.begin(), previous->runs.end(),
                 [&](const auto& old) { return old.entries == run.entries; });
             shares_previous = shares_previous || shared;
@@ -433,10 +426,8 @@ void FreshOrderReuse() {
         previous = std::move(view);
         published = end;
     }
-    size_t levels = 1;
-    for (size_t n = target; n >= Table::kOrderMergeFanout; n /= Table::kOrderMergeFanout) ++levels;
-    Require(new_entries <= target * (levels + 1),
-            "small appends recopied growing partial prefixes instead of geometric reuse");
+    Require(new_entries == target,
+            "small appends recopied published pieces instead of sharing them");
     Require(first_reader->indexed_records == Table::kOrderBuildMinRecords,
             "fresh builds replaced a retained first view");
     for (uint64_t boundary : {uint64_t{17}, uint64_t{target / 2}, uint64_t{target}}) {
@@ -454,6 +445,50 @@ void FreshOrderReuse() {
     }
     std::cout << "fresh-index records=" << target << " newly-published-entries=" << new_entries << '\n';
 }
+// A run merges into its older neighbour exactly when the searches it has cost
+// reach the merge's cost, and never before: four 512-record pieces, each
+// search costing each run SearchSteps(512) = 10 comparisons, and a pair merge
+// costing 1,024. 102 searches pay 1,020 (no merge); the 103rd pays 1,030 and
+// merges both pairs; enough further searches consolidate one run.
+void SearchPaidMerges() {
+    constexpr size_t budget = 512u << 10;
+    Table table(budget, 128, budget);
+    table.ProtectSnapshotBoundary(0);
+    constexpr size_t pieces = 4;
+    const size_t records = pieces * Table::kOrderBlockRecords;
+    for (size_t sequence = 0; sequence < records; ++sequence) {
+        const auto key = Key(sequence * 7919 % 1000003);
+        const uint8_t value = static_cast<uint8_t>(sequence % 251);
+        Require(table.Put(reinterpret_cast<const uint8_t*>(key.data()), key.size(),
+                          &value, 1, sequence) == Table::PutResult::kInserted,
+                "search-paid merge fixture did not fit");
+        if (table.PublishedRecordCount() % Table::kOrderBlockRecords == 0)
+            Require(table.OrderIndex(table.PublishedRecordCount()) != nullptr, "piece build failed");
+    }
+    const auto check = [&](size_t runs, const char* why) {
+        const auto view = table.OrderIndex(records);
+        Require(view && view->indexed_records == records && view->runs.size() == runs, why);
+        size_t position = 0;
+        for (const auto& run : view->runs) {
+            Require(run.first_index == position, "merged runs lost contiguous coverage");
+            position += run.count;
+            for (size_t i = 1; i < run.count; ++i)
+                Require(!table.EntryLess(run.entries[i], run.entries[i - 1]), "merged run is not sorted");
+        }
+        Require(position == records, "merged runs lost records");
+    };
+    check(pieces, "unsearched pieces merged");
+    const uint64_t pair_cost = Table::MergeSteps(Table::kOrderBlockRecords, Table::kOrderBlockRecords);
+    const uint64_t steps = Table::SearchSteps(Table::kOrderBlockRecords);
+    const uint64_t paid_at = (pair_cost + steps - 1) / steps;
+    for (uint64_t search = 0; search + 1 < paid_at; ++search) table.CountOrderSearch();
+    check(pieces, "a merge ran before its searches paid for it");
+    table.CountOrderSearch();
+    check(pieces / 2, "a merge whose searches paid for it did not run");
+    for (size_t search = 0; search < 64 * records; ++search) table.CountOrderSearch();
+    check(1, "a view searched far more often than it grows did not consolidate");
+    std::cout << "search-paid merges: pair paid after " << paid_at << " searches\n";
+}
 void BoundedOrderViews() {
     constexpr size_t budget = 512u << 10;
     Table table(budget, 128, budget);
@@ -468,6 +503,10 @@ void BoundedOrderViews() {
         if (result == Table::PutResult::kFull) break;
         Require(result == Table::PutResult::kInserted, "ordered-view insertion failed");
         if (table.PublishedRecordCount() % Table::kOrderBlockRecords == 0) {
+            // Enough searches to pay for every merge, so each build replaces
+            // runs the retained readers still hold.
+            for (size_t search = 0; search < 4 * Table::kOrderBlockRecords; ++search)
+                table.CountOrderSearch();
             const auto before = table.GetMemoryUsage().order_index;
             auto view = table.OrderIndex(table.PublishedRecordCount());
             Require(table.GetMemoryUsage().BudgetedBytes() <= budget,
@@ -484,8 +523,13 @@ void BoundedOrderViews() {
         Require(table.GetMemoryUsage().BudgetedBytes() <= budget,
                 "writes ignored retained ordered-view memory");
     }
-    Require(indexed && refused && readers.size() > 1,
-            "fixture missed index growth, retained views or capacity refusal");
+    // Readers retain every view, so superseded arrays outgrow the funded
+    // index. One budget answers both ways: a build that does not fit is
+    // refused (and leaks nothing, above), or admission already charges the
+    // retained bytes and writes stop first.
+    Require(indexed && readers.size() > 1 &&
+            (refused || table.GetMemoryUsage().order_index_reservation == 0),
+            "fixture missed index growth or retained-view pressure on the budget");
     for (const auto& view : readers) {
         size_t count = 0;
         for (const auto& run : view->runs) {
@@ -581,6 +625,7 @@ int main() {
         BoundariesAndVisibility();
         IncrementalOrderReuse();
         FreshOrderReuse();
+        SearchPaidMerges();
         BoundedOrderViews();
         OrderedBinaryKeys();
         std::cout << "PASS bounded memtable snapshot history, overwrite churn, types, empty keys and reuse\n";

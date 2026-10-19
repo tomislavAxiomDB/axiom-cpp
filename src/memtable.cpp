@@ -738,6 +738,7 @@ bool Memtable::GetAtSequence(const uint8_t* key, size_t key_len, uint64_t read_s
     // The index accounts for every live allocation within the same resident
     // budget as records and flush workspace. A refused build leaves a readable
     // old index plus an immutable tail.
+    CountOrderSearch();
     const auto index = const_cast<Memtable*>(this)->OrderIndex(published);
     const MemSpan probe{key, static_cast<uint32_t>(key_len)};
     const uint64_t prefix = KeyPrefix(key, static_cast<uint32_t>(key_len));
@@ -895,23 +896,30 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
     if (!allow_build) return state;
     // Publish immutable fresh pieces instead of leaving a full block's tail
     // to be filtered again by every bounded scan. Existing pieces are shared;
-    // their arrays change only at a geometric merge, never at the next append.
-    if (published_records <= (state ? state->indexed_records : 0)) return state;
-    // Below the batch threshold the scan's tail filter handles the unindexed
-    // records; rebuilding per scan measured 61M builds over 100M scans.
-    if (!force && state &&
-        published_records - state->indexed_records < kOrderBuildMinRecords)
-        return state;
+    // their arrays change only at a merge, never at the next append. Below the
+    // batch threshold the scan's tail filter handles the unindexed records;
+    // rebuilding per scan measured 61M builds over 100M scans.
+    const auto grows = [&](const std::shared_ptr<const OrderIndexState>& s) {
+        const size_t covered = s ? s->indexed_records : 0;
+        return published_records > covered &&
+               (force || !s || published_records - covered >= kOrderBuildMinRecords);
+    };
+    // With nothing to add, build only for a merge the searches have paid for.
+    const auto merge_due = [](const std::shared_ptr<const OrderIndexState>& s, uint64_t searches) {
+        return s && searches >= s->merge_at_searches;
+    };
+    if (!grows(state) && !merge_due(state, OrderSearches())) return state;
 
     // Never block on another builder: the caller can always fall back to a
     // linear filter of the unindexed records for this one call.
     std::unique_lock<std::mutex> build(order_build_mutex_, std::try_to_lock);
     if (!build.owns_lock()) return state;
     state = std::atomic_load_explicit(&order_state_, std::memory_order_acquire);
+    const uint64_t searches = OrderSearches();
+    const bool grow = grows(state);
+    if (!grow && !merge_due(state, searches)) return state;
     const size_t covered = state ? state->indexed_records : 0;
-    if (published_records <= covered ||
-        (!force && state && published_records - covered < kOrderBuildMinRecords))
-        return state;
+    const size_t target = grow ? published_records : covered;
 
     try {
         const auto allocate_entries = [this](size_t count) {
@@ -927,151 +935,94 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
         // build's fresh pieces (merges only shrink it), so its bytes match the
         // per-piece slots admission funds rather than a doubled capacity.
         next->runs.reserve((state ? state->runs.size() : 0) +
-            (published_records - covered + kOrderBlockRecords - 1) / kOrderBlockRecords);
+            (target - covered + kOrderBlockRecords - 1) / kOrderBlockRecords);
         if (state) next->runs.assign(state->runs.begin(), state->runs.end());
+        // Charge the searches since the previous build to the runs that served
+        // them (the published view's runs; counts change only at a build).
+        const uint64_t elapsed = searches > order_searches_seen_ ? searches - order_searches_seen_ : 0;
+        order_searches_seen_ = searches;
+        for (OrderRun& run : next->runs) run.search_cost += elapsed * SearchSteps(run.count);
         const auto less = [this](const OrderEntry& a, const OrderEntry& b) {
             return EntryLess(a, b);
         };
 
-        // A size class is derived from the actual record count, in the
-        // existing merge fanout. Classes decrease from oldest to newest and
-        // fewer than fanout runs may occupy a class. A published run therefore
-        // participates in a merge only when its class increases. In particular,
-        // a tiny append never recopies the already published growing prefix.
-        const auto level_for = [](size_t count) {
-            uint8_t level = 0;
-            while (count >= kOrderMergeFanout) {
-                count /= kOrderMergeFanout;
-                ++level;
-            }
-            return level;
-        };
-        // Fresh pieces must never wait for a geometric merge. Near the end of a
-        // memtable's life the merge scratch (two arrays of the merged size) no
-        // longer fits the resident budget while small pieces still do; a merge
-        // that does not fit is skipped and its runs stay separate. The previous
-        // all-or-nothing build threw from the charged allocator and published
-        // nothing, so every later scan retried, threw again and linearly
-        // filtered the whole unindexed tail (measured at 1B relational: 3.3
-        // refused builds and 3,873 tail records per scan call, and no sealed
-        // set ever reached the full coverage MergedOrder requires).
-        const auto merge_suffix = [&](size_t first) -> bool {
-            const size_t n = next->runs.size();
-            size_t total = 0;
-            for (size_t i = first; i < n; ++i) total += next->runs[i].count;
-            if (total >= order_merge_refused_entries_) return false;
-            const size_t merge_bytes = 2 * total * sizeof(OrderEntry) +
-                ((n - first + 1) / 2 + 1) * sizeof(size_t);
-            if (!OrderIndexBytesFit(merge_bytes)) {
-                order_merge_refused_entries_ = total;
+        // Fresh pieces must never wait for a merge, and a merge never waits for
+        // budget: admission funds one merge output beside the fresh pieces
+        // (OrderIndexReserveBytes). A merge that still does not fit (readers
+        // retain superseded views beyond the funded index) is skipped and its
+        // runs stay separate until a later build. The previous all-or-nothing
+        // build threw from the charged allocator and published nothing, so
+        // every later scan retried, threw again and linearly filtered the whole
+        // unindexed tail (measured at 1B relational: 3.3 refused builds and
+        // 3,873 tail records per scan call, and no sealed set ever reached the
+        // full coverage MergedOrder requires).
+        const auto merge_into_older = [&](size_t older) -> bool {
+            const OrderRun& a = next->runs[older];
+            const OrderRun& b = next->runs[older + 1];
+            const size_t total = static_cast<size_t>(a.count) + b.count;
+            if (!OrderIndexBytesFit(total * sizeof(OrderEntry))) {
+                OrderIndexMergeRefusalCounter().fetch_add(1, std::memory_order_relaxed);
                 return false;
             }
-            std::shared_ptr<OrderEntry[]> merged, scratch;
+            std::shared_ptr<OrderEntry[]> merged;
             try {
                 merged = allocate_entries(total);
-                scratch = allocate_entries(total);
             } catch (const std::bad_alloc&) {
                 // Concurrent record admission consumed the checked headroom.
-                order_merge_refused_entries_ = total;
+                OrderIndexMergeRefusalCounter().fetch_add(1, std::memory_order_relaxed);
                 return false;
             }
-            OrderEntry* out = merged.get();
-            OrderEntry* tmp = scratch.get();
-            // Merge adjacent pairs, preserving the original temporal run order
-            // for exact ties. Boundaries use only the actual source count and
-            // are charged along with both arrays and every retained old view.
-            std::vector<size_t, OrderAllocator<size_t>> bounds{OrderAllocator<size_t>(this)};
-            bounds.reserve((n - first + 1) / 2 + 1);
-            size_t offset = 0;
-            for (size_t i = first; i < n; i += 2) {
-                bounds.push_back(offset);
-                const auto& a = next->runs[i];
-                if (i + 1 < n) {
-                    const auto& b = next->runs[i + 1];
-                    std::merge(a.entries.get(), a.entries.get() + a.count,
-                               b.entries.get(), b.entries.get() + b.count,
-                               out + offset, less);
-                    offset += a.count + b.count;
-                } else {
-                    std::copy(a.entries.get(), a.entries.get() + a.count, out + offset);
-                    offset += a.count;
-                }
-            }
-            bounds.push_back(total);
-            size_t segments = bounds.size() - 1;
-            while (segments > 1) {
-                size_t output_segments = 0;
-                for (size_t i = 0; i < segments; i += 2) {
-                    const size_t begin = bounds[i];
-                    const size_t middle = bounds[i + 1];
-                    const size_t end = bounds[std::min(i + 2, segments)];
-                    if (i + 1 < segments)
-                        std::merge(out + begin, out + middle, out + middle,
-                                   out + end, tmp + begin, less);
-                    else std::copy(out + begin, out + end, tmp + begin);
-                    bounds[output_segments++] = begin;
-                }
-                bounds[output_segments] = total;
-                segments = output_segments;
-                std::swap(out, tmp);
-            }
-            if (out != merged.get()) std::swap(merged, scratch);
+            // The older run first on exact ties keeps temporal run order.
+            std::merge(a.entries.get(), a.entries.get() + a.count,
+                       b.entries.get(), b.entries.get() + b.count, merged.get(), less);
             OrderRun run;
             run.entries = std::move(merged);
             run.count = static_cast<uint32_t>(total);
-            run.first_index = next->runs[first].first_index;
-            run.level = level_for(total);
-            next->runs.resize(first);
-            next->runs.push_back(std::move(run));
+            run.first_index = a.first_index;
+            run.search_cost = a.search_cost;
+            next->runs[older] = std::move(run);
+            next->runs.erase(next->runs.begin() + static_cast<std::ptrdiff_t>(older) + 1);
+            OrderIndexMergeCounter().fetch_add(1, std::memory_order_relaxed);
             return true;
-        };
-        const auto merge_tail = [&]() {
-            for (;;) {
-                const size_t n = next->runs.size();
-                const uint8_t level = next->runs.back().level;
-                size_t first = n - 1;
-                // A builder can catch up on more data than its predecessor.
-                // Collect the entire smaller suffix before copying any of it.
-                while (first != 0 && next->runs[first - 1].level < level) --first;
-                if (first != n - 1) {
-                    if (!merge_suffix(first)) return;
-                    continue;
-                }
-                // Ordered classes make this endpoint check sufficient for all
-                // of the trailing fanout runs to have exactly the same class.
-                if (n >= kOrderMergeFanout &&
-                    next->runs[n - kOrderMergeFanout].level == level) {
-                    if (!merge_suffix(n - kOrderMergeFanout)) return;
-                    continue;
-                }
-                return;
-            }
         };
 
         // The existing block limit bounds private sorting workspace. A final
         // piece contains only fresh published records, even when it is smaller
         // than that limit. It remains immutable and is shared by the next view;
         // there is no carry-prefix replacement or per-write ordered maintenance.
-        for (size_t first = covered; first < published_records;) {
-            const size_t count = std::min(kOrderBlockRecords, published_records - first);
+        for (size_t first = covered; first < target;) {
+            const size_t count = std::min(kOrderBlockRecords, target - first);
             OrderRun run;
             run.entries = allocate_entries(count);
             for (size_t i = 0; i < count; ++i) run.entries[i] = EntryFor(first + i);
             std::sort(run.entries.get(), run.entries.get() + count, less);
             run.count = static_cast<uint32_t>(count);
             run.first_index = static_cast<uint32_t>(first);
-            run.level = level_for(count);
             next->runs.push_back(std::move(run));
-            merge_tail();
             first += count;
         }
-        // A sealed/legacy small view may still consolidate once. Use the same
-        // balanced kernel; allocation refusal keeps the previous complete view
-        // and its readable tail without modifying any reader-owned array.
-        if ((force || max_resident_bytes_ == 0) &&
-            next->runs.size() > 1 && published_records <= kOrderConsolidateMax)
-            merge_suffix(0);
-        next->indexed_records = published_records;
+        // Merge every run whose searches have paid for its merge, newest first;
+        // a merged run is examined next against its own older neighbour.
+        for (size_t j = next->runs.size(); j-- > 1;) {
+            const OrderRun& younger = next->runs[j];
+            if (younger.search_cost < MergeSteps(next->runs[j - 1].count, younger.count)) continue;
+            if (!merge_into_older(j - 1)) break;
+        }
+        // The search count at which the cheapest remaining merge is paid for:
+        // every search charges every run, so each pair's wait is its unpaid
+        // cost over its younger run's search steps. A refused merge waits for
+        // searches that would pay for it again.
+        uint64_t merge_at = UINT64_MAX;
+        for (size_t j = 1; j < next->runs.size(); ++j) {
+            const OrderRun& younger = next->runs[j];
+            const uint64_t cost = MergeSteps(next->runs[j - 1].count, younger.count);
+            const uint64_t owed = younger.search_cost < cost ? cost - younger.search_cost : cost;
+            const uint64_t steps = SearchSteps(younger.count);
+            const uint64_t wait = (owed + steps - 1) / steps;
+            if (wait <= UINT64_MAX - searches) merge_at = std::min(merge_at, searches + wait);
+        }
+        next->merge_at_searches = merge_at;
+        next->indexed_records = target;
         size_t bytes = 0;
         for (const OrderRun& r : next->runs) bytes += r.count * sizeof(OrderEntry);
         next->bytes = bytes;
@@ -1267,6 +1218,7 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
                 else m.reset(new Memtable(max_size, expected_entry_bytes,
                                           max_resident_bytes));
             }
+            m->SetSetSearchCounter(&scan_searches_);
             memtables_.push_back(m.get());
             m.release();
         }

@@ -1322,9 +1322,12 @@ bool Database::ScanSession::HeadWithinEnd(const MemCursor& cursor) const {
 // ── Memtable cursors over the ordered views. ──
 void Database::ScanSession::PrepareMemory() {
     AXIOM_READ_STAGE_SCOPE(memory_stage, ScanMemoryViews);
+    uint64_t active_runs = 0, active_tails = 0, sealed_merged = 0, sealed_runs = 0, sealed_tails = 0, sets = 0;
     for (MemtableSet*& held_set : reader_sets) {
         MemtableSet* const set = held_set;
         if (!set) continue;
+        ++sets;
+        const bool sealed = set->IsLocked();
         const size_t first_cursor = mem.size();
         const size_t first_state = keep_states.size();
         const size_t first_merged = keep_merged.size();
@@ -1375,10 +1378,12 @@ void Database::ScanSession::PrepareMemory() {
                 if (reverse) c.ReverseStart();
                 if (HeadWithinEnd(c)) mem.push_back(c);
             }
+            sealed_merged += mem.size() - first_cursor;
             keep_merged.push_back(std::move(merged));
             release_empty_owner();
             continue;
         }
+        set->CountScanSearch();
         for (Memtable* mt : set->GetMemtables()) {
             const size_t published = mt->PublishedRecordCount();
             if (published == 0) continue;
@@ -1388,6 +1393,7 @@ void Database::ScanSession::PrepareMemory() {
             if (state) {
                 indexed = state->indexed_records;
                 const uint64_t seek_prefix = start_prefix;
+                const size_t first_run_cursor = mem.size();
                 for (const Memtable::OrderRun& run : state->runs) {
                     const Memtable::OrderEntry* lo = run.entries.get();
                     const Memtable::OrderEntry* hi = lo + run.count;
@@ -1414,6 +1420,7 @@ void Database::ScanSession::PrepareMemory() {
                     if (reverse) c.ReverseStart();
                     if (HeadWithinEnd(c)) mem.push_back(c);
                 }
+                (sealed ? sealed_runs : active_runs) += mem.size() - first_run_cursor;
                 keep_states.push_back(std::move(state));
             }
             if (indexed < published) {
@@ -1483,12 +1490,19 @@ void Database::ScanSession::PrepareMemory() {
                     c.count = static_cast<uint32_t>(tail.size());
                     c.pos = 0;
                     mem.push_back(c);
+                    ++(sealed ? sealed_tails : active_tails);
                 }
             }
         }
         release_empty_owner();
     }
     db_.scan_stat_memtable_cursors_.fetch_add(mem.size(), std::memory_order_relaxed);
+    db_.scan_stat_mem_active_runs_.fetch_add(active_runs, std::memory_order_relaxed);
+    db_.scan_stat_mem_active_tails_.fetch_add(active_tails, std::memory_order_relaxed);
+    db_.scan_stat_mem_sealed_merged_.fetch_add(sealed_merged, std::memory_order_relaxed);
+    db_.scan_stat_mem_sealed_runs_.fetch_add(sealed_runs, std::memory_order_relaxed);
+    db_.scan_stat_mem_sealed_tails_.fetch_add(sealed_tails, std::memory_order_relaxed);
+    db_.scan_stat_mem_sets_.fetch_add(sets, std::memory_order_relaxed);
     db_.scan_stat_tail_records_.fetch_add(tail_records, std::memory_order_relaxed);
     db_.scan_stat_index_builds_.fetch_add(Memtable::OrderIndexBuilds() - builds_before,
                                           std::memory_order_relaxed);

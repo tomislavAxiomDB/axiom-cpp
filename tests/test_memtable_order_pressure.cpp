@@ -2,6 +2,8 @@
 // scratch no longer fits must not block publication of fresh pieces. Before,
 // the whole build was refused (an exception from the charged allocator), the
 // view stopped growing and every scan filtered the entire unindexed tail.
+// Admission also funds one merge output, so with no reader retaining an older
+// view no geometric merge is ever refused and the view keeps O(log N) runs.
 #include "memtable.h"
 
 #include <algorithm>
@@ -18,6 +20,7 @@ void Require(bool ok, const char* message) {
 struct Result { size_t records = 0, max_tail = 0, runs = 0; };
 
 Result Fill(size_t budget, size_t build_every) {
+    const uint64_t refusals = Table::OrderIndexMergeRefusals();
     Table table(budget, 128, budget);
     table.ProtectSnapshotBoundary(0);
     Result result;
@@ -53,6 +56,7 @@ Result Fill(size_t budget, size_t build_every) {
         result.runs = view->runs.size();
     }
     result.records = table.PublishedRecordCount();
+    Require(Table::OrderIndexMergeRefusals() == refusals, "a funded geometric merge was refused");
     return result;
 }
 }  // namespace

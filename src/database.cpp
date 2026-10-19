@@ -11091,6 +11091,19 @@ void Database::SmoothingSampleThreadMain() {
                      << "/q" << io.classes[c].queue_ns / 1000000;
             line << '\n';
         }
+        if (ns_since(opened, now) / 1000000000 % 10 == 0) {
+            // Memtable cursor sources and order-index merges (cumulative).
+            line << "[scan-memtable] elapsed_ms=" << ns_since(opened, now) / 1000000
+                 << " scans=" << scan_stat_scans_.load(std::memory_order_relaxed)
+                 << " sets=" << scan_stat_mem_sets_.load(std::memory_order_relaxed)
+                 << " active_runs=" << scan_stat_mem_active_runs_.load(std::memory_order_relaxed)
+                 << " active_tails=" << scan_stat_mem_active_tails_.load(std::memory_order_relaxed)
+                 << " sealed_merged=" << scan_stat_mem_sealed_merged_.load(std::memory_order_relaxed)
+                 << " sealed_runs=" << scan_stat_mem_sealed_runs_.load(std::memory_order_relaxed)
+                 << " sealed_tails=" << scan_stat_mem_sealed_tails_.load(std::memory_order_relaxed)
+                 << " order_merges=" << Memtable::OrderIndexMerges()
+                 << " order_merge_refusals=" << Memtable::OrderIndexMergeRefusals() << '\n';
+        }
         std::cerr << line.str();
         io_prev = io;
         writes_prev = writes;

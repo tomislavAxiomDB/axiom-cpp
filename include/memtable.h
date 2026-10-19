@@ -718,10 +718,9 @@ public:
     //
     // MECHANISM. Completed 512-record blocks of the log are sorted by key into
     // small SlotId arrays, published as an immutable OrderIndexState (atomic
-    // shared_ptr; readers copy the pointer, never lock), and merged
-    // geometrically in the existing fanout so a shard holds O(log N) runs.
-    // Fresh pieces contain only newly published records and are shared by later
-    // views. Below the existing build threshold, or when a builder is busy or
+    // shared_ptr; readers copy the pointer, never lock), and merged when the
+    // searches they cost have paid for the merge (MERGES below). Fresh pieces
+    // contain only newly published records and are shared by later views. Below the existing build threshold, or when a builder is busy or
     // out of budget, the scan filters the captured unindexed tail. A reader
     // never waits for another builder and no write performs ordered maintenance.
     //
@@ -738,8 +737,23 @@ public:
     // record it accepts, so the fresh pieces indexing the published log always
     // fit; without it writes filled the shard to its limit, every build was
     // refused and every scan filtered the whole log (5B YCSB E 2026-10-19:
-    // 479,010 tail records per scan vs 73.6 on 09-20). Geometric merges stay
-    // optional and use only headroom beyond that reservation.
+    // 479,010 tail records per scan vs 73.6 on 09-20). It also funds one merge
+    // output, which no merge exceeds (it holds at most every record), so no
+    // merge waits for budget (12 more bytes per record).
+    //
+    // MERGES. Every search of a view (a scan positioning in it, a historical
+    // point read) costs each run one binary search: SearchSteps(count) key
+    // comparisons. Merging a run into its older neighbour costs one pass,
+    // MergeSteps comparisons. A run merges into its older neighbour once the
+    // searches it has cost reach that merge's cost; the merged run keeps the
+    // older run's account. No merge is done before searches have paid for it,
+    // and a run that keeps being searched never costs more than its merge
+    // before it merges. A view searched far more often than it grows converges
+    // to one run (1B YCSB E: 1,785 memtable cursors per scan under fixed-fanout
+    // geometric merges, 41.6 on 09-20 when every build consolidated, uncharged);
+    // a view that grows far faster than it is searched does no merge work.
+    // Both costs are counted in the same key comparisons: there is no fanout,
+    // size class or threshold.
     //
     // VISIBILITY. A record is published for readers when its slot id has been
     // release-stored AND published_records_ has been release-stored past its
@@ -748,7 +762,6 @@ public:
     // versions stay in the log; the merge above resolves duplicates by
     // sequence number exactly as Get does within a set.
     static constexpr size_t kOrderBlockRecords = 512;
-    static constexpr size_t kOrderMergeFanout = 8;
     // Scan-side CPU (2026-09-06, 1B Workload E at 150K scans/s, 30 cores): 27%
     // of all cycles were memtable order-index probing -- 245 cursors per scan
     // for 0.03 records, and 61M index rebuilds over 100M scans because every
@@ -756,11 +769,9 @@ public:
     // without touching the write path:
     //  * a build is skipped while fewer than kOrderBuildMinRecords records are
     //    unindexed (the scan's linear tail filter covers them);
-    //  * final/legacy small views consolidate to reduce cursor fanout. Growing
-    //    bounded views retain geometric runs, sharing old blocks and merging
-    //    only at fanout transitions instead of recopying the whole prefix.
+    //  * runs merge only once their searches have paid for it (MERGES above),
+    //    sharing old pieces instead of recopying the whole prefix per build.
     static constexpr size_t kOrderBuildMinRecords = 8;
-    static constexpr size_t kOrderConsolidateMax = 65536;
     // One index entry: the key's first eight bytes (big-endian, zero padded)
     // beside the record id. Searching and merging compare the inline prefix
     // and touch the 32-byte record only on a prefix tie, so a lower_bound over
@@ -783,9 +794,17 @@ public:
         std::shared_ptr<OrderEntry[]> entries;  // sorted by (key asc, sequence desc)
         uint32_t count = 0;
         uint32_t first_index = 0;   // covers record indices [first_index, first_index + count)
-        uint8_t level = 0;          // floor(log_fanout(count)); derived from actual data
+        // Key comparisons searches have spent in this run (and in the older
+        // runs it absorbed) since its oldest piece was published.
+        uint64_t search_cost = 0;
     };
-    // Charge live index arrays, replacement scratch and views retained by other
+    // Binary search of a run: comparisons std::lower_bound makes over `count`.
+    static uint64_t SearchSteps(size_t count) {
+        return count == 0 ? 0 : 64 - static_cast<uint64_t>(__builtin_clzll(count));
+    }
+    // Merging two runs: one comparison per entry written.
+    static uint64_t MergeSteps(size_t older, size_t younger) { return older + younger; }
+    // Charge live index arrays, merge outputs and views retained by other
     // readers. The shared accounting owner survives every allocated view.
     template<class T> class OrderAllocator {
     public:
@@ -821,7 +840,20 @@ public:
         std::vector<OrderRun, OrderAllocator<OrderRun>> runs; // contiguous from record 0
         size_t indexed_records = 0;      // records [0, indexed_records) are inside runs
         size_t bytes = 0;                // sum of run array bytes
+        // Search count (OrderSearches) at which the cheapest merge is paid for.
+        uint64_t merge_at_searches = UINT64_MAX;
     };
+    // Searches of this memtable's view: scans of its set plus its own
+    // historical point reads. Callers count before they search.
+    void CountOrderSearch() const { own_searches_.fetch_add(1, std::memory_order_relaxed); }
+    uint64_t OrderSearches() const {
+        const auto* set = set_searches_.load(std::memory_order_acquire);
+        return own_searches_.load(std::memory_order_relaxed) +
+               (set ? set->load(std::memory_order_relaxed) : 0);
+    }
+    void SetSetSearchCounter(const std::atomic<uint64_t>* counter) {
+        set_searches_.store(counter, std::memory_order_release);
+    }
     size_t PublishedRecordCount() const {
         return published_records_.load(std::memory_order_acquire);
     }
@@ -844,6 +876,13 @@ public:
     // Number of builds that extended an ordered view (diagnostic).
     static uint64_t OrderIndexBuilds() {
         return OrderIndexBuildCounter().load(std::memory_order_relaxed);
+    }
+    // Geometric merges done and refused by the resident budget (diagnostic).
+    static uint64_t OrderIndexMerges() {
+        return OrderIndexMergeCounter().load(std::memory_order_relaxed);
+    }
+    static uint64_t OrderIndexMergeRefusals() {
+        return OrderIndexMergeRefusalCounter().load(std::memory_order_relaxed);
     }
     // Order for the sorted runs: key ascending, then sequence DESCENDING. A
     // superseded version stays in the log beside its replacement; putting the
@@ -1031,9 +1070,12 @@ private:
     std::atomic<size_t> published_records_{0};
     std::shared_ptr<const OrderIndexState> order_state_;
     std::mutex order_build_mutex_;
-    // Smallest merge (entries) refused by the resident budget in this
-    // memtable incarnation; guarded by order_build_mutex_.
-    size_t order_merge_refused_entries_ = SIZE_MAX;
+    // Search accounting (see MERGES): the owning set's scan count, this
+    // memtable's own point-read searches, and the total at the last build
+    // (guarded by order_build_mutex_).
+    std::atomic<const std::atomic<uint64_t>*> set_searches_{nullptr};
+    mutable std::atomic<uint64_t> own_searches_{0};
+    uint64_t order_searches_seen_ = 0;
     std::shared_ptr<std::atomic<size_t>> order_index_bytes_ =
         std::make_shared<std::atomic<size_t>>(0);
     void ReserveOrderIndexBytes(size_t bytes) {
@@ -1050,46 +1092,57 @@ private:
                (used <= max_resident_bytes_ && bytes <= max_resident_bytes_ - used);
     }
     // Index bytes admission funds for `records` log records: what the design
-    // charges for their steady index. One entry per record; for each fresh
-    // piece (one per complete block, plus a final piece) its array's
-    // shared_ptr control block (counts, pointer, deleter, allocator) and its
-    // slot in both the published and the next state's run vector; and the two
-    // states themselves (allocate_shared control block, state, allocator).
-    // Merge scratch is not funded: merges are optional (see OrderIndex).
+    // charges for their index, including the geometric merges that keep it at
+    // O(log N) runs. One entry per record; for each fresh piece (one per
+    // complete block, plus a final piece) its array's shared_ptr control block
+    // (counts, pointer, deleter, allocator) and its slot in both the published
+    // and the next state's run vector; the two states
+    // themselves (allocate_shared control block, state, allocator); and one
+    // merge output, which no merge exceeds (it holds at most every record).
+    // Without the merge output a full shard refused every merge and kept one
+    // run per 512-record piece (1B YCSB E 2026-10-19: 1,785 memtable cursors
+    // per scan vs 41.6 on 09-20).
     static constexpr size_t kOrderSharedControlBytes =
         2 * sizeof(void*) + sizeof(void*) + 2 * sizeof(OrderAllocator<char>) + sizeof(size_t);
     static size_t OrderIndexReserveBytes(size_t records) {
         const size_t pieces = (records + kOrderBlockRecords - 1) / kOrderBlockRecords + 1;
         const size_t state = kOrderSharedControlBytes + sizeof(OrderIndexState);
         const size_t per_piece = 2 * sizeof(OrderRun) + kOrderSharedControlBytes;
-        return records * sizeof(OrderEntry) + pieces * per_piece + 2 * state;
+        return 2 * records * sizeof(OrderEntry) + pieces * per_piece + 2 * state;
     }
     // Resident bytes with the index charged at what is allocated now or what
-    // admission funds for `records`, whichever is larger (merge transients and
-    // views retained by other readers can exceed the funded steady index).
+    // admission funds for `records`, whichever is larger (views retained by
+    // other readers can exceed the funded index).
     size_t AdmissionResidentBytesLocked(size_t records) const {
         const size_t allocated = order_index_bytes_->load(std::memory_order_relaxed);
         return ResidentBytesLocked() - allocated +
                std::max(allocated, OrderIndexReserveBytes(records));
     }
     // A builder asks before a geometric merge instead of letting the charged
-    // allocator throw. A merge is optional, so it may use only headroom beyond
-    // the funded index, never the funding fresh pieces rely on. Resident bytes
-    // of a live memtable only grow, so once a merge of some size does not fit,
-    // no larger merge will fit either.
+    // allocator throw. Admission funds one merge output beside the fresh
+    // pieces, so a merge fits unless readers still retain superseded views
+    // beyond the funded index; those are released when the readers finish, and
+    // a later build retries.
     bool OrderIndexBytesFit(size_t bytes) const {
         std::shared_lock<std::shared_mutex> lock(rw_lock_);
-        if (!max_resident_bytes_) return true;
-        const size_t used = AdmissionResidentBytesLocked(rec_count_) + range_workspace_bytes_ +
-                           SnapshotCandidateCountLocked() * sizeof(MemtableRecord);
-        return used <= max_resident_bytes_ && bytes <= max_resident_bytes_ - used;
+        return OrderIndexBytesFitLocked(bytes);
     }
     static std::atomic<uint64_t>& OrderIndexBuildCounter() {
         static std::atomic<uint64_t> v{0};
         return v;
     }
+    static std::atomic<uint64_t>& OrderIndexMergeCounter() {
+        static std::atomic<uint64_t> v{0};
+        return v;
+    }
+    static std::atomic<uint64_t>& OrderIndexMergeRefusalCounter() {
+        static std::atomic<uint64_t> v{0};
+        return v;
+    }
     void ResetOrderIndexLocked() {
-        order_merge_refused_entries_ = SIZE_MAX;
+        set_searches_.store(nullptr, std::memory_order_release);
+        own_searches_.store(0, std::memory_order_relaxed);
+        order_searches_seen_ = 0;
         std::atomic_store_explicit(
             &order_state_, std::shared_ptr<const OrderIndexState>{},
             std::memory_order_release);
@@ -1437,6 +1490,8 @@ public:
         std::vector<std::shared_ptr<const Memtable::OrderIndexState>> keep;
     };
     std::shared_ptr<const MergedOrderIndex> MergedOrder(bool allow_build = true);
+    // A scan is about to search every shard's ordered view (Memtable MERGES).
+    void CountScanSearch() { scan_searches_.fetch_add(1, std::memory_order_relaxed); }
 
     // Check if all memtables are full
     bool AreAllFull() const;
@@ -1586,6 +1641,7 @@ private:
     std::atomic<size_t> lease_misses_{0};
     std::shared_ptr<const MergedOrderIndex> merged_order_;
     std::mutex merged_build_mutex_;
+    std::atomic<uint64_t> scan_searches_{0};   // scans that searched every shard's view
     std::atomic<bool> is_locked_;
     // In-flight writers that have SELECTED a memtable from this set but have
     // not finished storing yet. Lock() only stops FUTURE selections; without

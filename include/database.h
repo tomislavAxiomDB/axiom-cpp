@@ -2186,6 +2186,15 @@ private:
     mutable std::atomic<uint64_t> scan_stat_device_ns_{0};
     mutable std::atomic<uint64_t> scan_stat_device_ops_{0};
     mutable std::atomic<uint64_t> scan_stat_memtable_cursors_{0};
+    // Memtable cursor sources (diagnostic): the active set's index runs and
+    // tails; sealed sets' merged views, and their per-shard runs and tails
+    // when no merged view was available.
+    mutable std::atomic<uint64_t> scan_stat_mem_active_runs_{0};
+    mutable std::atomic<uint64_t> scan_stat_mem_active_tails_{0};
+    mutable std::atomic<uint64_t> scan_stat_mem_sealed_merged_{0};
+    mutable std::atomic<uint64_t> scan_stat_mem_sealed_runs_{0};
+    mutable std::atomic<uint64_t> scan_stat_mem_sealed_tails_{0};
+    mutable std::atomic<uint64_t> scan_stat_mem_sets_{0};
     mutable std::atomic<uint64_t> scan_stat_tail_records_{0};
     mutable std::atomic<uint64_t> scan_stat_tail_candidates_{0};
     mutable std::atomic<uint64_t> scan_stat_index_builds_{0};
