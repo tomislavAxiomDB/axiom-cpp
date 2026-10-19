@@ -480,7 +480,26 @@ public:
     //            opens to the cap so idle-time folds run at device speed.
     //            Knobs: AXIOM_IO_BG_LATENCY_FACTOR (1.5), AXIOM_IO_BG_FLOOR_UNITS
     //            (64 = 256 KiB), AXIOM_IO_BG_CAP_UNITS (16384 = 64 MiB).
-    enum class Mode : int { kOps = 0, kUnits = 1, kOff = 2, kLatency = 3 };
+    //   pressure  PIPELINE FULLNESS SPLITS THE DEVICE. Every class's pressure
+    //            is how full its own pipeline is against that pipeline's
+    //            configured capacity, measured live:
+    //              Gets, scan waves   outstanding operations / callers inside
+    //                                 the engine (callers blocked on reads);
+    //              WAL write/fsync    outstanding operations / callers inside;
+    //              flush writes       immutable memtable sets / their stop limit;
+    //              compaction I/O     merge debt (normalised tier pressure,
+    //                                 200 = stop) or, while an optional fold
+    //                                 runs, the fraction of scan read work it
+    //                                 removes, whichever is larger.
+    //            A class may hold in flight its fullness's share, fullness /
+    //            sum(fullness of classes with requests outstanding), of the
+    //            requests in the I/O queue at that moment; one with nothing in
+    //            flight may always issue one; with no fullness anywhere nothing
+    //            waits. Nothing is learned or tuned: every input is a measured
+    //            count against a configured capacity. WAL writes/fsyncs (commit
+    //            path, WAL mutex) never wait; they count toward the others'
+    //            shares like every class.
+    enum class Mode : int { kOps = 0, kUnits = 1, kOff = 2, kLatency = 3, kPressure = 4 };
     static Mode ModeFromEnv() {
         const char* e = std::getenv("AXIOM_IO_SCHED_MODE");
         if (e == nullptr || e[0] == '\0') return Mode::kLatency;
@@ -489,6 +508,7 @@ public:
         if (e[0] == 'l' || e[0] == 'L') return Mode::kLatency;
         if (e[0] == 'u' || e[0] == 'U') return Mode::kUnits;
         if (e[0] == 'o' && (e[1] == 'f' || e[1] == 'F')) return Mode::kOff;
+        if (e[0] == 'p' || e[0] == 'P') return Mode::kPressure;
         if (e[0] == 'o' || e[0] == 'O') return Mode::kOps;
         return Mode::kLatency;
     }
@@ -498,6 +518,7 @@ public:
             case Mode::kUnits: return "legacy-units";
             case Mode::kOff: return "off";
             case Mode::kLatency: return "latency";
+            case Mode::kPressure: return "pressure";
         }
         return "?";
     }
@@ -563,6 +584,12 @@ public:
         uint64_t idle_opens = 0;      // ticks with no foreground traffic
         uint64_t bg_waits = 0;        // background acquisitions that had to wait
         uint64_t bg_wait_ns = 0;
+        // pressure engine
+        std::array<double, IoAccount::kNumClasses> pr_weight{};      // pipeline fullness
+        std::array<uint64_t, IoAccount::kNumClasses> pr_outstanding{};
+        std::array<uint64_t, IoAccount::kNumClasses> pr_inflight{};
+        std::array<uint64_t, IoAccount::kNumClasses> pr_latency_us{}; // unused by this engine (0)
+        uint64_t pr_steps = 0;                                        // callers inside, last push
         std::array<ClassStats, IoAccount::kNumClasses> classes{};
     };
 
@@ -744,6 +771,143 @@ public:
         tick_lock_.store(0, std::memory_order_release);
     }
 
+
+    // ─── pressure engine (see Mode::kPressure) ───
+    // The database registers the live pipeline gauges the fullness is read
+    // from, and pushes how many callers are inside the engine.
+    void RegisterPressurePipeline(const std::atomic<size_t>* immutable_sets, size_t stop_sets,
+                                  const std::atomic<uint32_t>* tier_pressure_pct) {
+        pr_stop_sets_.store(stop_sets, std::memory_order_relaxed);
+        pr_tier_pct_.store(tier_pressure_pct, std::memory_order_release);
+        pr_immutable_sets_.store(immutable_sets, std::memory_order_release);
+    }
+    void UnregisterPressurePipeline(const std::atomic<size_t>* immutable_sets) {
+        const std::atomic<size_t>* expected = immutable_sets;
+        if (pr_immutable_sets_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel))
+            pr_tier_pct_.store(nullptr, std::memory_order_release);
+    }
+    void SetCallersInside(uint64_t callers) {
+        pr_callers_.store(callers, std::memory_order_relaxed);
+        NotifyPressureWaiters();
+    }
+    // Fraction of scan read work the running optional fold removes (0 = none).
+    void SetFoldRelief(double fraction) {
+        pr_fold_relief_.store(std::clamp(fraction, 0.0, 1.0), std::memory_order_relaxed);
+        NotifyPressureWaiters();
+    }
+
+    // How full class c's own pipeline is against its configured capacity.
+    long double PressureFullness(size_t c) const {
+        switch (static_cast<IoAccount::Class>(c)) {
+            case IoAccount::kGetRead:
+            case IoAccount::kScanRead:
+            case IoAccount::kWalWrite:
+            case IoAccount::kWalFsync: {
+                const uint64_t callers = pr_callers_.load(std::memory_order_relaxed);
+                const uint64_t ops = pr_out_ops_[c].load();
+                return callers == 0 ? 0.0L
+                    : std::min<long double>(1.0L, static_cast<long double>(ops) / callers);
+            }
+            case IoAccount::kFlushWrite: {
+                const auto* sets = pr_immutable_sets_.load(std::memory_order_acquire);
+                const size_t stop = pr_stop_sets_.load(std::memory_order_relaxed);
+                return sets == nullptr || stop == 0 ? 0.0L
+                    : std::min<long double>(1.0L, static_cast<long double>(sets->load(std::memory_order_relaxed)) / stop);
+            }
+            case IoAccount::kCompactRead:
+            case IoAccount::kCompactWrite: {
+                const auto* tier = pr_tier_pct_.load(std::memory_order_acquire);
+                const long double debt = tier == nullptr ? 0.0L
+                    : std::min<long double>(1.0L, tier->load(std::memory_order_relaxed) / 200.0L);
+                return std::max<long double>(debt, pr_fold_relief_.load(std::memory_order_relaxed));
+            }
+            default: return 0.0L;
+        }
+    }
+
+    // A class's share of the requests now in the I/O queue: its fullness over
+    // the sum for every class with requests outstanding.
+    bool PressureFits(size_t c, uint64_t r) const {
+        long double total = 0, mine = 0;
+        uint64_t queue = 0;
+        for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
+            queue += pr_inflight_[i].load();
+            if (pr_out_[i].load() == 0) continue;
+            const long double f = PressureFullness(i);
+            total += f;
+            if (i == c) mine = f;
+        }
+        const uint64_t held = pr_inflight_[c].load();
+        if (held == 0 || total <= 0) return true;
+        return static_cast<long double>(held + r) * total <=
+               static_cast<long double>(queue + r) * mine;
+    }
+
+    bool PressureNeverWaits(IoAccount::Class c) const {
+        return c == IoAccount::kWalWrite || c == IoAccount::kWalFsync ||
+               (pr_flush_exempt_ && c == IoAccount::kFlushWrite);
+    }
+
+    Ticket AcquirePressure(IoAccount::Class io_class, size_t bytes, uint32_t requests) {
+        Ticket t;
+        t.io_class = io_class;
+        t.requested_units = WorkUnits(bytes);
+        t.depth_weight = std::max<uint32_t>(1, requests);
+        t.valid = true;
+        t.foreground = IsForeground(io_class);
+        const size_t c = static_cast<size_t>(io_class);
+        const uint64_t r = t.depth_weight;
+        const uint64_t arrival_ns = NowNs();
+        pr_out_ops_[c].fetch_add(1);
+        pr_out_[c].fetch_add(r);
+        bool waited = false;
+        // WAL writes and fsyncs are on the commit path, serialized by the WAL
+        // mutex: they never wait here, but count toward the others' shares.
+        if (PressureNeverWaits(io_class) || PressureFits(c, r)) {
+            pr_inflight_[c].fetch_add(r);
+        } else {
+            waited = true;
+            std::unique_lock<std::mutex> lk(pr_mu_[c]);
+            pr_waiters_[c].fetch_add(1);
+            // Every change that can widen this class's share notifies under
+            // this mutex, so the re-check below cannot miss it.
+            pr_cv_[c].wait(lk, [&] { return PressureFits(c, r); });
+            pr_waiters_[c].fetch_sub(1);
+            pr_inflight_[c].fetch_add(r);
+        }
+        if (waited) {
+            const uint64_t w = NowNs() - arrival_ns;
+            t.queued_ns = w;
+            lt_class_wait_ns_[c].fetch_add(w, std::memory_order_relaxed);
+        }
+        lt_class_grants_[c].fetch_add(1, std::memory_order_relaxed);
+        lt_class_inflight_[c].fetch_add(t.requested_units, std::memory_order_relaxed);
+        return t;
+    }
+
+    void CompletePressure(const Ticket& t, uint64_t service_ns, size_t bytes) {
+        const size_t c = static_cast<size_t>(t.io_class);
+        const uint64_t r = t.depth_weight;
+        const uint64_t units = std::max<uint64_t>(1, bytes == 0 ? t.requested_units : WorkUnits(bytes));
+        lt_class_service_ns_[c].fetch_add(service_ns, std::memory_order_relaxed);
+        lt_class_units_[c].fetch_add(units, std::memory_order_relaxed);
+        lt_class_inflight_[c].fetch_sub(
+            std::min<uint64_t>(t.requested_units, lt_class_inflight_[c].load(std::memory_order_relaxed)),
+            std::memory_order_relaxed);
+        pr_inflight_[c].fetch_sub(r);
+        pr_out_[c].fetch_sub(r);
+        pr_out_ops_[c].fetch_sub(1);
+        NotifyPressureWaiters();
+    }
+
+    void NotifyPressureWaiters() {
+        for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
+            if (pr_waiters_[i].load() == 0) continue;
+            { std::lock_guard<std::mutex> lk(pr_mu_[i]); }
+            pr_cv_[i].notify_all();
+        }
+    }
+
     // `requests` is the number of device requests the operation will issue
     // (a scan wave: one per visible run). It weights issue depth only under
     // Mode::kUnits; bytes drive the work units and the rate estimate in every
@@ -753,6 +917,7 @@ public:
         if (index >= classes_.size()) return {};
         if (mode_ == Mode::kOff) return {};
         if (mode_ == Mode::kLatency) return AcquireLatency(io_class, bytes, requests);
+        if (mode_ == Mode::kPressure) return AcquirePressure(io_class, bytes, requests);
         const uint64_t units = WorkUnits(bytes);
         const uint32_t weight = mode_ == Mode::kUnits ? std::max<uint32_t>(1, requests) : 1u;
         const uint64_t arrival_ns = NowNs();
@@ -803,6 +968,7 @@ public:
     void Complete(const Ticket& ticket, uint64_t service_ns, size_t bytes) {
         if (!ticket.valid) return;
         if (mode_ == Mode::kLatency) { CompleteLatency(ticket, service_ns, bytes); return; }
+        if (mode_ == Mode::kPressure) { CompletePressure(ticket, service_ns, bytes); return; }
         std::lock_guard<std::mutex> lock(mutex_);
         const size_t index = static_cast<size_t>(ticket.io_class);
         if (index >= classes_.size()) return;
@@ -833,9 +999,37 @@ public:
                              std::memory_order_relaxed);
         flush_pressure_.store(std::min<uint32_t>(flush_pressure, 200),
                               std::memory_order_relaxed);
+        // A pipeline gauge moved: pressure-mode shares moved with it.
+        if (mode_ == Mode::kPressure) NotifyPressureWaiters();
     }
 
     Stats GetStats() const {
+        if (mode_ == Mode::kPressure) {
+            Stats st;
+            st.mode = mode_;
+            st.adaptive = true;
+            uint64_t inflight = 0;
+            for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
+                st.pr_weight[i] = static_cast<double>(PressureFullness(i));
+                st.pr_outstanding[i] = pr_out_[i].load(std::memory_order_relaxed);
+                st.pr_inflight[i] = pr_inflight_[i].load(std::memory_order_relaxed);
+                st.pr_latency_us[i] = 0;
+                inflight += st.pr_inflight[i];
+                ClassStats& c = st.classes[i];
+                c.grants = lt_class_grants_[i].load(std::memory_order_relaxed);
+                c.queue_ns = lt_class_wait_ns_[i].load(std::memory_order_relaxed);
+                c.service_ns = lt_class_service_ns_[i].load(std::memory_order_relaxed);
+                c.service_units = lt_class_units_[i].load(std::memory_order_relaxed);
+                c.inflight = st.pr_inflight[i];
+                c.queued = st.pr_outstanding[i] - std::min(st.pr_outstanding[i], st.pr_inflight[i]);
+            }
+            st.pr_steps = pr_callers_.load(std::memory_order_relaxed);
+            st.inflight = static_cast<uint32_t>(std::min<uint64_t>(inflight, UINT32_MAX));
+            st.slots = st.inflight;
+            st.tier_pressure = tier_pressure_.load(std::memory_order_relaxed);
+            st.flush_pressure = flush_pressure_.load(std::memory_order_relaxed);
+            return st;
+        }
         if (mode_ == Mode::kLatency) {
             Stats st;
             st.mode = mode_;
@@ -1139,6 +1333,24 @@ private:
     long double virtual_floor_ = 0;
     std::atomic<uint32_t> tier_pressure_{0};
     std::atomic<uint32_t> flush_pressure_{0};
+
+    // ─── pressure engine state (fixed size; nothing scales with items) ───
+    // A/B switch for the 2026-10-19 evaluation only: flush writes never wait.
+    const bool pr_flush_exempt_ = [] {
+        const char* e = std::getenv("AXIOM_IO_PRESSURE_FLUSH_EXEMPT");
+        return e != nullptr && e[0] == '1';
+    }();
+    std::atomic<uint64_t> pr_out_[IoAccount::kNumClasses]{};        // outstanding requests
+    std::atomic<uint64_t> pr_out_ops_[IoAccount::kNumClasses]{};    // outstanding operations
+    std::atomic<uint64_t> pr_inflight_[IoAccount::kNumClasses]{};   // issued requests
+    std::atomic<uint32_t> pr_waiters_[IoAccount::kNumClasses]{};
+    std::mutex pr_mu_[IoAccount::kNumClasses];                     // waiters of one class only
+    std::condition_variable pr_cv_[IoAccount::kNumClasses];
+    std::atomic<uint64_t> pr_callers_{0};
+    std::atomic<double> pr_fold_relief_{0};
+    std::atomic<const std::atomic<size_t>*> pr_immutable_sets_{nullptr};
+    std::atomic<size_t> pr_stop_sets_{0};
+    std::atomic<const std::atomic<uint32_t>*> pr_tier_pct_{nullptr};
 
     // ─── latency engine state (fixed size; nothing scales with items) ───
     static constexpr uint64_t kTickCompletions = 256;      // power of two

@@ -163,6 +163,12 @@ Database::Database(const DatabaseConfig& config)
       next_sequence_number_(0),
       next_wal_id_(0) {
     scan_fold_policy_ = ScanFoldPolicy(config_.optional_compaction_mode);
+    // The pressure scheduler reads this database's pipeline fullness live.
+    IoScheduler::Instance().RegisterPressurePipeline(
+        &immutable_memtable_sets_,
+        config_.flush_backlog_stop_sets != 0 ? config_.flush_backlog_stop_sets
+                                             : config_.max_immutable_memtable_sets,
+        &tier_runs_pct_);
     std::cerr << "[config] optional_compaction_mode="
               << OptionalCompactionModeName(config_.optional_compaction_mode) << '\n';
     // Create data directory if it doesn't exist
@@ -1262,6 +1268,7 @@ Database::~Database() {
     catch (const std::system_error& error) {
         std::fprintf(stderr, "[shutdown] durability failure: %s\n", error.what());
     }
+    IoScheduler::Instance().UnregisterPressurePipeline(&immutable_memtable_sets_);
     // Healthy Shutdown retains raw routing-observer lifetimes. Observers must
     // have left before destruction, as for an ordinary healthy closed DB.
     if (shutdown_io_.terminal_routing_stop()) RetireTerminalRouting();
@@ -1999,6 +2006,7 @@ Database::ForegroundLoad Database::SampleForegroundLoad() {
         now - foreground_load_ns_ < CompactionExecutor::kGateRecheckNs)
         return foreground_load_;
     const auto callers = caller_slack_.Sum();
+    IoScheduler::Instance().SetCallersInside(callers.active);
     const uint64_t writes = ForegroundWriteBytes();
     const uint64_t reads = scan_stat_device_bytes_.load(std::memory_order_relaxed) +
         stat_get_page_reads_.load(std::memory_order_relaxed) * 4096ull;
@@ -8874,6 +8882,24 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             else if (filter_publication.owns_lock()) filter_publication.unlock();
         }
         const auto retention = snapshots_.Capture(write_sequences_, next_sequence_number_);
+        // An optional fold has no backlog of its own: its pipeline fullness is
+        // the fraction of scan read work it removes. Cleared on every exit.
+        struct FoldReliefScope {
+            bool set = false;
+            ~FoldReliefScope() { if (set) IoScheduler::Instance().SetFoldRelief(0); }
+        } fold_relief_scope;
+        if (c.fold) {
+            const double relief = MergeReliefBytesPerSecond(pace_source_tier, pace_removed_runs, nullptr);
+            double scan_read = 0;
+            {
+                std::lock_guard<std::mutex> lock(scan_fold_mutex_);
+                scan_read = scan_fold_policy_.ScanReadBytesPerSecond();
+            }
+            if (relief > 0 && scan_read > 0) {
+                IoScheduler::Instance().SetFoldRelief(relief / scan_read);
+                fold_relief_scope.set = true;
+            }
+        }
         auto metadata_opt = CompactRuns(
             config_.data_directory, input_ids, bucket_id_allocator_.get(),
             config_.pages_before_flush, config_.chunk_num_pages,
@@ -11001,6 +11027,7 @@ void Database::SmoothingSampleThreadMain() {
         const auto io = IoAccount::Instance().Snapshot();
         const uint64_t writes = write_bytes();
         const auto callers = caller_slack_.Sum();
+        IoScheduler::Instance().SetCallersInside(callers.active);
         const double secs = static_cast<double>(dt) / 1e9;
         auto rate = [&](int c) {
             return static_cast<double>(io.bytes[c] - io_prev.bytes[c]) / secs;
@@ -11051,6 +11078,19 @@ void Database::SmoothingSampleThreadMain() {
              << " reference_pages=" << reference
              << " cohort_pages=" << cohort
              << " can_grow=" << can_grow << '\n';
+        if (IoScheduler::Instance().mode() == IoScheduler::Mode::kPressure) {
+            // Per-class feedback state: weight, outstanding/in-flight requests,
+            // last step's latency (us), cumulative scheduler wait (ms).
+            const auto io = IoScheduler::Instance().GetStats();
+            line << "[io-pressure] elapsed_ms=" << ns_since(opened, now) / 1000000
+                 << " callers=" << io.pr_steps;
+            for (size_t c = 0; c < IoAccount::kNumClasses; ++c)
+                line << ' ' << IoAccount::Name(static_cast<IoAccount::Class>(c))
+                     << "=w" << io.pr_weight[c] << "/o" << io.pr_outstanding[c]
+                     << "/i" << io.pr_inflight[c] << "/l" << io.pr_latency_us[c]
+                     << "/q" << io.classes[c].queue_ns / 1000000;
+            line << '\n';
+        }
         std::cerr << line.str();
         io_prev = io;
         writes_prev = writes;

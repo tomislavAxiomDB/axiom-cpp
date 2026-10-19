@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include "storage_io.h"
+#include "io_account.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -494,11 +495,15 @@ private:
         for (uint64_t attempt = 0; done != transfer_bytes;) {
             if (retry_context_ != nullptr) retry_context_->ThrowIfCompactionStopped();
             const bool refused = InjectIoFailure(writing ? "stream-route-write" : "stream-route-read");
+            // Route scratch is merge I/O: outstanding background pressure.
+            IoScope io(writing ? IoAccount::kCompactWrite : IoAccount::kCompactRead,
+                       transfer_bytes - done);
             const ssize_t bytes = refused ? -1 : writing
                 ? axiom::storage::pwrite(fd_, buffer + done, transfer_bytes - done,
                            static_cast<off_t>(offset + done))
                 : axiom::storage::pread(fd_, buffer + done, transfer_bytes - done,
                           static_cast<off_t>(offset + done));
+            io.Settle(bytes);
             if (bytes > 0) {
                 done += static_cast<size_t>(bytes);
                 if (done != transfer_bytes && done % 4096 != 0)

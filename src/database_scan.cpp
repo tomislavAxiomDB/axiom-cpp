@@ -863,7 +863,10 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
         // foreground reads; its Acquire never waits or takes the admission
         // mutex, and needs these completions to steer background work.
         static const bool scheduled = [] {
-            if (IoScheduler::Instance().mode() == IoScheduler::Mode::kLatency)
+            // Latency mode times foreground waves; pressure mode counts them
+            // as outstanding foreground requests.
+            if (IoScheduler::Instance().mode() == IoScheduler::Mode::kLatency ||
+                IoScheduler::Instance().mode() == IoScheduler::Mode::kPressure)
                 return true;
             const char* e = std::getenv("AXIOM_SCAN_IO_SCHED");
             return e && e[0] == '1';
