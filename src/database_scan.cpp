@@ -2676,6 +2676,17 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
         }
         for (size_t i = 0; i < n; ++i) {
             const auto& key = work[i];
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+            if (statuses[key.output].IsNotFound()) {
+                const bool visible = key.have && !IsDeletion(key.type) &&
+                    (!key.range || key.sequence >= *key.range);
+                const uint64_t sequence = key.range && (!key.have || *key.range > key.sequence)
+                    ? *key.range : key.have ? key.sequence : kNoRecordSequence;
+                VerifyLocalizedRead(reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
+                    batch_keys[i].size(), read_before, 0, visible, sequence, key.type,
+                    values[key.output], true);
+            }
+#endif
             if (statuses[key.output].IsNotFound() && key.have && !IsDeletion(key.type) &&
                 (!key.range || key.sequence >= *key.range)) {
                 statuses[key.output] = Status::OK();

@@ -130,6 +130,28 @@ bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
     return complete;
 }
 
+// Whether a published output image can answer the key. A partial image lists
+// the key intervals it covers, one [first, last] per live partition, ascending
+// and disjoint (its single fence index concatenates the partitions in key
+// order); a complete image lists none.
+bool PublishedRangesCover(const BucketMetadataRanges& ranges, const uint8_t* key, size_t key_len) {
+    if (ranges.empty()) return true;
+    size_t lo = 0, hi = ranges.size();
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        const auto& first = ranges[mid].first;
+        if (std::lexicographical_compare(key, key + key_len, first.begin(), first.end())) hi = mid;
+        else lo = mid + 1;
+    }
+    if (lo == 0) return false;
+    const auto& last = ranges[lo - 1].second;
+    return !std::lexicographical_compare(last.begin(), last.end(), key, key + key_len);
+}
+
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+thread_local bool tl_legacy_pending_resolution = false;
+#endif
+
 }  // namespace
 
 Database::Database(const DatabaseConfig& config)
@@ -4536,9 +4558,21 @@ bool Database::GetAtReadBefore(const uint8_t* key, size_t key_len,
     // its versions before releasing the publication fence. Later publications
     // cannot contribute a visible version, even while their heads are changing.
     // Retrying such a read would only repeat work for unrelated transactions.
-    if (read_before != UINT64_MAX)
+    if (read_before != UINT64_MAX) {
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+        RecordType verify_type = RecordType::kPut;
+        RecordType* type_slot = type_out ? type_out : &verify_type;
+        const bool found = GetOnce(key, key_len, value_out, sequence_out, error, read_before,
+                                   type_slot, minimum_sequence);
+        if (!error)
+            VerifyLocalizedRead(key, key_len, read_before, minimum_sequence, found, sequence_out,
+                                *type_slot, value_out, false);
+        return found;
+#else
         return GetOnce(key, key_len, value_out, sequence_out, error, read_before,
                        type_out, minimum_sequence);
+#endif
+    }
     for (;;) {
         uint64_t epoch;
         if (!range_write_epoch_.TryRead(epoch)) { std::this_thread::yield(); continue; }
@@ -4708,17 +4742,25 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
         }
     }
     absl::InlinedVector<uint16_t, 4> unresolved;
-    std::unordered_map<uint16_t, std::vector<uint16_t>> pending;
+    absl::InlinedVector<uint16_t, 4> pending;  // in-flight merge outputs a route names
     std::unordered_set<uint16_t> pending_flush_values;
     // Bound logical generations and the stable bottom route were resolved
     // above. With no candidates left, no pending scheduler state is consulted.
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+    // The legacy resolution captures each output's inputs under this same lock.
+    std::unordered_map<uint16_t, std::vector<uint16_t>> legacy_pending;
+#endif
     if (!candidates.empty()) {
         std::lock_guard<std::mutex> lock(compacting_mutex_);
         for (uint16_t v : candidates) {
             if (pending_flush_buckets_.count(v) != 0)
                 pending_flush_values.insert(v);
-            auto it = pending_merge_outputs_.find(v);
-            if (it != pending_merge_outputs_.end()) pending.emplace(v, it->second);
+            const auto it = pending_merge_outputs_.find(v);
+            if (it == pending_merge_outputs_.end()) continue;
+            pending.push_back(v);
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+            if (tl_legacy_pending_resolution) legacy_pending.emplace(v, it->second);
+#endif
         }
     }
     for (uint16_t v : candidates) {
@@ -4727,9 +4769,8 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
         // already searched above. This is a primary lifecycle state, not
         // an unresolved-route retry condition.
         if (pending_flush_values.count(v) != 0) continue;
-        // A published eager-seal snapshot is still partial. Keep the
-        // output first, followed by its live inputs, until commit.
-        if (pending.count(v)) continue;
+        // An in-flight merge output resolves below, against its published ranges.
+        if (std::find(pending.begin(), pending.end(), v) != pending.end()) continue;
         auto sequence = published_recency(v);
         if (!sequence) {
             unresolved.push_back(v);
@@ -4737,6 +4778,141 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
         }
         by_recency.push_back({*sequence, v});
     }
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+    if (tl_legacy_pending_resolution) {
+        ResolvePendingOutputsLegacy(unresolved, legacy_pending, by_recency, had_unresolved);
+    } else
+#endif
+    {
+    // The routes already name every run that holds a version of the key, so an
+    // in-flight merge output needs no expansion into its inputs. A merge moves
+    // routes per key: it inserts the output's route, seals and publishes the
+    // output's metadata through the seal frontier, and only then removes the
+    // input routes behind it (compaction.cpp: seal -> publish -> remove). The
+    // output is readable for a key exactly when the key lies inside its
+    // published ranges (all of them once its image is complete); a key outside
+    // them still carries its input route, and an output route ahead of the
+    // published ranges cannot answer it.
+    const auto resolve_pending_output = [&](uint16_t out) {
+        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+        const auto image = bucket_metadata_.find(out);
+        if (image != bucket_metadata_.end() &&
+            PublishedRangesCover(image->second->published_key_ranges, key, key_len))
+            by_recency.push_back({image->second->published_max_seq, out});
+    };
+    for (uint16_t v : unresolved) {
+        bool pending_flush = false, pending_merge = false;
+        {
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            pending_flush = pending_flush_buckets_.count(v) != 0;
+            pending_merge = pending_merge_outputs_.count(v) != 0;
+        }
+        if (pending_flush) continue;   // memtable-covered
+        if (pending_merge) { resolve_pending_output(v); continue; }
+        // Stale route or commit-race straddle: skip; the retry ladder
+        // re-resolves if the probe misses.
+        had_unresolved = true;
+    }
+    for (uint16_t out : pending) resolve_pending_output(out);
+    }
+    // Usually one or two candidates. Stable insertion ordering keeps the
+    // equal-frontier preference without a stable_sort heap allocation on
+    // the point-read hot path.
+    for (size_t i = 1; i < by_recency.size(); ++i) {
+        const auto entry = by_recency[i];
+        size_t j = i;
+        while (j != 0 && by_recency[j - 1].first < entry.first) {
+            by_recency[j] = by_recency[j - 1];
+            --j;
+        }
+        by_recency[j] = entry;
+    }
+    for (const auto& [sq, v] : by_recency) {
+        bucket_order.push_back(v);
+    }
+    // An input may already be a genuine TRL candidate. Preserve the first
+    // occurrence and avoid duplicate I/O.
+    absl::InlinedVector<uint16_t, 8> unique_order;
+    unique_order.reserve(bucket_order.size());
+    for (uint16_t v : bucket_order) {
+        if (std::find(unique_order.begin(), unique_order.end(), v) == unique_order.end())
+            unique_order.push_back(v);
+    }
+    bucket_order.swap(unique_order);
+}
+
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+void Database::VerifyLocalizedRead(const uint8_t* key, size_t key_len, uint64_t read_before,
+                                   uint64_t minimum_sequence, bool found, uint64_t sequence,
+                                   RecordType type, const std::vector<uint8_t>& value,
+                                   bool multiget) {
+    static std::atomic<uint64_t> checked{0}, resolution_mismatch{0}, multiget_semantic{0};
+    struct Read {
+        bool found = false;
+        uint64_t sequence = kNoRecordSequence;
+        RecordType type = RecordType::kPut;
+        std::vector<uint8_t> value;
+        bool operator==(const Read& o) const {
+            return found == o.found && sequence == o.sequence &&
+                (!found || (type == o.type && value == o.value));
+        }
+    };
+    const auto read = [&](bool legacy, Read& out) {
+        std::error_code error;
+        tl_legacy_pending_resolution = legacy;
+        out.found = GetOnce(key, key_len, out.value, out.sequence, error, read_before, &out.type,
+                            minimum_sequence);
+        tl_legacy_pending_resolution = false;
+        return !error;  // an I/O failure is not a resolution disagreement
+    };
+    Read given{found, sequence, type, value}, legacy;
+    if (!read(true, legacy)) return;
+    const uint64_t n = checked.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (!(given == legacy)) {
+        // A MultiGet result is first checked against the Get path's own localized
+        // read: only a disagreement between the two resolutions is a fault of the
+        // localization; a MultiGet/Get difference alone is counted and reported.
+        Read local;
+        const bool resolution_fault = !multiget || (read(false, local) && !(local == legacy));
+        const uint64_t m = (resolution_fault ? resolution_mismatch : multiget_semantic)
+                               .fetch_add(1, std::memory_order_relaxed);
+        if (resolution_fault || m < 20) {
+            std::cerr << "[merge-localize-verify] MISMATCH path=" << (multiget ? "multiget" : "get")
+                      << " fault=" << (resolution_fault ? "resolution" : "multiget-semantics")
+                      << " read_before=" << read_before << " minimum=" << minimum_sequence
+                      << " found=" << found << " seq=" << sequence << " type=" << static_cast<int>(type)
+                      << " legacy_found=" << legacy.found << " legacy_seq=" << legacy.sequence
+                      << " legacy_type=" << static_cast<int>(legacy.type);
+            if (multiget)
+                std::cerr << " get_found=" << local.found << " get_seq=" << local.sequence;
+            std::cerr << " key_hash=" << std::hex << trl_map_->HashOfKey(key, key_len) << std::dec
+                      << std::endl;
+        }
+        if (resolution_fault) std::abort();
+    }
+    if (n % 4000000 == 0)
+        std::cerr << "[merge-localize-verify] checked=" << n
+                  << " resolution_mismatch=" << resolution_mismatch.load(std::memory_order_relaxed)
+                  << " multiget_semantic=" << multiget_semantic.load(std::memory_order_relaxed)
+                  << std::endl;
+}
+
+// The pre-localization resolution, kept only so the verify build can read every
+// key both ways: an in-flight output expands to itself plus every live input.
+void Database::ResolvePendingOutputsLegacy(
+    const absl::InlinedVector<uint16_t, 4>& unresolved,
+    const std::unordered_map<uint16_t, std::vector<uint16_t>>& pending,
+    absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8>& by_recency,
+    bool& had_unresolved) {
+    auto published_recency = [&](uint16_t bucket) -> std::optional<uint64_t> {
+        {
+            std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+            const auto it = bucket_metadata_.find(bucket);
+            if (it != bucket_metadata_.end()) return it->second->published_max_seq;
+        }
+        const auto range = bucket_id_allocator_->GetRunSeqRange(bucket);
+        return range ? std::optional<uint64_t>(range->second) : std::nullopt;
+    };
     absl::InlinedVector<uint16_t, 4> pending_outputs;
     if (!unresolved.empty()) {
         for (uint16_t v : unresolved) {
@@ -4785,10 +4961,6 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
             had_unresolved = true;
         }
     }
-    size_t pending_input_count = 0;
-    for (const auto& [out, inputs] : pending) pending_input_count += inputs.size();
-    bucket_order.reserve(by_recency.size() + pending_outputs.size() +
-                         pending.size() + pending_input_count);
     // Pending outputs participate in the SAME sequence ordering as all
     // other candidates. Keep output-before-input only for an equal source
     // frontier, not as an unconditional priority over unrelated runs.
@@ -4819,31 +4991,8 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
         by_recency.push_back({published_recency(out).value_or(inherited), out});
         by_recency.insert(by_recency.end(), input_recency.begin(), input_recency.end());
     }
-    // Usually one or two candidates. Stable insertion ordering keeps the
-    // equal-frontier preference without a stable_sort heap allocation on
-    // the point-read hot path.
-    for (size_t i = 1; i < by_recency.size(); ++i) {
-        const auto entry = by_recency[i];
-        size_t j = i;
-        while (j != 0 && by_recency[j - 1].first < entry.first) {
-            by_recency[j] = by_recency[j - 1];
-            --j;
-        }
-        by_recency[j] = entry;
-    }
-    for (const auto& [sq, v] : by_recency) {
-        bucket_order.push_back(v);
-    }
-    // An input may already be a genuine TRL candidate. Preserve the first
-    // occurrence (output-before-input ordering) and avoid duplicate I/O.
-    absl::InlinedVector<uint16_t, 8> unique_order;
-    unique_order.reserve(bucket_order.size());
-    for (uint16_t v : bucket_order) {
-        if (std::find(unique_order.begin(), unique_order.end(), v) == unique_order.end())
-            unique_order.push_back(v);
-    }
-    bucket_order.swap(unique_order);
 }
+#endif
 
 bool Database::GetOnce(const uint8_t* key, size_t key_len,
                        std::vector<uint8_t>& value_out, uint64_t& sequence_out,

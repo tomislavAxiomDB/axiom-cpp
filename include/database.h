@@ -1,6 +1,12 @@
 #ifndef DATABASE_H
 #define DATABASE_H
 
+// Verify build only: every snapshot Get and every MultiGet key is also read with
+// the pre-localization in-flight-output resolution and must agree.
+#ifndef AXIOM_MERGE_LOCALIZE_VERIFY
+#define AXIOM_MERGE_LOCALIZE_VERIFY 0
+#endif
+
 #include <cstdint>
 #include "storage_io.h"
 #include "physical_run_lifetime.h"
@@ -1261,6 +1267,16 @@ private:
     void ResolveReadCandidates(const uint8_t* key, size_t key_len,
         std::vector<uint16_t>& candidates, absl::InlinedVector<uint16_t, 8>& bucket_order,
         bool& had_unresolved);
+#if AXIOM_MERGE_LOCALIZE_VERIFY
+    void ResolvePendingOutputsLegacy(const absl::InlinedVector<uint16_t, 4>& unresolved,
+        const std::unordered_map<uint16_t, std::vector<uint16_t>>& pending,
+        absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8>& by_recency, bool& had_unresolved);
+    // Re-reads the key at read_before with the legacy resolution and aborts if the
+    // answer differs from the given localized one (found, sequence, type, value).
+    void VerifyLocalizedRead(const uint8_t* key, size_t key_len, uint64_t read_before,
+        uint64_t minimum_sequence, bool found, uint64_t sequence, RecordType type,
+        const std::vector<uint8_t>& value, bool multiget);
+#endif
     std::error_code WriteRecord(const uint8_t* key, size_t key_len,
                                 const uint8_t* value, size_t value_len,
                                 RecordType type);

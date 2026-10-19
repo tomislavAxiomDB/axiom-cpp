@@ -331,9 +331,15 @@ void BatchWaveAndBinaryBounds(const std::string& directory) {
     const auto before = db.GetScanStats();
     const auto reads = db.GetReadStats();
     Ok(db.MultiGet({}, keys.data(), keys.size(), values.data(), statuses.data()));
+#if !AXIOM_MERGE_LOCALIZE_VERIFY
+    // The localization verify build re-reads every MultiGet key, so its I/O
+    // counts are not the call's own.
     Require(db.GetScanStats().waves - before.waves == 1 &&
             db.GetReadStats().page_reads - reads.page_reads == 1,
             "MultiGet did not coalesce duplicate page requests into one I/O wave");
+#else
+    (void)before; (void)reads;
+#endif
     for (size_t i = 0; i < keys.size(); ++i)
         Require(statuses[i].ok() && std::string(values[i].begin(), values[i].end()) == model.at(keys[i].ToString()),
                 "coalesced MultiGet result mismatch");
