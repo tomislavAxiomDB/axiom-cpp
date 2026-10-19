@@ -493,12 +493,13 @@ public:
     //                                 removes, whichever is larger.
     //            A class may hold in flight its fullness's share, fullness /
     //            sum(fullness of classes with requests outstanding), of the
-    //            requests in the I/O queue at that moment; one with nothing in
-    //            flight may always issue one; with no fullness anywhere nothing
-    //            waits. Nothing is learned or tuned: every input is a measured
-    //            count against a configured capacity. WAL writes/fsyncs (commit
-    //            path, WAL mutex) never wait; they count toward the others'
-    //            shares like every class.
+    //            requests in the I/O queue at that moment, rounded up to whole
+    //            requests: one holding less than its share of the queue it
+    //            joins may issue; one with nothing in flight always may; with
+    //            no fullness anywhere nothing waits. Nothing is learned or
+    //            tuned: every input is a measured count against a configured
+    //            capacity. WAL writes/fsyncs (commit path, WAL mutex) never
+    //            wait; they count toward the others' shares like every class.
     enum class Mode : int { kOps = 0, kUnits = 1, kOff = 2, kLatency = 3, kPressure = 4 };
     static Mode ModeFromEnv() {
         const char* e = std::getenv("AXIOM_IO_SCHED_MODE");
@@ -825,8 +826,16 @@ public:
         }
     }
 
-    // A class's share of the requests now in the I/O queue: its fullness over
-    // the sum for every class with requests outstanding.
+    // A class's share of the requests now in the I/O queue is its fullness
+    // over the sum for every class with requests outstanding. A class may
+    // issue while it holds less than its share of the queue it joins: its
+    // share rounded up to whole requests. Rounding down (the share must still
+    // hold after the issue) refused a class below its share whenever the queue
+    // was small (1B YCSB E 2026-10-19: merge reads at 1 of 6 against a 21.5%
+    // share), so every class waited on the others and the queue shrank to ~5
+    // requests for 40 s. A lone class's share is the whole queue, so it never
+    // waits. A waiter's class has requests in flight, so their completions
+    // wake it.
     bool PressureFits(size_t c, uint64_t r) const {
         long double total = 0, mine = 0;
         uint64_t queue = 0;
@@ -839,7 +848,7 @@ public:
         }
         const uint64_t held = pr_inflight_[c].load();
         if (held == 0 || total <= 0) return true;
-        return static_cast<long double>(held + r) * total <=
+        return static_cast<long double>(held) * total <
                static_cast<long double>(queue + r) * mine;
     }
 
