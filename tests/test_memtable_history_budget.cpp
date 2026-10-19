@@ -150,8 +150,9 @@ void BoundedHistory() {
                     "bounded historical lookup lost a visible value or tombstone");
         }
     }
-    Require(table.GetMemoryUsage().BudgetedBytes() == usage.BudgetedBytes() &&
-            table.GetMemoryUsage().order_index == 0,
+    // Admission funds the record index (OrderIndexReserveBytes): a lookup may
+    // build it, but only within that funding, so the budget does not move.
+    Require(table.GetMemoryUsage().BudgetedBytes() == usage.BudgetedBytes(),
             "historical point lookup created an unfunded record index");
     bool refused = false;
     try { auto invalid = table.SnapshotSortedWithHistory(axiom::VersionRetention({100})); }

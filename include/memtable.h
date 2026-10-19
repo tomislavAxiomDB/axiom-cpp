@@ -426,6 +426,8 @@ public:
         size_t record_directory = 0;
         size_t negative_filter = 0;
         size_t order_index = 0;
+        // Admission-funded index bytes not yet allocated (OrderIndexReserveBytes).
+        size_t order_index_reservation = 0;
         size_t range_tombstones = 0;
         size_t range_workspace_reservation = 0;
         size_t batch_append_state = 0;
@@ -438,7 +440,8 @@ public:
         }
         size_t BudgetedBytes() const {
             return TotalAllocated() + flush_snapshot_reservation +
-                   flush_workspace_reservation + range_workspace_reservation;
+                   flush_workspace_reservation + range_workspace_reservation +
+                   order_index_reservation;
         }
         MemoryUsage& operator+=(const MemoryUsage& o) {
             arena_used += o.arena_used;
@@ -448,6 +451,7 @@ public:
             record_directory += o.record_directory;
             negative_filter += o.negative_filter;
             order_index += o.order_index;
+            order_index_reservation += o.order_index_reservation;
             range_tombstones += o.range_tombstones;
             range_workspace_reservation += o.range_workspace_reservation;
             batch_append_state += o.batch_append_state;
@@ -730,6 +734,12 @@ public:
     // this set, charged to the shard's resident limit so the hard pipeline
     // budget stays exact, and freed with the set. Per-config bound: it can never
     // exceed the memtable budget, and it does not scale with the database.
+    // Record admission funds that charge (OrderIndexReserveBytes) for every
+    // record it accepts, so the fresh pieces indexing the published log always
+    // fit; without it writes filled the shard to its limit, every build was
+    // refused and every scan filtered the whole log (5B YCSB E 2026-10-19:
+    // 479,010 tail records per scan vs 73.6 on 09-20). Geometric merges stay
+    // optional and use only headroom beyond that reservation.
     //
     // VISIBILITY. A record is published for readers when its slot id has been
     // release-stored AND published_records_ has been release-stored past its
@@ -1039,12 +1049,40 @@ private:
         return !max_resident_bytes_ ||
                (used <= max_resident_bytes_ && bytes <= max_resident_bytes_ - used);
     }
+    // Index bytes admission funds for `records` log records: what the design
+    // charges for their steady index. One entry per record; for each fresh
+    // piece (one per complete block, plus a final piece) its array's
+    // shared_ptr control block (counts, pointer, deleter, allocator) and its
+    // slot in both the published and the next state's run vector; and the two
+    // states themselves (allocate_shared control block, state, allocator).
+    // Merge scratch is not funded: merges are optional (see OrderIndex).
+    static constexpr size_t kOrderSharedControlBytes =
+        2 * sizeof(void*) + sizeof(void*) + 2 * sizeof(OrderAllocator<char>) + sizeof(size_t);
+    static size_t OrderIndexReserveBytes(size_t records) {
+        const size_t pieces = (records + kOrderBlockRecords - 1) / kOrderBlockRecords + 1;
+        const size_t state = kOrderSharedControlBytes + sizeof(OrderIndexState);
+        const size_t per_piece = 2 * sizeof(OrderRun) + kOrderSharedControlBytes;
+        return records * sizeof(OrderEntry) + pieces * per_piece + 2 * state;
+    }
+    // Resident bytes with the index charged at what is allocated now or what
+    // admission funds for `records`, whichever is larger (merge transients and
+    // views retained by other readers can exceed the funded steady index).
+    size_t AdmissionResidentBytesLocked(size_t records) const {
+        const size_t allocated = order_index_bytes_->load(std::memory_order_relaxed);
+        return ResidentBytesLocked() - allocated +
+               std::max(allocated, OrderIndexReserveBytes(records));
+    }
     // A builder asks before a geometric merge instead of letting the charged
-    // allocator throw. Resident bytes of a live memtable only grow, so once a
-    // merge of some size does not fit, no larger merge will fit either.
+    // allocator throw. A merge is optional, so it may use only headroom beyond
+    // the funded index, never the funding fresh pieces rely on. Resident bytes
+    // of a live memtable only grow, so once a merge of some size does not fit,
+    // no larger merge will fit either.
     bool OrderIndexBytesFit(size_t bytes) const {
         std::shared_lock<std::shared_mutex> lock(rw_lock_);
-        return OrderIndexBytesFitLocked(bytes);
+        if (!max_resident_bytes_) return true;
+        const size_t used = AdmissionResidentBytesLocked(rec_count_) + range_workspace_bytes_ +
+                           SnapshotCandidateCountLocked() * sizeof(MemtableRecord);
+        return used <= max_resident_bytes_ && bytes <= max_resident_bytes_ - used;
     }
     static std::atomic<uint64_t>& OrderIndexBuildCounter() {
         static std::atomic<uint64_t> v{0};
@@ -1080,7 +1118,7 @@ private:
         const size_t arena_growth = arena_.AdditionalAllocationBytes(
             stored_key_bytes, stored_value_bytes);
         if (arena_growth == std::numeric_limits<size_t>::max()) return true;
-        return ResidentBytesLocked() + record_growth + arena_growth +
+        return AdmissionResidentBytesLocked(rec_count_ + 1) + record_growth + arena_growth +
                    snapshot_bytes + range_workspace_bytes_ > max_resident_bytes_;
     }
     static size_t StoredPayloadAllocationBytes(size_t bytes) {

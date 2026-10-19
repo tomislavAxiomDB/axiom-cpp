@@ -523,7 +523,7 @@ Memtable::PutResult Memtable::BatchAppend::Prepare(
         stored_key + stored_value > table.max_memtable_size_ -
             std::min(table.arena_.Used(), table.max_memtable_size_) ||
         (table.max_resident_bytes_ != 0 &&
-            table.ResidentBytesLocked() + arena_growth + record_growth +
+            table.AdmissionResidentBytesLocked(table.rec_count_ + 1) + arena_growth + record_growth +
                 candidates * sizeof(MemtableRecord) + table.range_workspace_bytes_ >
                     table.max_resident_bytes_);
     if (exceeds) {
@@ -923,7 +923,12 @@ Memtable::OrderIndex(size_t published_records, bool force, bool allow_build) {
                 allocator);
         };
         auto next = std::allocate_shared<OrderIndexState>(OrderAllocator<OrderIndexState>(this), this);
-        if (state) next->runs = state->runs;   // shares the surviving run arrays
+        // Shares the surviving run arrays. Size the run vector once for this
+        // build's fresh pieces (merges only shrink it), so its bytes match the
+        // per-piece slots admission funds rather than a doubled capacity.
+        next->runs.reserve((state ? state->runs.size() : 0) +
+            (published_records - covered + kOrderBlockRecords - 1) / kOrderBlockRecords);
+        if (state) next->runs.assign(state->runs.begin(), state->runs.end());
         const auto less = [this](const OrderEntry& a, const OrderEntry& b) {
             return EntryLess(a, b);
         };
@@ -1161,6 +1166,8 @@ Memtable::MemoryUsage Memtable::GetMemoryUsage() const {
     m.arena_allocated = arena_.AllocatedBytes();
     m.slot_array = slots_.capacity() * sizeof(slots_[0]);
     m.order_index = order_index_bytes_->load(std::memory_order_relaxed);
+    m.order_index_reservation =
+        std::max(m.order_index, OrderIndexReserveBytes(rec_count_)) - m.order_index;
     m.range_tombstones = range_tombstones_.empty() ? 0 : range_tombstones_.RequestedBytes();
     m.range_workspace_reservation = range_workspace_bytes_;
     m.batch_append_state = sizeof(BatchAppendState);
