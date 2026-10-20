@@ -1,0 +1,8 @@
+{
+  "state": "PASS",
+  "source_files": 2107,
+  "source_manifest_sha256": "4b9e5e01ddd1024993bc011cd1ff8aa323780128f0a1bf77e9a731a4e9d7e247",
+  "binary_sha256": "28a87558d578828e14044f9d77b71cfc8c5ce47eaf4efd8a1be963554a85a036",
+  "service": "ActiveState=inactive\nMainPID=0\nExecMainStatus=0\n",
+  "finished_utc": "2026-10-20T15:35:56.650117+00:00"
+}

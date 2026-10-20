@@ -101,6 +101,20 @@ class StopGuard(unittest.TestCase):
                     self.assertFalse(stopped)
                     self.assertNotIn('stop ', calls)
 
+    def test_postload_series_keeps_exact_stop_guards(self):
+        unit = 'axiom-series28b-20261020.service'
+        code, calls, stopped = self.run_guard(unit=unit)
+        self.assertEqual(code, 0)
+        self.assertTrue(stopped)
+        self.assertIn('--user stop ' + unit, calls)
+        for changes in ({'expected_pid': '54321'}, {'started': '2026-09-21T05:11:00Z'},
+                        {'scope': 'system'}, {'state': 'FAILED'}):
+            with self.subTest(changes=changes):
+                code, calls, stopped = self.run_guard(unit=unit, **changes)
+                self.assertNotEqual(code, 0)
+                self.assertFalse(stopped)
+                self.assertNotIn('stop ', calls)
+
     def test_failed_exit_is_stopped_only_without_a_live_main_process(self):
         for state, pid, expected in [('failed', '0', 0), ('failed', '12345', 1),
                                      ('active', '0', 1), ('inactive', '12345', 1)]:

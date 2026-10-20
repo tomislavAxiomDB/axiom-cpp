@@ -317,6 +317,10 @@ if(BUILD_TESTING)
     add_test(NAME scan_session COMMAND test_scan_session)
     set_tests_properties(scan_session PROPERTIES TIMEOUT 120)
     add_executable(test_database_io_close tests/test_database_io_close.cpp)
+    add_executable(test_database_governor_shutdown tests/test_database_governor_shutdown.cpp)
+    target_link_libraries(test_database_governor_shutdown PRIVATE axiom_core)
+    add_test(NAME database_governor_shutdown COMMAND test_database_governor_shutdown)
+    set_tests_properties(database_governor_shutdown PROPERTIES TIMEOUT 30)
     add_executable(test_wal_flush_coverage tests/test_wal_flush_coverage.cpp)
     target_link_libraries(test_wal_flush_coverage PRIVATE axiom_core)
     target_link_options(test_wal_flush_coverage PRIVATE "-Wl,--wrap=fsync")
@@ -828,12 +832,15 @@ if(BUILD_TESTING)
     add_executable(test_grouped_scan_fold tests/test_grouped_scan_fold.cpp)
     target_link_libraries(test_grouped_scan_fold PRIVATE axiom_core)
     target_link_options(test_grouped_scan_fold PRIVATE "-Wl,--wrap=fsync"
+        "-Wl,--wrap=pthread_setname_np"
         "-Wl,--wrap=_ZNSt18condition_variable10notify_allEv"
         "-Wl,--wrap=_ZNSt10filesystem6removeERKNS_7__cxx114pathERSt10error_code")
     add_test(NAME compaction_admission COMMAND test_grouped_scan_fold --admission)
     set_tests_properties(compaction_admission PROPERTIES TIMEOUT 180)
     add_test(NAME grouped_scan_fold COMMAND test_grouped_scan_fold)
     set_tests_properties(grouped_scan_fold PROPERTIES TIMEOUT 180)
+    add_test(NAME grouped_scan_promotion COMMAND test_grouped_scan_fold --promotion)
+    set_tests_properties(grouped_scan_promotion PROPERTIES TIMEOUT 180)
     add_test(NAME sibling_scan_fold COMMAND test_grouped_scan_fold --siblings)
     set_tests_properties(sibling_scan_fold PROPERTIES TIMEOUT 180)
     add_test(NAME close_optional_compaction COMMAND test_grouped_scan_fold --close)
@@ -1231,8 +1238,20 @@ if(BUILD_TESTING)
     add_executable(test_io_scheduler_outstanding tests/test_io_scheduler_outstanding.cpp)
     target_link_libraries(test_io_scheduler_outstanding PRIVATE axiom_core)
     add_test(NAME io_scheduler_outstanding COMMAND test_io_scheduler_outstanding)
+    set_tests_properties(io_scheduler_outstanding PROPERTIES TIMEOUT 30)
     set_tests_properties(idle_fold PROPERTIES TIMEOUT 300)
     set_tests_properties(database_scan PROPERTIES TIMEOUT 120)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
+        # These complete the full scan matrix / 12M-key recovery verification.
+        # Measured Debug ASan+UBSan times: 138s and 325s respectively. Retain the
+        # tests' internal fault-window and shutdown deadlines and all assertions.
+        set_tests_properties(database_scan PROPERTIES TIMEOUT 600)
+        # Full resident-growth/model/reopen matrix; each wait retains its own
+        # deadline. The successful Release matrix alone takes about 115s.
+        set_tests_properties(rolling_sizing PROPERTIES TIMEOUT 600)
+        set_tests_properties(database_io_close_compaction_active_routes
+            database_close_compaction_active_routes PROPERTIES TIMEOUT 1200)
+    endif()
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11

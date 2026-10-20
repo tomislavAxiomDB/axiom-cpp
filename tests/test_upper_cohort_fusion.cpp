@@ -256,7 +256,7 @@ void CheckArithmetic() {
             "fusion byte-bound arithmetic is incorrect");
     constexpr size_t page = 4096;
     for (size_t ordinary = 1; ordinary <= 16; ++ordinary) {
-        for (size_t fused = ordinary + 1; fused <= 64; ++fused) {
+        for (size_t fused = ordinary; fused <= 64; ++fused) {
             for (size_t chunk : {page, 3 * page, size_t{1} << 20}) {
                 const size_t actual = axiom::UpperCompactionFusionReadChunkBytes(
                     ordinary, fused, chunk);
@@ -274,9 +274,12 @@ void CheckArithmetic() {
         }
     }
     Require(axiom::UpperCompactionFusionReadChunkBytes(0, 8, page) == 0 &&
+            axiom::UpperCompactionFusionReadChunkBytes(8, 7, 3 * page) == 0 &&
             axiom::UpperCompactionFusionReadChunkBytes(8, 8, page) == 0 &&
             axiom::UpperCompactionFusionReadChunkBytes(4, 12, page + 1) == 0,
             "invalid fusion chunk plan was accepted");
+    Require(axiom::UpperCompactionFusionReadChunkBytes(3, 3, 3 * page) == 2 * page,
+            "equal-count grouping lost its already funded reader allowance");
     const size_t huge = std::numeric_limits<size_t>::max() & ~(page - 1);
     const size_t result = axiom::UpperCompactionFusionReadChunkBytes(16, 64, huge);
     Require(result != 0 && result < huge && result % page == 0,

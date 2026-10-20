@@ -1,0 +1,193 @@
+{
+  "source": "/mnt/nvme1/axiom-pressure-service.20261020/source-v12",
+  "stages": {
+    "focused-macro-off-build": {
+      "argv": [
+        "g++",
+        "-std=c++17",
+        "-pthread",
+        "-Wall",
+        "-Wextra",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v12/include",
+        "-O2",
+        "-DAXIOM_INSTRUMENT=0",
+        "/mnt/nvme1/axiom-pressure-service.20261020/source-v12/tests/test_io_scheduler_outstanding.cpp",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/focused/v12-focused-macro-off"
+      ],
+      "started_utc": "2026-10-20T14:21:33.763760+00:00",
+      "pid": 3787128,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:21:34.726893+00:00"
+    },
+    "focused-macro-off": {
+      "argv": [
+        "timeout",
+        "30s",
+        "/mnt/nvme1/axiom-pressure-service.20261020/focused/v12-focused-macro-off"
+      ],
+      "started_utc": "2026-10-20T14:21:34.727115+00:00",
+      "pid": 3787133,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:21:34.830326+00:00"
+    },
+    "focused-sanitizer-build": {
+      "argv": [
+        "g++",
+        "-std=c++17",
+        "-pthread",
+        "-Wall",
+        "-Wextra",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v12/include",
+        "-O1",
+        "-g",
+        "-fsanitize=address,undefined",
+        "-fno-omit-frame-pointer",
+        "/mnt/nvme1/axiom-pressure-service.20261020/source-v12/tests/test_io_scheduler_outstanding.cpp",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/focused/v12-focused-sanitizer"
+      ],
+      "started_utc": "2026-10-20T14:21:34.830548+00:00",
+      "pid": 3787148,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:21:37.232311+00:00"
+    },
+    "focused-sanitizer": {
+      "argv": [
+        "timeout",
+        "30s",
+        "/mnt/nvme1/axiom-pressure-service.20261020/focused/v12-focused-sanitizer"
+      ],
+      "started_utc": "2026-10-20T14:21:37.232615+00:00",
+      "pid": 3787155,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:21:37.335732+00:00"
+    },
+    "release-configure": {
+      "argv": [
+        "cmake",
+        "-S",
+        "/mnt/nvme1/axiom-pressure-service.20261020/source-v12",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/release-v12",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_TESTING=ON",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src"
+      ],
+      "started_utc": "2026-10-20T14:21:37.335936+00:00",
+      "pid": 3787172,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:21:39.163257+00:00"
+    },
+    "release-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-pressure-service.20261020/release-v12",
+        "-j32"
+      ],
+      "started_utc": "2026-10-20T14:21:39.163523+00:00",
+      "pid": 3787497,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:23:05.517349+00:00"
+    },
+    "release-tests": {
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/mnt/nvme1/axiom-pressure-service.20261020/release-v12",
+        "--output-on-failure",
+        "-j16",
+        "--timeout",
+        "1800",
+        "-E",
+        "^(fuzzer|zstreamtest)$"
+      ],
+      "started_utc": "2026-10-20T14:23:05.517637+00:00",
+      "pid": 3793913,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:25:47.234440+00:00"
+    },
+    "pressure-integration": {
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/mnt/nvme1/axiom-pressure-service.20261020/release-v12",
+        "--output-on-failure",
+        "-j8",
+        "-R",
+        "^(storage_pool|database_pool|pool_database_namespaces|io_scheduler.*|database_scan.*|database_seal_scan_coverage|transactions|transaction_multiget|database_snapshots|database_governor_shutdown|compaction_read_pipeline|streaming_route_journal|wal_write_pipeline|database_io_close.*|compaction_admission|grouped_scan.*|scan_fold.*|upper_cohort_fusion|exact_cohort_carry|preterminal_fold|young_run_fold|rolling_resident_fold)$"
+      ],
+      "started_utc": "2026-10-20T14:25:47.234713+00:00",
+      "pid": 3871071,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:27:24.790762+00:00"
+    },
+    "sanitizer-configure": {
+      "argv": [
+        "cmake",
+        "-S",
+        "/mnt/nvme1/axiom-pressure-service.20261020/source-v12",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/sanitizer-v12",
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DBUILD_TESTING=ON",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src",
+        "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+      ],
+      "started_utc": "2026-10-20T14:27:24.791075+00:00",
+      "pid": 3887598,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:27:27.226105+00:00"
+    },
+    "sanitizer-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-pressure-service.20261020/sanitizer-v12",
+        "-j32"
+      ],
+      "started_utc": "2026-10-20T14:27:27.226382+00:00",
+      "pid": 3887951,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:28:53.717167+00:00"
+    },
+    "sanitizer-tests": {
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/mnt/nvme1/axiom-pressure-service.20261020/sanitizer-v12",
+        "--output-on-failure",
+        "-j12",
+        "--timeout",
+        "3600",
+        "-R",
+        "storage_pool|database_pool|pool_database_namespaces|memtable|scan|order|transactions|transaction_multiget|database_snapshots|database_get|batched_memory|column_families|database_merge|database_io_close|database_governor_shutdown|flush|trl|point_read|multiget|io_scheduler|compaction_read_pipeline|streaming_route_journal|wal_write_pipeline|compaction|fold|fusion|carry|rolling"
+      ],
+      "started_utc": "2026-10-20T14:28:53.717484+00:00",
+      "pid": 3894287,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:35:06.001771+00:00"
+    }
+  },
+  "pid": 3787127,
+  "state": "PASS",
+  "current": "sanitizer-tests",
+  "finished_utc": "2026-10-20T14:35:06.037485+00:00"
+}

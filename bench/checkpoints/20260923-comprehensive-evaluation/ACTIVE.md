@@ -1,3 +1,738 @@
+ACTIVE UPDATE 2026-10-20: v12 COMPLETED and USER ACCEPTED FOR COMMIT.
+The user explicitly requested committing the current validated candidate after
+full results, including memory/tail costs, were reported. No new engine changes,
+benchmark launches or geometry redesign are part of that request.
+
+TX finished normally 15:35:50Z, exit0, loaded/updated/reopened models PASS.
+Full 600+1800s completed; measurement131,979,624 commits /1800.005234231s =
+73,321.8001/s (+1.3323% vs same-image v10); warmup+measurement73,818.9429/s
+(+0.3797%). KV156,532/s versus135,181 (+15.7944% observed), zero errors,
+10,000-key reopen PASS. KV rolling mode is OFF: no causal fusion speedup claim.
+Peak TX RSS5,665,712KiB (+4.31%); routing9.51544 bits/entry excluding fences
+versus8.70875; p99.9 worsened7.02%. Close0.9894s/reopen73.8391s, both faster.
+All248 release +42 pressure integration +140 ASan/UBSan gates passed, plus
+focused macro-off/sanitizer checks and7 stop-guard tests. No allowlists.
+
+The skipped resident was fused and retired in one job. Local admitted-payload
+saving280.787GB became86.354GB over all completed merges after later topology
+changes. Do not claim the local saving is the whole-run saving. The last slow
+window is retained: mixed2320-2360s20,544/s,12.35 CPU cores,~2.97GiB/s device
+traffic; no proven hard device ceiling or unavoidable tradeoff. Broad scheduler
+objective remains open; user accepted this candidate as the committed baseline.
+
+No benchmark remains active. Prior exact TX unit
+axiom-ycsb-eval-relational-pressure-service-v12.service, main3956533/native3956579
+(ticks291842810, native start14:53:46Z) is inactive. Coordinator3785221/exec14828
+completed and was reaped0. No stop was issued; raw permissions restored.
+Verified archive relational-v12-completed.tar.gz:7,705,886B,66 files,
+SHAc7c6a482cd2e4cdb0446d1319b2e37a8a0ced069deaad945377e4cfd2faa4683.
+Raw catalog6cbfcb2fac486450d058a6855c2e5a93fe881eb6e4e24af2bdc740519e32c51e.
+Original whole-pool backup and all qualified/baseline evidence remain intact.
+
+Reviewable record, exact profiles, gate/build commands, source hashes, actual
+benchmark tooling and archive receipts are in
+bench/checkpoints/20261020-pressure-service/. All22 changed engine/build/test/
+guard files were checked byte-for-byte against the qualified source-v12.
+The notification experiment remains deferred. This is a local commit request;
+no push or further run was requested.
+
+ACTIVE UPDATE 2026-10-20T15:19Z: User explicitly requested continued monitoring
+and normal completion even through slow windows (15:09Z steering). No stop
+permission exists. Same v12 TX service/main/native identity remains active:
+axiom-ycsb-eval-relational-pressure-service-v12.service, main3956533,
+native3956579 / ticks291842810, native start14:53:46Z. Coordinator3785221,
+exec14828 still waits for full normal completion, models, summary and archive.
+At mixed1518.858s (measurement918.858s):67,455,099 measured commits,73,411.91/s;
+recent40s85,470/s. Equivalent v10 measurement73,603/s. No final verdict yet.
+
+A later REQUIRED bottom merge did occur after a new L3 cohort arrived: output65
+merged56+57, input-work245,252,628,480 bytes, admitted477,768,122,368 bytes,
+117.367s. This caused a recent ~30k/s window; throughput recovered normally.
+The original targeted fusion still eliminated its intermediate sibling and
+retired resident57. Do not generalize the earlier local280.8GB reduction into a
+whole-run I/O reduction without accounting for later geometry and all jobs.
+Keep the whole-run and warmup costs in the final comparison.
+
+Next: finish the remaining measurement, full updated/reopened model checks,
+normal close and verified archive; assess BOTH full profiles and all resource
+metrics. User's immediate scope remains the skipped resident, with broader size
+balancing and notification changes deferred. Engine and benchmark config stay
+frozen. Parent objective unresolved until the complete evidence is assessed.
+
+ACTIVE UPDATE 2026-10-20T15:07Z: v12 TX still running normally with the same
+tracked identity (unit axiom-ycsb-eval-relational-pressure-service-v12.service,
+main 3956533, native 3956579 / ticks 291842810, native start 14:53:46Z).
+At mixed 768.450s, measurement 168.450s: 13,940,338 measured commits, 82,756/s;
+full mixed 59,126,900 commits, 76,943/s. These are provisional, not acceptance.
+
+The targeted fusion is COMMITTED: resident57 (7,859,694 pages) plus four L3
+inputs (34,486,355 pages) produced56 and retired all five. No intermediate
+sibling. In THIS representative run the new full optional cost deferred the
+job; the existing REQUIRED path eventually fused it (optional=0, runway=1).
+Do not falsely claim the new optional=1 claim branch ran here; its behavior is
+covered by the correctness fixtures. Exact evidence: fusion-v12-evidence.json.
+Logged admitted payload for this lineage fell from 627,257,831,424 bytes across
+v10's two passes to 346,470,346,752 bytes in v12; sum of job times 291.8977s
+versus 215.46s. These are payload/job metrics, not saved foreground wall time.
+During mixed640-680s, v12 83,299/s vs v10 33,139/s; physical traffic about
+2.28 vs 5.50 GiB/s. Full warmup/measurement and lifecycle are still required.
+
+Next: continue full 1800s measurement, updated and reopened model checks,
+normal close, evidence archive, then assess throughput/latency/resources for
+both arms. No source/build/configuration changes or added profiling while active.
+No stop authorization. Coordinator 3785221 / exec14828 handles completion.
+Parent objective remains open; broad balancing and notifications stay deferred.
+
+ACTIVE UPDATE 2026-10-20T14:55Z: KV v12 completed normally, with all 30M
+operations, zero errors and the full 10,000-key reopen check passing. Throughput
+156,532 ops/s versus v10 135,181 (+15.79% observed); run plus cleanup 193.68228s
+versus 223.77251s. Scan mean 629.67us, p99 3819.52us; 4.36 pages/scan,
+10.56 memtable cursors/scan, two final runs. RSS 2,038,120 KiB; routing
+9.844724735 bits/entry excluding fences; measured negative-query FPR 0.039502.
+Rolling bottom is OFF in this KV profile: the fusion path is inactive. Do not
+attribute the higher KV rate causally to it. Independent load/request streams
+and compaction timing produced a different final geometry from v10's three runs.
+KV archive /home/ubuntu/axiom-pressure-service-results.20261020/kv-v12-completed.tar.gz
+SHA 4508236e8b7c5a2df5191321cb4450fc0899135916211147d08c0e4f34f9df4b;
+40 files, 28,871,857 bytes. assessment-kv-v12.json records the limits.
+
+The guarded whole original pool restore and full readback passed at 14:52:49Z.
+TX v12 is ACTIVE: unit axiom-ycsb-eval-relational-pressure-service-v12.service,
+main PID 3956533; native PID 3956579, start ticks 291842810, started 14:53:46Z.
+Packet /mnt/nvme1/axiom-pressure-service.20261020/relational-v12/priced-fusion.
+Loaded model PASS. Same series28 image and validated settings; warmup 600s,
+measurement 1800s, then updated/reopened models. NO stop authorization.
+Coordinator 3785221 / exec14828 tracks normal completion and preservation.
+Next: confirm the optional oversized fusion actually includes resident57,
+compare its transfer/compaction work and full TX outcome with unprofiled v10.
+No engine edits, builds, added profiling, or configuration changes while active.
+User's immediate scope remains the skipped resident; broader size balancing and
+notification filtering are deferred. Parent performance objective remains open.
+
+ACTIVE UPDATE 2026-10-20T14:39:04.564008+00:00: v12 build/workload
+checks PASS; qualified archive232532297B/2587files, SHA
+5d1df83b5872e4a962321a7c8b626d6bca0445ac1b3a766e9a2faceaf00fbaa8.
+KV launched14:38:13Z, unitaxiom-ycsb-range-e-resident-fusion-v12-GdSOHE.service, main3947785,
+packet/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/resident-fusion-v12.GdSOHE.
+Native not yet observed; startup checks exact config/original backup/preserved
+completed diagnostic catalog before formatting, then unchanged1B load+30ME.
+NO stop authorization. Monitor with monitor_kv.py v12 (argument is VERSION).
+Coordinator3785221/exec14828 is VALIDATE_AND_REOPEN_KV, then preserve KV/full
+original pool restore and same-series28 TX600+1800+models. Do not edit engine,
+build, add profiling, change settings, or terminate this replacement benchmark.
+Parent/immediate performance outcome pending; all248+42+140 correctness passed.
+
+ACTIVE UPDATE 2026-10-20T14:36:09.638728+00:00: isolated v12 full
+gates PASS:248 release,42 pressure integration,140 ASan/UBSan, focused macro-off
+and sanitizer scheduler tests. Complete rolling_resident_fold passed all three
+suites, including corrected crash lifecycle fixture and all existing cases.
+Freeze exec89740 reaped0. Frozen engine remains exactly the four-file fusion-only
+delta from v10; no notification change, configuration change, or gate exception.
+Coordinator3785221/exec14828 now BUILD_AND_LAUNCH_KV; build PID3941409,
+current workload-build. Builds exact two profiles and workload checks, archives
+qualified evidence, then guarded KV1B+30ME/reopen followed by same-image TX
+600+1800/models. Parent unresolved until representative results assessed; immediate
+user scope remains skipped-resident fusion first. No active benchmark or stop
+permission currently. Raw catalog still preserved diagnostic f2ef40399cec70ceb050baf9cbc026e7b25145c7bcde7086a101b42cbfe371b2.
+
+ACTIVE UPDATE 2026-10-20T14:22:53.492336+00:00: diagnostic completed
+normally14:21:11Z, exit0, full600+1800 and loaded/updated/reopened models PASS.
+Measurement128067942/1800.00917148=71148.494/s (profiled, not acceptance).
+Archive /home/ubuntu/axiom-pressure-service-results.20261020/relational-v10-diagnostic-completed.tar.gz,132files/78632739B,
+SHA6e93550fb730a0d0a6f1684333e06617a5db9620c60aea11aa2e58d385d5680c; current raw catalog
+f2ef40399cec70ceb050baf9cbc026e7b25145c7bcde7086a101b42cbfe371b2.
+Resource helper18326 and completion20673 reaped0; schedstats restored0.
+
+v12 frozen after normal completion,2107files+symlink; manifest
+4b9e5e01ddd1024993bc011cd1ff8aa323780128f0a1bf77e9a731a4e9d7e247.
+Exactly four code/test differences from v10: planner header, database.cpp,
+scan-fold-policy tests, rolling-resident-fold tests. Deferred notification files
+preserved in deferred-notification-v11 and proof-v12/deferred-notification.patch;
+worktree io_account and scheduler test now exactly v10. No config deviations.
+Full qualification active PID3787127 under freeze3784629/exec89740;
+current release-build. Independent coordinator3785221/exec14828 awaits PASS,
+then existing KV+reopen and TX+models profile workflows. Any failed gate halts it.
+No v11 launch or hold removal. No stop authorization on any replacement.
+Passed release-v10/sanitizer-v10 build caches reclaimed after archive/source/
+benchmark binary verification and all build/test metadata preservation:
+v10-build-cache-metadata.tar.gz SHA02a0b2e03a3dd98920bbf8ff09f6552f78fe20c6bd1e820a341159e548096373.
+Baseline binaries, proof binaries, source, profiles, logs, results remain.
+Next: complete v12 correctness, then measure skipped-resident fix in isolation
+against UNPROFILED v10 (same series28/settings). S2/S3 remain historical targets
+with different source/image; new monitor distinguishes them. Parent unresolved.
+
+ACTIVE UPDATE 2026-10-20T14:15:37.195545+00:00: user explicitly
+requests fixing the skipped resident first; some unevenness is permissible.
+Defer broader balancing changes and isolate fusion from notification filtering.
+Parent remains excellent KV AND TX performance, unchanged validated settings,
+all correctness/recovery/memory gates. No performance acceptance yet.
+
+Diagnostic unit axiom-ycsb-eval-relational-pressure-service-v10-diagnostic.service
+main3769158/native3769225 ticks291394907 remains active, no stop authorization.
+At mixed2121.057s, measurement1521.057/1800, measured110262502 commits/72490.69/s.
+Completion helper20673 validates full normal lifecycle and archives results.
+No engine edits or builds while it runs. Sampler18326 restores schedstats at exit.
+
+Tracked follow-on: freeze_and_validate_v12.py PID3784629 exec89740 waits for the
+exact diagnostic's VERIFIED archive. It then preserves the notification change,
+restores only include/io_account.h and tests/test_io_scheduler_outstanding.cpp
+to frozen v10, and freezes v12 with exactly four changed code/test files:
+include/scan_fold_planner.h, src/database.cpp, tests/test_scan_fold_policy.cpp,
+tests/test_rolling_resident_fold.cpp (including the proven fixture correction).
+Full existing release/pressure/ASan+UBSan gates, no exclusions or config changes.
+The passed v10 release/sanitizer build caches will be reclaimed only after their
+source/benchmark/proof evidence and build/test metadata are verified/preserved.
+No v11 launch; its original failed gate and launch hold stay preserved.
+continue_v12.py PID3785221 exec14828 waits for full PASS, then exact profiles:
+KV 1B+30M E, reopen, preserve, full original-pool restore/readback, TX series28
+600+1800 plus loaded/updated/reopened models, then preserve results for assessment.
+Every failure blocks progression; no benchmark stops or new OFF controls.
+
+Geometry question resolved in v10-rolling-geometry-evidence.json: completed v10
+L3 inputs48/49/51/50 were28.1698/56.6812/50.8831/5.5216 decimalGB, sum141.2559;
+terminal57 was32.1933GB. Initial two L3 sizes from metadata and aggregate; later
+two from sole publication deltas, identities confirmed by free-input logs.
+Series28 load created terminal57 on depth growth, then regraded L3 2->4. Larger
+later promotions and a small grouped optional arrival produced this unevenness.
+Incoming/resident4.38774 meets existing >=4 threshold, but v10 !c.fold bypassed it.
+User's immediate fix is that bypass, not a new strict size invariant.
+
+Resource measurement correction: grouped offCPU20.020s captured103071 keys,
+0 dropped events/intervals; missing user stack weight13.014/3647.959 thread-sec.
+Earlier per-thread maps filled10240 and131072: cannot give complete proportions.
+Blocked-at-switchout intervals include wake-to-run delay. Foreground IOring555.48,
+pread272.10, admission266.00, write-backpressure166.75 summed thread-sec. CQE owner
+poll17.686s, mutex~0.201s: harvester mutex is not dominant in that window.
+Deep compaction raised block read service~150-180us to~510-606us and traffic up
+to5.86GB/s; hard device capacity ceiling unproven. CPU24-28/32 logical busy with
+~25-33 runnable threads queued. No saturation claim from diskstats timings.
+
+ACTIVE UPDATE 2026-10-20T13:49:30.597985+00:00: full diagnostic active.
+Unit axiom-ycsb-eval-relational-pressure-service-v10-diagnostic.service,
+main3769158 started13:38:10Z; native3769225 ticks291394907
+started13:39:07Z. Mixed started2913978935598948 monotonic ns; full warm600+measure1800
+then models/reopen. No stop authorization. Prep89161 reaped0. Completion exec20673
+validates exact identity/full normal/model checks then preserves new packet/archive.
+Resource exec18326 still active; first stacks helper36039 finished captures at30/180s.
+CPU perf windows valid,0 lost samples; engine frame pointers usable, kernel symbols
+resolved with sudo perf report -f --kallsyms /proc/kallsyms; disable debuginfod and
+inline DWARF report expansion. Generic cache-miss PMU events returned zero: unusable.
+OffCPU original BCC tool silently hit10240 count map entries; bounded capture131072
+also filled because PID multiplies identical stacks, explicit1,079,732 drop events.
+Do NOT infer complete wait proportions from those. Grouped-by-stack capture70939
+removes per-TID duplication (per-TID schedstat retained separately),262144 stack
+slots and explicit count/drop/time bounds; validating coverage next.
+CPU early profile~5% inclusive in AcquirePressure,~1.65% broadcast; compaction-window
+~4.16% acquisition,1.41% broadcast. 24-28/32 logical CPUs busy, substantial runnable
+delay (~25-33 waiting threads). Device traffic2.2-4.25GB/s withqueue50-106; actual
+BTF start->raw block_rq_complete (includes batched NVMe completions), not invalid
+diskstats timing. No current conclusion that notification mutex is dominant.
+No engine changes/build during measurement. Parent unresolved. v11 remainsheld.
+
+ACTIVE UPDATE 2026-10-20T13:38Z: User explicitly resumed execution: measure which
+resource is saturated; if none, fix serialization/pipelining. Parent objective
+remains exceptional KV AND transactional performance with correctness/config
+preserved. Launching diagnostic on qualified frozen v10 (not unqualified v11).
+Preparation PID3768904 / exec89161; full original pool restore/readback PID3768910
+replaces completed v10 catalog30cff3faf... after completed archive hash checked.
+New unique unit axiom-ycsb-eval-relational-pressure-service-v10-diagnostic.service,
+series /mnt/nvme1/axiom-pressure-service.20261020/relational-v10-diagnostic.
+Will run unchanged series28 +600s warmup+1800s measurement+models/reopen normally.
+NO stop authorization. v11 launch hold remains; no fresh OFF control launched.
+Resources helper exec18326, stacks helper exec36039 wait for exact native identity.
+Per-second per-core/per-thread CPU, schedstats runnable delay (kernel observability
+enabled for diagnostic and restored afterward), 100Hz device inflight sampling,
+BTF-verified blk_mq_start_request->end_request request-pointer lifetimes/bytes/
+latency histograms, bounded cycles+offCPU stacks at mixed30s and180s.
+Question: global/individual CPU saturation or runnable delay; device service
+saturation; or serialized admission/completion starving useful concurrency.
+Attribution must follow owner/credit release, not just label a waiting stack.
+No engine edits/builds while measured run active. Profiled rates are diagnostic,
+not acceptance. Next: analyze first useful window, identify consequential edge,
+let run complete normally, then implement/qualify evidence-backed correction.
+
+UPDATE 2026-10-20T13:26Z: User discussion is current steering. Parent objective
+still unresolved. Keep device-transfer accounting as strongest current candidate;
+measure remaining costs, do not cheat or weaken correctness tests. No active
+benchmark, build, test, or pending launch helper now. Helpers25413/10552/86115
+exited1 naturally after v11 sanitizer failure; no termination. Launch hold file
+v11-benchmark-launch-hold.json remains. No new control authorized.
+
+v11 original gates: release248/248, pressure42/42, sanitizer139/140. Sole failure
+was new OptionalCrash using IdleFolds then CompactionQuiescent. Selection count
+increments BEFORE in-flight reservation; test could exit99 before crash hook.
+Fixed only tests/test_rolling_resident_fold.cpp: wait for THIS output publication,
+then quiescence if no expected crash; exact88/88/87 exits and full reopened models
+unchanged. Corrected COMPLETE test passed release+pressure and ASan/UBSan+pressure,
+including ordinary/carry/comparable/disabled, geometry, reader-pin and memory.
+Proof-v11-crash-lifetime's test-only ostream linker wrapper paused the UNMODIFIED
+v11 engine at its existing selection log and deterministically observed
+selected=1 quiescent=1 output_published=0, then verified completion/full reopen.
+Proof sessions17151/15682 reaped0. All include/src files match frozen v11.
+Original failed gate stays FAILED; resolution v11-test-correction.json.
+Archive v11-gate-failure-and-correction.tar.gz:170830062B,2165files,
+SHAd6211765d32388c6c22d9034ebb4b755d2f96ce78b9ec2dff99af351a13f7f82.
+Archive helper29311 reaped0. No v11 representative benchmark has run.
+
+Reference provenance corrected explicitly in reference-provenance.json:
+KV and TX historical references both9e85dbd, but KV pressure+flush exemption,
+TX S2/S3 scheduler OFF, same8ff27672... binary and series27 image. Candidatebase
+09cc187 plus own changes; TX series28 image. Historical targets are NOT matched
+controls isolating the current scheduler. Never label the whole difference as
+scheduler-caused. v10-admission-accounting.json: first DB sample interval2409.629s
+(includes validation),24961.306 summed foreground admission seconds,10.35898
+average blocked foreground threads,91.95699% attributed to merge-read cohort.
+Includes CV mutex reacquisition; does NOT establish device service or recoverable
+elapsed seconds. Candidate has no sampled CPU/off-CPU or block-lifecycle trace.
+Next diagnostic must distinguish submission, device service and completion/
+admission CPU. Preserve v10 accounting while doing that. D1 perf exists for the
+historical OFF binary only; it cannot explain current candidate waits.
+
+HISTORICAL UPDATE 2026-10-20T13:10Z: User requests discussion of why candidates failed;
+current correctness tests continue. Full release248/248 and pressure42/42 PASS;
+v11 sanitizer140-test suite active, validator3611481 / exec25413. No benchmark
+active. Pending preparation3615935 / exec10552 will reach an explicit launch
+hold in build-benchmarks-v11.py after validation. Hold file
+v11-benchmark-launch-hold.json must remain during discussion. Completion watcher
+3616354 / exec86115 waits for KV launch. Neither watcher was terminated and no
+correctness test or benchmark was stopped. No engine/source-v11 changes.
+Parent objective still unresolved; discussion is current user steering.
+
+HISTORICAL UPDATE 2026-10-20T13:01Z: Parent objective UNRESOLVED; no live benchmark.
+v10 TX completed normally 12:50:53Z, exit0, no stop. Measurement130244594
+commits/1800.008545592s=72357.764/s, -8.72%/-10.53% versus retained S2/S3.
+All five mean transaction latencies worse. RSS5431428KiB, routing2541315232B /
+8.708745189 BPE excluding fences, 12.9504pages/scan, final tiers3,3,1,1,1,2.
+All loaded/updated/reopened models PASS; source2107files+symlink and binary
+7cf7c104af9fc70b8332999dddd32b6ec471172a3801d2ab03154c3ea1bc33b1 unchanged.
+Full completed archive relational-v10-completed.tar.gz,69files,7858963B,
+SHA8049b438148d54b5637b01fbe225eb9f9ee02e3df60bf87d2a850094936afd0e.
+Current raw catalog30cff3fafce7a23bce94345edf8bc57d34b2cb59f35eef38ee39a2253dd2460c.
+Full assessment-relational-v10.json rejects candidate performance, not parent goal.
+KV v10 also remains2.37% below reference. Helpers23013/27233 reaped0.
+
+v11 implements eligible-only admission notifications with the existing CV
+handshake, plus optional oversized rolling-resident fusion priced with every
+input before admission and revalidated under the existing claim lock. No config
+changes. Existing transfer-cohort policy retained. No invented cap or exemption.
+proof-v11: preserved v10 fails deterministic unrelated-completion mutex test;
+new passes full focused scheduler invariants. Preserved v10 real-engine optional
+fixture fails because it creates an intermediate bottom sibling with empty L0.
+New planner tests pass, including full resident cost/minimum inputs/overflow.
+Added concurrent-reader, geometry/memory, reopen and three crash-boundary tests.
+Next: frozen v11 release, pressure integration, ASan/UBSan gates, then exact
+representative KV and TX profiles if qualified; no automatic acceptance or
+stopping permission. v7 build caches reclaimed only after all2135 archived
+files reverified, process references checked; source/log/proofs/binaries retained
+in verified v7-failed-gates.tar.gz. Receipt reclaimed-v7-caches.json.
+
+HISTORICAL UPDATE 2026-10-20T12:29Z: FULL TX v10 remains active, exact identities below.
+At599.655s of1800s measurement:43,204,298 commits /72,048.54/s cumulative,
+79,901.98/s recent. Full mixed89,456,350/1199.655s=74,568.37/s. Provisional.
+No engine changes, builds, extra profiling, configuration changes or stops.
+Completion helper PID3601776 / exec23013 waits on the exact service/native
+identity, normal exit and all loaded/updated/reopened model checks, then
+summarizes and runs archive_relational_v10.py. State completion-relational-v10.json.
+It never stops or launches a benchmark; it finishes at
+PRESERVED_AWAITING_PERFORMANCE_ASSESSMENT. Preparation exec27233 reaped0.
+
+Decision-driving findings recorded in docs/pressure_scheduler_2026-10-20.md:
+early caller sleeps ~92% directly attributed to merge-read cohorts; all-class
+unconditional completion notifications take admission mutexes inside the shared
+CQE harvester. Consider eligibility-filtered notifications with unchanged policy.
+More consequentially, TryCompactOneTier's existing oversized-resident fusion
+excludes optional jobs (!c.fold). Atmixed154.599s optional L3->L4 read141.256GB
+without its32.193GB resident even though incoming/resident pages34486293/7859694
+meet the existing >=4 ratio. A subsequent required bottom deepening reread
+172.383GB at640.072s, total88.03s. S2/S3 directly fuse~198GB at422s and stay
+shallower. v5 has the same optional-then-deepen pattern (not introduced by v6).
+Next after full completion/preservation: assess full TX then reuse the existing
+oversized fusion for eligible optional work, priced with the COMPLETE resident
+cost and revalidated under the claim lock; preserve geometry/config/recency,
+two-value window, workspace, recovery. Regression must prove old extra sibling
+versus new fused publication with model, reader-pin, crash/reopen checks.
+Also qualify the small notification correction if its dependency test holds.
+Neither is a demonstrated speedup; both representative modes remain required.
+
+HISTORICAL UPDATE 2026-10-20T12:12Z: Parent objective ACTIVE: exceptional performance in
+BOTH KV and transactional modes, with unchanged validated configuration.
+v10 full KV finished normally 12:02:09Z, exit 0, no stop. 1B load 268.409s /
+3,725,660/s; 30M E 221.925s / 135,181/s versus retained reference 138,466/s
+(-2.37%, unresolved). Cleanup 1.84751s. Zero errors; 10k-key reopened model PASS.
+Scan mean 732.71us, p99 4186.11us, p999 7495.68us; 5.04 pages/scan versus
+reference 4.73. Final tiers 1,0,0,0,1,1 (three runs), RSS 1960664KiB,
+routing 1228989360 bytes / 9.817197830 bits per physical route excluding fences,
+FPR .039501, false candidates 40289/1M, zero duplicates/migration walk flips.
+Completed KV archive kv-v10-completed.tar.gz: 28867465 bytes / 41 verified files,
+SHA256 634f00535e68727e589de57de804999dacdc7feea049febe012c46c262b5ff77.
+All 324940 original pool units restored and readback-verified at 12:07:47Z;
+catalog 0cec339c6b8340a403302982ae1cb626e484338a7298f97d512220f9551c6fb2.
+
+FULL TX v10 ACTIVE, unit axiom-ycsb-eval-relational-pressure-service-v10.service,
+main PID3592678, launched12:07:48Z, native PID3592717/start ticks290852616,
+native started12:08:44Z. Packet
+/mnt/nvme1/axiom-pressure-service.20261020/relational-v10/transfer-cohort.
+At191.107s warmup:15,062,762 commits,78,818.35/s cumulative,69,566.2/s recent.
+Provisional, not acceptance. Same frozen v10 engine and exact TX profile;
+600s warmup +1800s measurement + updated/close/reopen validation. No stop
+authorization. No engine edits/builds/heavy analysis/profiling during measurement.
+Light monitor monitor_relational_v10.py every40-50s. Preparation exec27233
+completed successfully. KV completion exec55030 completed successfully.
+
+Next: allow full TX normal completion, validate every model and source/binary
+identity, preserve/archive complete results, compare throughput and all five
+transaction latencies/resources against retained S2/S3 (series27 vs28 image
+caveat). Direct blocker telemetry now distinguishes who actually denies each
+admission. Use this evidence to select and execute remaining fix if either
+mode misses acceptance; do not end at benchmark completion. KV total optional
+fold time is ~70.03s vs reference ~70.19s despite different distributions:
+do not attribute all throughput loss to the single larger merge. Reference
+has MORE summed scan admission wait while faster, so wait reduction alone
+is not the objective. No fresh control or configuration change authorized.
+
+HISTORICAL UPDATE 2026-10-20T11:56Z: v10 FULL KV LOAD active, native PID3583850,
+/proc start ticks290763914, service3583716, unit/packet below. Exact config,
+complete original backup and completed-v9 replacement guards PASS. Native
+reports max_transfer_bytes=131072. At120s:482624087/1B records,4021867/s cumulative,
+3621339/s recent. Provisional; no performance conclusion. No stop authorized.
+No engine edits/builds/profiling during measurement. Completion helper55030
+still tracks exact normal full completion -> model reopen -> assessment.
+Parent objective remains BOTH modes; v10 TX has not started.
+
+HISTORICAL UPDATE 2026-10-20T11:53Z: v10 FULL KV ACTIVE in storage preflight. Unit
+axiom-ycsb-range-e-transfer-cohort-v10-6Y57Ky.service, main PID 3583716,
+started 11:52:00Z. Packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/transfer-cohort-v10.6Y57Ky.
+No native load PID yet, original whole-pool backup verification running.
+No stop authorization. Use monitor_kv.py v10; light monitoring only.
+v10 validation PASS: all 248 release, 42 pressure integration, 140 ASan/UBSan;
+rolling 287.64s, active-route error/healthy close 368.59/365.50s. Exec93842 reaped0.
+Both exact benchmark builds, workload checks and uninstrumented fold accounting
+PASS. Qualified archive 111597552 bytes, 2495 files, SHA256
+666c201ff0a7f2146afbdf42f51ac88cc327044956d77c7efb3ffcdcaa90cc89.
+Preparation exec73378 reaped0. Completion helper PID3481520 / exec55030 active;
+it verifies normal full completion and reopens 10k keys, then leaves
+KV_VALIDATED_AWAITING_ASSESSMENT. It does NOT launch TX automatically.
+Source manifest remains 7dfa7bd8b397f82bf4daec53c15a1460a3373e282e9f87ef23dbbd5396bbede8.
+Production capability smoke PASS: target /dev/nvme2n1 ->131072 bytes; no DB/dataIO.
+Parent still unresolved: no v10 performance result yet; both KV and TX required.
+
+HISTORICAL UPDATE 2026-10-20T11:42Z: Parent ACTIVE. v10 source frozen (2107 files + symlink),
+manifest 7dfa7bd8b397f82bf4daec53c15a1460a3373e282e9f87ef23dbbd5396bbede8.
+Validator PID 3425305 / parent 3425296 / exec 93842: focused off+ASan PASS,
+all 248 release and 42 pressure integration PASS, full sanitizer build finishing.
+Proof-v10 held_write: previous v9 FAIL (unbounded bypass), v10 PASS (5 turns,
+release on completion). No performance claim. Full sanitizer suite still required.
+Preparation PID 3432116 / exec 73378 waits for gates, then builds exact profiles,
+archives and launches one 1B/30M KV arm named transfer-cohort-v10. Completion
+helper PID 3481520 / exec 55030 validates normal full KV/reopen and then stops
+at KV_VALIDATED_AWAITING_ASSESSMENT; no automatic TX launch. Versioned v10 TX
+helpers are prepared for a later evidence-backed launch. No benchmark live now.
+Original full-pool backup intact; current raw is completed/reopened v9 KV with
+catalog/evidence above. v10 replacement guard verifies that exact catalog and
+archive plus complete original backup before format. No fresh controls/config
+changes/stop authorization. v6 failed source/proofs/logs/binaries reverified in
+archive (2180 files), inactive release-v6/sanitizer-v6 caches reclaimed; receipt
+reclaimed-v6-caches.json. v7 caches retained. About 29GiB free before remaining
+sanitizer build output. Next: finish gates; if all PASS, monitor exact v10 KV;
+assess both scheduling and consolidation, then full TX or next justified fix.
+
+HISTORICAL UPDATE 2026-10-20T11:34Z: Parent ACTIVE, no live benchmark. Full KV v9 finished
+normally 11:23:24Z, exit 0, 30M operations / 627.224s = 47,829.8/s; baseline
+138,466/s. Load 3,759,760/s, scan mean 2103.30us, p99 6688.77us, pages/scan
+10.57, final tiers 1,0,0,4,0,1; zero errors. 10k-key reopen PASS. REJECTED.
+Archive kv-v9-completed.tar.gz 28,908,947 bytes, 46 verified files, SHA256
+c3758876431903abab38aa02a310fc9bb0a65695f35d7134b28dd9e277a8752d.
+Final raw catalog 5d319c2ba8d2864e07b0026223c8b2e9897acd0c547ef9a36ae1ea8018712a01.
+Only idle future-TX watcher PID 3410576/ticks290461222 terminated 11:21Z,
+identity/childlessness/live-KV checks in completion-kv-v9-launch-held.json.
+KV service/native were untouched and exited normally. TX v9 never launched.
+Original whole-pool backup remains complete. No replacement stop authorized.
+
+v10 candidate: restore bounded protection for ALL positive-pressure cohorts;
+replace logical-bulk count with transfer units from backing max_sectors_kb
+(read-only capability; raw target reports 128KiB). Scan waves sum each request's
+rounded charge. No request shape, workers, buffers, cache, allocator, geometry,
+FPR, storage or benchmark config changes. Preserve grouped folds/quiet fix.
+Direct per-blocker CV-sleep attribution added to resolve future wait causes.
+Standalone focused test PASS; freeze/full release+pressure+sanitizer gates next.
+Do not launch a new control or automatically run TX after a failing KV arm.
+Parent remains exceptional performance in BOTH KV and TX, not this candidate.
+
+HISTORICAL UPDATE 2026-10-20T11:09Z: v9 full KV LOAD ACTIVE. Same tracked unit/main PID
+below; native PID 3415993, /proc start ticks 290491271, captured immutable
+native-identity.json in pressure-order-grouped-v9.uk2wFM. No stop authorized.
+Config/whole-pool backup/prior completed TX catalog guards all PASS. At 20s,
+97,134,474 / 1B load records, cumulative 4,856,724/s, recent 4,202,621/s;
+provisional only. Measurement engine source remains frozen v9, no edits/builds
+or additional profiling during measured work. Completion helper exec 99314
+continues exact full-KV -> reopen/evidence -> restored full-TX sequence.
+
+HISTORICAL UPDATE 2026-10-20T11:07Z: Parent ACTIVE. Both v9 exact benchmark builds,
+postload driver/workload checks/uninstrumented fold-accounting PASS. Qualified
+archive 243081452 bytes / 2489 verified files, SHA256
+78c491633bf2309b32e7fae7f453db58af42f883a12a8c81c55f21c26f65cac7.
+One full KV arm LAUNCHED at 11:06:30Z: unit
+axiom-ycsb-range-e-pressure-order-grouped-v9-uk2wFM.service, main PID 3415860,
+status /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/pressure-order-grouped-v9.uk2wFM/tracked-service.status.
+Native config preflight PASS; whole original 340.99GB pool backup verification
+currently active (guard PID 3415912); no native load process yet. Exact scale
+1B load / 30M E, baseline config/environment unchanged. No stop authorized for
+this run. Preparation exec 99154 reaped 0. Completion helper PID 3410576 /
+exec 99314 is active, bound to this exact unit/packet; after normal completion,
+it verifies/reopens/preserves KV, restores whole original pool with readback and
+launches full TX v9. Do light monitoring/analysis only during measurement;
+monitor_kv.py v9 captures exact native PID/start ticks once running. Parent
+performance criteria still unresolved; never treat arm completion as task done.
+
+HISTORICAL UPDATE 2026-10-20T11:04Z: Parent ACTIVE. Frozen v9 QUALIFIED: validation-v9.json
+PASS, full corrected rolling ASan run 250.20s, body .00s admission / 25.56s
+completion, all model/lease/memory/reopen assertions PASS. Qualifier exec
+89414 reaped 0. Exact inheritance documented: engine identical to v7, 248
+release + 39 pressure integration + 133 earlier ASan passes, corrected idle
+fixture release-off/pressure/ASan passes, corrected bottom case release/ASan
+passes and COMPLETE corrected rolling ASan suite pass. No failure exclusions.
+Preparation v9 ACTIVE PID 3409461 / exec 99154; child benchmark builder PID
+3409462, benchmark-build-v9.json, current ycsb-build. Completion helper PID
+3410576 / exec 99314 waits for exact v9 KV launch/completion. After both exact
+profile builds, workload checks, archive, native config and backup/catalog
+guards, preparation launches one full 1B/30M KV arm. Completion helper verifies
+counts/source, reopens 10k keys, preserves KV and restores whole original pool
+with readback before one full 600+1800s TX. No benchmark active yet.
+v8 failed-gate archive SHA256
+86d88d0380731e623b96627f5c6ffbdf82503b16afe55f9833a42a726f2edfe8,
+76011649 bytes / 2122 verified files. All source/binaries/evidence retained.
+Parent performance outcome still UNVERIFIED; continue through both full arms
+and any evidence-backed fixes. No fresh controls/config changes/stops authorized.
+
+HISTORICAL UPDATE 2026-10-20T10:59Z: Parent ACTIVE; NO benchmark launched. v8 qualification
+corrected idle fixture passed all 3 modes, but its complete rolling run reached
+a later assertion after 226.9s: "count-full bottom was held for mass". The
+trace showed tier creation and an active merge, so that assertion conflated
+admission with whole-body completion under the 20s Until deadline. v9 fixture
+keeps the 20s admission check, then continues concurrent model checks until
+quiescence under the 600s sanitizer suite limit, followed by full model/reopen.
+Focused Release PASS (admission .0011s, body .06s); ASan+UBSan PASS (admission
+.0022s, body 23.97s, full model/reopen PASS). Engine/header/build options still
+IDENTICAL to frozen v7. Full corrected rolling ASan suite now running in
+qualify_v9.py PID 3406587 / exec 89414; validation-v9.json.
+Frozen v9 manifest 09627e20d8b33e0a7fad662853a7bd1511e0692dfb317a1050c7c65ce27163b6.
+v8 failed source/tests/binaries/logs archived v8-failed-gate.tar.gz (receipt
+v8-failed-gate-archive.json). Execs 30517/12219/35134 reaped 1. Their guards
+prevented any benchmark. v9 benchmark helpers prepared but NOT launched:
+after qualification PASS, execute prepare_benchmarks_v9.py, then
+complete_kv_v9.py; retain both exact profiles and prior v5 raw evidence/backup
+guards. No new controls/config deviation/stop permission. Parent outcome
+unresolved; next executable action is inspect complete v9 rolling result and
+then build/launch the full representative arms.
+
+HISTORICAL UPDATE 2026-10-20T10:51Z: Parent ACTIVE; NO benchmark launched. v7 gates ended
+FAILED: release 248/248, integration 39/39, ASan/UBSan 133/135. Failed idle_fold
+setup raced an actual successful idle close before its later writes; final
+one-run new generation correctly stayed below two-run threshold. Fixture now
+pauses optional admission under the real claim/active-set locks, shapes the
+actual open generation, spans the quiet period deliberately, then requires a
+new close, zero L0 and original complete model/reopen checks. Passed release
+off, release pressure and ASan/UBSan pressure. rolling_sizing hit its 180s outer
+ASan timeout while progressing through upper-single-fresh; same binary is
+completing under 600s with all original per-case deadlines/assertions intact.
+v7 failed gates archived 86715106 bytes / 2135 verified files, SHA256
+325cf71dcd1f102b830962b5737eba0042c6252a6c4bae5b40bdb87f9f86acfb.
+Execs 7146/4523/18892 reaped 1; their guards prevented launch.
+Frozen v8 manifest 5de87e08342f4df956a778b3b4b96607540e9218e3fb273a11580e19faac8469.
+qualify_v8.py PID 3403816 / exec 30517, validation-v8.json, verifies EVERY
+engine/header/build option unchanged from frozen v7; exact allowed differences
+are idle fixture, ASan rolling timeout, and documentation. Retains prior
+passing gates and records explicit resolution of both failed cases, no
+exclusions. Current sanitizer-rolling-complete running. Preparation v8 PID
+3405052 / exec 12219 waits for full qualification, then builds exact benchmark
+profiles/archives/launches one full KV. Completion helper PID 3405146 / exec
+35134 waits for that exact KV, then verifies/reopens/preserves/restores and
+launches full TX. Same original pool backup and completed TX v5 are intact.
+Parent throughput objective remains unresolved. Never carry original stop
+permission to a replacement; no v8 stop/new control/config deviation authorized.
+
+HISTORICAL UPDATE 2026-10-20T10:39Z: Parent ACTIVE. Frozen v7 full release 248/248 PASS;
+pressure integration 39/39 PASS; ASan/UBSan build underway. Same validator
+PID 3253788 / parent exec 7146. Preparation PID 3260404 / exec 4523 still
+waiting for full PASS. Completion helper PID 3336970 / exec 18892,
+complete_kv_v7.py, waits for the exact v7 KV launch and normal full completion,
+verifies frozen source/binary/counts, summarizes and reopens 10k keys, then
+prepare_relational_v7.py preserves KV, restores the complete original pool with
+readback, and launches ONE full 600+1800s TX arm from the unchanged retained
+series28 image. Current state completion-kv-v7.json WAITING_FOR_KV_LAUNCH.
+No benchmark active yet. No engine edits during either measured run. Parent
+performance criteria remain unresolved, irrespective of passing gates.
+
+HISTORICAL UPDATE 2026-10-20T10:35Z: Parent ACTIVE; no benchmark running. Frozen v7 manifest
+4ffef1cd3196bbfacc1d5f07dd27b6f02233668eb9102a4ae39dc19ee5374881 (2107 files +
+one symlink). Full validator PID 3253788, parent freeze PID 3253780 / exec 7146;
+validation-v7.json. Focused macro-off and ASan/UBSan PASS; release build PASS,
+full release tests active. Preparation PID 3260404 / exec 4523 waits for all
+gates; prepare_benchmarks_v7.py then builds exact KV/TX profiles, archives
+qualified evidence and launches ONE full KV pressure-order-grouped-v7 arm.
+Guard checks preserved completed v5 TX catalog/model/archive and whole original
+pool backup before formatting. No new control or stop authorization.
+Development v7 PASS: prior-gate expected failure, symmetric pressure-order and
+dynamic wakeup pass, complete outstanding test pass, grouped promotion pass,
+rolling_sizing pass 104.75s with all original assertions. Exec 81939 reaped 0.
+Frozen v6 ended FAILED (247/248 release, 39/39 integration, 133/135 sanitizer);
+all failed evidence archived 284365159 bytes / 2180 verified files, SHA256
+5c2a279e32c7843cc0fd4726da1d7e045e5a72ee1fa5b1b2f4aef60a6dc41394.
+Exec 27094 reaped 1. Reclaimed ONLY v4 release/sanitizer build caches after
+verifying archived failed binary/source/logs; exec 64807 reaped 0. Preserve
+v6 source, binaries and logs unchanged. Parent throughput goal still unverified.
+
+HISTORICAL UPDATE 2026-10-20T10:29Z: Parent ACTIVE; no benchmark running. Frozen v6 gates
+are NOT qualified: release 247/248, pressure integration 39/39; sanitizer still
+active PID 3099586 / exec 27094, known rolling_sizing assertion and healthy-close
+active-routes 240s timeout. Do not edit source-v6 or its binaries/logs. Worktree
+fixes isolate resident-growth fixture via tier-3 claim and give healthy-close's
+12M-key sanitizer recovery the existing equivalent error-close 1200s allowance;
+internal hook/shutdown deadlines and complete model checks remain unchanged.
+Symmetric pressure ordering correction implemented: only strictly higher
+pressure can bound replenishment. New all-pair/dynamic-wakeup tests; old-fail
+and new-pass development queued behind v6 lock, PID 3248026 / exec 81939,
+develop_v7.py / development-v7.json. It reuses development-v6 build directory,
+not frozen v6 builds. Next: inspect all failed gates; require focused passes,
+freeze final v7; full gates then both exact representative profiles. Both v5
+performance regressions remain unresolved. Raw completed TX v5 evidence and
+complete pre-KV pool backup remain intact; no new stop/control/config authority.
+
+HISTORICAL UPDATE 2026-10-20T10:17Z: Parent ACTIVE. Frozen source-v6 (2107 files + one
+symlink) manifest SHA256
+01de25b175ce5b9c53778bcec3a491cb6cf9cddf697e6f567f6dd71346c07a4d.
+Full validator ACTIVE PID 3099586 / exec 27094, state validation-v6.json,
+script validate-v6.py. Focused macro-off and ASan/UBSan scheduler tests PASS;
+release build underway. Coverage enumerated from CTest: 248 release tests,
+39 pressure integration, 135 ASan/UBSan (expanded shared compaction/fold/carry
+paths; no Axiom failure exclusions). Keep frozen source/binaries immutable.
+No active benchmark; do not start one until full gates and exact-profile
+binary/configuration checks PASS. Raw completed v5 TX remains preserved;
+both v5 regressions and the parent throughput objective are unresolved.
+
+HISTORICAL UPDATE 2026-10-20T10:16Z: Parent ACTIVE; no benchmark running. Final ordinary
+grouped-promotion fixture passes both geometries, retained resident, empty
+holes, true incomplete physical cohorts, recency, held old reader, bounded
+workspace, normal reopen and three crash boundaries. Six other focused tests
+passed. Development exec 83409 reaped 0. Final fixture SHA256
+3d7b79b0ad5b95e5f1affe6ba61b7aa4472fb7d589073ee4342b6757380ec639
+fails against old engine for BOTH intended assertions; old-final.json receipt,
+exec 34040 reaped 0. Three intermediate fixture failures retained separately.
+No source test failure is excluded. Next: freeze source-v6, run full release,
+expanded pressure integration and expanded compaction/fold ASan+UBSan coverage,
+then compile/qualify exact benchmark profiles and full KV. TX admission waits
+remain a concrete unresolved issue (~26,052 summed seconds across completed
+v5 process, ~148us/full-run commit); no additional gate change selected from
+aggregates alone. Raw completed v5 TX and complete original pool backup intact;
+all source/benchmark evidence archived as below. No stop/new control/config
+deviation/commit authorized or performed. Parent performance outcome unverified.
+
+HISTORICAL UPDATE 2026-10-20T10:05Z: Parent ACTIVE; no benchmark running. Ordinary grouped
+promotion and L0 quiet-timer changes implemented in worktree, not yet qualified.
+First development build passed 6/7 focused tests; new promotion test failed
+because fixture incorrectly treated num_compaction_threads=0 as disabled
+(it is AUTO). Failure source/log/binary preserved under proof-v6/
+first-development-failure. Corrected fixture uses a test-only pthread name
+entry barrier to pause actual automatic coordinators; explicit coordinator
+drives real claim/publication/drain. Added destination recency validation.
+Incremental development build/tests ACTIVE, exec 31204, script develop_v6.py,
+state development-v6.json. Do not edit its input sources until it finishes.
+Old frozen engine deterministically failed timer and missing-group assertions;
+receipts old-clock.json and old-promotion.json in proof-v6. Old build caches
+release-v3/sanitizer-v3 reclaimed only after verifying qualified-v3 root archive.
+Source/evidence and original complete pool backup retained. Finish focused
+checks, resolve any failure, freeze source, full release/pressure/sanitizer
+gates, exact-profile full KV then TX. Both v5 performance deficits unresolved.
+
+HISTORICAL UPDATE 2026-10-20T09:48:18Z: Parent pressure reconciliation ACTIVE. v5 TX
+completed normally at 09:47:14Z, native 3067328 exit 0; tracked unit inactive/
+dead, main PID 0, raw root:disk 660, no stop. Full 2400s 73,270.46 commits/s;
+1800s measurement 72,220.29 versus S2/S3 79,273.69/80,871.41. All five mean
+latencies worse; loaded/updated/reopened model checks PASS, 10k sampled
+relations and exact counters. Reopen 74.563s, final close .942s, RSS 5,821,456
+KiB. Initial tiers differ from controls (1,4,6,2,1 versus 4,8,7,2,1).
+No performance acceptance. Frozen source/binary integrity PASS. Complete
+packet plus final catalog/non-payload evidence archived and hash/readback
+verified on root: relational-v5-completed.tar.gz, 7,565,299 bytes, 66 files,
+SHA256 75368d864c06348a9246d6481c23a97e0d0d61b7d9292d91052543055d7da2d7.
+Final catalog SHA256 1de2a83e4190655be4756a791bb3faae840d8f6bb25ad657decbcda2fe48538e.
+Archive exec 5222 reaped 0. Raw still holds this completed TX candidate;
+whole-pool-before-kv retains the complete original pool.
+
+Next executable action: apply documented ordinary grouped-fold + L0 quiet
+timer correction in isolated worktree, prove old failures/new passes, qualify
+frozen v6, then full unchanged KV and transactional profiles. Include lower
+cohort identity revalidation, exact durable supersession for resident-free
+groups, and ordinary-reader equality when one upper run adds no cursor above
+the nominal allowance. Preserve the existing geometry and budgets. TX's
+sustained maintenance loss remains unresolved; the KV correction is not yet
+a proven solution for either mode. No active benchmark or stop authorization.
+
+HISTORICAL UPDATE 2026-10-20T09:28Z: Parent pressure reconciliation ACTIVE. Full v5 TX is
+unchanged and still running: axiom-ycsb-eval-relational-pressure-service-v5.service,
+main 3067252, native 3067328/start ticks 289751016. At mixed 1330.732s,
+measurement 730.732s, 56,352,232 measured commits / 77,117.54 commits/s;
+retained S2/S3 same-elapsed 82,861.89 / 81,908.70. These are provisional.
+Measurement ends about 09:45:38Z, then normal updated/close/reopen validation.
+No stop authorization. Monitor every 40–50s with monitor_relational_v5.py;
+no engine changes, builds, heavy diagnostics or archives during measurement.
+
+After normal completion, preserve the full packet and compare both total and
+measured performance, latencies, resource use and correctness before editing.
+Selected next correction is documented in docs/pressure_scheduler_2026-10-20.md:
+group complete upper disk cohorts into an already useful ordinary optional fold
+without requiring a destination-resident rewrite; preserve existing geometry,
+ownership, full cost, fused-reader and routing-memory budgets. Also stop upper
+merge completion from resetting the quiet timer used only for L0 close; preserve
+notifications for actual L0 changes. The five-versus-three final KV runs and
+flat late admission waits support this next action; summed optional job time
+does not support attributing the whole gap to the large routing journal.
+Journal pipelining remains deferred. No engine patch for this correction yet.
+Prove controlled old failures, validate both rolling/nonrolling publication,
+reader drain and recovery, then qualify frozen source and run both unchanged
+representative profiles. Existing v5 is rejected as a final KV solution.
+Finishing the current TX arm does not finish the parent objective.
+
+HISTORICAL UPDATE 2026-10-20T09:05:15Z: Parent pressure reconciliation ACTIVE. v5 KV finished
+normally at 08:50:46Z, exit 0: 1B load 3,760,970/s; full 30M E 101,156/s versus
+138,466/s retained reference, a 27.0% regression; cleanup 2.258s. No stop.
+Read/scan/decode errors zero and separate reopen 10,000 checks PASS. Final five
+runs versus three, 7.11 pages/scan versus 4.73; admission waits flat after final
+fold/close. Full evidence archived on root in kv-v5-completed.tar.gz, SHA256
+460d06012619879f2c328f6ec10f47976944ace32d7b54ada2029c2e5568c762.
+
+Original whole pool restored and all 324,940 units readback-verified before
+restoring series28 namespace image. TX candidate ACTIVE, same frozen v5 engine,
+unit axiom-ycsb-eval-relational-pressure-service-v5.service, main PID 3067252,
+service started 09:04:11Z; native PID 3067328/start ticks 289751016, launched
+09:05:08Z. Packet /mnt/nvme1/axiom-pressure-service.20261020/relational-v5/request-replenishment.
+Effective configuration PASS before raw restoration and launch. Full 600s
+warmup plus 1800s measurement, normal close/reopen and model validation.
+Only authorized scheduler mode changes from off to pressure; all other TX
+profile settings preserved. S2/S3 controls use a different saved postload image;
+no fresh control authorized. Stop authorization is null. Original inherited
+run's conditional stop permission is exhausted and does not apply.
+
+Monitor using /mnt/nvme1/axiom-pressure-service.20261020/monitor_relational_v5.py
+every 40–50s; finish this full arm. No engine edits/heavy builds/tests/profiles/
+archives during measurement. Prep exec 22864 and reopen exec 11692 reaped 0.
+Next decision uses both workload results; v5 is already rejected as a final KV
+solution. Investigate the slower routing-journal dependency and stranded upper
+cohorts within existing memory/geometry bounds; no planner change selected.
+Finishing this arm does not finish the parent objective.
+
+HISTORICAL UPDATE 2026-10-20T08:42:43.288452+00:00: v5 KV measured load ACTIVE, exact native3057977/start_ticks289608365, main3057844/unit axiom-ycsb-range-e-request-replenishment-v5-SBCJo1.service. Pool backup+replacement guards PASS and freshformat completed; raw now holds this v5 candidate. At40s load172933489/1B, cumulative4.323M/s recent3.829M/s; provisional only. Native identity saved in packet/native-identity.json with stop_authorization=null. Preserve frozen source-v5/binaries/config through full30ME andnormalcleanup; no heavy builds/tests/profiles/archives while measured. Monitor with monitor_kv.py v5 every40-50s. Parentperformanceunverified.
+
+UPDATE 2026-10-20T08:41:10.499305+00:00: Parent ACTIVE. Qualified source-v5 manifest f07eb61a83390e16021cb977e6912a6b109ce3518e09202d25fd59092f3438de, request-count replenishment engine identical to v4. V4 fullsan gate actually102/103 PASS: legacy latency soak bg=0 startup race; old/fixed delayed-start reproduction fails/passes. Only that test repaired (start barrier+exact finite per-worker work), release/noinst/ASAN pass. Hash-proven unchanged engine/allother tests reuse v4 release247/pressure29/san102; validation-v5 PASS resolves103rd with preserved v4FAILED evidence. v5 both benchmark builds+bounded workload gates PASS. Qualified root archive SHA777a2dc1e8a5ae356794fb12996028d38f0f205fa340547798294b50bd08078f. v3 reopen10000read/decode checksPASS; final catalog/nondata archive SHA252421ea1b6c2c02c9cb010c394beee10655d48d2d85be7113630f1fd015a240, catalogcdf721b3f28de12509922c13e0a750f1bb9c0e923e6d9d3b9f88c19f66113159. v5 tracked KV service ACTIVE: axiom-ycsb-range-e-request-replenishment-v5-SBCJo1.service, main3057844, started08:39:24Z, packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/request-replenishment-v5.SBCJo1. At checkpoint verifying whole originalpool backup beforeformat; native not yet recorded. Use monitor_kv.py v5 to capture exactnative identity and phase/rates; no stop authorization. Prep exec15326 and validator24508 reaped0. Finish full1B load/30M E/cleanup; preserve results and compare138466/s control. Native wrapper run_relational_v5.py prepared but NOT launched; after viableKV candidate restore wholepool thennamespace image and execute600+1800s under unchangedTXprofile. No control/config/commit. Negative candidate does not end parent.
+
+UPDATE 2026-10-20T08:30:55.842118+00:00: Parent ACTIVE. Request-count cohort correction frozen as source-v4, manifest1433612b30a977edc47fbface7dc3780f5513ac3c242612ab9efebeaa0ce0e3a. Controlled new regression fails frozen v3 and passes v4; focused normal/sanitizer PASS; release247/247 and pressure29/29 PASS; sanitizer102/103 passed with active-routing recovery still running. Validator PID2932268/exec90512; preparation coordinator PID3018712/exec68142 waits for fullPASS, then builds both benchmark profiles, separately reopens v3 for10000 read/decode checks, captures raw catalog/non-data evidence, verifies persistent archives, and launches exactly one unchanged1B/30ME v4 arm. Actual newunit/native identity must be read from preparation-v4.json and kv/runs/request-replenishment-v4.*/tracked-service.status. No new benchmark launched yet. Preserve v3 rawDB until staged reopen/evidence checks; original fullpool backup remains verified. No replacement stop authorization. Prepared native600+1800s wrapper run_relational_v4.py is NOT launched; decide after complete KV outcome, then restore completepool and saved namespace image. No config/newcontrol/commit; continue after a failed candidate.
+
+UPDATE 2026-10-20T08:16Z: Parent pressure reconciliation ACTIVE. Frozen v3 full KV arm completed normally at08:00:12Z, exit0: 1B load3814910/s; 30M E109564/s versus established138466/s (-20.9%); cleanup2.044s. Unit axiom-ycsb-range-e-bounded-replenishment-v3-LSlNFo.service/main2922879/native2922993(start289307671) inactive; no stop request or action. All evidence preserved in root kv-v3-completed.tar.gz SHA d2680fe8072f5789a6fbc5e52b7ce5624c09a46a2bc9b0c4f9db7807eb10f114. Raw pool retains completed KV DB; verified340993769472-byte complete pre-KV backup includes foreign files. No TX candidate run yet. Large fold198.660GB/74.617s versus187.670GB/38.725s; routing transfer and append waits dominate increased worker time. Next implemented correction uses request counts instead of byte units for bounded replenishment, preserving admitted caller concurrency and charging every scan-wave request. Qualify held-request payload-invariance regression against v3, freeze v4, run relevant gates then full candidate KV; continue to TX only with evidence-backed candidate. Do not alter configurations, run new controls, stop replacements, or treat this negative result as completion. Decision record docs/pressure_scheduler_2026-10-20.md.
+
+UPDATE 2026-10-20T07:43Z: Pressure reconciliation remains ACTIVE. Frozen v3 now passes all247release/29pressure-integration/103ASan+UBSan tests; exec60420 reaped0. The v2 sanitizer found a genuine governor callback/reset lifetime race; fixed by joining before clearing Database::trl_map_, with controlled old-engine-fail/new-engine-pass regression. No failure allowlist. Manifest386da20393a9adc565bd2f929b5db2d565b702b36cd4504a5c41ed0a4d328247. Preparation coordinatorPID2861754/exec95096 is building and qualifying both benchmark binaries, then will verify a340993769472-byte full-pool backup and launch the single full1B/30ME candidate in a tracked axiom-ycsb-range-e unit (actual exact identity will be in preparation-v3.json and kv/runs/*/tracked-service.status). No benchmark has started at this checkpoint. No control/config/commit/stop authorization added. Original inherited-run stop authorization is exhausted. Superseded owned build caches reclaimed after verified169355387-byte persistent archive SHA89ba9febf6bbb0d6482fec1bcb79ecda83c76f10fdb7e65a9706d3343d32fa77; sources/logs/failure binaries retained. Native600+1800s pressure candidate remains next after KV comparison and complete pool/image restoration. Parent performance outcome unverified; continue after any failed candidate.
+
+UPDATE 2026-10-20T07:21Z: Pressure-scheduler reconciliation ACTIVE, not complete. Isolated worktree /home/ubuntu/axiom-pressure-service at 09cc187 plus bounded-replenishment scheduler. Preserve both benchmark profiles and existing controls: 1B E 9e85dbd 138466 ops/s; relational scheduler-off S2/S3 79527.13/80605.83 commits/s over full 2400s. Corrected frozen v2 release 246/246 and pressure integration 28/28 PASS; complete ASan/UBSan gate running under benchmark lock, exec10912. Source manifest SHA256 0aff24095c047c3127315834da01ed463fc7df299274397a42a4ff1297877cf5. No performance result yet. The inherited series28b unit/main2554554/native2554621 was stopped only under the user's new conditional authorization, bound at06:45:15Z; guarded completion06:46:06Z, exact PIDs gone/raw root:disk0660. No authorization carries to a replacement. Original logs/image retained. Raw pool contains foreign root-file units absent from the namespace image: qualified whole-pool backup helper and refusal tests prepared; capture must finish and verify before fresh-pool KV formatting. Next: finish exact frozen sanitizer gates, build/qualify instrumented YCSB and uninstrumented native benchmark binaries, preserve full allocated pool, run full 1B/30M E candidate, restore preserved pool/image, run full600+1800s relational candidate. Reuse controls and disclose series27/28 image difference. No new control/config/commit/early performance stop. Earlier5B A–F and broader evaluation remain unfinished. Decision record docs/pressure_scheduler_2026-10-20.md; artifacts /mnt/nvme1/axiom-pressure-service.20261020. Failed v1 gates and genuine completed timeout resolutions retained; no allowlists.
+
 UPDATE 2026-10-09T17:10:59.256663+00:00: Parent ACTIVE. Completed snapshot-cut162114 PASS: measured52,663.949024/s (+11.707% versus committed47,144.641597; +0.822% retained Rocks52,234.724766),94,795,525 measured commits. Four means beat Rocks; Stock14.336761ms and aggregate tails remain worse. Severe compaction minimum1,954.513/s unresolved. Updated/reopened exact counters+10k relations PASS; reopen64.419043s/close1.159906s. Source403/frozen1434/DSO14 integrity PASS; resource80775 and review91423 reaped actual0; all processes gone/raw root:disk0660. Full root archive62,737,248B/SHA18689fe97bda0772a0648718ebb0706e8db9c775a745fe783ca5ab6c50e5dad7/fullcomparePASS, archive actual0. User authorizes commit this completed improvement, then continue per-level migration/local-coordinate/shared-budget compaction fix; no new Rocks/settings. No active benchmark. Next stage exact source/library, held-deep/shallow-progress frozen baseline failure, implement and qualify before fresh Axiom proof.
 
 UPDATE 2026-10-09T16:51:05.870621+00:00: Parent ACTIVE. User directs per-level migration ownership for disjoint TRLMap levels and dynamic pacing without hard global staging promotion. Current frozen snapshot-cut162114 stays active/main1738522/native1738626/resource80775. Read-only source/log evidence: Layout::mig is singleton; PrepareLevelForActiveIncoming growth refuses unrelated active staging; deep optional bucket56/tier3->4 producer618.470–723.949s owns epoch79; required tiers0/1 incoming-growth repeatedly blocked. Pacer finite0.948–2.052GB/s initially, but107 exact-staging range promotions/372byte-control samples; terminal unlimited.700–720s~1,985/s, modifying attempts50–54ms vsRO5–10ms; raw5.1–5.5GB/s/native12cores; recovers56–61k/s after723–730s completion. One-secondminimum1,954.513/s,no zeros so far. Decision /tmp/axiom-disjoint-migrations-decision.md: per-level immutable migration state/local authority coordinates, exact-owner release and independently composed completion, one shared existing transient allowance; deterministic held-deep/shallow-progress baseline-fail/candidate-pass. Preserve active source403 through full cleanup/model/reopen/reap80775actual0/completion archive; then native implementation under flock and required gates/fresh proof. No config/newRocks/extra commit/subagents/stop. Snapshot spin/direct StockLevel timing gap remains separate, do not claim old profiles explain current candidate.

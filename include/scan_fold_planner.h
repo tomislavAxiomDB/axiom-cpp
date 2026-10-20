@@ -37,6 +37,13 @@ struct ScanFoldLevel {
     bool grouped_resident_legal = false;
     uint64_t largest_pages = 0;
     bool sibling_coalescence_legal = false;
+    // The bounded complete-source path can promote a contiguous disk group
+    // into an existing free destination value without rewriting a resident.
+    bool grouped_source_legal = false;
+    // The configured oversized-incoming optimization can replace the one
+    // rolling bottom resident on this edge. Price that resident now instead
+    // of manufacturing an intermediate sibling and a later bottom rewrite.
+    bool oversized_resident_legal = false;
 };
 
 struct ScanFoldPlan {
@@ -120,6 +127,22 @@ inline std::vector<ScanFoldPlan> PlanScanFolds(
         uint64_t inputs = source.pages;
         uint32_t removed = source.runs - 1;
         bool grow = false;
+        if (!singleton_bottom && t + 2 == levels.size() &&
+            source.oversized_resident_legal) {
+            if (!destination.complete || destination.runs != 1 ||
+                !source.output_has_room ||
+                !ShouldFoldOversizedIncoming(source.pages, destination.pages) ||
+                !ScanFoldHasEnoughInputs(source.runs, true, minimum_runs) ||
+                destination.pages > UINT64_MAX - inputs)
+                continue;
+            inputs += destination.pages;
+            if (inputs > UINT64_MAX / 2) continue;
+            plans.push_back({static_cast<uint32_t>(t),
+                {2 * inputs, source.runs, source.pages, true}, true});
+            // An unfunded combined job is not permission to omit its resident
+            // from the price and take the ordinary sibling-producing path.
+            continue;
+        }
         if (singleton_bottom && t + 2 == levels.size()) {
             if (!ScanFoldHasEnoughInputs(source.runs, false, minimum_runs) ||
                 !source.bottom_fold_legal || source.runs != 2 ||
@@ -164,12 +187,16 @@ inline std::vector<ScanFoldPlan> PlanGroupedScanFolds(
     const ScanFoldPolicy* pressure = nullptr) {
     std::vector<ScanFoldPlan> plans;
     for (size_t last = 2; last + 2 < levels.size(); ++last) {
-        if (!levels[last].complete || levels[last].runs == 0 || levels[last].pages == 0 ||
-            !levels[last].grouped_resident_legal) continue;
-        const auto& destination = levels[last + 1];
-        if (!destination.complete || destination.runs == 0 ||
-            destination.runs >= destination.fanout || destination.youngest_pages == 0)
+        if (!levels[last].complete || levels[last].runs == 0 || levels[last].pages == 0)
             continue;
+        const auto& destination = levels[last + 1];
+        const bool promote = levels[last].grouped_source_legal &&
+            levels[last].output_has_room && !levels[last].promotion_blocked &&
+            destination.complete && destination.runs < destination.fanout;
+        const bool grow = levels[last].grouped_resident_legal &&
+            destination.complete && destination.runs != 0 &&
+            destination.runs < destination.fanout && destination.youngest_pages != 0;
+        if (!promote && !grow) continue;
         uint64_t pages = levels[last].pages;
         uint64_t runs = levels[last].runs;
         uint32_t populated = 1;
@@ -183,7 +210,12 @@ inline std::vector<ScanFoldPlan> PlanGroupedScanFolds(
             if (source.runs == 0) continue;
             if (source.pages == 0) break;
             ++populated;
-            if (!ScanFoldHasEnoughInputs(runs, true, minimum_runs) ||
+            if (promote && ScanFoldHasEnoughInputs(runs, false, minimum_runs) &&
+                pages <= UINT64_MAX / 2)
+                plans.push_back({static_cast<uint32_t>(last),
+                    {2 * pages, static_cast<uint32_t>(runs - 1)}, false,
+                    static_cast<uint32_t>(first)});
+            if (!grow || !ScanFoldHasEnoughInputs(runs, true, minimum_runs) ||
                 pages > UINT64_MAX / 2 || destination.youngest_pages > UINT64_MAX / 2 - pages)
                 continue;
             ScanFoldPolicy::Target target{

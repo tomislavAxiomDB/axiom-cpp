@@ -155,12 +155,13 @@ size_t UpperCompactionFusionReadChunkBytes(size_t ordinary_inputs,
                                          size_t fused_inputs,
                                          size_t ordinary_chunk_bytes) {
     constexpr size_t page = 4096;
-    if (ordinary_inputs == 0 || fused_inputs <= ordinary_inputs ||
+    if (ordinary_inputs == 0 || fused_inputs < ordinary_inputs ||
         ordinary_chunk_bytes < page || ordinary_chunk_bytes % page != 0)
         return 0;
     using Wide = unsigned __int128;
     // Retain one page per range outside the reader payload for the bounded
-    // fused-input tournament (at most 2 KiB). Prefetch doubles the saved
+    // fused-input tournament (at most 2 KiB), including a grouped promotion
+    // whose input count already fits the ordinary allowance. Prefetch doubles the saved
     // payload allowance as well, so this never borrows route memory.
     const size_t bytes = static_cast<size_t>(
         (Wide{ordinary_chunk_bytes} * ordinary_inputs - page) / fused_inputs);
@@ -7821,8 +7822,7 @@ std::optional<BucketMetadata> CompactRuns(
         bool valid = consumed_level_idx >= 0 &&
             static_cast<size_t>(consumed_level_idx) < levels.size() &&
             (source_fusion->grouped || source_fusion->additional_source_levels.empty()) &&
-            (!source_fusion->grouped || (destination_fold != nullptr &&
-                source_fusion->lower_disk_input_count != 0));
+            (!source_fusion->grouped || source_fusion->lower_disk_input_count != 0);
         for (size_t i = 0; i < fused_source_levels.size(); ++i)
             valid = valid && fused_source_levels[i] < levels.size() &&
                 fused_source_levels[i] != static_cast<uint32_t>(consumed_level_idx) &&
@@ -7929,7 +7929,9 @@ std::optional<BucketMetadata> CompactRuns(
             on_seal_publish == nullptr || on_fragment_commit == nullptr ||
             compaction_executor == nullptr || compaction_executor->route_pipeline() == nullptr ||
             source_fusion->unfused_disk_input_count == 0 ||
-            source_fusion->unfused_disk_input_count >= input_bucket_ids.size() ||
+            source_fusion->unfused_disk_input_count > input_bucket_ids.size() ||
+            (!source_fusion->grouped &&
+             source_fusion->unfused_disk_input_count == input_bucket_ids.size()) ||
             source_fusion->upstream_source_level == static_cast<uint32_t>(consumed_level_idx)) {
             error = std::make_error_code(std::errc::invalid_argument);
             return std::nullopt;
@@ -8489,7 +8491,8 @@ std::optional<BucketMetadata> CompactRuns(
          upper_source_routes >
              inline_journal_limit_bytes / exact_route_record_bytes);
     const bool external_route_candidate =
-        (same_tier_coalescence || destination_fold != nullptr || upper_requires_external_epochs ||
+        (same_tier_coalescence || destination_fold != nullptr || source_fusion != nullptr ||
+         upper_requires_external_epochs ||
          (bottom_route_transfer && physical_bottom_inputs <= 1)) &&
         memory_record_count == 0 && on_fragment_commit != nullptr &&
         compaction_executor != nullptr &&
@@ -11213,7 +11216,8 @@ std::optional<BucketMetadata> CompactRuns(
         if (error) return std::nullopt;
     }
 
-    if (whole_run_deletion || destination_fold != nullptr || same_tier_coalescence) {
+    if (whole_run_deletion || destination_fold != nullptr || same_tier_coalescence ||
+        (source_fusion != nullptr && source_fusion->grouped)) {
         // A fresh-value absorption also needs exact durable supersession.
         // With an exact carry, all original files survive until final commit.
         // Reopening with both output and its resident source would leave

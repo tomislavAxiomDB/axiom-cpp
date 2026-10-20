@@ -26,6 +26,15 @@
 namespace axiom {
 struct RollingSizingTestPeer {
     static inline std::shared_ptr<const BucketMetadata> pinned_image;
+    static void HoldReference(Database& db, bool held) {
+        std::lock_guard<std::mutex> lock(db.compacting_mutex_);
+        if (held) {
+            if (!db.merging_tiers_.insert(3).second)
+                throw std::runtime_error("reference tier already claimed");
+        } else {
+            db.merging_tiers_.erase(3);
+        }
+    }
     static void SubfractionFeeder(Database& db, size_t expected_runs, bool expected_plan = true) {
         const auto source = db.bucket_id_allocator_->GetCompleteRunsInTier(1);
         const auto residents = db.bucket_id_allocator_->GetCompleteRunsInTier(2);
@@ -310,7 +319,15 @@ void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch
         if (scan_batch) axiom::RollingSizingTestPeer::SubfractionFeeder(db, scan_batch);
         const auto old = db.GetBucketIdAllocator()->GetCompleteRunsInTier(2).back().id;
         axiom::RollingSizingTestPeer::PinAndInspect(db,old); bool pinned = true;
+        bool reference_held = false;
         try {
+            if (upper) {
+                // Exercise resident growth while the cheaper grouped promotion
+                // into the reference tier is unavailable. Grouped promotion has
+                // its own reader, route-conservation and recovery coverage.
+                axiom::RollingSizingTestPeer::HoldReference(db, true);
+                reference_held = true;
+            }
             // Point-only traffic must not coalesce a partial source cohort.
             if (optional) {
                 const auto end = std::chrono::steady_clock::now()+450ms;
@@ -343,11 +360,19 @@ void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch
             // that reference too; the actual bottom must remain untouched.
             Unchanged(stamps);
             axiom::RollingSizingTestPeer::Release(db,old); pinned = false;
+            if (reference_held) {
+                axiom::RollingSizingTestPeer::HoldReference(db, false);
+                reference_held = false;
+            }
             Require(Until([&] { return db.CompactionQuiescent(); }), "sizing drain stalled");
             axiom::RollingSizingTestPeer::NoTransitions(db);
             Require(db.GetRouteTransientMemoryStats().gate_reserved_peak_bytes <= (8u<<20), "route budget grew");
             Unchanged(bottom_stamps); Check(db,model,true);
-        } catch (...) { if (pinned) axiom::RollingSizingTestPeer::Release(db,old); throw; }
+        } catch (...) {
+            if (pinned) axiom::RollingSizingTestPeer::Release(db,old);
+            if (reference_held) axiom::RollingSizingTestPeer::HoldReference(db, false);
+            throw;
+        }
         db.Shutdown();
         axiom::Database reopened(Config(dir)); Check(reopened,model,true); reopened.Shutdown();
     }
@@ -384,11 +409,24 @@ void CountFullBottomMerges(const fs::path& dir) {
     Model model; Add(dir,model,4,0,0,512,512,false,false,0,true);
     const auto bottom = Bottom(dir);
     axiom::Database db(Config(dir));
+    const auto started = std::chrono::steady_clock::now();
     Require(Until([&] {
-        Check(db,model);
-        return (Rewritten(bottom) || db.GetBucketIdAllocator()->NumTiers() > 4) &&
-            db.CompactionQuiescent();
+        return Rewritten(bottom) || db.GetBucketIdAllocator()->NumTiers() > 4;
     }), "count-full bottom was held for mass");
+    std::cerr << "count-full bottom admitted in "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()
+              << "s; verifying the complete merge\n";
+    // The admission deadline proves that mass cannot hold a count-due job.
+    // Body completion is separate: ASan plus concurrent model reads can take
+    // longer than that deadline. Retain model reads throughout and the suite's
+    // outer timeout, then verify every row and reopen after the job drains.
+    while (!db.CompactionQuiescent()) {
+        Check(db,model);
+        std::this_thread::sleep_for(1ms);
+    }
+    std::cerr << "count-full bottom completed in "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()
+              << "s\n";
     Check(db,model,true); db.Shutdown();
     axiom::Database reopened(Config(dir)); Check(reopened,model,true); reopened.Shutdown();
 }
@@ -529,7 +567,8 @@ int main(int argc, char** argv) {
     try {
         const bool crash_only = argc == 2 && std::string(argv[1]) == "--crash";
         const bool poll_only = argc == 2 && std::string(argv[1]) == "--poll-only";
-        Require(argc == 1 || crash_only || poll_only, "unknown test case group");
+        const bool count_only = argc == 2 && std::string(argv[1]) == "--count-progress";
+        Require(argc == 1 || crash_only || poll_only || count_only, "unknown test case group");
         // Quiescence is a snapshot, not a monotonic event: another legal job
         // may start after success. A poller must return its successful sample,
         // not take a fresh sample and turn it into a spurious drain failure.
@@ -541,6 +580,12 @@ int main(int argc, char** argv) {
         setenv("AXIOM_EXACT_COHORT_CARRY","1",1); setenv("AXIOM_FUSE_UPPER_COHORTS","1",1);
         std::string pattern = (fs::temp_directory_path()/"axiom-sizing-XXXXXX").string();
         Require(mkdtemp(pattern.data()) != nullptr, "mkdtemp"); const fs::path root(pattern);
+        if (count_only) {
+            CountFullBottomMerges(root/"count-full-bottom");
+            fs::remove_all(root);
+            std::cout << "count-full bottom admission, completion and reopen PASS\n";
+            return 0;
+        }
         if (!crash_only) {
         std::cout << "rolling sizing: growth/reader/model cases\n";
         // A full feeder under a full preterminal is a count-due promotion

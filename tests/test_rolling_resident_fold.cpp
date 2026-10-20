@@ -38,6 +38,21 @@ struct RollingResidentFoldTestPeer {
         const auto runs = db.bucket_id_allocator_->GetCompleteRunsInTier(2);
         return std::any_of(runs.begin(), runs.end(), [old](const auto& r) { return r.id != old; });
     }
+    static void ArmScanPressure(Database& db) {
+        std::lock_guard<std::mutex> lock(db.scan_fold_mutex_);
+        db.scan_fold_policy_ = ScanFoldPolicy{db.GetConfig().optional_compaction_mode};
+        ScanFoldPolicy::Sample sample;
+        sample.now_ns = 1;
+        db.scan_fold_policy_.Observe(sample);
+        for (int i = 0; i < 2; ++i) {
+            sample.now_ns += 1000000000ull;
+            sample.scans += 100000; sample.runs += 200000;
+            sample.pages += 200000; sample.scan_io_pages += 200000;
+            db.scan_fold_policy_.Observe(sample);
+        }
+        if (!db.scan_fold_policy_.Eligible()) throw std::runtime_error("test scan pressure ineligible");
+        db.scan_fold_sample_ns_ = UINT64_MAX;
+    }
 };
 } // namespace axiom
 
@@ -71,6 +86,11 @@ axiom::DatabaseConfig Config(const fs::path& dir, bool enabled = true) {
     c.disable_wal = true; c.trlmap_bit_space_power = 20; c.trlmap_lookahead_bits = 12;
     c.trlmap_widen_fill_ratio = 0;
     c.malloc_trim_interval_ms = 0; c.fold_idle_ms = 0;
+    return c;
+}
+axiom::DatabaseConfig OptionalConfig(const fs::path& dir) {
+    auto c = Config(dir);
+    c.fold_idle_ms = 1; c.fold_min_runs = 2; c.fold_l0_min_runs = 0;
     return c;
 }
 std::vector<axiom::TRLMap::LevelConfig> Levels() {
@@ -253,8 +273,79 @@ void Crash(const fs::path& dir, bool carry, bool registered, bool before_registr
     axiom::Database recovered(Config(dir));
     Check(recovered, model, true); recovered.Shutdown();
 }
+void Optional(const fs::path& dir) {
+    std::cerr << "[oversized-test] " << dir << '\n';
+    ::setenv("AXIOM_EXACT_COHORT_CARRY", "0", 1);
+    Model model;
+    const uint16_t old = Prepare(dir, model, false, true);
+    {
+        axiom::Database db(OptionalConfig(dir));
+        Require(db.IdleFolds() == 0, "point-only fixture admitted optional work");
+        axiom::RollingResidentFoldTestPeer::PinAndInspect(db, old);
+        bool pinned = true;
+        try {
+            // L0 is empty: no required capacity merge can disguise a missed
+            // optional fusion. Hold the old resident through publication.
+            axiom::RollingResidentFoldTestPeer::ArmScanPressure(db);
+            Require(Until([&] { return axiom::RollingResidentFoldTestPeer::Published(db, old); }),
+                    "optional publication blocked by resident reader");
+            Check(db, model, false);
+            Require(db.GetBucketIdAllocator()->GetPhysicalRunCountInTier(2) == 2,
+                    "optional publication lost old or output generation");
+            axiom::RollingResidentFoldTestPeer::Release(db, old); pinned = false;
+            Require(Until([&] { return db.CompactionQuiescent(); }), "optional fusion did not settle");
+            const auto bottom = db.GetBucketIdAllocator()->GetCompleteRunsInTier(2);
+            Require(db.IdleFolds() == 1 && bottom.size() == 1 && bottom.front().id != old,
+                    "optional oversized promotion manufactured an intermediate bottom sibling");
+            Require(db.GetBucketIdAllocator()->NumTiers() == 3 &&
+                    db.GetTRLMap()->GetLevelLayout().back().cfg.valueBits == 1,
+                    "optional fusion changed bottom geometry");
+            const auto mem = db.GetRouteTransientMemoryStats();
+            Require(mem.gate_reserved_live_bytes == 0 && mem.gate_reserved_peak_bytes <= (8u<<20),
+                    "optional fusion route memory bound/leak");
+            Check(db, model, true);
+        } catch (...) {
+            if (pinned) axiom::RollingResidentFoldTestPeer::Release(db, old);
+            throw;
+        }
+        db.Shutdown();
+    }
+    axiom::Database reopened(Config(dir));
+    Check(reopened, model, true); reopened.Shutdown();
+}
+void OptionalCrash(const fs::path& dir, const char* hook, int expected) {
+    std::cerr << "[oversized-test] " << dir << '\n';
+    ::setenv("AXIOM_EXACT_COHORT_CARRY", "0", 1);
+    Model model;
+    const uint16_t old = Prepare(dir, model, false, true);
+    const pid_t child = ::fork(); Require(child >= 0, "optional fork");
+    if (child == 0) {
+        ::setenv(hook, "1", 1);
+        axiom::Database db(OptionalConfig(dir));
+        axiom::RollingResidentFoldTestPeer::ArmScanPressure(db);
+        // IdleFolds counts selection before the coordinator publishes its
+        // in-flight reservation. Quiescence in that interval is not completion:
+        // exiting there can kill the job before it reaches the crash hook.
+        // Publication proves this particular operation entered its lifetime.
+        // Earlier crash hooks terminate the child while it waits here.
+        Require(Until([&] { return axiom::RollingResidentFoldTestPeer::Published(db, old); }),
+                "optional crash fixture never published");
+        Require(Until([&] { return db.CompactionQuiescent(); }),
+                "optional crash fixture never settled");
+        ::_exit(99);
+    }
+    int status = 0;
+    const bool waited = ::waitpid(child, &status, 0) == child;
+    const bool reached = waited && WIFEXITED(status) && WEXITSTATUS(status) == expected;
+    if (!reached)
+        std::cerr << "optional crash hook=" << hook << " expected-exit=" << expected
+                  << " wait-status=" << status << " waited=" << waited << '\n';
+    Require(reached, "optional crash boundary not reached");
+    axiom::Database recovered(Config(dir));
+    Check(recovered, model, true); recovered.Shutdown();
+}
 } // namespace
-int main() {
+int main(int argc, char** argv) {
     try {
         ::unsetenv("AXIOM_ROLLING_OVERSIZED_FOLD");
         ::setenv("AXIOM_ROUTE_STREAMING", "1", 1);
@@ -267,6 +358,18 @@ int main() {
         std::string pattern = (fs::temp_directory_path()/"axiom-oversized-XXXXXX").string();
         Require(::mkdtemp(pattern.data()) != nullptr, "mkdtemp");
         const fs::path root(pattern);
+        Require(argc == 1 || (argc == 2 && std::string(argv[1]) == "--optional-only"),
+                "unknown test argument");
+        Optional(root/"optional");
+        if (argc == 2) {
+            fs::remove_all(root);
+            std::cout << "optional oversized rolling fusion PASS\n";
+            return 0;
+        }
+        OptionalCrash(root/"optional-terminal", "AXIOM_CRASH_AFTER_STREAM_ROUTE_FINISH", 88);
+        OptionalCrash(root/"optional-registered",
+                      "AXIOM_PRETERMINAL_FOLD_CRASH_AFTER_OUTPUT_REGISTRATION", 88);
+        OptionalCrash(root/"optional-pre-marker", "AXIOM_YOUNG_FOLD_CRASH_BEFORE_REGISTRATION", 87);
         Run(root/"ordinary", false, true);
         Run(root/"carry", true, true);
         Run(root/"comparable", false, false);

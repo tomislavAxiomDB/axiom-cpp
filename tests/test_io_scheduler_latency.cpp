@@ -5,8 +5,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <iostream>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -166,16 +168,27 @@ bool ControllerThrottlesReleasesAndFloors() {
     return true;
 }
 
-// 96 foreground threads and 8 background threads for 200 ms: no deadlock, no
-// negative inflight, budget stays within [floor, cap].
+// Start all 96 foreground and 8 background threads together. Fixed work per
+// thread verifies admission and drain even when sanitizer/host scheduling
+// delays a worker: an elapsed timer must not stop it before its first operation.
 bool ConcurrentSoak() {
     IoScheduler s(0, 256, IoScheduler::Mode::kLatency, 64, 4096, 1500);
-    std::atomic<bool> stop{false};
+    std::mutex start_mutex;
+    std::condition_variable start_cv;
+    size_t ready = 0;
+    bool start = false;
+    const auto await_start = [&] {
+        std::unique_lock<std::mutex> lock(start_mutex);
+        ++ready;
+        start_cv.notify_all();
+        start_cv.wait(lock, [&] { return start; });
+    };
     std::atomic<uint64_t> fg_ops{0}, bg_ops{0};
     std::vector<std::thread> threads;
     for (int i = 0; i < 96; ++i) {
         threads.emplace_back([&] {
-            while (!stop.load(std::memory_order_relaxed)) {
+            await_start();
+            for (size_t operation = 0; operation < 2000; ++operation) {
                 const auto t = s.Acquire(IoAccount::kScanRead, 3 * kUnit, 3);
                 s.Complete(t, 150000 + (fg_ops.load(std::memory_order_relaxed) % 7) * 10000, 3 * kUnit);
                 fg_ops.fetch_add(1, std::memory_order_relaxed);
@@ -184,7 +197,8 @@ bool ConcurrentSoak() {
     }
     for (int i = 0; i < 8; ++i) {
         threads.emplace_back([&] {
-            while (!stop.load(std::memory_order_relaxed)) {
+            await_start();
+            for (size_t operation = 0; operation < 200; ++operation) {
                 const auto t = s.Acquire(IoAccount::kCompactWrite, 256 * kUnit, 1);
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
                 s.Complete(t, 200000, 256 * kUnit);
@@ -192,12 +206,18 @@ bool ConcurrentSoak() {
             }
         });
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    stop.store(true);
+    {
+        std::unique_lock<std::mutex> lock(start_mutex);
+        start_cv.wait(lock, [&] { return ready == threads.size(); });
+        start = true;
+    }
+    start_cv.notify_all();
     for (auto& t : threads) t.join();
     const auto st = s.GetStats();
     if (st.bg_inflight_units != 0 || st.bg_limit_units < 64 || st.bg_limit_units > 4096 ||
-        fg_ops.load() == 0 || bg_ops.load() == 0) {
+        fg_ops.load() != 96 * 2000 || bg_ops.load() != 8 * 200 ||
+        st.classes[IoAccount::kScanRead].grants != 96 * 2000 ||
+        st.classes[IoAccount::kCompactWrite].grants != 8 * 200) {
         std::cerr << "soak: inflight=" << st.bg_inflight_units << " limit=" << st.bg_limit_units
                   << " fg=" << fg_ops.load() << " bg=" << bg_ops.load() << '\n';
         return false;

@@ -56,9 +56,13 @@ public:
     Mount& operator=(const Mount&) = delete;
     PoolStats stats() const;
     void sync(); // explicit durability boundary; propagates failure to caller
+    // Read-only backing-device capability, not a queue-depth setting. Zero
+    // means the filesystem/device does not expose a block transfer limit.
+    size_t max_transfer_bytes() const { return max_transfer_bytes_; }
 private:
     struct State;
     std::unique_ptr<State> state_;
+    size_t max_transfer_bytes_ = 0;
 };
 
 // Explicit administrative operations; never called implicitly by Database.

@@ -883,8 +883,19 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
                     std::chrono::steady_clock::now() - service_begin).count());
         };
         if (scheduled) {
+            auto& scheduler = IoScheduler::Instance();
+            uint64_t transfers = issue.size();
+            if (scheduler.mode() == IoScheduler::Mode::kPressure) {
+                transfers = 0;
+                for (const auto& request : issue)
+                    transfers += scheduler.TransferUnits(request.len);
+            }
+            // The wave is admitted once, but its separate requests cannot
+            // share rounding. A small request beside a large one still costs
+            // a separate transfer. No submitted I/O shape changes here.
+            if (transfers > UINT32_MAX) std::abort();
             IoScope io(IoAccount::kScanRead, wave_bytes,
-                       static_cast<uint32_t>(issue.size()));
+                       static_cast<uint32_t>(transfers));
             issue_wave();
             for (size_t k = 0; k < issue.size(); ++k) {
                 reqs[issue_index[k]].result = issue[k].result;

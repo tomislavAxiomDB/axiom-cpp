@@ -1,0 +1,69 @@
+{
+  "recorded_utc": "2026-10-20T14:07:31.005015+00:00",
+  "source_log": "/mnt/nvme1/axiom-pressure-service.20261020/relational-v10/transfer-cohort/diagnostic.log",
+  "load_log": "/mnt/nvme1/axiom-postload-image.20261015/series28/load/diagnostic.log",
+  "scope": "Completed unprofiled v10, not the active diagnostic",
+  "initial_and_publication_states": [
+    {
+      "line": 491,
+      "elapsed_ms": 1000,
+      "resident_pages": 7859694,
+      "cohort_pages": 20715595
+    },
+    {
+      "line": 4160,
+      "elapsed_ms": 69014,
+      "resident_pages": 7859694,
+      "cohort_pages": 33138236
+    },
+    {
+      "line": 7088,
+      "elapsed_ms": 114027,
+      "resident_pages": 7859694,
+      "cohort_pages": 34486293
+    }
+  ],
+  "inputs": [
+    {
+      "bucket": 48,
+      "data_pages": 6877402,
+      "payload_bytes": 28169838592,
+      "payload_decimal_GB": 28.169838592,
+      "derivation": "initial metadata plus aggregate confirmation"
+    },
+    {
+      "bucket": 49,
+      "data_pages": 13838193,
+      "payload_bytes": 56681238528,
+      "payload_decimal_GB": 56.681238528,
+      "derivation": "initial metadata plus aggregate confirmation"
+    },
+    {
+      "bucket": 51,
+      "data_pages": 12422641,
+      "payload_bytes": 50883137536,
+      "payload_decimal_GB": 50.883137536,
+      "derivation": "sole new L3 publication between aggregate samples; output identity confirmed by merge log"
+    },
+    {
+      "bucket": 50,
+      "data_pages": 1348057,
+      "payload_bytes": 5521641472,
+      "payload_decimal_GB": 5.521641472,
+      "derivation": "sole new L3 publication between aggregate samples; output identity confirmed by merge log"
+    }
+  ],
+  "resident": {
+    "bucket": 57,
+    "data_pages": 7859694,
+    "payload_bytes": 32193306624,
+    "payload_decimal_GB": 32.193306624
+  },
+  "incoming_pages": 34486293,
+  "incoming_to_resident": 4.387739904377956,
+  "configured_oversized_predicate": true,
+  "output_bucket": 56,
+  "old_path": "source-v10/src/database.cpp:8210 requires !c.fold before selecting oversized resident",
+  "origin": "series28 load deepened source tier3 into new tier4; resident57 published from48+49, then tier3 regraded 2->4. Later load produces28.17GB bucket48 and56.68GB bucket49. Mixed work adds50.88GB bucket51 by exact carry and5.52GB bucket50 by optional grouped promotion.",
+  "limits": "No strict per-level size bound is proved by aggregate sizing; v11 optional fusion is implemented but unbenchmarked and original full sanitizer gate remains failed pending corrected full rerun."
+}

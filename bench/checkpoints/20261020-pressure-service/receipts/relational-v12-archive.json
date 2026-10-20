@@ -1,0 +1,10 @@
+{
+  "state": "VERIFIED",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-v12-completed.tar.gz",
+  "sha256": "c7c6a482cd2e4cdb0446d1319b2e37a8a0ced069deaad945377e4cfd2faa4683",
+  "bytes": 7705886,
+  "verified_files": 66,
+  "catalog_sha256": "6cbfcb2fac486450d058a6855c2e5a93fe881eb6e4e24af2bdc740519e32c51e",
+  "finished_utc": "2026-10-20T15:35:57.040107+00:00",
+  "performance": "Full candidate arms complete; acceptance requires comparison"
+}

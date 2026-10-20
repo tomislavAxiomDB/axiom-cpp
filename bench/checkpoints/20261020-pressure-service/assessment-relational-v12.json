@@ -1,0 +1,275 @@
+{
+  "state": "SKIPPED_RESIDENT_FIXED_PARENT_PERFORMANCE_OBJECTIVE_UNRESOLVED",
+  "recorded_utc": "2026-10-20T15:43:37.655547+00:00",
+  "configuration_and_mixed_profile_equal": true,
+  "comparison": {
+    "measurement_commits": {
+      "baseline": 130244594,
+      "candidate": 131979624,
+      "change_pct": 1.3321320653047586
+    },
+    "measurement_commits_s": {
+      "baseline": 72357.76425559369,
+      "candidate": 73321.80012042269,
+      "change_pct": 1.3323184799127752
+    },
+    "full_mixed_commits": {
+      "baseline": 176496646,
+      "candidate": 177166186,
+      "change_pct": 0.3793499849283233
+    },
+    "full_mixed_seconds": {
+      "baseline": 2400.018556942,
+      "candidate": 2400.009795343,
+      "change_pct": -0.00036506380231005053
+    },
+    "full_mixed_commits_s": {
+      "baseline": 73539.7005533509,
+      "candidate": 73818.94288255608,
+      "change_pct": 0.3797164349378823
+    },
+    "warmup_measurement_and_close_commits_s": {
+      "baseline": 73506.79502173793,
+      "candidate": 73788.52476652653,
+      "change_pct": 0.3832703421571937
+    },
+    "mean_us": {
+      "baseline": 1319.3667701856093,
+      "candidate": 1302.279997276178,
+      "change_pct": -1.295073765350907
+    },
+    "p99_us": {
+      "baseline": 8388.607,
+      "candidate": 8257.535,
+      "change_pct": -1.5625001862645371
+    },
+    "p999_us": {
+      "baseline": 14942.207,
+      "candidate": 15990.783,
+      "change_pct": 7.017544329294867
+    },
+    "max_us": {
+      "baseline": 300185.116,
+      "candidate": 329101.315,
+      "change_pct": 9.632789055404078
+    },
+    "peak_rss_kib": {
+      "baseline": 5431428,
+      "candidate": 5665712,
+      "change_pct": 4.313488091897755
+    },
+    "routing_bytes": {
+      "baseline": 2541315232,
+      "candidate": 2699119664,
+      "change_pct": 6.2095575555893845
+    },
+    "routing_bpe_excluding_fences": {
+      "baseline": 8.708745188935879,
+      "candidate": 9.51544156332803,
+      "change_pct": 9.263060944957125
+    },
+    "false_probes": {
+      "baseline": 2436876,
+      "candidate": 1990587,
+      "change_pct": -18.31398068674811
+    },
+    "scan_pages_per_scan": {
+      "baseline": 12.950395615094237,
+      "candidate": 12.72586540572651,
+      "change_pct": -1.7337710448476762
+    },
+    "close_seconds": {
+      "baseline": 1.074375321,
+      "candidate": 0.9893649,
+      "change_pct": -7.912544093145635
+    },
+    "reopen_seconds": {
+      "baseline": 80.001016531,
+      "candidate": 73.839144447,
+      "change_pct": -7.702242235399992
+    },
+    "final_close_seconds": {
+      "baseline": 0.689997526,
+      "candidate": 0.993768172,
+      "change_pct": 44.02488915590692
+    },
+    "final_process_read_bytes": {
+      "baseline": 6757369303040,
+      "candidate": 6656169828352,
+      "change_pct": -1.4976164561920968
+    },
+    "final_process_write_bytes": {
+      "baseline": 1922570604544,
+      "candidate": 1866527088640,
+      "change_pct": -2.915030312621081
+    },
+    "completed_nonzero_merge_jobs": {
+      "baseline": 466,
+      "candidate": 454,
+      "change_pct": -2.5751072961373356
+    },
+    "merge_admitted_payload_bytes": {
+      "baseline": 3013741547520,
+      "candidate": 2927387803648,
+      "change_pct": -2.865333423931471
+    },
+    "routing_profiles_within_logged_transient_bound": {
+      "baseline": 465,
+      "candidate": 454,
+      "change_pct": -2.3655913978494647
+    },
+    "incomplete_routing_profile_log_lines": {
+      "baseline": 1,
+      "candidate": 0,
+      "change_pct": -100.0
+    },
+    "max_logged_routing_transient_bytes": {
+      "baseline": 267347807,
+      "candidate": 188045223,
+      "change_pct": -29.662702264095998
+    }
+  },
+  "candidate_final_runs_per_tier": [
+    7,
+    1,
+    1,
+    0,
+    2,
+    1
+  ],
+  "baseline_final_runs_per_tier": [
+    3,
+    3,
+    1,
+    1,
+    1,
+    2
+  ],
+  "per_type_latency": {
+    "delivery": {
+      "mean_us": {
+        "baseline": 3909.6051937945067,
+        "candidate": 3367.1273514337986,
+        "change_pct": -13.875514674007295
+      },
+      "p99_upper_us": {
+        "baseline": 11010.047,
+        "candidate": 10223.615,
+        "change_pct": -7.142857791615242
+      },
+      "p999_upper_us": {
+        "baseline": 18350.079,
+        "candidate": 18874.367,
+        "change_pct": 2.8571430128447872
+      }
+    },
+    "new-order": {
+      "mean_us": {
+        "baseline": 1237.379520375657,
+        "candidate": 1245.7963503700155,
+        "change_pct": 0.6802141021214902
+      },
+      "p99_upper_us": {
+        "baseline": 4849.663,
+        "candidate": 5373.951,
+        "change_pct": 10.810813039998868
+      },
+      "p999_upper_us": {
+        "baseline": 7340.031,
+        "candidate": 8126.463,
+        "change_pct": 10.714287173991499
+      }
+    },
+    "order-status": {
+      "mean_us": {
+        "baseline": 2575.461421388297,
+        "candidate": 2547.0569570116504,
+        "change_pct": -1.1028883655859634
+      },
+      "p99_upper_us": {
+        "baseline": 6946.815,
+        "candidate": 6946.815,
+        "change_pct": 0.0
+      },
+      "p999_upper_us": {
+        "baseline": 11796.479,
+        "candidate": 11796.479,
+        "change_pct": 0.0
+      }
+    },
+    "payment": {
+      "mean_us": {
+        "baseline": 517.485455894058,
+        "candidate": 533.1195011737641,
+        "change_pct": 3.0211564598844998
+      },
+      "p99_upper_us": {
+        "baseline": 2949.119,
+        "candidate": 3670.015,
+        "change_pct": 24.444452733172174
+      },
+      "p999_upper_us": {
+        "baseline": 6291.455,
+        "candidate": 6422.527,
+        "change_pct": 2.0833336644703104
+      }
+    },
+    "stock-level": {
+      "mean_us": {
+        "baseline": 6977.202355631331,
+        "candidate": 6850.114178279079,
+        "change_pct": -1.8214775905084357
+      },
+      "p99_upper_us": {
+        "baseline": 17301.503,
+        "candidate": 17301.503,
+        "change_pct": 0.0
+      },
+      "p999_upper_us": {
+        "baseline": 28311.551,
+        "candidate": 30408.703,
+        "change_pct": 7.407407669046462
+      }
+    }
+  },
+  "kv": {
+    "state": "KV_CORRECTNESS_PASS_NO_OBSERVED_PERFORMANCE_REGRESSION",
+    "parent": "TX_COMPLETE_USER_ACCEPTED_CURRENT_CANDIDATE_FOR_COMMIT_BROADER_OBJECTIVE_OPEN",
+    "created_utc": "2026-10-20T14:49:17.750691+00:00",
+    "candidate": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/resident-fusion-v12.GdSOHE",
+    "baseline": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/transfer-cohort-v10.6Y57Ky",
+    "candidate_ops_s": 156532.0,
+    "baseline_ops_s": 135181.0,
+    "throughput_change_pct": 15.794379387635837,
+    "candidate_run_plus_cleanup_seconds": 193.68228,
+    "baseline_run_plus_cleanup_seconds": 223.77251,
+    "candidate_final_runs": "2",
+    "baseline_final_runs": "3",
+    "candidate_pages_per_scan": "4.36",
+    "baseline_pages_per_scan": "5.04",
+    "candidate_memtable_cursors_per_scan": "10.56",
+    "baseline_memtable_cursors_per_scan": "43.98",
+    "candidate_peak_rss_kib": 2038120,
+    "baseline_peak_rss_kib": 1960664,
+    "candidate_routing_bits_per_entry_excluding_fences": "9.844724735",
+    "candidate_fpr": "0.039502000",
+    "candidate_errors": [],
+    "reopen_checks": 10000,
+    "causality": "Rolling bottom is disabled in this validated KV profile, so the new fusion path is inactive. Higher observed rate accompanies fewer final runs and fewer memtable cursors; it is not evidence that this TX-only change directly sped up KV. Independent loads/request streams and compaction timing differ; no new control run was launched.",
+    "final_tx_assessment": "/mnt/nvme1/axiom-pressure-service.20261020/assessment-relational-v12.json"
+  },
+  "lifecycle": "Normal exit0; loaded, updated and reopened models PASS; full600+1800; no benchmark stop.",
+  "gates": "248 release,42 pressure integration,140 ASan/UBSan, focused macro-off/sanitizer scheduler tests PASS; no allowlist.",
+  "limitations": [
+    "One complete candidate and retained baseline; request interleavings differ. A1.33% observed TX gain is not evidence of a robust broad performance solution.",
+    "Including warmup, observed gain is only0.38%. Later geometry changes and a late slow window absorb much of the local fusion saving.",
+    "Whole-process peak RSS and terminal routing bytes/BPE are higher; p99.9 and several per-type tails worsen. The user accepted this candidate for commit after those costs were reported; the broader objective is not declared complete.",
+    "One baseline route-profile line was interrupted by another logger; its complete bound fields are unavailable. All454 candidate profiles have complete peak/limit fields and satisfy their logged bounds.",
+    "TX has no negative-key FPR probe; transaction false probes are not measured FPR.",
+    "KV rolling mode is disabled, so the observed15.79% KV gain is not causal evidence for this fusion path.",
+    "Historical79.3-80.9k/s TX references use older source and a different image; no fresh OFF control was launched.",
+    "Summed merge admitted payload includes completed jobs over the full lifecycle, not measured physical device service."
+  ],
+  "user_disposition": "Accepted current candidate for commit after full results; no additional engine changes or runs authorized by the commit request.",
+  "remaining_question": "Attribute the late mixed2320-2360s collapse (20.5k/s,12.35 CPU cores,about2.97GiB/s device traffic) to its dependency/owner; preserve the immediate fusion fix and do not assume a device ceiling or unavoidable trade-off."
+}

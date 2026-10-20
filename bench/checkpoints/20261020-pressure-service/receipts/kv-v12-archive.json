@@ -1,0 +1,9 @@
+{
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-v12-completed.tar.gz",
+  "sha256": "4508236e8b7c5a2df5191321cb4450fc0899135916211147d08c0e4f34f9df4b",
+  "bytes": 28871857,
+  "verified_files": 40,
+  "catalog_sha256": "b84951b1d53dbb2c81a6657623eacb6bf9d518b3af87bfab6b94b51f260473f0",
+  "finished_utc": "2026-10-20T14:48:27.908809+00:00",
+  "performance": "Full KV completed; parent TX acceptance pending"
+}

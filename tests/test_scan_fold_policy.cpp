@@ -463,6 +463,51 @@ void RollingBottomDoesNotRewriteResidents() {
             "optional scan work bypassed rolling bottom's capacity");
 }
 
+void RollingOversizedOptionalPricesResident() {
+    std::vector<axiom::ScanFoldLevel> levels(3);
+    levels[1] = {400, 100, 4, true, true};
+    levels[2] = {100, 100, 1, true, false};
+    levels[1].oversized_resident_legal = true;
+    auto plans = axiom::PlanScanFolds(levels, 2, false);
+    Require(plans.size() == 1 && plans[0].source_tier == 1 &&
+                plans[0].grow_resident && plans[0].target.work_pages == 1000 &&
+                plans[0].target.removed_runs == 4 &&
+                plans[0].target.incoming_pages == 400 &&
+                plans[0].target.requires_pressure_funding,
+            "optional oversized fold omitted its resident or scan funding");
+    Fixture traffic;
+    for (int i = 0; i != 2; ++i) {
+        traffic.sample.writes += 10000000;
+        traffic.sample.write_bytes += 1000000000;
+        traffic.Step();
+    }
+    plans = axiom::PlanScanFolds(levels, 2, false, &traffic.policy);
+    Require(traffic.policy.Eligible() && plans.size() == 1 &&
+                !traffic.policy.CanStart(plans.front().target) &&
+                traffic.policy.CanStart({800, 3}),
+            "unfunded combined fold offered the cheaper ordinary fallback");
+    levels[1].runs = 1;
+    Require(axiom::PlanScanFolds(levels, 2, false).size() == 1 &&
+                axiom::PlanScanFolds(levels, 3, false).empty(),
+            "oversized fold minimum inputs ignored its resident");
+    levels[1].runs = 4;
+    for (int invalid = 0; invalid != 5; ++invalid) {
+        auto bad = levels;
+        if (invalid == 0) bad[1].pages = 399;
+        if (invalid == 1) bad[2].complete = false;
+        if (invalid == 2) bad[2].runs = 2;
+        if (invalid == 3) bad[1].output_has_room = false;
+        if (invalid == 4) bad[1].pages = UINT64_MAX;
+        Require(axiom::PlanScanFolds(bad, 2, false).empty(),
+                "invalid combined fold fell back to an underpriced sibling");
+    }
+    levels[1].oversized_resident_legal = false;
+    plans = axiom::PlanScanFolds(levels, 2, false);
+    Require(plans.size() == 1 && !plans[0].grow_resident &&
+                plans[0].target.work_pages == 800 && plans[0].target.removed_runs == 3,
+            "disabled resident optimization changed ordinary promotion");
+}
+
 void RollingRelativeSizing() {
     using axiom::ShouldGrowRollingPreterminal;
     // Observed record counts stand in for proportional payload pages here.
@@ -617,6 +662,66 @@ void GroupedDiskTiers() {
     Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "group selected a bottom rewrite");
 }
 
+void GroupedPromotionWithoutResident() {
+    std::vector<axiom::ScanFoldLevel> levels(6);
+    for (auto& level : levels) { level.complete = true; level.fanout = 8; }
+    levels[0].pages = 100000; levels[0].runs = 7; // L0 never buys relief.
+    levels[1].pages = 25; levels[1].runs = 1;
+    levels[3].pages = 100; levels[3].runs = 2;
+    levels[3].grouped_source_legal = true; levels[3].output_has_room = true;
+    levels[4].fanout = 4; // Empty ordinary output; no resident is required.
+    levels[5].pages = 10000; levels[5].runs = 1;
+    auto plans = axiom::PlanGroupedScanFolds(levels, 3);
+    Require(plans.size() == 1 && plans[0].first_source_tier == 1 &&
+            plans[0].source_tier == 3 && !plans[0].grow_resident &&
+            plans[0].target.work_pages == 250 && plans[0].target.removed_runs == 2 &&
+            plans[0].target.incoming_pages == 0 && !plans[0].target.requires_pressure_funding,
+            "ordinary grouped promotion omitted source cost or required a resident");
+    Fixture scans, points;
+    scans.Step(); scans.Step(); points.Step(0,1000000); points.Step(0,1000000);
+    Require(scans.policy.CanStart(plans[0].target) && !points.policy.CanStart(plans[0].target),
+            "ordinary grouping bypassed current scan pressure");
+    Require(axiom::PlanGroupedScanFolds(levels, 4).empty(), "ordinary group bypassed input minimum");
+    levels[1].pages = 0; levels[1].runs = 0;
+    Require(axiom::PlanGroupedScanFolds(levels, 2).empty(), "empty tiers manufactured a group");
+    levels[1].pages = 25; levels[1].runs = 1;
+    levels[2].complete = false;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group crossed incomplete hole");
+    levels[2].complete = true; levels[2].pages = 1;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group accepted pages without a run");
+    levels[2].pages = 0; levels[2].runs = 1;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group accepted run without payload");
+    levels[2].runs = 0;
+    levels[3].promotion_blocked = true;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group bypassed promotion mass guard");
+    levels[3].promotion_blocked = false; levels[3].output_has_room = false;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group invented destination capacity");
+    levels[3].output_has_room = true; levels[4].runs = 4;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group overfilled destination window");
+    levels[4].runs = 0; levels[4].complete = false;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group accepted incomplete destination");
+    levels[4].complete = true; levels[3].grouped_source_legal = false;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group bypassed execution capability");
+    levels[3].grouped_source_legal = true; levels[1].pages = UINT64_MAX;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group page sum overflow became cheap");
+    levels[1].pages = UINT64_MAX / 2;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group read/write price overflowed");
+    levels[1].pages = 25; levels[1].runs = UINT32_MAX;
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group run count overflowed");
+    levels[1].runs = 1;
+    // Both choices must be priced independently when a resident exists.
+    levels[3].grouped_resident_legal = true;
+    levels[4].runs = 1; levels[4].pages = levels[4].youngest_pages = 1000;
+    plans = axiom::PlanGroupedScanFolds(levels, 3);
+    Require(plans.size() == 2 && !plans[0].grow_resident && plans[1].grow_resident &&
+            plans[0].target.work_pages == 250 && plans[1].target.work_pages == 2250 &&
+            plans[0].target.removed_runs == 2 && plans[1].target.removed_runs == 3 &&
+            scans.policy.Prefer(plans[0].target, plans[1].target),
+            "ordinary group was coupled to expensive resident replacement");
+    levels.pop_back();
+    Require(axiom::PlanGroupedScanFolds(levels, 3).empty(), "group included the bottom output");
+}
+
 void PressureCanCoalesceBeyondGeometricBatch() {
     std::vector<axiom::ScanFoldLevel> levels(5);
     for (auto& level : levels) { level.complete = true; level.fanout = 8; }
@@ -686,6 +791,7 @@ int main() {
     RollingRelativeSizing();
     SingletonResidentInputs();
     GroupedDiskTiers();
+    GroupedPromotionWithoutResident();
     PressureCanCoalesceBeyondGeometricBatch();
     SubstantialSiblingsWithoutBottomPromotion();
     NoUnproductiveWork();
@@ -701,6 +807,7 @@ int main() {
     L0CompetesAndInvalidTopology();
     BottomCompetesWithFullCost();
     RollingBottomDoesNotRewriteResidents();
+    RollingOversizedOptionalPricesResident();
     std::cout << "whole-topology selection preserves pressure, total rewrite cost, "
                  "destination capacity, headroom and counter epochs without credits/timers\n";
 }

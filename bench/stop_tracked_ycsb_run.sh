@@ -14,7 +14,7 @@ expected_main_pid=$3
 stop_request_utc=$4
 
 case ${expected_unit} in
-  axiom-ycsb-postload-*.service|axiom-ycsb-range-e-*.service|axiom-ycsb-native-calibration-*.service|axiom-ycsb-eval-static-*.service|axiom-ycsb-eval-splinter-mixed-*.service|axiom-ycsb-eval-rocks-mixed-*.service|axiom-ycsb-eval-graph-*.service|axiom-ycsb-eval-relational-*.service|axiom-ycsb-eval-snapshot-*.service) ;;
+  axiom-ycsb-postload-*.service|axiom-ycsb-range-e-*.service|axiom-ycsb-native-calibration-*.service|axiom-ycsb-eval-static-*.service|axiom-ycsb-eval-splinter-mixed-*.service|axiom-ycsb-eval-rocks-mixed-*.service|axiom-ycsb-eval-graph-*.service|axiom-ycsb-eval-relational-*.service|axiom-ycsb-eval-snapshot-*.service|axiom-series[0-9]*-*.service) ;;
   *) printf 'refusing unexpected unit: %s\n' "${expected_unit}" >&2; exit 2 ;;
 esac
 case ${expected_main_pid} in

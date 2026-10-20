@@ -18,10 +18,48 @@
 
 #include <unistd.h>
 
+namespace axiom {
+struct ScanFoldPolicyTestPeer {
+    static bool PauseOptional(Database& db, bool paused) {
+        // Same order as idle-close admission: exclude an already-started close
+        // before changing the fixture's admission barrier.
+        std::lock_guard<std::shared_mutex> active(db.active_set_mutex_);
+        std::lock_guard<std::mutex> claim(db.compacting_mutex_);
+        const bool previous = db.optional_compaction_closed_.exchange(paused, std::memory_order_acq_rel);
+        if (!paused) db.compaction_cv_.notify_all();
+        return previous;
+    }
+    static size_t OpenL0Runs(Database& db) {
+        std::shared_lock<std::shared_mutex> lock(db.active_set_mutex_);
+        const auto* active = db.active_memtable_set_.load(std::memory_order_relaxed);
+        if (!active) return 0;
+        const auto generation = active->L0GenerationSeq();
+        const auto runs = db.bucket_id_allocator_->GetCompleteRunsInTier(0);
+        return std::count_if(runs.begin(), runs.end(), [&](const auto& run) {
+            return run.generation_seq && *run.generation_seq == generation;
+        });
+    }
+};
+}
+
 namespace {
 
 using Key = std::vector<uint8_t>;
 using Model = std::map<Key, std::vector<uint8_t>>;
+
+struct OptionalSetupPause {
+    axiom::Database& db;
+    bool previous;
+    bool held = true;
+    explicit OptionalSetupPause(axiom::Database& database)
+        : db(database), previous(axiom::ScanFoldPolicyTestPeer::PauseOptional(db, true)) {}
+    void Release() {
+        if (!held) return;
+        axiom::ScanFoldPolicyTestPeer::PauseOptional(db, previous);
+        held = false;
+    }
+    ~OptionalSetupPause() { Release(); }
+};
 
 Key EncodeKey(uint64_t value) {
     Key bytes(8);
@@ -197,9 +235,16 @@ int main() {
         // and expect the generation to be completed (active set sealed with a
         // spanning flush) and promoted, i.e. L0 drains to zero runs.
         {
+            OptionalSetupPause setup(db);
+            const auto settle = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            while (!db.CompactionQuiescent() && std::chrono::steady_clock::now() < settle)
+                std::this_thread::yield();
+            if (!db.CompactionQuiescent()) { std::cerr << "L0 setup did not settle\n"; return 1; }
             const auto before = db.RunsPerTier();
-            int flushed = 0;
-            while (flushed < static_cast<int>(c.fold_l0_min_runs)) {
+            const uint64_t closes_before = db.IdleL0Closes();
+            size_t flushed = 0;
+            while (axiom::ScanFoldPolicyTestPeer::OpenL0Runs(db) < c.fold_l0_min_runs &&
+                   flushed < 2 * c.k_l0) {
                 for (int j = 0; j < 2000; ++j, ++written) {
                     const uint64_t key = rng() % key_space;
                     const Key k = EncodeKey(key);
@@ -209,10 +254,6 @@ int main() {
                 }
                 db.ForceFlush();
                 ++flushed;
-                // ForceFlush completes an L0 generation whenever it fills one;
-                // stop as soon as the open generation holds enough runs.
-                const auto t = db.RunsPerTier();
-                if (!t.empty() && t[0] >= c.fold_l0_min_runs) break;
             }
             for (int j = 0; j < 500; ++j, ++written) {   // unflushed records in the active set
                 const uint64_t key = rng() % key_space;
@@ -224,12 +265,23 @@ int main() {
             const auto shaped_l0 = db.RunsPerTier();
             std::cout << "l0 before close: runs_per_tier[0]=" << (shaped_l0.empty() ? 0 : shaped_l0[0])
                       << " (was " << (before.empty() ? 0 : before[0]) << ")\n";
+            if (axiom::ScanFoldPolicyTestPeer::OpenL0Runs(db) < c.fold_l0_min_runs) {
+                std::cerr << "L0 setup did not establish the intended open generation\n"; return 1;
+            }
+            // Deliberately span the quiet period while setup owns admission.
+            // The previous fixture could close here, then flush later writes
+            // into a new one-run generation that is correctly ineligible.
+            std::this_thread::sleep_for(std::chrono::milliseconds(c.fold_idle_ms + 1));
+            if (db.IdleL0Closes() != closes_before) {
+                std::cerr << "optional L0 close crossed the setup barrier\n"; return 1;
+            }
+            setup.Release();
             const auto deadline2 = std::chrono::steady_clock::now() + std::chrono::seconds(60);
             bool drained = false;
             while (std::chrono::steady_clock::now() < deadline2) {
                 if (!CheckScan(db, model, EncodeKey(rng() % key_space), 100, "funding-close")) return 1;
                 const auto t = db.RunsPerTier();
-                if (!t.empty() && t[0] == 0 && db.IdleL0Closes() > 0) { drained = true; break; }
+                if (!t.empty() && t[0] == 0 && db.IdleL0Closes() > closes_before) { drained = true; break; }
             }
             std::cout << "idle l0 closes=" << db.IdleL0Closes() << " l0 runs now="
                       << db.RunsPerTier()[0] << '\n';

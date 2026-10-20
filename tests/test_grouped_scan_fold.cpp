@@ -17,6 +17,7 @@
 #include <map>
 #include <stdexcept>
 #include <thread>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -28,6 +29,40 @@ struct CompactionWakeProbe {
     static inline thread_local std::condition_variable* watched = nullptr;
     static inline thread_local size_t notifications = 0;
 };
+// Pause actual automatic coordinators at their entry boundary, before they
+// can compete with an explicit coordinator call. Zero configured workers
+// means AUTO; it is not a mechanism for disabling those threads.
+struct CompactionStartGate {
+    static inline std::mutex mutex;
+    static inline std::condition_variable cv;
+    static inline bool enabled=false;
+    static inline size_t arrived=0;
+    static void Enter() {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!enabled) return;
+        ++arrived;
+        cv.wait(lock,[] { return !enabled; });
+    }
+    static size_t Arrived() {
+        std::lock_guard<std::mutex> lock(mutex); return arrived;
+    }
+    CompactionStartGate() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (enabled) throw std::runtime_error("overlapping coordinator gate");
+        arrived=0; enabled=true;
+    }
+    void Release() {
+        { std::lock_guard<std::mutex> lock(mutex); enabled=false; }
+        cv.notify_all();
+    }
+    ~CompactionStartGate() { Release(); }
+};
+}
+extern "C" int __real_pthread_setname_np(pthread_t,const char*);
+extern "C" int __wrap_pthread_setname_np(pthread_t thread,const char* name) {
+    const int result=__real_pthread_setname_np(thread,name);
+    if (std::string(name)=="axiom-cmpct") axiom::test::CompactionStartGate::Enter();
+    return result;
 }
 extern "C" void RealConditionNotifyAll(std::condition_variable*)
     asm("__real__ZNSt18condition_variable10notify_allEv");
@@ -91,6 +126,9 @@ struct GroupedScanFoldTestPeer {
         return db.TryCloseL0GenerationIdle(plan);
     }
     static uint64_t L0Closes(Database& db) { return db.stat_l0_closes_.load(); }
+    static uint64_t L0Activity(Database& db) {
+        return db.last_write_activity_ns_.load(std::memory_order_relaxed);
+    }
     static void SiblingPlan(Database& db,uint32_t tier) {
         const auto plans=db.SnapshotScanFoldTopology(db.bucket_id_allocator_->NumTiers());
         if (std::none_of(plans.begin(),plans.end(),[&](const auto& p) {
@@ -102,10 +140,10 @@ struct GroupedScanFoldTestPeer {
         if (!db.merging_tiers_.count(tier) || db.merging_tiers_.count(tier+1))
             throw std::runtime_error("sibling merge ownership changed the bottom");
     }
-    static void Plan(Database& db, uint32_t last) {
+    static void Plan(Database& db, uint32_t last, bool grow = true) {
         const auto plans=db.SnapshotScanFoldTopology(last+3);
         if (std::none_of(plans.begin(),plans.end(),[&](const auto& p) {
-                return p.first_source_tier==1 && p.source_tier==last && p.grow_resident;
+                return p.first_source_tier==1 && p.source_tier==last && p.grow_resident == grow;
             })) throw std::runtime_error("complete multi-tier candidate missing");
     }
     static void PinAndInspect(Database& db,uint16_t id) {
@@ -147,9 +185,9 @@ std::vector<uint8_t> Value(uint64_t n,uint8_t version) {
     std::vector<uint8_t> v(n%8192==0 ? 9000 : 72+n%31,version);
     auto k=Key(n); std::copy(k.begin(),k.end(),v.begin()); return v;
 }
-axiom::DatabaseConfig Config(const fs::path& dir,bool optional) {
+axiom::DatabaseConfig Config(const fs::path& dir,bool optional,bool rolling=true) {
     axiom::DatabaseConfig c; c.data_directory=dir.string(); c.size_tiered=true;
-    c.rolling_bottom=true; c.rolling_oversized_fold=true; c.k_l0=2; c.k_general=8; c.l0_max_generations=2;
+    c.rolling_bottom=rolling; c.rolling_oversized_fold=rolling; c.k_l0=2; c.k_general=8; c.l0_max_generations=2;
     c.num_memtables=1; c.adaptive_memtable_shards=false; c.max_memtable_size=64u<<10;
     c.memtable_expected_entry_bytes=96; c.memtable_pipeline_budget_bytes=8u<<20;
     c.resident_pipeline_budget_bytes=96u<<20; c.num_flush_threads=1; c.num_flush_sort_threads=1;
@@ -177,6 +215,7 @@ struct Fixture {
     std::vector<std::pair<fs::path,struct stat>> untouched;
     uint32_t last;
     uint16_t resident=0;
+    uint16_t source=0;
 };
 Fixture Prepare(const fs::path& dir,uint32_t last,bool gap=false,bool bad_recency=false,
                 bool siblings_only=false) {
@@ -233,6 +272,99 @@ Fixture Prepare(const fs::path& dir,uint32_t last,bool gap=false,bool bad_recenc
     }
     Require(!f.untouched.empty(),"fixture witnesses missing"); return f;
 }
+uint32_t PromotionBase(uint32_t tier,uint32_t last,bool rolling) {
+    if (rolling) return Base(tier);
+    if (tier == last) return 4;
+    if (tier == last + 1) return 12;
+    if (tier == last + 2) return 20;
+    return 23 + 8 * (last - tier - 1);
+}
+Fixture PreparePromotion(const fs::path& dir,uint32_t last,bool rolling,
+                         bool resident=false,bool gap=false,bool bad_recency=false,
+                         bool bad_destination=false) {
+    Fixture f; f.last=last;
+    Require(fs::create_directory(dir),"promotion fixture directory");
+    std::vector<axiom::TRLMap::LevelConfig> levels;
+    auto add=[&](uint16_t lo,uint32_t width) {
+        axiom::TRLMap::LevelConfig c;
+        c.valueMin=lo; c.valueMax=lo+width-1;
+        c.valueBits=width==8 ? 3 : width==4 ? 2 : width==2 ? 1 : 0;
+        c.bitSpacePower=22; c.lookaheadBits=10; levels.push_back(c);
+    };
+    if (rolling) {
+        levels=Levels(last);
+        { std::ofstream out(dir/"layout.meta");
+          out<<"format=graded-bottom-v1 k_l0=2 k_general=8 l0gens=2 active_tiers="<<last+3<<'\n'; }
+        { axiom::TRLMap seed(levels,1,dir.string(),false,.05); }
+    } else {
+        add(0,2); add(2,2); add(4,4); add(12,2); add(20,1);
+    }
+    { axiom::Database empty(Config(dir,false,rolling)); empty.Shutdown(); }
+    std::vector<uint32_t> untouched_ids;
+    {
+        axiom::TRLMap map(levels,1,dir.string(),false,.05);
+        if (!rolling) {
+            // The authoritative append log creates the actual graded front;
+            // changing only the fixture's tier numbers would be invalid.
+            for (uint32_t t=1;t<last;++t) {
+                auto extra=levels.front();
+                extra.valueMin=23+8*(t-1); extra.valueMax=extra.valueMin+7; extra.valueBits=3;
+                Require(map.AddLevel(extra),"promotion fixture front append");
+            }
+        }
+        map.SetInsertDeltaCap(0);
+        std::vector<std::pair<uint32_t,uint32_t>> ranges{{0,3}};
+        uint32_t highest=3;
+        for (uint32_t t=1;t<=last+2;++t) {
+            const auto base=PromotionBase(t,last,rolling);
+            const auto end=base+(!rolling && t==last+2 ? 2u : 7u);
+            ranges.emplace_back(base,end); highest=std::max(highest,end);
+        }
+        axiom::BucketIdAllocator alloc(dir.string(),highest,ranges);
+        std::error_code ec; Require(alloc.Load(ec) && !ec,"promotion fixture allocator");
+        uint64_t seq=1;
+        auto write=[&](uint32_t tier,size_t count,uint8_t version,bool keep) {
+            const uint32_t window=rolling ? (tier<=last ? 8u : tier==last+1 ? 4u : 2u)
+                : tier<last ? 8u : tier==last ? 4u : tier==last+1 ? 2u : 1u;
+            const auto id=alloc.AllocateBucketInTier(tier,ec,window);
+            Require(!id.empty() && !ec,"promotion fixture allocation");
+            const auto number=alloc.ParseBucketId(id); map.NotifyBucketCreated(number);
+            axiom::Memtable mem(16u<<20,96); const auto first=seq;
+            for (size_t i=0;i<count;++i) {
+                const uint64_t n=i<64 ? i : uint64_t{version}*1000000+i;
+                const auto key=Key(n); const auto value=Value(n,version);
+                Require(mem.Put(key.data(),key.size(),value.data(),value.size(),seq++)==
+                    axiom::Memtable::PutResult::kInserted,"promotion fixture Put");
+                f.model[n]=version;
+            }
+            Require(axiom::FlushMemtables({&mem},id,dir.string(),16,16,3,&map,ec,nullptr,true).has_value() &&
+                    !ec,"promotion fixture flush");
+            Require(alloc.RegisterCompactedRun(number,bad_recency && tier==1 ? 1 : first,
+                    bad_destination && tier==last+1 ? 1000000000ull : seq-1,ec) &&
+                    !ec,"promotion fixture registration");
+            if (tier==1) f.source=number;
+            if (keep) untouched_ids.push_back(number);
+        };
+        write(last+2,16384,1,true);
+        if (resident) write(last+1,32768,2,true);
+        write(last,4096,8,false); write(last,4096,9,false);
+        for (uint32_t t=last;t-- >1;) {
+            if (gap && t==2) continue;
+            write(t,128,static_cast<uint8_t>(10+last-t),false);
+        }
+    }
+    for (const auto& entry:fs::directory_iterator(dir)) {
+        if (entry.path().extension()!=".sst") continue;
+        const auto name=entry.path().filename().string();
+        if (std::none_of(untouched_ids.begin(),untouched_ids.end(),[&](uint32_t id) {
+                return name.rfind("bucket-"+std::to_string(id)+"-",0)==0;
+            })) continue;
+        struct stat st{}; Require(::stat(entry.path().c_str(),&st)==0,"promotion witness stat");
+        f.untouched.emplace_back(entry.path(),st);
+    }
+    Require(f.source!=0 && !f.untouched.empty(),"promotion source/witness missing");
+    return f;
+}
 void Unchanged(const Fixture& f) {
     for (const auto& [path,old]:f.untouched) {
         struct stat now{}; Require(::stat(path.c_str(),&now)==0 && now.st_ino==old.st_ino &&
@@ -266,6 +398,142 @@ template<class F> bool Until(F f) {
         if (std::chrono::steady_clock::now()>=end) return false;
         std::this_thread::sleep_for(1ms);
     }
+}
+void ClosePaused(axiom::Database& db,axiom::test::CompactionStartGate& coordinators) {
+    auto close=std::async(std::launch::async,[&] { db.Shutdown(); });
+    try {
+        Require(Until([&] { return axiom::GroupedScanFoldTestPeer::WorkersStopped(db); }),
+                "ordinary close did not reach coordinator join");
+        coordinators.Release();
+        Require(close.wait_for(25s)==std::future_status::ready,"paused coordinator failed to join");
+        close.get();
+    } catch (...) {
+        coordinators.Release();
+        if (close.valid()) close.wait();
+        throw;
+    }
+}
+void RunPromotion(const fs::path& dir,uint32_t last,bool rolling,
+                  bool resident=false,bool gap=false) {
+    const auto f=PreparePromotion(dir,last,rolling,resident,gap);
+    auto config=Config(dir,true,rolling); config.num_compaction_threads=1;
+    // Destruction releases the worker before destroying its Database, even
+    // if a fixture assertion throws before the explicit Shutdown below.
+    std::unique_ptr<axiom::Database> owner;
+    axiom::test::CompactionStartGate coordinators;
+    owner=std::make_unique<axiom::Database>(config); auto& db=*owner;
+    Require(Until([] { return axiom::test::CompactionStartGate::Arrived()==1; }),
+            "automatic coordinator did not reach entry barrier");
+    auto* alloc=db.GetBucketIdAllocator();
+    axiom::GroupedScanFoldTestPeer::Plan(db,last,false);
+    const auto layout=db.GetTRLMap()->GetLevelLayout();
+    Require(!axiom::GroupedScanFoldTestPeer::Claim(db),"point/idle demand admitted grouped promotion");
+    axiom::GroupedScanFoldTestPeer::ArmScanPressure(db);
+    // With a resident, a distinct legal resident fold can still run when the
+    // group is blocked. Rejection fixtures use an empty destination to isolate
+    // the grouped job; the resident case below checks selection and retention.
+    if (!resident) {
+        const uint32_t held_tier=gap ? 2u : 1u;
+        axiom::GroupedScanFoldTestPeer::Busy(db,held_tier,true);
+        Require(!axiom::GroupedScanFoldTestPeer::Claim(db),"promotion bypassed intervening tier owner");
+        axiom::GroupedScanFoldTestPeer::Busy(db,held_tier,false);
+        std::error_code error;
+        // A registered incremental output is physical but not yet complete.
+        // An ID reservation alone is not a physical run in the allocator.
+        for (uint32_t tier:{1u,last}) {
+            const auto physical_before=alloc->GetPhysicalRunCountInTier(tier);
+            const auto held=alloc->AllocateBucketInTier(tier,error);
+            Require(!held.empty() && !error,"partial-cohort fixture allocation");
+            const auto id=alloc->ParseBucketId(held);
+            Require(alloc->RegisterCompactedRun(id,1000000,1000001,error,false) && !error &&
+                    alloc->GetPhysicalRunCountInTier(tier)==physical_before+1 &&
+                    alloc->GetCompleteRunsInTier(tier).size()==physical_before,
+                    "fixture did not publish an incomplete physical run");
+            Require(!axiom::GroupedScanFoldTestPeer::Claim(db),"promotion consumed partial source cohort");
+            Require(alloc->RemoveRun(id,error) && !error,"partial-cohort fixture removal");
+        }
+        std::vector<uint32_t> held_output;
+        for (;;) {
+            const auto id=alloc->AllocateBucketInTier(last+1,error);
+            if (id.empty()) break;
+            held_output.push_back(alloc->ParseBucketId(id));
+        }
+        Require(!held_output.empty() && error==std::errc::resource_unavailable_try_again,
+                "promotion output dependency not held");
+        Require(!axiom::GroupedScanFoldTestPeer::Claim(db),"promotion expanded a full destination");
+        for (const auto id:held_output) alloc->ReleaseBucket(id);
+        Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db),"declined promotion retained ownership");
+    }
+    Check(db,f.model); Unchanged(f);
+    axiom::GroupedScanFoldTestPeer::PinAndInspect(db,f.source); bool pinned=true;
+    auto merge=std::async(std::launch::async,[&] { return axiom::GroupedScanFoldTestPeer::Claim(db); });
+    try {
+        Require(Until([&] { return axiom::GroupedScanFoldTestPeer::Published(db,f.source); }),
+                "ordinary grouped publication did not complete");
+        Require(merge.wait_for(0ms)==std::future_status::timeout,"group ignored held source-reader generation");
+        axiom::GroupedScanFoldTestPeer::Owned(db,last);
+        Check(db,f.model); Unchanged(f);
+        const auto during=db.GetTRLMap()->GetLevelLayout();
+        Require(layout.size()==during.size(),"ordinary grouping changed depth");
+        for (size_t i=0;i<layout.size();++i)
+            Require(layout[i].cfg.valueBits==during[i].cfg.valueBits &&
+                    layout[i].cfg.valueMin==during[i].cfg.valueMin &&
+                    layout[i].cfg.valueMax==during[i].cfg.valueMax,
+                    "ordinary grouping changed route capacity");
+        axiom::GroupedScanFoldTestPeer::Release(db,f.source); pinned=false;
+        Require(merge.wait_for(25s)==std::future_status::ready && merge.get(),"ordinary group failed to drain");
+        Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db),"ordinary group retained claims");
+        for (uint32_t t=1;t<=last;++t)
+            Require(alloc->GetPhysicalRunCountInTier(t)==0,"ordinary group stranded a complete upper run");
+        Require(alloc->GetCompleteRunsInTier(last+1).size()==1+static_cast<size_t>(resident) &&
+                alloc->NumTiers()==last+3,"ordinary group changed output count/depth");
+        const auto memory=db.GetRouteTransientMemoryStats();
+        Require(memory.gate_reserved_peak_bytes<=(8u<<20) && memory.gate_reserved_live_bytes==0,
+                "ordinary grouping expanded or retained routing workspace");
+        Check(db,f.model); Unchanged(f);
+    } catch (...) {
+        if (pinned) axiom::GroupedScanFoldTestPeer::Release(db,f.source);
+        if (merge.valid()) merge.wait();
+        throw;
+    }
+    ClosePaused(db,coordinators);
+    config.fold_idle_ms=0;
+    std::unique_ptr<axiom::Database> reopened;
+    axiom::test::CompactionStartGate reopened_coordinators;
+    reopened=std::make_unique<axiom::Database>(config);
+    Check(*reopened,f.model); Unchanged(f); ClosePaused(*reopened,reopened_coordinators);
+}
+void PromotionBadRecency(const fs::path& dir,bool rolling,bool destination=false) {
+    const auto f=PreparePromotion(dir,2,rolling,destination,false,!destination,destination);
+    auto config=Config(dir,true,rolling); config.num_compaction_threads=1;
+    std::unique_ptr<axiom::Database> owner;
+    axiom::test::CompactionStartGate coordinators;
+    owner=std::make_unique<axiom::Database>(config); auto& db=*owner;
+    axiom::GroupedScanFoldTestPeer::ArmScanPressure(db);
+    Require(!axiom::GroupedScanFoldTestPeer::Claim(db),"ordinary grouping accepted interleaved run ranks");
+    Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db) &&
+            db.GetBucketIdAllocator()->GetCompleteRunsInTier(1).size()==1 &&
+            db.GetBucketIdAllocator()->GetCompleteRunsInTier(2).size()==2,
+            "failed recency check changed ownership or sources");
+    Unchanged(f); ClosePaused(db,coordinators);
+}
+void CrashPromotion(const fs::path& dir,bool rolling,const char* hook,int expected) {
+    const auto f=PreparePromotion(dir,2,rolling);
+    const pid_t child=fork(); Require(child>=0,"promotion crash fork");
+    if (child==0) {
+        setenv(hook,"1",1);
+        auto config=Config(dir,true,rolling); config.num_compaction_threads=1;
+        std::unique_ptr<axiom::Database> owner;
+        axiom::test::CompactionStartGate coordinators;
+        owner=std::make_unique<axiom::Database>(config); auto& db=*owner;
+        axiom::GroupedScanFoldTestPeer::ArmScanPressure(db);
+        axiom::GroupedScanFoldTestPeer::Claim(db); _exit(99);
+    }
+    int status=0;
+    Require(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==expected,
+            "ordinary group crash boundary not reached");
+    auto config=Config(dir,false,rolling); config.num_compaction_threads=1;
+    axiom::Database recovered(config); Check(recovered,f.model); Unchanged(f); recovered.Shutdown();
 }
 void Run(const fs::path& dir,uint32_t last,bool gap=false) {
     const auto f=Prepare(dir,last,gap); auto config=Config(dir,true);
@@ -471,9 +739,9 @@ void Crash(const fs::path& dir,const char* hook,int expected,bool siblings=false
 void FailedAdmission(const fs::path& dir) {
     const auto fixture = Prepare(dir, 2);
     auto config = Config(dir, false);
-    // Private correctness fixture: call one real coordinator at a time so the
-    // dependency and notification boundary are deterministic.
-    config.num_compaction_threads = 0;
+    // Optional work is disabled and all cohorts are below required triggers;
+    // only the explicit manual claim can run this fixture's upper merge.
+    config.num_compaction_threads = 1;
     axiom::Database db(config);
     auto* allocator = db.GetBucketIdAllocator();
     std::vector<uint32_t> reserved;
@@ -498,7 +766,10 @@ void FailedAdmission(const fs::path& dir) {
     Require(Probe::notifications == 0, "failed admission woke idle coordinators without progress");
     Check(db, fixture.model);
     for (auto id : reserved) allocator->ReleaseBucket(id);
+    const auto l0_activity = axiom::GroupedScanFoldTestPeer::L0Activity(db);
     Require(axiom::GroupedScanFoldTestPeer::Claim(db, 1), "released output dependency failed to progress");
+    Require(axiom::GroupedScanFoldTestPeer::L0Activity(db) == l0_activity,
+            "upper disk merge reset the unrelated L0 quiet timer");
     Require(Probe::notifications != 0, "successful merge did not wake idle coordinators");
     Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db), "successful merge retained a claim");
     Check(db, fixture.model); Unchanged(fixture); db.Shutdown();
@@ -514,6 +785,26 @@ int main(int argc,char** argv) {
         setenv("AXIOM_EXACT_COHORT_CARRY","1",1); setenv("AXIOM_FUSE_UPPER_COHORTS","1",1);
         std::string pattern=(fs::temp_directory_path()/"axiom-grouped-XXXXXX").string();
         Require(mkdtemp(pattern.data())!=nullptr,"mkdtemp"); const fs::path root(pattern);
+        if (argc==2 && std::string(argv[1])=="--promotion") {
+            setenv("AXIOM_FUSE_UPPER_COHORTS","0",1);
+            for (const bool rolling:{false,true}) {
+                const std::string prefix=rolling ? "rolling-" : "graded-";
+                RunPromotion(root/(prefix+"empty-destination"),2,rolling);
+                RunPromotion(root/(prefix+"resident-untouched"),2,rolling,true);
+                RunPromotion(root/(prefix+"empty-intervening"),3,rolling,false,true);
+                PromotionBadRecency(root/(prefix+"bad-recency"),rolling);
+                PromotionBadRecency(root/(prefix+"bad-destination-recency"),rolling,true);
+                CrashPromotion(root/(prefix+"before-registration"),rolling,
+                    "AXIOM_YOUNG_FOLD_CRASH_BEFORE_REGISTRATION",87);
+                CrashPromotion(root/(prefix+"after-registration"),rolling,
+                    "AXIOM_CRASH_AFTER_UPPER_FUSION_SEAL",88);
+                CrashPromotion(root/(prefix+"after-route-finish"),rolling,
+                    "AXIOM_CRASH_AFTER_STREAM_ROUTE_FINISH",88);
+            }
+            fs::remove_all(root);
+            std::cout<<"ordinary grouped promotion: both geometries, ownership, capacity, reader leases, model and recovery PASS\n";
+            return 0;
+        }
         if (argc==2 && std::string(argv[1])=="--admission") {
             FailedAdmission(root/"failed-admission");
             fs::remove_all(root);

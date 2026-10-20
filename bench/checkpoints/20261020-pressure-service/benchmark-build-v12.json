@@ -1,0 +1,137 @@
+{
+  "source": "/mnt/nvme1/axiom-pressure-service.20261020/source-v12",
+  "stages": {
+    "ycsb-configure": {
+      "argv": [
+        "cmake",
+        "-S",
+        "/mnt/nvme1/axiom-pressure-service.20261020/source-v12/third_party/YCSB-cpp",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v12",
+        "-DBIND_AXIOM=ON",
+        "-DAXIOM_ROOT=/mnt/nvme1/axiom-pressure-service.20261020/source-v12",
+        "-DBIND_ROCKSDB=OFF",
+        "-DBIND_SPLINTERDB=OFF",
+        "-DBIND_LEVELDB=OFF",
+        "-DBIND_LMDB=OFF",
+        "-DBIND_WIREDTIGER=OFF",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src"
+      ],
+      "started_utc": "2026-10-20T14:35:09.921235+00:00",
+      "pid": 3941410,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:35:11.921238+00:00"
+    },
+    "ycsb-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v12",
+        "-j32",
+        "--target",
+        "ycsb",
+        "axiom-storage"
+      ],
+      "started_utc": "2026-10-20T14:35:11.921553+00:00",
+      "pid": 3941763,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:36:05.701207+00:00"
+    },
+    "workload-configure": {
+      "argv": [
+        "cmake",
+        "-S",
+        "/mnt/nvme1/axiom-pressure-service.20261020/source-v12/bench/workloads",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/workload-v12",
+        "-DAXIOM_WORKLOADS_ROCKSDB=ON",
+        "-DRocksDB_DIR=/home/ubuntu/axiom-cpp/third_party/rocksdb-jemalloc-o3-install/lib/cmake/rocksdb",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src"
+      ],
+      "started_utc": "2026-10-20T14:36:05.701540+00:00",
+      "pid": 3943933,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:36:07.291338+00:00"
+    },
+    "workload-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-pressure-service.20261020/workload-v12",
+        "-j32",
+        "--target",
+        "axiom-relational-mixed",
+        "axiom-test-relational",
+        "test-concurrent-read-phase",
+        "axiom-test-scan-fold-accounting"
+      ],
+      "started_utc": "2026-10-20T14:36:07.291647+00:00",
+      "pid": 3944272,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:37:25.416582+00:00"
+    },
+    "postload-drivers": {
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-postload-image.20261015/build_drivers.py",
+        "/mnt/nvme1/axiom-pressure-service.20261020/workload-v12",
+        "/mnt/nvme1/axiom-pressure-service.20261020/drivers-v12"
+      ],
+      "started_utc": "2026-10-20T14:37:25.416965+00:00",
+      "pid": 3946553,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:37:55.744803+00:00"
+    },
+    "workload-checks": {
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/workload-checks-v12/run_checks.py"
+      ],
+      "started_utc": "2026-10-20T14:37:55.745230+00:00",
+      "pid": 3946574,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:38:02.821974+00:00"
+    },
+    "uninstrumented-fold-accounting": {
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/workload-v12/axiom-test-scan-fold-accounting"
+      ],
+      "started_utc": "2026-10-20T14:38:02.822275+00:00",
+      "pid": 3947607,
+      "returncode": 0,
+      "finished_utc": "2026-10-20T14:38:03.242472+00:00"
+    }
+  },
+  "state": "PASS",
+  "pid": 3941409,
+  "current": "uninstrumented-fold-accounting",
+  "binaries": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v12/ycsb": "528c6ec0b66b7753fd00a4d1bd0c6a363d8f03883a19617a375c27d4bc27cb8a",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v12/axiom-build/axiom-storage": "c78a07501f9bf0e925a54497df7b8c01b1ef707b6c8f09ed76bfc19871ec822c",
+    "/mnt/nvme1/axiom-pressure-service.20261020/workload-v12/axiom-relational-mixed": "2cc17ca0d27e867b682adb4aeee6e5fa5066688ca4376fd68527354344d51e74",
+    "/mnt/nvme1/axiom-pressure-service.20261020/drivers-v12/axiom-relational-mixed-existing": "28a87558d578828e14044f9d77b71cfc8c5ce47eaf4efd8a1be963554a85a036"
+  },
+  "finished_utc": "2026-10-20T14:38:03.496032+00:00"
+}

@@ -1066,7 +1066,7 @@ uint64_t TRLMap::GetLevelEntriesCapacityBytes(size_t level_index) const {
 }
 
 void TRLMap::StopLevelLoadWorkers() {
-    level_load_stop_.store(true, std::memory_order_relaxed);
+    level_load_stop_.store(true, std::memory_order_release);
     if (level_load_thread_.joinable()) {
         level_load_thread_.join();
     }

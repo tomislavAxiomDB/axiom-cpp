@@ -18,6 +18,7 @@
 #include <linux/fs.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/sysmacros.h>
 
 namespace axiom::storage {
 namespace {
@@ -80,6 +81,34 @@ void Durable(int fd) {
     int result;
     do { result = ::fdatasync(fd); } while (result != 0 && errno == EINTR);
     if (result != 0) Fail(errno, "pool fdatasync");
+}
+// Discover the effective request limit without opening or changing the device.
+// A directory that has not been created yet inherits its nearest existing
+// ancestor's backing device. Virtual/network filesystems may expose no limit.
+size_t MaximumTransferBytes(std::filesystem::path path) {
+    struct ::stat st{};
+    for (;;) {
+        if (::stat(path.c_str(), &st) == 0) break;
+        if (errno != ENOENT) return 0;
+        const auto parent = path.parent_path();
+        if (parent.empty() || parent == path) return 0;
+        path = parent;
+    }
+    const dev_t device = S_ISBLK(st.st_mode) ? st.st_rdev : st.st_dev;
+    std::error_code ec;
+    auto sys = std::filesystem::canonical(
+        "/sys/dev/block/" + std::to_string(major(device)) + ":" +
+        std::to_string(minor(device)), ec);
+    if (ec) return 0;
+    // A partition inherits the containing disk's queue limits.
+    if (std::filesystem::exists(sys / "partition", ec) && !ec)
+        sys = sys.parent_path();
+    std::ifstream input(sys / "queue/max_sectors_kb");
+    uint64_t kib = 0;
+    if (!(input >> kib) || kib == 0 ||
+        kib > std::numeric_limits<size_t>::max() / 1024)
+        return 0;
+    return static_cast<size_t>(kib * 1024);
 }
 void CrashPoint(const char* point) {
     const char* selected = std::getenv("AXIOM_TEST_STORAGE_CRASH");
@@ -709,6 +738,8 @@ void FillStat(const Inode& n, struct ::stat* st) {
 
 struct Mount::State { std::string root; std::shared_ptr<Volume> volume; };
 Mount::Mount(const std::string& logical_root, const Options& options) {
+    max_transfer_bytes_ = MaximumTransferBytes(
+        options.backend == Backend::Directory ? logical_root : options.path);
     if (options.backend == Backend::Directory) return;
     if (options.path.empty()) Fail(EINVAL, "pool backing path is empty");
     auto s = std::make_unique<State>(); s->root = Absolute(logical_root);

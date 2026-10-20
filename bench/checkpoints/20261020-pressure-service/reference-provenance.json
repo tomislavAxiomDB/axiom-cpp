@@ -1,0 +1,38 @@
+{
+  "utc": "2026-10-20T13:26:30.124487+00:00",
+  "KV": {
+    "source_commit": "9e85dbd",
+    "packet": "/home/ubuntu/axiom-e-bisect.20261019.7u99om8s/runs/searchpaid.rWST7I",
+    "scheduler": "pressure",
+    "flush_exempt": true,
+    "role": "historical performance target"
+  },
+  "TX": {
+    "source_commit": "9e85dbd (recorded arm provenance)",
+    "arms": [
+      "series27/S2",
+      "series27/S3"
+    ],
+    "binary_sha256": "8ff27672c1f8067e0d8dffc49c545fbb5aad45799b016c64dbb7cdfc438f12a4",
+    "scheduler": "off",
+    "postload_image": "series27",
+    "role": "historical performance targets, not current-engine controls"
+  },
+  "candidate_v10": {
+    "base_commit": "09cc18724894adcafa2f3661e990d829913c1102",
+    "source_manifest_sha256": "7dfa7bd8b397f82bf4daec53c15a1460a3373e282e9f87ef23dbbd5396bbede8",
+    "TX_binary_sha256": "7cf7c104af9fc70b8332999dddd32b6ec471172a3801d2ab03154c3ea1bc33b1",
+    "TX_scheduler": "pressure",
+    "TX_postload_image": "series28"
+  },
+  "base_commit_differences": [
+    "55ed3c4 process-wide memtable/slab pool destruction",
+    "09cc187 zero-length separator copy fix"
+  ],
+  "limitations": [
+    "candidate adds scheduling, completion and compaction changes beyond base commits",
+    "KV and TX historical targets already use different scheduler modes",
+    "no same-candidate-binary/same-postload-image scheduler-off control",
+    "existing v10 evidence has process CPU and I/O totals, foreground scope time and direct admission blockers, but no candidate sampled CPU/off-CPU profile or issue-to-completion trace"
+  ]
+}

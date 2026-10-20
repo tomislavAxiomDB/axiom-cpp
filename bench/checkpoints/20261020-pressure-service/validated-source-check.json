@@ -1,0 +1,28 @@
+{
+  "state": "PASS",
+  "source_manifest_sha256": "4b9e5e01ddd1024993bc011cd1ff8aa323780128f0a1bf77e9a731a4e9d7e247",
+  "files": {
+    "CMakeLists.txt": "3c39a46e23664d6ddca602468d98c7e88964c592203e6bbffa8a59a4b7d8d1e4",
+    "bench/stop_tracked_ycsb_run.sh": "c5de57a45335757982ed29f52677e8bf060b37585b1115f5c7839828a9fd03ee",
+    "bench/test_stop_tracked_ycsb_run.py": "fb2de93e3446d7b59d01aa6de544ed44ec74de05f7debddc4759d39d2c6ababf",
+    "include/io_account.h": "2b4e419c66a1a9e8411b14eb9c8719db91b08d8b77c2ed1db2821e099f97987b",
+    "include/scan_fold_planner.h": "736575820bc10a66b71142da99e55e1f5d6c14f3ca22ab91ee432b3f92de4b35",
+    "include/storage_io.h": "04d31e9330aa81e213814dfeeb1b748fceb7cff19afb9f6ae9eeadea9dc9c5a3",
+    "include/trl_map.h": "d3e99399a7686865b2a35030e453b3edb89a59a967aa6d3686edcae10fdd3c6b",
+    "src/compaction.cpp": "68807e55a6a33ca23fcd46822a84cb10fe041640c22780b3a0e2b9b106852552",
+    "src/database.cpp": "d527bfd4527c661d33c41f7b2d59bc788283e81c9d83571822b7666291501d50",
+    "src/database_scan.cpp": "718375413bab2144032a3fa42ca2ab1c74e9d472199c058caaf13027975781ac",
+    "src/storage_io.cpp": "ab88310f162b7d642734a544e9f375f083cc41a3549fdddf1b6f0360f3e3c89c",
+    "src/trl_map.cpp": "5ab6f1acc68360e713178a603bf41cf3efc30770f4402e422cca2312a830fa7c",
+    "tests/test_grouped_scan_fold.cpp": "3d7b79b0ad5b95e5f1affe6ba61b7aa4472fb7d589073ee4342b6757380ec639",
+    "tests/test_idle_fold.cpp": "c6cfd74e184dc1dfe3c689cbf66ee000481b2a4f6f0942197d50d96ba602841a",
+    "tests/test_io_scheduler_latency.cpp": "ef8eab8ae0ad578de925735a9ea1283affc793c7810486ee085898f207209296",
+    "tests/test_io_scheduler_outstanding.cpp": "61412c51563a60a005a9af22af9a50ee9cbb4395c0a9dc4a777c76736aa354a4",
+    "tests/test_rolling_resident_fold.cpp": "6df8d2ac23af602ea8555165e772044bbfbe2b9e36ad42e0b659388debfe3558",
+    "tests/test_rolling_sizing.cpp": "9b4050057e7a63e7dd54adb041120becd59cecceb77c3352d40dfc6bc6401607",
+    "tests/test_scan_fold_policy.cpp": "c1294cfc2dbe150496acda009234530ffdf1068d7086ff6014b6fcd05fc72c27",
+    "tests/test_upper_cohort_fusion.cpp": "6e48ce50754b1f095fb09f4f7b2a7c84b9cdac67c8bdae40338702099a604a6f",
+    "include/pressure_io_gate.h": "e682c8a1e273c7043b14765a15adfa4887ffd07ca4b13ab88e79bf03cf906a70",
+    "tests/test_database_governor_shutdown.cpp": "8b35782b40c83a894ca28ccfa47ec209a79b1e9d2a41f18d8e3da7ce7b2dd5ca"
+  }
+}

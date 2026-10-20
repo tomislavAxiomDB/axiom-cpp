@@ -1,0 +1,22 @@
+{
+  "created_utc": "2026-10-20T14:11:48.755081+00:00",
+  "scope": "User requested immediate skipped-resident issue first; some unevenness is permissible. Isolate optional resident fusion from notification filtering.",
+  "baseline": "source-v10",
+  "selected": {
+    "include/scan_fold_planner.h": "736575820bc10a66b71142da99e55e1f5d6c14f3ca22ab91ee432b3f92de4b35",
+    "src/database.cpp": "d527bfd4527c661d33c41f7b2d59bc788283e81c9d83571822b7666291501d50",
+    "tests/test_scan_fold_policy.cpp": "c1294cfc2dbe150496acda009234530ffdf1068d7086ff6014b6fcd05fc72c27",
+    "tests/test_rolling_resident_fold.cpp": "6df8d2ac23af602ea8555165e772044bbfbe2b9e36ad42e0b659388debfe3558"
+  },
+  "deferred": {
+    "include/io_account.h": "8a302f329cff5b361993f016ac132e879947f9899bed363f3f6df3d80cc2cee2",
+    "tests/test_io_scheduler_outstanding.cpp": "1010e725406a6473c623d3fab86bccab364469bcbd64cbd7aebdb58a8fa8edef"
+  },
+  "diagnostic_unit": "axiom-ycsb-eval-relational-pressure-service-v10-diagnostic.service",
+  "diagnostic_main_pid": 3769158,
+  "diagnostic_native_pid": 3769225,
+  "diagnostic_native_start_ticks": "291394907",
+  "stop_authorization": null,
+  "prerequisite": "Normal completed diagnostic and verified archive before source edits, builds, or cleanup",
+  "configuration_changes": []
+}

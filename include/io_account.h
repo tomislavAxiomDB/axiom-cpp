@@ -36,6 +36,7 @@
 #include <ostream>
 #include <thread>
 #include <vector>
+#include "pressure_io_gate.h"
 
 namespace axiom {
 
@@ -436,6 +437,8 @@ public:
         uint64_t queued_ns = 0;
         uint32_t issue_depth = 0;
         uint32_t depth_weight = 1;   // device requests this ticket occupies
+        uint64_t pressure_units = 1;
+        unsigned pressure_generation = 0;
         bool valid = false;
         // latency engine
         bool foreground = false;         // never admitted
@@ -480,26 +483,16 @@ public:
     //            opens to the cap so idle-time folds run at device speed.
     //            Knobs: AXIOM_IO_BG_LATENCY_FACTOR (1.5), AXIOM_IO_BG_FLOOR_UNITS
     //            (64 = 256 KiB), AXIOM_IO_BG_CAP_UNITS (16384 = 64 MiB).
-    //   pressure  PIPELINE FULLNESS SPLITS THE DEVICE. Every class's pressure
-    //            is how full its own pipeline is against that pipeline's
-    //            configured capacity, measured live:
-    //              Gets, scan waves   outstanding operations / callers inside
-    //                                 the engine (callers blocked on reads);
-    //              WAL write/fsync    outstanding operations / callers inside;
-    //              flush writes       immutable memtable sets / their stop limit;
-    //              compaction I/O     merge debt (normalised tier pressure,
-    //                                 200 = stop) or, while an optional fold
-    //                                 runs, the fraction of scan read work it
-    //                                 removes, whichever is larger.
-    //            A class may hold in flight its fullness's share, fullness /
-    //            sum(fullness of classes with requests outstanding), of the
-    //            requests in the I/O queue at that moment, rounded up to whole
-    //            requests: one holding less than its share of the queue it
-    //            joins may issue; one with nothing in flight always may; with
-    //            no fullness anywhere nothing waits. Nothing is learned or
-    //            tuned: every input is a measured count against a configured
-    //            capacity. WAL writes/fsyncs (commit path, WAL mutex) never
-    //            wait; they count toward the others' shares like every class.
+    //   pressure  BOUNDED REPLENISHMENT across caller, merge-read, merge-write
+    //             and flush pipelines. Fullness determines relative service
+    //             entitlement, not an occupancy share. Existing outstanding
+    //             work supplies the parallel-work allowance; a closed cohort
+    //             bounds replenishment until that cohort completes. There is
+    //             no device-depth estimate, latency target or persistent cap.
+    //             Gets/scans share caller pressure, flush pressure is immutable
+    //             sets / stop limit, and merge pressure is tier debt or the
+    //             scan work removed by an active fold. WAL retains its commit-
+    //             path admission exemption. See pressure_io_gate.h.
     enum class Mode : int { kOps = 0, kUnits = 1, kOff = 2, kLatency = 3, kPressure = 4 };
     static Mode ModeFromEnv() {
         const char* e = std::getenv("AXIOM_IO_SCHED_MODE");
@@ -590,6 +583,8 @@ public:
         std::array<uint64_t, IoAccount::kNumClasses> pr_outstanding{};
         std::array<uint64_t, IoAccount::kNumClasses> pr_inflight{};
         std::array<uint64_t, IoAccount::kNumClasses> pr_latency_us{}; // unused by this engine (0)
+        std::array<std::array<uint64_t, PressureIoGate::kPipes>,
+                   IoAccount::kNumClasses> pr_blocked_ns{};
         uint64_t pr_steps = 0;                                        // callers inside, last push
         std::array<ClassStats, IoAccount::kNumClasses> classes{};
     };
@@ -796,12 +791,29 @@ public:
         pr_fold_relief_.store(std::clamp(fraction, 0.0, 1.0), std::memory_order_relaxed);
         NotifyPressureWaiters();
     }
+    // Established storage configuration supplies this read-only capability.
+    // It changes the unit of service accounting, never the request size,
+    // buffer funding, queue capacity or concurrency.
+    void SetTransferLimit(size_t bytes) {
+        pr_transfer_bytes_.store(bytes, std::memory_order_relaxed);
+    }
+    uint64_t TransferUnits(size_t bytes) const {
+        const size_t limit = pr_transfer_bytes_.load(std::memory_order_relaxed);
+        return limit == 0 || bytes == 0 ? 1 : 1 + (bytes - 1) / limit;
+    }
 
     // How full class c's own pipeline is against its configured capacity.
     long double PressureFullness(size_t c) const {
         switch (static_cast<IoAccount::Class>(c)) {
             case IoAccount::kGetRead:
-            case IoAccount::kScanRead:
+            case IoAccount::kScanRead: {
+                const uint64_t callers = pr_callers_.load(std::memory_order_relaxed);
+                const uint64_t ops =
+                    pr_out_ops_[IoAccount::kGetRead].load(std::memory_order_relaxed) +
+                    pr_out_ops_[IoAccount::kScanRead].load(std::memory_order_relaxed);
+                return callers == 0 ? 0.0L
+                    : std::min<long double>(1.0L, static_cast<long double>(ops) / callers);
+            }
             case IoAccount::kWalWrite:
             case IoAccount::kWalFsync: {
                 const uint64_t callers = pr_callers_.load(std::memory_order_relaxed);
@@ -826,30 +838,25 @@ public:
         }
     }
 
-    // A class's share of the requests now in the I/O queue is its fullness
-    // over the sum for every class with requests outstanding. A class may
-    // issue while it holds less than its share of the queue it joins: its
-    // share rounded up to whole requests. Rounding down (the share must still
-    // hold after the issue) refused a class below its share whenever the queue
-    // was small (1B YCSB E 2026-10-19: merge reads at 1 of 6 against a 21.5%
-    // share), so every class waited on the others and the queue shrank to ~5
-    // requests for 40 s. A lone class's share is the whole queue, so it never
-    // waits. A waiter's class has requests in flight, so their completions
-    // wake it.
-    bool PressureFits(size_t c, uint64_t r) const {
-        long double total = 0, mine = 0;
-        uint64_t queue = 0;
-        for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
-            queue += pr_inflight_[i].load();
-            if (pr_out_[i].load() == 0) continue;
-            const long double f = PressureFullness(i);
-            total += f;
-            if (i == c) mine = f;
+    static PressureIoGate::Pipe PressurePipe(IoAccount::Class c) {
+        switch (c) {
+            case IoAccount::kGetRead:
+            case IoAccount::kScanRead: return PressureIoGate::kCaller;
+            case IoAccount::kCompactRead: return PressureIoGate::kMergeRead;
+            case IoAccount::kCompactWrite: return PressureIoGate::kMergeWrite;
+            case IoAccount::kFlushWrite: return PressureIoGate::kFlush;
+            default: return PressureIoGate::kPipes;
         }
-        const uint64_t held = pr_inflight_[c].load();
-        if (held == 0 || total <= 0) return true;
-        return static_cast<long double>(held) * total <
-               static_cast<long double>(queue + r) * mine;
+    }
+
+    bool PressureFits(size_t c, uint64_t /*requests*/,
+                      PressureIoGate::Pipe* blocker = nullptr) const {
+        const auto p = PressurePipe(static_cast<IoAccount::Class>(c));
+        if (p == PressureIoGate::kPipes) return true;
+        return pr_gate_.Fits(p, {{PressureFullness(IoAccount::kGetRead),
+            PressureFullness(IoAccount::kCompactRead),
+            PressureFullness(IoAccount::kCompactWrite),
+            PressureFullness(IoAccount::kFlushWrite)}}, blocker);
     }
 
     bool PressureNeverWaits(IoAccount::Class c) const {
@@ -865,25 +872,38 @@ public:
         t.valid = true;
         t.foreground = IsForeground(io_class);
         const size_t c = static_cast<size_t>(io_class);
-        const uint64_t r = t.depth_weight;
+        const uint64_t r = std::max<uint64_t>(t.depth_weight, TransferUnits(bytes));
+        t.pressure_units = r;
         const uint64_t arrival_ns = NowNs();
         pr_out_ops_[c].fetch_add(1);
         pr_out_[c].fetch_add(r);
+        const auto pipe = PressurePipe(io_class);
+        if (pipe != PressureIoGate::kPipes)
+            pr_gate_.Announce(pipe, r);
         bool waited = false;
-        // WAL writes and fsyncs are on the commit path, serialized by the WAL
-        // mutex: they never wait here, but count toward the others' shares.
+        // WAL writes and fsyncs retain their commit-path admission exemption.
         if (PressureNeverWaits(io_class) || PressureFits(c, r)) {
             pr_inflight_[c].fetch_add(r);
         } else {
             waited = true;
             std::unique_lock<std::mutex> lk(pr_mu_[c]);
             pr_waiters_[c].fetch_add(1);
-            // Every change that can widen this class's share notifies under
+            // Every change that can release this class's gate notifies under
             // this mutex, so the re-check below cannot miss it.
-            pr_cv_[c].wait(lk, [&] { return PressureFits(c, r); });
+            PressureIoGate::Pipe blocker;
+            while (!PressureFits(c, r, &blocker)) {
+                const uint64_t begin = NowNs();
+                pr_cv_[c].wait(lk);
+                // Attribute this sleep to the specific unfinished cohort that
+                // refused it, not to a later periodic pressure snapshot.
+                pr_blocked_ns_[c][blocker].fetch_add(
+                    NowNs() - begin, std::memory_order_relaxed);
+            }
             pr_waiters_[c].fetch_sub(1);
             pr_inflight_[c].fetch_add(r);
         }
+        if (pipe != PressureIoGate::kPipes)
+            t.pressure_generation = pr_gate_.Admit(pipe, r);
         if (waited) {
             const uint64_t w = NowNs() - arrival_ns;
             t.queued_ns = w;
@@ -896,7 +916,7 @@ public:
 
     void CompletePressure(const Ticket& t, uint64_t service_ns, size_t bytes) {
         const size_t c = static_cast<size_t>(t.io_class);
-        const uint64_t r = t.depth_weight;
+        const uint64_t r = t.pressure_units;
         const uint64_t units = std::max<uint64_t>(1, bytes == 0 ? t.requested_units : WorkUnits(bytes));
         lt_class_service_ns_[c].fetch_add(service_ns, std::memory_order_relaxed);
         lt_class_units_[c].fetch_add(units, std::memory_order_relaxed);
@@ -906,6 +926,14 @@ public:
         pr_inflight_[c].fetch_sub(r);
         pr_out_[c].fetch_sub(r);
         pr_out_ops_[c].fetch_sub(1);
+        const auto pipe = PressurePipe(t.io_class);
+        if (pipe != PressureIoGate::kPipes) {
+            // Return the exact admitted transfer charge even on short/error
+            // completion. A scan charges its separate requests, and a large
+            // transfer includes the backing device's unavoidable splits.
+            pr_gate_.Complete(pipe, t.pressure_generation,
+                              r, r);
+        }
         NotifyPressureWaiters();
     }
 
@@ -1023,6 +1051,9 @@ public:
                 st.pr_outstanding[i] = pr_out_[i].load(std::memory_order_relaxed);
                 st.pr_inflight[i] = pr_inflight_[i].load(std::memory_order_relaxed);
                 st.pr_latency_us[i] = 0;
+                for (size_t p = 0; p < PressureIoGate::kPipes; ++p)
+                    st.pr_blocked_ns[i][p] =
+                        pr_blocked_ns_[i][p].load(std::memory_order_relaxed);
                 inflight += st.pr_inflight[i];
                 ClassStats& c = st.classes[i];
                 c.grants = lt_class_grants_[i].load(std::memory_order_relaxed);
@@ -1030,7 +1061,10 @@ public:
                 c.service_ns = lt_class_service_ns_[i].load(std::memory_order_relaxed);
                 c.service_units = lt_class_units_[i].load(std::memory_order_relaxed);
                 c.inflight = st.pr_inflight[i];
-                c.queued = st.pr_outstanding[i] - std::min(st.pr_outstanding[i], st.pr_inflight[i]);
+                // Count actual admission waiters. Outstanding minus admitted
+                // also includes a caller between announcement and its first
+                // eligibility check, which is not evidence of blocking.
+                c.queued = pr_waiters_[i].load(std::memory_order_relaxed);
             }
             st.pr_steps = pr_callers_.load(std::memory_order_relaxed);
             st.inflight = static_cast<uint32_t>(std::min<uint64_t>(inflight, UINT32_MAX));
@@ -1360,6 +1394,10 @@ private:
     std::atomic<const std::atomic<size_t>*> pr_immutable_sets_{nullptr};
     std::atomic<size_t> pr_stop_sets_{0};
     std::atomic<const std::atomic<uint32_t>*> pr_tier_pct_{nullptr};
+    PressureIoGate pr_gate_;
+    std::atomic<size_t> pr_transfer_bytes_{0};
+    std::array<std::array<std::atomic<uint64_t>, PressureIoGate::kPipes>,
+               IoAccount::kNumClasses> pr_blocked_ns_{};
 
     // ─── latency engine state (fixed size; nothing scales with items) ───
     static constexpr uint64_t kTickCompletions = 256;      // power of two

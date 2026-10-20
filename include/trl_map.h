@@ -1498,6 +1498,7 @@ private:
     friend struct TRLMapNarrowMigrationTestAccess;
     friend struct TRLMapDisjointMigrationTestAccess;
     friend struct TRLMapMigrationConcurrencyTestAccess;
+    friend struct ShutdownTestPeer;
     static inline MigrationState* MigrationForLevel(const Layout& lay, size_t li) {
         return li < lay.levels.size() ? lay.levels[li].migration : nullptr;
     }
