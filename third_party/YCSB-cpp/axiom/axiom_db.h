@@ -23,6 +23,8 @@ class AxiomDB final : public DB {
 
  private:
   static std::mutex mu_;
+  // The pool mount outlives the database when selecting a child namespace.
+  static std::unique_ptr<axiom::storage::Mount> pool_mount_;
   static std::unique_ptr<axiom::Database> db_;
   static unsigned refs_;
   static bool debug_misses_;

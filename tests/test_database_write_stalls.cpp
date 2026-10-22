@@ -153,7 +153,9 @@ void Run(const axiom::DatabaseConfig& config) {
         Retry([&] { return db.Put(now, "keep", "old"); });
         axiom::WriteOptions sync;
         sync.sync = true;
-        Require(db.Put(sync, "keep", "wrong").IsNotSupported(), "sync was silently ignored");
+        if (config.disable_wal)
+            Require(db.Put(sync, "keep", "wrong").IsInvalidArgument(), "sync accepted with WAL disabled");
+        else Check(db.Put(sync, "keep", "old"));
         uint64_t untouched = 71;
         Require(!db.GetIntProperty("unknown", &untouched) && untouched == 71 &&
                 !db.GetIntProperty("axiom.is-write-stopped", nullptr), "invalid property modified output");
@@ -247,7 +249,7 @@ void RangeBatches(const axiom::DatabaseConfig& config) {
         Check(batch.DeleteRange("unused-range-a", "unused-range-z"));
         axiom::WriteOptions sync;
         sync.sync = true;
-        Require(db.Write(sync, batch).IsNotSupported(), "batch silently ignored sync");
+        Require(db.Write(sync, batch).IsInvalidArgument(), "sync batch accepted with WAL disabled");
         WhileHeld([&] { return axiom::WriteStallTestPeer::HoldBatch(db); },
                   [&] { return db.Write(now, batch); });
         WhileHeld([&] { return axiom::WriteStallTestPeer::HoldPrepared(db); },

@@ -1,0 +1,90 @@
+{
+  "utc": "2026-10-21T23:39:25.781990+00:00",
+  "state": "REPRESENTATIVE_TX_RUNNING",
+  "parent": "Crash-durable transactions without dramatic performance loss; preserve requested Axiom TX,A,E then 5B A-F order. User additionally authorized matched synchronous RocksDB TX comparison.",
+  "observation": {
+    "v19_first_bottom_rewrite": {
+      "old_large_bytes": 163623800832,
+      "young_bytes": 9557008384,
+      "read_write_work_bytes": 346361618432,
+      "seconds": 69.0437
+    },
+    "v18_depth_growth": "5 to 9: four required bottom merges",
+    "v16": "Stayed at five levels; large merges also occurred. Restored initial image differs from fresh loads in v18/v19."
+  },
+  "code_gap": "CanGrowYoungResident excludes a bottom destination because it requires a lower reference tier; SelectOversizedRollingResident handles only a singleton bottom. Required count-based deepening bypasses optional mass protection.",
+  "intended_fix": "Extend existing selected-young-resident replacement to the bottom, using its older/larger sibling as reference. Defer count-based deepening while this bounded progress path is valid. Use established fanout to define size scale; no new capacity/resource settings.",
+  "invariants": [
+    "Old large bottom sibling remains unmodified and independently readable",
+    "Same two logical route values; existing physical generation headroom only",
+    "Incoming records plus selected small resident merge once; all ordering/ownership revalidated under claim lock",
+    "Required writes still progress and equal-size full bottom still deepens",
+    "Complete transaction replay, snapshot visibility, route memory bounds and crash recovery unchanged"
+  ],
+  "acceptance": [
+    "Directed actual engine test rejects v19 for missing bottom growth",
+    "Directed full/partial-source bottom growth, ordinary balanced growth, concurrent reads, route bounds, reopen/crash tests pass",
+    "Representative TX improves; A/E and 5B workloads remain pending"
+  ],
+  "active_run": {
+    "started_utc": "2026-10-21T23:38:14Z",
+    "unit": "axiom-ycsb-eval-relational-durable-v20.service",
+    "controller_pid": 1208976,
+    "native_pid": 1208984,
+    "native_start_ticks": 303630172,
+    "state": "RUNNING"
+  },
+  "restriction": "Exact v19 user-stop receipt consumed; no representative successor stop authorized.",
+  "next": "Monitor full v20 TX including resource saturation, bottom growth/depth, durable commit correctness, cleanup/reopen and peak RSS. Then assess against retained baseline before ordered A,E,5B A-F. Synchronous Rocks comparison remains authorized and prepared.",
+  "safety_review": {
+    "claim": "Source/destination claims, epoch, recency, physical capacity and immutable metadata revalidated before selected-value replacement.",
+    "deletion": "TombstoneGcBefore includes every noninput run, including untouched older bottom sibling.",
+    "progress": "Required near-full/full source growth and optional partial source; balanced bottom retains existing count progress; no new tuning/configuration."
+  },
+  "old_engine_missing_path_reproduced": true,
+  "qualification_status": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/qualification-status.json",
+  "focused_latest": {
+    "state": "PASS",
+    "tests": 2,
+    "seconds": 5.06,
+    "log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/focused-after-drain.log"
+  },
+  "qualification_findings": [
+    {
+      "attempt": 1,
+      "failure": "Isolated test compiler missing tests include path; fixed include path, not assertions."
+    },
+    {
+      "attempt": 2,
+      "failure": "New test upstream demand was not at the required boundary; storage-backed snapshot deadlines exceeded on EBS.",
+      "correction": "New test uses existing full upstream limit; snapshot tests unchanged and both pass in 10.43s on local NVMe under original 120s deadlines."
+    },
+    {
+      "attempt": 3,
+      "failure": "Test assumed allocator IDs in wrong age order. Drain also ignored ready near-full growth before scheduler claim.",
+      "correction": "Resolve old/young IDs from persisted recency. TierWantsMerge recognizes the same required growth as scheduler. New merge/recovery tests now both pass."
+    }
+  ],
+  "qualification": {
+    "state": "PASS",
+    "release": {
+      "passed": 27,
+      "broad_run_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/release-gates.log",
+      "latest_bottom_groups_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/release-publication-gates.log",
+      "latest_bottom_groups_passed": 2
+    },
+    "asan_ubsan": {
+      "passed": 9,
+      "original_broad_run_passed": 8,
+      "original_broad_run_failed": 1,
+      "original_broad_run_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/qualification-attempt-4-publication-window/sanitizer-gates.log",
+      "corrected_growth_result": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/sanitizer-publication-growth.json",
+      "correction": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/publication-test-correction.json"
+    },
+    "previous_engine_dependency_reproduced": true,
+    "final_axiom_sync_driver": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/driver-check/result.json",
+    "binary_sha256": "81bc7dae7de9b3d98797a7e9650e8373a94bb7c3a00493a357f1ae09cd28355d",
+    "source_manifest_sha256": "f72e00c3d33853e2f12c8c2a3d0518ac8a12f9d7a87c5fd43342914dd2f73d7c",
+    "scope": "Correctness qualification; performance remains to be measured."
+  }
+}

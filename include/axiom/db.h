@@ -83,11 +83,14 @@ private:
     friend struct IngestTestPeer;
     friend struct CheckpointTestPeer;
     friend struct ShutdownTestPeer;
+    friend struct WalDurabilityTestPeer;
     friend class BackupEngine;
     struct Impl;
     explicit DB(std::shared_ptr<Impl> implementation);
     std::unique_ptr<ColumnFamilyHandle> MakeHandle(uint32_t id, const std::string& name) const;
     void SetTransactionValidationTestHook(std::function<void()> hook);
+    void SetWalDurabilityTestHooks(std::function<void()> before_sync,
+                                  std::function<void()> before_coverage);
     void SetTransactionActivationTestHook(std::function<void(bool)> hook);
     void SetPointBatchPublicationTestHook(std::function<void(uint64_t)> hook);
     void SetIngestTestHook(std::function<void(const char*)> hook);

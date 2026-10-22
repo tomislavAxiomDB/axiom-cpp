@@ -150,7 +150,8 @@ struct DB::Impl {
         void Published(const Status& result) const {
             if (db.key_access_enabled && result.ok()) db.write_epoch.fetch_add(1, std::memory_order_release);
         }
-        ~KeyAccessGuard() { if (temporary && owner) db.transaction_locks.Release(owner); }
+        void Release() { if (temporary && owner) db.transaction_locks.Release(std::exchange(owner, 0)); }
+        ~KeyAccessGuard() { Release(); }
     };
     Status registry_error;
     std::atomic<bool> ingest_recovery_required{false};
@@ -736,8 +737,22 @@ bool DB::GetProperty(Slice name, std::string* value) const {
     if (name.compare("axiom.read-service") == 0) {
         const auto reads = impl_->engine->GetReadStats();
         const auto scans = impl_->engine->GetScanStats();
-        *value = nlohmann::json{{"get_device_ops", reads.device_ops}, {"get_device_ns", reads.device_ns},
-            {"scan_device_ops", scans.device_ops}, {"scan_device_ns", scans.device_ns}}.dump();
+        nlohmann::json service{{"get_device_ops", reads.device_ops}, {"get_device_ns", reads.device_ns},
+            {"scan_device_ops", scans.device_ops}, {"scan_device_ns", scans.device_ns}};
+        if (!impl_->options.disable_wal) {
+            const auto& engine = *impl_->engine;
+            const auto sync = engine.GetWalSyncTotals();
+            const auto pipeline = WAL::GetWritePipelineTotals();
+            service["wal"] = {{"requests", sync.requests}, {"completions", sync.completions},
+                {"errors", sync.errors}, {"busy", sync.busy},
+                {"enqueued_cells", engine.wal_ring_enq_.position.load(std::memory_order_relaxed)},
+                {"requested_cells", engine.wal_sync_wanted_.load(std::memory_order_relaxed)},
+                {"durable_cells", engine.wal_durable_before_.load(std::memory_order_relaxed)},
+                {"covered_before", engine.wal_covered_before_.load(std::memory_order_relaxed)},
+                {"submitted_blocks", pipeline.submitted_blocks}, {"completed_blocks", pipeline.completed_blocks},
+                {"peak_active_writers", pipeline.peak_active_writers}, {"pipeline_errors", pipeline.errors}};
+        }
+        *value = service.dump();
         return true;
     }
     if (name.compare("axiom.stats") != 0) return false;
@@ -850,8 +865,8 @@ Status DB::BeginTransaction(const WriteOptions& writes, const TransactionOptions
     }
     auto status = impl_->Ready();
     if (!status.ok()) return status;
-    if (writes.sync || !impl_->options.disable_wal)
-        return Status::NotSupported("transaction commit requires WAL-off atomic batch support");
+    if (writes.sync && impl_->options.disable_wal)
+        return Status::InvalidArgument("sync requires WAL enabled");
     try {
         auto state = std::make_unique<Transaction::Impl>();
         state->db = impl_; state->default_family = default_;
@@ -877,6 +892,13 @@ Status DB::BeginTransaction(const WriteOptions& writes, const TransactionOptions
 void DB::SetTransactionValidationTestHook(std::function<void()> hook) {
     std::unique_lock<std::shared_mutex> lock(impl_->families);
     impl_->transaction_validation_test_hook = std::move(hook);
+}
+
+void DB::SetWalDurabilityTestHooks(std::function<void()> before_sync,
+                                 std::function<void()> before_coverage) {
+    // Tests install these before starting writes, and retain them until close.
+    impl_->engine->wal_before_sync_test_hook_ = std::move(before_sync);
+    impl_->engine->wal_before_coverage_test_hook_ = std::move(before_coverage);
 }
 void DB::SetTransactionActivationTestHook(std::function<void(bool)> hook) {
     std::unique_lock<std::shared_mutex> lock(impl_->families);
@@ -1238,9 +1260,18 @@ Status Transaction::Commit() {
             if (!status.ok()) return status;
         }
         if (impl_->db->transaction_validation_test_hook) impl_->db->transaction_validation_test_hook();
-        status = impl_->db->engine->WriteKeyOwned(impl_->write_options, batch);
+        uint64_t durable_mark = 0;
+        status = impl_->db->engine->WriteKeyOwned(impl_->write_options, batch, &durable_mark);
         if (batch.Count() != 0) guard.Published(status);
-        if (status.ok()) impl_->Finish();
+        if (status.ok()) {
+            impl_->Finish();
+            guard.Release();
+            // Dependent transactions enqueue after these visible writes. Their
+            // prefix barrier includes this commit even if this caller is slow
+            // to resume. No key, snapshot or publication owner spans the wait.
+            lock.unlock();
+            if (impl_->write_options.sync) status = impl_->db->engine->WaitForWal(durable_mark);
+        }
         return status;
     } catch (const std::bad_alloc&) { return Status::Busy("transaction commit allocation failed"); }
     catch (const std::system_error& error) { return Status::FromError(error.code()); }

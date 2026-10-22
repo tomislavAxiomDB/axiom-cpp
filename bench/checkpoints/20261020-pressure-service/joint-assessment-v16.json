@@ -1,0 +1,77 @@
+{
+  "state": "REQUESTED_WORKLOAD_SEQUENCE_COMPLETE_WITH_RECORDED_QUALITY_LIMITATIONS",
+  "recorded_utc": "2026-10-21T00:47:42.447683+00:00",
+  "order": [
+    "E",
+    "A",
+    "TX",
+    "B",
+    "C",
+    "D",
+    "F"
+  ],
+  "source_manifest_sha256": "d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4",
+  "engine_changes_between_arms": false,
+  "configuration_changes": false,
+  "commit_created": false,
+  "qualified_worktree_check": "PASS",
+  "qualification": {
+    "release_tests_passed": 249,
+    "pressure_integration_tests_passed": 42,
+    "asan_ubsan_tests_covered": 141,
+    "focused_scheduler_tsan": "PASS",
+    "note": "141 sanitizer tests covered as140 unchanged passes plus corrected accounting-clock test pass; no engine change for that test correction."
+  },
+  "observed_throughput": {
+    "E_ops_s": 140436,
+    "A_ops_s": 1513350,
+    "TX_measured_commits_s": 81862.30500585589,
+    "TX_warmup_plus_measured_commits_s": 80065.73994822711,
+    "B_ops_s": 863569.0,
+    "C_ops_s": 478756.0,
+    "D_ops_s": 1211090.0,
+    "F_ops_s": 805223.0
+  },
+  "comparison_to_v12": {
+    "E_percent": -10.28288145554902,
+    "A_percent": 8.425577646426,
+    "TX_measured_percent": 11.647974915245385,
+    "TX_full_mixed_percent": 8.462322571605396
+  },
+  "comparison_to_v15": {
+    "E_ratio": 3.695985725151262,
+    "A_percent": -2.453880961,
+    "Purpose": "Retain A/TX gains while recovering E",
+    "TX_measured_percent": -1.7805961212340127,
+    "TX_full_mixed_percent": -3.6089221539582828
+  },
+  "data_validation": "All runs exited0 with all requested operations/full TX durations; all post-run and reopen checks PASS.",
+  "remaining_quality_issues": [
+    "A negative-query FPR0.066892 and D0.068931 exceed configured0.05; retained33bit routes while current target35 are documented. This pre-existing precision-retention mechanism is not a setting change or statistical noise. No precise causal allocation of throughput differences is established.",
+    "F final FPR and settled routing memory deliberately suppressed after terminal compaction cancellation; durable inputs retained and10k reopened reads PASS. Both benchmark close and validation close took this pre-existing terminal path. No replacement live reading claimed as final.",
+    "TX final exact routing BPE unavailable because live walk overlapped2048 migration flips. Raw bytes retained as upper bound;458 complete logged transient profiles within limits.",
+    "TX p99.9 latency+27.59% vs v15,+21.31% vs v12; measurement throughput-1.78%vs v15,fullmixed-3.61%.",
+    "E vs v12: throughput-10.28%,load-9.77%,scanp99+43.6%,p99.9+83.1%,RSS+7.21%; user accepted recovered throughput range for continuing A/TX validation.",
+    "No matched retained v12/v15 B/C/D/F controls identified. Historical5B settings differ; absolute results cannot establish regression percentages."
+  ],
+  "reporting_corrections": [
+    "TX post-run assessor wrongly classified concurrent memory-walk flips as engine failure; original failure preserved, read-only correction labels missing measurement and retains actual correctness/bound checks.",
+    "F early commentary used Read+Update call totals; corrected observer uses Read count for logical progress. Final operation totals/rates and acceptance checks already used logical client completions."
+  ],
+  "final_candidate_unconditionally_accepted": false,
+  "broader_parent_objective_complete": false,
+  "benchmarks_running": false,
+  "raw_device_permissions": "root:disk660",
+  "evidence": [
+    "assessment-kv-e-v16.json",
+    "assessment-kv-a-v16.json",
+    "assessment-kv-a-v16-vs-v15.json",
+    "assessment-relational-v16.json",
+    "assessment-relational-v16-vs-v15.json",
+    "assessment-bcdf-v16.json",
+    "bcdf-v16-b-c-device-comparison.json",
+    "kv-d-v16-routing-precision.json",
+    "f-v16-progress-reporting-correction.json",
+    "validated-source-check-v16.json"
+  ]
+}

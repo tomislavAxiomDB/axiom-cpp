@@ -1,0 +1,195 @@
+{
+  "ycsb_comparison_scope": "Historical; Axiom 1B initial records, RocksDB 5B. C uses 1B operations for Axiom and 500M for RocksDB; E uses 30M for Axiom and 200M for RocksDB. No matched speed or memory ratios. WAL ON here is asynchronous acknowledgement, not synchronous durable commit.",
+  "axiom_wal_on": {
+    "A": {
+      "ops_s": 1578190.0,
+      "peak_rss_kib": 2327064,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-a-v16.hdgtbW",
+      "records": 1000000000,
+      "operations": 1000000000
+    },
+    "B": {
+      "ops_s": 901515.0,
+      "peak_rss_kib": 2045552,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-b-v16.gFXYL9",
+      "records": 1000000000,
+      "operations": 1000000000
+    },
+    "C": {
+      "ops_s": 783420.0,
+      "peak_rss_kib": 2132408,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-c-v16.GcQrTW",
+      "records": 1000000000,
+      "operations": 1000000000
+    },
+    "D": {
+      "ops_s": 1290870.0,
+      "peak_rss_kib": 2068672,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-d-v16.dfNv14",
+      "records": 1000000000,
+      "operations": 1000000000
+    },
+    "E": {
+      "ops_s": 180910.0,
+      "peak_rss_kib": 2144508,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-e-v16.uYwCaQ",
+      "records": 1000000000,
+      "operations": 30000000
+    },
+    "F": {
+      "ops_s": 815836.0,
+      "peak_rss_kib": 2215688,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-f-v16.ClpHoo",
+      "records": 1000000000,
+      "operations": 1000000000
+    }
+  },
+  "axiom_wal_off": {
+    "A": {
+      "ops_s": 1605910.0,
+      "peak_rss_kib": 2300548,
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-a-v16.apCnLW",
+      "records": 1000000000,
+      "operations": 1000000000
+    },
+    "B": {
+      "ops_s": 903311.0,
+      "peak_rss_kib": 2231048,
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-b-v16.vsW81K",
+      "records": 1000000000,
+      "operations": 1000000000
+    },
+    "D": {
+      "ops_s": 1288830.0,
+      "peak_rss_kib": 2113060,
+      "state": "MEASURED_V16_REOPEN_FAILED_V17_RECOVERY_PASSED",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-d-v16.78sVmM",
+      "records": 1000000000,
+      "operations": 1000000000
+    },
+    "E": {
+      "ops_s": 201900.0,
+      "peak_rss_kib": 2200504,
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-e-v17.uEcbS6",
+      "records": 1000000000,
+      "operations": 30000000
+    },
+    "F": {
+      "ops_s": 824565.0,
+      "peak_rss_kib": 2324156,
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-f-v17.hNITyN",
+      "records": 1000000000,
+      "operations": 1000000000
+    }
+  },
+  "rocksdb_wal_on": {
+    "A": {
+      "ops_s": 751356.0,
+      "peak_rss_kib": 10786408,
+      "records": 5000000000,
+      "operations": 1000000000,
+      "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/summary.json"
+    },
+    "B": {
+      "ops_s": 735971.0,
+      "peak_rss_kib": 10591968,
+      "records": 5000000000,
+      "operations": 1000000000,
+      "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-B.kbSSrx7q/summary.json"
+    },
+    "C": {
+      "ops_s": 404590.0,
+      "peak_rss_kib": 10587748,
+      "records": 5000000000,
+      "operations": 500000000,
+      "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-C.eWWiwtyz/summary.json"
+    },
+    "D": {
+      "ops_s": 944153.0,
+      "peak_rss_kib": 10603076,
+      "records": 5000000000,
+      "operations": 1000000000,
+      "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-D.WC2mWXi5/summary.json"
+    },
+    "E": {
+      "ops_s": 63677.2,
+      "peak_rss_kib": 10672608,
+      "records": 5000000000,
+      "operations": 200000000,
+      "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV/summary.json"
+    },
+    "F": {
+      "ops_s": 530243.0,
+      "peak_rss_kib": 10869508,
+      "records": 5000000000,
+      "operations": 1000000000,
+      "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-F.hGE2ythu/summary.json"
+    }
+  },
+  "transactions": {
+    "scope": "Matched 999561142 initial entries, 96 callers, WAL OFF, 600s warmup, 1800s measurement",
+    "axiom": {
+      "committed_s": 81862.30500585589,
+      "peak_rss_kib": 5682084
+    },
+    "rocksdb": {
+      "committed_s": 52234.724766119885,
+      "peak_rss_kib": 11041192
+    }
+  },
+  "rocksdb_wal_off": {
+    "A": {
+      "ops_s": 731550.0,
+      "peak_rss_kib": 10888732,
+      "records": 5000000000,
+      "operations": 1000000000,
+      "source": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/runs/rocks-A.Y8E3XO74/summary.json"
+    }
+  },
+  "updated_utc": "2026-10-22T03:33:17.609572+00:00",
+  "transactions_synchronous": {
+    "scope": "999561142 initial entries, 96 callers, 600s warmup and 1800s measurement. WAL ON, synchronous transaction acknowledgement; preserved engine-specific profiles. TPC-C-style, not compliant TPC-C. Axiom raw pool, RocksDB directory/direct I/O. Read the recorded Rocks observer gap and calibration change.",
+    "axiom": {
+      "version": "v22",
+      "committed_s": 62981.87942179881,
+      "peak_rss_kib": 5297416,
+      "correctness": "PASS",
+      "selection": "Best completed synchronous candidate selected for commit per user direction; not a claim of WAL-off throughput recovery.",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22",
+      "comparison_caveat": "Qualified v17 ownership correction, WAL durability, bounded barrier pipeline, bottom sibling growth and pending-tail preparation at barrier claim relative to retained v16. Same fresh-load lifecycle as v18/v19/v20/v21; retained v16 restored a post-load image."
+    },
+    "rocksdb": {
+      "state": "VALIDATED_NATIVE_OUTPUT_EXIT_STATUS_UNKNOWN",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/rocks-durable-tx",
+      "committed_s": 41750.1320901901,
+      "peak_rss_kib": 10113604,
+      "model_reopen_validator": "PASS",
+      "native_completion_event": "PASS",
+      "native_exit_status": null,
+      "limitation": "The controller lost its child exit status when /proc/PID/io became unreadable during exit. Native output includes completed measurement, both model validations, final close and PASS with full RSS. Do not relabel this as a clean controller/native-exit PASS.",
+      "calibration_note": "Filesystem calibration read bandwidth remained 383.4 -> 382.3 MB/s; write bandwidth changed 3274.3 -> 2371.4 MB/s, concurrent R+W 3303.6 -> 2023.5 MB/s. Both calibration scripts passed their internal validity checks; retain this device-state comparability limit."
+    },
+    "axiom_previous_v20": {
+      "version": "v20",
+      "committed_s": 62641.03125012608,
+      "peak_rss_kib": 5266332,
+      "correctness": "PASS",
+      "performance_requirement": "UNMET",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v20",
+      "comparison_caveat": "Qualified v17 ownership correction, WAL durability, bounded barrier pipeline and bottom sibling growth relative to retained v16. Same fresh-load lifecycle as v18/v19; retained v16 restored a post-load image."
+    },
+    "axiom_previous_v21": {
+      "version": "v21",
+      "committed_s": 61654.40379096092,
+      "peak_rss_kib": 5303396,
+      "correctness": "PASS",
+      "performance_requirement": "UNMET",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v21",
+      "comparison_caveat": "Qualified v17 ownership correction, WAL durability, bounded barrier pipeline, bottom sibling growth and pending WAL barrier coalescing relative to retained v16. Same fresh-load lifecycle as v18/v19/v20; retained v16 restored a post-load image."
+    }
+  }
+}

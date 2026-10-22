@@ -15,16 +15,25 @@ namespace {
 class SemanticEngine {
 public:
 #ifdef AXIOM_WORKLOAD_ROCKSDB
-    using Settings = SnapshotEngine::Settings;
-    static Settings BuildSettings(const std::string& path, const Json&, bool production, uint64_t = 0) {
+    struct Settings : SnapshotEngine::Settings { bool durable_transactions = false; };
+    static Settings BuildSettings(const std::string& path, const Json&, bool production, uint64_t = 0,
+                                  bool durable = false) {
         // Same bounded fixture resources and recorded production builder as the
         // snapshot adapter; production ignores these fixture dimensions.
-        return SnapshotEngine::BuildSettings(path, 2, 8u << 20, production);
+        Settings settings;
+        static_cast<SnapshotEngine::Settings&>(settings) = SnapshotEngine::BuildSettings(path, 2, 8u << 20, production);
+        settings.durable_transactions = durable;
+        return settings;
     }
-    static Json Configuration(const Settings& settings) { return SnapshotEngine::Configuration(settings); }
+    static Json Configuration(const Settings& settings) {
+        auto config = SnapshotEngine::Configuration(settings);
+        if (settings.durable_transactions) { config["wal"] = "on"; config["transaction_sync"] = true; }
+        return config;
+    }
     static void CheckStorage(const Settings& settings, bool fresh) { SnapshotEngine::CheckStorage(settings, fresh); }
     static void RequireExisting(Settings& settings) { SnapshotEngine::RequireExisting(settings); }
-    SemanticEngine(const std::string& path, const Settings& settings, bool transactions = false) : fill_cache_(settings.production) {
+    SemanticEngine(const std::string& path, const Settings& settings, bool transactions = false)
+        : fill_cache_(settings.production), durable_transactions_(settings.durable_transactions) {
         if (transactions) {
             Check(Convert(rocksdb::OptimisticTransactionDB::Open(settings.options, path, &transaction_db_)));
             db_.reset(transaction_db_);
@@ -44,7 +53,9 @@ public:
         return axiom::Status::IOError(status.ToString());
     }
     static rocksdb::Slice Bytes(axiom::Slice value) { return {value.empty() ? "" : value.data(), value.size()}; }
-    static rocksdb::WriteOptions Writes() { rocksdb::WriteOptions options; options.disableWAL = true; return options; }
+    static rocksdb::WriteOptions Writes(bool durable = false, bool sync = false) {
+        rocksdb::WriteOptions options; options.disableWAL = !durable; options.sync = durable && sync; return options;
+    }
     static axiom::Status Copy(rocksdb::Status status, const std::string& value, std::vector<uint8_t>* output) {
         output->clear(); if (status.ok()) output->assign(value.begin(), value.end()); return Convert(status);
     }
@@ -83,10 +94,10 @@ public:
     };
     class Transaction {
     public:
-        Transaction(rocksdb::OptimisticTransactionDB& db, bool fill_cache)
+        Transaction(rocksdb::OptimisticTransactionDB& db, bool fill_cache, bool durable)
             : fill_cache_(fill_cache), family_(db.DefaultColumnFamily()) {
             rocksdb::OptimisticTransactionOptions options; options.set_snapshot = true;
-            txn_.reset(db.BeginTransaction(Writes(), options));
+            txn_.reset(db.BeginTransaction(Writes(durable, true), options));
         }
         axiom::Status Get(axiom::Slice key, std::vector<uint8_t>* value) {
             std::string bytes; const auto status = txn_->Get(Reads(), Bytes(key), &bytes); return Copy(status, bytes, value);
@@ -155,9 +166,9 @@ public:
     };
     std::unique_ptr<Transaction> BeginTransaction() {
         Require(transaction_db_ != nullptr, "transaction workload must open the transaction API");
-        return std::make_unique<Transaction>(*transaction_db_, fill_cache_);
+        return std::make_unique<Transaction>(*transaction_db_, fill_cache_, durable_transactions_);
     }
-    axiom::Status Put(axiom::Slice key, axiom::Slice value) { return Convert(db_->Put(Writes(), Bytes(key), Bytes(value))); }
+    axiom::Status Put(axiom::Slice key, axiom::Slice value) { return Convert(db_->Put(Writes(durable_transactions_), Bytes(key), Bytes(value))); }
     axiom::Status Get(axiom::Slice key, std::vector<uint8_t>* value) {
         rocksdb::ReadOptions read; read.fill_cache = fill_cache_;
         std::string bytes; const auto status = db_->Get(read, Bytes(key), &bytes); return Copy(status, bytes, value);
@@ -186,6 +197,7 @@ private:
     std::unique_ptr<rocksdb::DB> db_;
     rocksdb::OptimisticTransactionDB* transaction_db_ = nullptr; // db_ owns this wrapper when enabled.
     bool fill_cache_;
+    bool durable_transactions_;
 #else
     struct Settings {
         axiom::Options options;
@@ -193,11 +205,14 @@ private:
         axiom::DatabaseConfig resolved;
         std::string storage_root;
         uint64_t pool_capacity = 0;
+        bool durable_transactions = false;
     };
-    static Settings BuildSettings(const std::string& path, const Json& recorded, bool production, uint64_t pool_capacity = 0) {
+    static Settings BuildSettings(const std::string& path, const Json& recorded, bool production, uint64_t pool_capacity = 0,
+                                  bool durable = false) {
         Settings settings;
         settings.storage_root = path;
-        auto& options = settings.options; options.disable_wal = true;
+        settings.durable_transactions = durable;
+        auto& options = settings.options; options.disable_wal = !durable;
         if (production) {
             // Resource values come only from the recorded profile. The same
             // mapper used by DB::Open resolves all remaining engine fields.
@@ -233,7 +248,11 @@ private:
         settings.resolved.storage = settings.storage;
         return settings;
     }
-    static Json Configuration(const Settings& settings) { return SnapshotEngine::Configuration(settings.resolved); }
+    static Json Configuration(const Settings& settings) {
+        auto config = SnapshotEngine::Configuration(settings.resolved);
+        if (settings.durable_transactions) config["transaction_sync"] = true;
+        return config;
+    }
     static void CheckStorage(const Settings& settings, bool fresh) {
         if (settings.storage.backend == axiom::storage::Backend::Directory) {
             SnapshotEngine::CheckStorage(settings.resolved, fresh); return;
@@ -249,14 +268,16 @@ private:
     }
     static void RequireExisting(Settings& settings) { settings.options.create_if_missing = false; }
     SemanticEngine(const std::string& path, const Settings& settings, bool transactions = false)
-        : mount_(std::make_unique<axiom::storage::Mount>(settings.storage_root, settings.storage)) {
+        : mount_(std::make_unique<axiom::storage::Mount>(settings.storage_root, settings.storage)),
+          durable_transactions_(settings.durable_transactions) {
         (void)transactions; // Axiom enables transaction tracking only for active transactions.
         Check(axiom::DB::Open(settings.options, path, &db_));
     }
     using Transaction = axiom::Transaction;
     std::unique_ptr<Transaction> BeginTransaction() {
         std::unique_ptr<Transaction> transaction;
-        Check(db_->BeginTransaction({}, {}, &transaction)); return transaction;
+        axiom::WriteOptions writes; writes.sync = durable_transactions_;
+        Check(db_->BeginTransaction(writes, {}, &transaction)); return transaction;
     }
     axiom::Status Put(axiom::Slice key, axiom::Slice value) { return db_->Put({}, key, value); }
     axiom::Status Get(axiom::Slice key, std::vector<uint8_t>* value) { return db_->Get({}, key, value); }
@@ -281,6 +302,7 @@ private:
 private:
     std::unique_ptr<axiom::storage::Mount> mount_; // Outlives every DB I/O owner.
     std::unique_ptr<axiom::DB> db_;
+    bool durable_transactions_;
 #endif
 };
 }

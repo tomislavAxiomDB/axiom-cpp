@@ -704,6 +704,10 @@ struct InlineRouteWork {
     std::vector<uint64_t> hashes;
     std::vector<uint8_t> masks;
     uint64_t owned_bytes = 0;
+    // A producer buffer can be handed over without allocating a second copy.
+    // Such a buffer has no known hash prefix; TRLMap's chunk locks still own
+    // every mutation, just as they do for ordinary domain-specific work.
+    bool whole_hash_space = false;
     uint64_t* stream_hashes = nullptr;
     uint8_t* stream_masks = nullptr;
     size_t stream_count = 0;
@@ -945,9 +949,11 @@ static void ExecuteInlineRouteWork(
         transfer->stream_inner_sixteen_batches.fetch_add(
             1, std::memory_order_relaxed);
     if (lanes == 1) {
-        // Both the streaming journal and the vector-backed work item contain
-        // one high-hash domain. No finer prefix is known without partitioning.
-        relocate_range(0, record_count, transfer->domain_bits);
+        // An ordinary work item contains one high-hash domain. A producer
+        // buffer transferred under journal pressure spans the whole hash
+        // space and must not skip any radix bits while sorting its records.
+        relocate_range(0, record_count,
+                       work->whole_hash_space ? 0 : transfer->domain_bits);
     } else {
         unsigned child_bits = 0;
         while ((size_t{1} << child_bits) < lanes) ++child_bits;
@@ -1495,7 +1501,42 @@ static void ScatterInlineSlices(
             additional += (mask_need - pending.masks.capacity()) *
                           sizeof(uint8_t);
     }
-    WaitForInlineJournalBudgetLocked(transfer, lock, additional);
+    const uint64_t live = transfer.journal_bytes.load(std::memory_order_relaxed);
+    if (live > transfer.journal_limit_bytes) std::abort();
+    if (additional > transfer.journal_limit_bytes - live) {
+        // Producers may own the entire journal allowance. Waiting for space
+        // to copy their records into domain buffers would leave consumers
+        // with nothing to execute and therefore nothing they could release.
+        // Transfer these existing allocations directly to the route batch.
+        // Domain consolidation is an optimization; per-chunk TRL locks are
+        // the mutation ownership boundary, including for overlapping tasks.
+        // The original charge remains live until the consumer frees it.
+        if (transfer.route_pipeline != nullptr) lock.unlock();
+        for (size_t i = 0; i < eligible; ++i) {
+            auto& slice = slices[i];
+            auto work = std::make_shared<InlineRouteWork>();
+            work->owned_bytes = slice.hashes.capacity() * sizeof(uint64_t) +
+                                slice.masks.capacity();
+            work->hashes = std::move(slice.hashes);
+            work->masks = std::move(slice.masks);
+            work->whole_hash_space = true;
+            transfer.tasks.fetch_add(1, std::memory_order_relaxed);
+            if (transfer.route_pipeline != nullptr) {
+                try {
+                    transfer.route_pipeline->Submit(transfer.route_batch,
+                        [&transfer, work] { ExecuteInlineRouteWork(&transfer, work); });
+                } catch (...) {
+                    ReleaseInlineRouteWork(&transfer, work);
+                    throw;
+                }
+            } else {
+                // Direct callers retain their existing single mutation
+                // lane and its fixed workspace reservation.
+                ExecuteInlineRouteWork(&transfer, work, true);
+            }
+        }
+        return;
+    }
 
     uint64_t capacity_before = 0;
     for (const auto& domain : transfer.domains)

@@ -29,6 +29,7 @@ struct WALConfig {
     
     // Number of memtables (for round-robin selection)
     size_t num_memtables = 4;
+    bool framed = false; // v3 checksummed, replayable stream; legacy codec tests keep v2.
 };
 
 // WAL buffer structure for batching writes.
@@ -132,6 +133,10 @@ public:
     std::error_code AppendRawBatched(const uint8_t* key, size_t key_len,
                                      const uint8_t* value, size_t value_len,
                                      uint64_t sequence_number);
+    // A complete preframed batch may span bounded ring cells. Only the drainer
+    // calls this, under BeginBatch; no barrier/rotation may split the frame.
+    std::error_code AppendFrameFragment(const uint8_t* bytes, size_t size,
+                                        uint64_t first, uint64_t last, bool final);
 
     // Flush buffered bytes to the file; fsync iff fsync_now.
     std::error_code FlushRaw(bool fsync_now);
@@ -271,6 +276,8 @@ private:
     uint64_t first_sequence_number_;  // First sequence number in this WAL file (written in header)
     uint64_t last_sequence_number_;   // Last sequence number written (tracked in memory)
     bool header_written_;              // Whether we've written the header yet
+    uint64_t stream_bytes_ = 0; // v3 bytes after the page-aligned file header
+    std::error_code PadFramedBoundary();
     
     // Internal methods (buffer_.lock held by callers)
     // Serialize one entry into buffer_.flat:

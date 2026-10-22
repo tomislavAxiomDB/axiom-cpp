@@ -1,3 +1,1381 @@
+ACTIVE UPDATE 2026-10-22T03:33:17.609572+00:00: TX v22 completed PASS: 113368251 commits/1800.013782389s = 62981.87942179881/s, full peak RSS 5297416 KiB. Native exit0, updated/reopened models PASS, archive verified. Selected best completed durable result under explicit user direction. Engine manifest unchanged. Final YCSB adapter built; small namespace test correction in progress (invalid small adaptive-shard budget rejected before load). Next: finish namespace checks, commit selected source and evidence, run E1B then A1B, then 5B A-F. No new optimization or representative configuration change. Parent evaluation remains open.
+
+USER DIRECTION 2026-10-22T03:26:20.311665+00:00: After selected durable TX commit, rerun 1B E then A to check KV regression from run fusion fixing nine-level growth. Preserve established KV configuration and compare existing WAL-on/sharing results. Then 5B A-F. Prepared final series order changed before launch; no benchmark settings changed. TX v22 measurement 62981.87942179881/s, updated model PASS, reopen underway.
+
+USER DIRECTION 2026-10-22T02:57:31.147376+00:00: Finish active v22, commit the best completed durable TX result, then move on to ordered A1B, E1B, 5B A-F. This explicitly supersedes further optimization to recover WAL-off throughput before advancing. No new optimization candidate or extra control. Keep correctness, configuration and archive/namespace guards. Current v22 unit/native identity unchanged. See durable-tx-finish-select-commit-direction.json.
+
+ACTIVE UPDATE 2026-10-22T02:41:51.577036+00:00: Durable TX v22 RUNNING since2026-10-22T02:39:34Z. Unit axiom-ycsb-eval-relational-durable-v22.service/controller1309775; native1309784/start_ticks304718351. BinarySHA bd6ff8d1c9ce94c85a5ca7e76b52d4d29e343685ccde49112aec1e503025bcbb. Frozen source-v22, exact configuration preflightPASS. No successor stop authorized. V22 keeps first successor data overlap and full-buffer issue, but prepares the remaining short WAL tail once at worker claim; immutable active prefix, consistent rotation/retirement snapshot and existing four data buffers/workers. New regression failed onv21 at excessive short-tail submissions; release19/19 and ASAN/UBSAN10/10 plus final native sync/model/reopenPASS.
+
+V21 completed correctnessPASS but performanceUNMET:110978355/1800.00694478=61654.403791/s,peak5303396KiB; -1.575%vs v20,-24.685%vs WALoff. Verified archiveSHA3155a7fda212b79f6bb2c9053d8bc2c9b938f9f07b9dc12a8b6c6ccc392dd6c0. V21 warmup submissions/commit0.32723 vs v20 0.05825; first50M writes1054GB vs998GB and slower device reads. Its two-symbol warmup timing capture1492usWaitForWal/383usPoolSync vs665/150prior is valid but no latency win; different I/O conditions and probe perturbation prevent causal subtraction.
+
+Archived completedv18 raw namespace alone retired after small file-pool helper qualification including wrong-name/changed-content rejection and retained payload/reopen checks. Initial comparison guard rejected tuple/list representation; savedcatalogs identical, failure preserved, normalized guard thenpassed. RootF andv19/v20/v21 nodes unchanged, permissions restored. Currentfree567.4336GiB vs historicalpeak566.1719; mostrecentgrowthpeaks508.54/507.54. Do not delete whilev22runs; reclaimanother archivednamespace before any furthercandidate if needed. Parentdurabilityperformance andA1B,E1B,5B A-F still incomplete. See durability-v22-handoff.json.
+
+ACTIVE UPDATE 2026-10-22T01:41:58.602642+00:00: Durable TX v21 RUNNING since2026-10-22T01:41:25Z. Unit axiom-ycsb-eval-relational-durable-v21.service/controller1267067; native1267081/start_ticks304369355. Tracked status relational-durable-v21/tracked-service.status. No successor stop authorized. BinarySHA69a8eb95a29e3f1a91939a6dd8fdb86b0a1ea655ddba670bc05fc4afbf90fa8c; frozen source-v21. Exact original configuration preflightPASS,999561142 entries,96 callers,600s warmup+1800s measured,syncWALON. Namespace axiom-durable-tx-v21.20261022; rootF,v18,v19,v20 retained. Qualification release19/19PASS10.09s,sanitizer10/10PASS12.09s,final native sync/model/reopenPASS. New legacy rotation test exposed run0 sentinel confusion and invalid legacy routing-level birth; fixed layout guards, retained failing case and added rolling-tiered directory/pool crash cases. No benchmark settings changed. Pending-barrier coalescing correctness PASS; performance unverified. Warmup profiler axiom-durability-profile-v21-resume2b.service; completion preserver axiom-durable-v21-preservation-resume2.service. Parent durability performance and A1B,E1B,5B A-F remain incomplete. See durability-v21-handoff.json.
+
+ACTIVE UPDATE 2026-10-22T01:38:32.608951+00:00: v21 release 18/19 PASS, new WAL rotation/crash case TIMEOUT. Original logs retained in barrier-coalesce-v21/qualification-attempt-2-rotation-timeout. GDB catch-throw found live-read failure before destructor hang. Two existing legacy routing conditions caused it: real run0 treated as tiered bottom sentinel; later flush asked for generation routing level1 in one-level legacy map. Applied layout guards and legacy level0 mapping. Retained failing legacy cases and added both storage backends with rolling-tiered layout. Focused rebuild running; representative launch blocked until release/sanitizer/native gates PASS. No benchmark configuration change or stop authorization. Parent durability TX performance and ordered A/E/5B remain unmet.
+
+ACTIVE UPDATE 2026-10-22T01:28:16.150706+00:00: Rocks synchronous native workload completed75150768 measured commits, 41750.132090/s, full peakRSS10113604KiB. Updated/reopened/final-close/completePASS events and independent validatorPASS; both calibration scriptsPASS. Original controller FAILED at01:20:41 reading/proc/1235304/io during exit; native exit status cannot be recovered and remains NULL. Do NOT relabel a clean controller/native-exit PASS. Completion assessment VALIDATED_NATIVE_OUTPUT_EXIT_STATUS_UNKNOWN; verified archive rocks-durable-tx-completed-with-observer-gap.tar.gz. Write calibration3274.3->2371.4MB/s and concurrent3303.6->2023.5MB/s also retained as comparison limits. Future sampler helpers catch disappearing process/thread PermissionError and continue to wait for actual child status; old source/logs preserved.
+
+V21 pending-barrier coalescing applied after new real-engine regression failed on v20 at intended exclusion in5.12s. Qualification now release-gates, unit axiom-durability-qualify-v21-resume1.service PID1240384; original blocked qualification/launcher/profiler observer logs preserved in qualification-attempt-1-observer-failure. Resume explicitly accepts only independent Axiom work after validated Rocks completion, not a fabricated RocksPASS. Launcher axiom-durability-launch-v21-resume1.service waits for release19/sanitizer10/native checks. Warmup profiler and archive observer resumed. No representative v21 launch yet. Original F,v18,v19,v20 retained;646GiB raw free vs566GiB largest observed candidate growth. No stop authorized.
+
+Parent durability performance still unmet. Prepared YCSB v21 sequence A1B,E1B,A5B,B5B,C5B,D5B,E5B,F5B has exact property hash/operations/settings and is unlaunched pending actual TX acceptance. See durability-v21-handoff.json and barrier-coalesce-v21/decision.json.
+
+QUEUED QUALIFICATION 2026-10-22T00:34:33.274456+00:00: axiom-durability-qualify-v21.service (user scope), PID1236158, WAITING_FOR_ROCKS on exclusive benchmark lock. Native Rocks PID1235304/start_ticks303928588, controller1235014, unit axiom-ycsb-eval-rocks-durable-tx.service. No stop requested. Qualification preserves completed Rocks packet, requires old v20 regression failure at pending-data exclusion, applies prepared three-file pending-barrier coalescing change, runs release19 and sanitizer10 then rebuilds native. Uses local NVMe for small correctness data only. No engine changes/builds during representative Rocks. Candidate launcher prepared with unchanged TX profile, final small native sync/model/reopen gate, frozen manifest and observed-peak headroom guard. See barrier-coalesce-v21/decision.json.
+
+ACTIVE UPDATE 2026-10-22T00:27:41.854191+00:00: Durable Axiom v20 completed correctly but performance remains UNACCEPTED. 112,754,137 commits / 1800.004481883s = 62,641.031250/s; full-process peak RSS 5,266,332 KiB. Model/reopen PASS, retained catalogs unchanged, permissions restored, controller/native exited. Throughput +3.41% versus full durable v18, -23.48% versus retained WAL-off v16 (fresh-load/restored-image caveat). Final six tiers versus v19's nine when stopped. Archive verified SHA256 74544c3d63680eb837376503e4e5e20434c0901caf2c0c566983eb69e3f48924. See durability-v20-assessment.json; correctness PASS does not authorize performance acceptance.
+
+Authorized synchronous Rocks comparison launched 2026-10-22T00:26:31Z: unit axiom-ycsb-eval-rocks-durable-tx.service, controller 1235014, current state CALIBRATION_BEFORE. Packet rocks-durable-tx; exact frozen binary/profile hashes, original allocator/resources, WAL ON/synchronous transaction commits; initial load retains original async behavior. No stop authorized for this successor. No concurrent builds/tests.
+
+Next Axiom hypothesis: pending WAL barrier is frozen before the active barrier completes, so subsequent partial WAL data cannot join it and waits an extra barrier. Prior valid profiles measured mean WaitForWal 665us versus pool Sync 150us (perturbed short capture; not an uninstrumented latency result). Prepare deterministic held-active-barrier regression proving later data issue/completion and ordered acknowledgements. Candidate: coalesce only unclaimed pending dependencies; active dependencies immutable; unchanged four data slots/workers, memory limits, sync semantics and profile. Qualification after Rocks exits under benchmark lock. No candidate applied or performance claim yet. Forecast-promotion theory rejected by execution guard; no speculative compaction change.
+
+Parent remains crash-durable TX without dramatic loss, then 1B A/E, then 5B A-F. Do not advance A/E using an invented acceptance or silently change configuration.
+
+LIVE V20 UPDATE 2026-10-21T23:55:57.353696+00:00: Representative TX measurement underway. Warmup 38,568,440/600 = 64,280.733/s (+4.72% versus v19 warmup 61,385.598; not a full score). At 104.32s measurement: 7,191,464 commits, 68,936.31/s; recent 74,793.43/s. Peak observed 3,268,648 KiB. WAL/pipeline errors 0. Still 5 tiers after exactly 2 natural load deepenings; v19 had already grown to 6 during warmup.
+
+New bottom growth actually executed twice, preserving the large ~163.8 GB sibling. First young 9.4 GB + incoming 15.4 GB: 15.0006s, 49,643,020,288 work bytes, 49,735,012,352 admitted bytes. V19 first large rewrite: 69.0437s, 346,361,618,432 work bytes, 345,057,935,360 admitted bytes. Second growth 20.7345s / 79,990,980,608 admitted bytes. Do not count repeated rejected claims / zero-admission pace lines as executed merge work. At equal ~389s warmup, v20 commits 25,392,428 vs v19 21,502,073 (+18.1%), actual device writes 430.265 GB vs 604.973 GB (-28.9%); this partial lead narrowed by full warmup. Evidence: bottom-young-v20/first-bottom-growth-comparison.json and warmup-390s-comparison.json. Full performance and final model/reopen correctness still pending.
+
+Completion observer axiom-durable-v20-preservation.service waits for native/controller successful completion, verifies source/binary/service, archives and compares hashes, and writes durable-v20-finished-review.json. It cannot stop or launch a benchmark. No stop authorized for v20. Parent ordered work remains pending; do not end at an isolated benchmark or declare durability performance met yet.
+
+ACTIVE UPDATE 2026-10-21T23:39:25.781990+00:00: Corrected bottom-sibling growth v20 full durable TX RUNNING since 2026-10-21T23:38:14Z. Unit axiom-ycsb-eval-relational-durable-v20.service, controller 1208976, native 1208984/start_ticks 303630172. Tracked status relational-durable-v20/tracked-service.status. No successor stop authorized. Binary SHA256 81bc7dae7de9b3d98797a7e9650e8373a94bb7c3a00493a357f1ae09cd28355d. Frozen source-v20-manifest.json. Preflight matched exact prior representative settings: 999561142 entries, 96 callers, 600s warmup plus 1800s measurement, WAL ON and sync commits, preserved allocator/workers/memory/routing/storage settings. Fresh child namespace axiom-durable-tx-v20.20261021; original F root plus v18/v19 retained.
+
+Qualification: release 27/27, latest corrected bottom groups 2/2. ASan/UBSan broad run 8/9 passed with one test-only publication-window assertion failure; corrected growth group then PASS in15.09s, giving all9 selected tests passing. Preserve failed raw log under bottom-young-v20/qualification-attempt-4-publication-window. Correction waits for old generation withdrawal after output publication and asserts only original20/21 route values throughout; no engine change after broad checks. Final native sync transaction/model/reopen driver PASS. This establishes correctness coverage, not representative performance.
+
+Prepared but unlaunched: ycsb-durability-v20 A1B,E1B,A5B,B5B,C5B,D5B,E5B,F5B, exact baseline properties/environment and requested operation counts. Child namespace adapter still unapplied; build+small lifecycle check after accepted TX. Controller retirement guards include exact archived user-stopped v19 without relabeling it PASS. Original F root/backup preserved. Headroom estimate from prior observed allocation peaks: max1B244.51GiB and max5B1222.55GiB. Synchronous Rocks controller prepared; configuration preflight PASS with only authorized WAL/sync changes. No Rocks run launched. Parent durability performance requirement remains unresolved.
+
+ACTIVE UPDATE 2026-10-21T23:28:45.968847+00:00: Bottom-sibling fix applied. Latest directed merge and three-crash-point recovery groups PASS (2/2, 5.06s). Full and near-full incoming runs grow the actual young bottom sibling while preserving older run identity, depth, logical routing capacity, live reads and model/reopen correctness. Drain now recognizes required near-full growth before worker claim, matching scheduler work. Test identities come from persisted allocator age order rather than numeric-ID assumptions.
+
+Broader qualification runs as axiom-durability-qualify-v20.service (system User=ubuntu), using local NVMe small-test temporary directories. Preserve failed attempts: isolated include-path error; insufficient upstream demand in new test; old/young numeric-ID assumption; drain mismatch; and EBS snapshot timeouts. Unchanged snapshot tests passed in 10.43s each on NVMe under original deadlines. Full release 27, ASan/UBSan 9, native rebuild and final sync driver remain gates. No representative v20 launch yet; performance unverified.
+
+Stopped v19 packet archived and source-hash verified (archive SHA256 206aa0ad02b369219bd414b1d0697e3c57e312eb55cddbc99c1a5db2a44038c5). v19 remains USER-STOPPED INCOMPLETE, not a completed score. Root F, v18 and v19 raw namespaces retained unchanged; pool free 1049.31GiB. Six exact inactive historical BF-Tree database.wal files retired under standing evaluation cleanup authorization after service/fuser/identity/evidence checks, reclaiming 419.85GiB for authorized synchronous Rocks comparison. All result logs, sources, original raw backup and retained databases preserved. See rocks-scratch-retirement-receipt.json. Parent TX,A,E,5B A-F and synchronous Rocks comparison remain pending.
+
+USER STOP 2026-10-21T23:10:34.777945+00:00: v19 stopped with explicit request received 2026-10-21T23:09:00Z, bound to status relational-durable-v19/tracked-service.status, unit axiom-ycsb-eval-relational-durable-v19.service, controller 1132215, native 1132230/start_ticks303229170. Guarded stop helper returned zero; unit MainPID0 and native absent. Controller interruption recorded FAILED; preserve that raw status, interpret as USER-STOPPED INCOMPLETE, not a test failure or completed benchmark. Last measured 81,688,833 commits/1402.834959s=58,231.25/s, recent19,648/s during another large compaction. No final model/reopen validation. Controller permission cleanup interrupted; externally restored raw owner root:disk mode0660, device idle verified. Stop receipt consumed and does not authorize any successor stop.
+
+Bottom-sibling v20 qualification now executes against fresh small test databases, under benchmark lock. Its predecessor guard explicitly accepts this exact user-stop receipt; it does not relabel v19 correctness PASS. First old-engine reproduction, then patch, release/recovery/sanitizer and native rebuild. Prepared successor launcher must be updated for incomplete v19 evidence/headroom before use. No representative successor launched. Parent durability performance and ordered TX,A,E,5B A-F plus synchronous Rocks comparison remain unfinished.
+
+ACTIVE UPDATE 2026-10-21T23:03:39.330460+00:00: Bottom-sibling v20 qualification prepared and waiting. Unit axiom-durability-qualify-v20.service holds no benchmark resources yet; it waits for v19 exclusive lock release, correctness PASS and native exit before source edits/builds. Five-file hash-guarded patch extends existing stable-value growth to bottom using the larger older sibling as size reference. No capacity/configuration change. Real-engine regression must fail on v19, then affected release/recovery/sanitizer checks must pass. Full and near-full required feeders, optional scan-fed growth, immutable larger sibling, bounded route memory, unchanged depth and three recovery interruptions are covered. Balanced full-bottom progress remains tested. v19 continues unchanged, no stop request. Durability performance unaccepted; A/E/5B ordered work and new authorized synchronous Rocks comparison remain pending.
+
+USER UPDATE 2026-10-21T22:51Z: Matched RocksDB synchronous TX run now explicitly authorized (WAL on, sync commit, same logical workload and retained Rocks resources). Earlier no-new-control restriction is superseded for this specific Rocks run. Preserve requested Axiom TX -> A -> E -> 5B A-F order. No Rocks run launched; filesystem scratch capacity must be reclaimed from verified disposable inactive data first.
+
+USER PRIORITY: bottom level must grow its small new run with more incoming data instead of repeatedly merging it with the large sibling and adding depth. Code excludes bottom from young-resident growth (requires lower reference), while singleton oversized-bottom path excludes two residents. v19 observed large 163.624 GB + young 9.557 GB -> 346.362 GB I/O work /69.044s. Prepare existing selected-value growth extension and regression in bottom-young-v20; no current engine edit/build or stop. v19 full TX continues. Durability performance remains unaccepted; later A/E/5B pending. See bottom-young-v20-decision.json and updated durability-v19-handoff.json.
+
+ACTIVE UPDATE 2026-10-21T22:31:28Z: Corrected durable TX v19 running.
+
+Tracked unit axiom-ycsb-eval-relational-durable-v19.service; controller PID 1132215; native PID 1132230 start_ticks 303229170. Status /mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v19/tracked-service.status. No stop requested. Same fresh-load lifecycle, 999,561,142 records, 96 callers, 600s warmup + 1800s measurement, unchanged validated resources/configuration/environment; WAL ON and synchronous TX remain enabled. Original F root and completed v18 namespace both retained. No engine edits/builds during this candidate.
+
+v19 repairs next-group WAL data submission blocked by the active sync, copies active barrier dependencies before reusing the pending slot, wakes the drainer for ready ring cells, and counts durability waiters as active clients. New dependency test fails on v18 at the expected submission edge. Release 19/19, sanitizer 10/10 and final small synchronous Axiom driver/model/reopen checks PASS. Binary SHA256 50dfe4f072e77573b2de97274d450082e23fc65465b0f51bcef7427cf8fbc5d4. Frozen source-v19-manifest.json and validation-durability-v19.json. Performance unverified.
+
+v18 completed normally at 60,575.064 tx/s (-26.0037% vs retained 81,862.305), peak RSS 5,471,484 KiB. Model/reopen checks PASS, retained F catalog unchanged, raw permissions restored. Performance requirement FAILED. Completed packet archive SHA256 a1247745c63cff31e11392251407f76c4d332420900a1f1fc936686cda81170f. Extra compaction remains unresolved: same 50M commits wrote 886GB versus v16 362GB, with more levels/optional merges; v18 final 9 tiers versus v16 5. Fresh-load versus restored-image geometry is a comparison caveat. WAL ready-admission counters show zero contention; do not invent a separate admission stall from priority ratios.
+
+Parent: production-style transaction durability without dramatic throughput loss, then 1B A -> E, then 5B A -> B -> C -> D -> E -> F with September operation counts and all validated configuration preserved. Do not launch a fresh control. Pending v18-named YCSB scripts/plans must be reconciled to the finally accepted source before execution; none has been applied or launched. The namespace adapter patch remains unapplied. See barrier-pipeline-v19/decision.json and durability-v19-handoff.json.
+
+ACTIVE UPDATE 2026-10-21T22:22Z: Durable TX v18 performance FAILED to meet the user's requirement so far (about 59,600 versus 81,862 tx/s). Current full run continues unchanged through native validation; no stop requested. A/E and 5B A-F remain pending behind unfinished durability performance.
+
+Measured 8-second capture: mean WaitForWal 704 us, pool Sync 184 us. Concrete dependency: an active barrier prevents submission of the next partial WAL block. Prepared bounded one-active/one-pending barrier pipeline and a regression proving actual next-block device completion plus no premature acknowledgement. Qualification unit axiom-durability-qualify-v19.service waits for the active benchmark lock and v18 correctness PASS before touching source or compiling. It first requires the new dependency test to fail on the retained engine, then applies the patch and runs release 19/19 plus sanitizer 10/10 and rebuilds the workload binary. See /mnt/nvme1/axiom-pressure-service.20261020/barrier-pipeline-v19/decision.json and qualification-status.json.
+
+Extra compaction remains separately unresolved: for the same 50M commits, v18 wrote 886 GB versus v16 362 GB, with additional levels and optional merges. Fresh-load versus restored-image initial geometry remains a comparison caveat; validated configuration/environment are identical except authorized WAL/sync. No speedup claimed, no fresh control or subsequent benchmark launched.
+
+ACTIVE UPDATE 2026-10-21T21:40:31Z: Durable TX v18 running.
+
+Implementation and focused qualification completed: release 19/19, ASan/UBSan
+10/10, four small Axiom/RocksDB WAL-off/sync relational-driver checks and both
+production-configuration mapping tests PASS. Frozen candidate source manifest
+source-v18-manifest.json and binary c59cc90fe90f9a893d8469ce43d1d4d59f95dcc7af32b9fd15b421408abf1075.
+Full representative performance is not yet established.
+
+Tracked service axiom-ycsb-eval-relational-durable-v18.service, controller PID
+1089436, native PID 1089446 start_ticks 302923339, started 2026-10-21T21:40:31Z.
+Status /mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v18/tracked-service.status.
+Exactly 999,561,142 initial records; 96 TX callers; 600s warmup + 1800s measurement.
+WAL ON and synchronous transaction acknowledgements are the only configuration
+changes against retained v16. Candidate loads fresh; retained v16 restored its
+post-load image. Candidate also includes qualified v17 ownership correction.
+Existing F root database and original pool backup are preserved; new TX child
+namespace axiom-durable-tx-v18.20261021. No raw formatting/image restore.
+
+Next: monitor load, warmup, measurement and native model/reopen checks; evaluate
+throughput/RSS/WAL grouping and device/CPU measurements against retained
+81,862.3 tx/s. No fresh control authorized. Then 1B A -> E, then fresh 5B
+A -> B -> C -> D -> E -> F. September operation counts A/B/D/F 1B, C 500M, E 200M.
+Do not run other 1B arms or insert an optimization campaign. Resolve preserving
+the root F database for YCSB through namespaced storage before those launches;
+never reuse old whole-pool formatting/restoration controllers unchanged.
+Parent durability/performance and broader evaluation remain unfinished.
+
+USER ORDER 2026-10-21 (after comparison-table request): finish transaction durability
+implementation and correctness qualification, then run TX -> A -> E at the
+current ~1B scale; do not rerun B/C/D/F at 1B. Next run all YCSB A--F at 5B
+initial records, using exact September operation counts and preserved validated
+resource/configuration settings. No intervening optimization or control-rerun
+campaign. This extends, rather than replaces, the durability acceptance criteria
+and the broader evaluation objective.
+
+ACTIVE UPDATE 2026-10-21: User authorized crash-durable transaction implementation.
+
+The user chose production durability and explicitly requires preserving strong
+transaction performance. The prior pending durability decision below is resolved.
+Implement atomic transaction WAL framing, replay and synchronous commit
+acknowledgement. Group concurrent commits without a per-transaction timer or
+holding publication locks across disk waits. Preserve all validated resource,
+storage, routing, compaction and workload settings; WAL/sync enablement is the
+authorized functional change. No benchmark is currently active.
+
+Acceptance: every acknowledged synchronous commit survives restart; crash
+recovery exposes complete transactions only; corruption and I/O errors are not
+silently accepted; bounded buffering and independent transaction concurrency
+are retained. Qualify crash/error/concurrency behavior, then measure the existing
+96-client relational workload against retained v16 (81,862.3 committed tx/s).
+Do not claim success from logging alone, clean reopen, or a small benchmark.
+No new control run is authorized. Preserve final F data, original pool backup,
+all prior uncommitted work, and failed-run evidence. SQL comparison and the
+broader evaluation remain parent objectives after this prerequisite.
+
+Dependency under examination: batch validation and preparation -> sequence
+reservation -> atomic WAL append -> memtable publication -> durable barrier ->
+acknowledgement. Existing batches reject WAL and sync, retained WAL replay is
+absent, and the periodic sync worker has no caller completion watermark.
+Next action: finish reading the affected ownership/recovery paths, implement
+bounded framing and replay with a shared durability watermark, and run focused
+correctness gates before the representative candidate.
+
+HISTORICAL UPDATE 2026-10-21T20:32:21.259307+00:00: SQL/document comparison preparation requested by user.
+
+The WAL-off sequence is complete and archived; no benchmark or observer remains
+active from that sequence. F normal exit and 10,000-read reopen passed. Original
+D reopen failure and corrected v17 recovery remain distinct. Preserve final F
+raw data, all failed-run evidence and original pool backup.
+
+User supplied the full Medium article. Its named alternatives are PostgreSQL
+JSONB, Supabase, Neon and SQLite/Turso. Primary-source checks establish MongoDB
+schema validation/transactions/compression support and date the Guardian case
+to 2018. Do not adopt the article's broad trend/performance claims as evidence.
+
+Prepared docs/evaluation_plan_2026-09-23.md extension and
+bench/workloads/relational_comparison_contract.json. The contract defines the
+native SQL port of existing five transaction types, document and analytical
+workloads, candidate systems, claim checks, fair accounting and known gaps.
+Existing 999,561,142-entry cardinality, exact current profile and source hashes
+were verified. No competitor installed, new benchmark launched, engine changed,
+resource profile altered, or commit made.
+
+Concrete decision required before a production durability comparison: current
+src/database_write_batch.cpp rejects atomic batches with WAL enabled and sync
+acknowledgement. Existing relational runs are WAL OFF, optimistic transactions,
+serializable=false. A matched crash-durable comparison requires implementing
+transaction WAL framing/replay and crash qualification; this was not silently
+inserted ahead of the benchmark request. Ask user to choose this prerequisite
+first (recommended for article's ACID claims), or first extend the explicitly
+nondurable comparison. Resource cap/storage launch plan remains to be approved
+under standing configuration rules. Existing filesystem has ~5 GiB free; raw
+F data retained. CedarDB Community Edition has a 64 GiB database limit, below
+current representative size; require full-scale access or another eligible
+engine, not a quiet workload reduction.
+
+Next executable action after direction: either transaction WAL/recovery work
+with preserved configuration, or native PostgreSQL adapter for the recorded
+business-operation contract followed by semantic qualification. Supabase/Neon
+cloud deployment tests require separate resource/access decisions. Parent
+pressure, routing precision and full evaluation objectives remain open.
+
+COMPLETED UPDATE 2026-10-21T20:25:53.140256+00:00: Requested sharing-ON WAL-off A -> B -> D -> E -> F sequence completed.
+
+| Workload | WAL on ops/s | WAL off ops/s | Change | Peak RSS on MiB | Peak RSS off MiB | Off FPR |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1,578,190 | 1,605,910 | +1.76% | 2272.52 | 2246.63 | 4.9424% |
+| B | 901,515 | 903,311 | +0.20% | 1997.61 | 2178.76 | 4.9461% |
+| D | 1,290,870 | 1,288,830 | -0.16% | 2020.19 | 2063.54 | 5.0914% |
+| E | 180,910 | 201,900 | +11.60% | 2094.25 | 2148.93 | 3.9549% |
+| F | 815,836 | 824,565 | +1.07% | 2163.76 | 2269.68 | 4.9455% |
+
+F completed 1B logical operations at 824,565/s, load 248.039s, run 1212.76s,
+cleanup 2.23759s. READ mean/p99/p99.9 114.11/366.08/932.86 us;
+UPDATE 1.97/8.39/28.64 us. Logical counts are 500,015,221 pure reads and
+499,984,779 read-modify-writes. All error counters zero; WAL activity zero;
+all complete routing-memory profiles within bounds. Normal 10,000-read reopen
+passed in 31.849417s including close. Archive /home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-f-v17-completed.tar.gz
+SHA256 47593af0f76aecaf96d0e6a982aed3f6cea2090fc8227366670e919f75ecce69; catalog bc788c622b32be14b56d42947e95e7d31c311401b50aa13c0582838c5ef33d0a.
+Controller and observer exited zero; both inactive with MainPID zero. The
+external F memory observer also ended normally. Final raw F database retained.
+No stop request, engine/configuration change during monitoring, or commit.
+516 source/test/driver/CMake files still match the qualified v17 snapshot.
+
+D's original v16 reopen FAILED; the corrected v17 same-database recovery passed.
+Do not relabel the original failure. E/F measured with the compaction ownership
+fix; retained WAL-on controls are v16. F also had extra read-only memory
+observation during its final 895.67s: 97 valid captures, 0 failed, 3.824605s
+summed capture wall time (0.427% of observation duration). This is observer
+cost, not a measured benchmark slowdown. C retains its existing read-only
+WAL-on result and was not rerun. D's 5.0914% measured FPR remains above the
+unchanged 5% target. Single-run differences are not confidence intervals.
+
+RSS findings: B crosses the quotient-width threshold by 0.65%; bigger bitmap
+is offset by smaller packed entries, and final routing total excluding fences
+is 11 MiB lower. Temporary old/new tables increase observed routing memory;
+brief kernel peaks were not captured with exact ownership. E's corresponding
+table increase is 8.5 MiB and final routing differs by only 1.91 MiB. F's
+captured 20:17:43 -> 20:17:51 increase is 120.10 MiB total, -17.43 MiB resident
+routing, +127.5 MiB read buffers. This establishes a buffer-overlap contribution
+within F, not a complete attribution of the cross-run RSS difference. F's
+highest captured RSS is 2251.73 MiB vs kernel maximum 2269.68 MiB. D ON's
+historical external RSS timeline is unavailable because it sampled preflight.
+All limitations, raw observations and initial invalid coverage analysis are
+preserved in rss-attribution-waloff.json and rss-diagnostics-assessment.json.
+RSS evidence archive SHA256 73a2349a33ab34cd406f5333c2ea6d2cf07bc4f657bdc0c5cb59a161453c4c66.
+
+NEW USER DIRECTION: extend real-world relational comparisons to PostgreSQL
+and high-performance engines on datasets larger than memory; consider the
+provided Medium article and its claimed MongoDB replacements. Full article
+was supplied in chat. It names PostgreSQL/JSONB, Supabase, Neon and SQLite/Turso.
+Prepare equivalent native-SQL and document workloads and preserve existing
+Axiom settings. No SQL competitor has been installed or benchmark launched.
+Current Axiom relational profile is 96 clients, 600s warmup +1800s measurement,
+999,561,142 initial entries, sharing ON, WAL OFF, rolling-bottom ON; do not
+copy the YCSB rolling-bottom OFF setting into it. Broader evaluation and
+pressure/precision issues remain open; this completed sequence closes only
+its requested WAL-off comparison. Next executable work is to inspect and
+prepare the PostgreSQL comparison using existing transaction definitions,
+with explicit resource and durability matching before representative launch.
+
+ACTIVE UPDATE 2026-10-21T20:19:05.374439+00:00: RSS investigation during the requested F run.
+
+B's extra quotient widening is confirmed by the actual incoming bounds: WAL ON
+548,499,216 entries selects 29 quotient + 6 remainder bits; WAL OFF 578,352,336
+selects 30 + 5, with the same 35-bit hash precision. The cost model's 29-to-30
+threshold is 574,619,648 entries. OFF is only 0.65% above it. The extra table
+and locks cost 68.5 MiB and the packed saving is 68.945 MiB; the model's net
+steady saving is 466,586 bytes. Doubling the table alone is not evidence of
+waste. Final recorded routing memory excluding fences is 11 MiB lower OFF.
+Transient table overlap is real: sampled segment allocation maxima 132.8125
+-> 214.625 MiB, destination array 68 -> 136 MiB. This does not explain the
+entire 181.148 MiB process RSS difference: 1-second routing / 5-second RSS
+sampling missed the brief process peak. E's table increase is only 8.5 MiB;
+its final routing total differs by 1.91 MiB. See rss-attribution-waloff.json.
+D ON's old external observer captured constructor preflight, not the measured
+process; its RSS timeline is unavailable. Kernel maximum and native routing
+series are retained. Invalid initial attribution is retained and superseded.
+
+A separate read-only residency observer follows F PID 1037702 / start ticks
+302317162 in unit axiom-ycsb-eval-static-f-waloff-f-v17-hNITyN.service. It began
+20:08:57Z, after load, with 100ms status reads, bounded PAGEMAP_SCAN at new
+high-water marks at most once per second and every 10 seconds otherwise.
+No engine binary or benchmark configuration changed. Observation cost must
+be recorded with F's comparison. At 20:17:43 -> 20:17:51, sampled RSS grew
+120.10 MiB while resident routing fell 17.43 MiB; newly resident read buffers
+were 127.5 MiB. This particular F increase is buffer overlap, not routing
+growth. Whole-process peak and exact cross-run attribution remain separate.
+The observer ends automatically with F; files are R/rss-diagnostics/.
+
+F remains active with no stop authorization. At 20:18:09Z, 716,329,515 / 1B
+logical operations, 823,367/s overall, 848,715/s recent. Controller PID 1028584
+continues the authorized E -> F resumption. Next finish F, verify normal
+shutdown and 10,000-read reopen, archive, finish WAL-off and RSS assessments,
+and report the requested comparison. Preserve original D failure and corrected
+v17 recovery as distinct results. No new benchmark or engine optimization.
+
+ACTIVE UPDATE 2026-10-21T19:58:25.234616+00:00: E v17 COMPLETE/PASS/reopened/archived:201900ops/s (+11.6025% vs retained v16 WAL-on180910), load247.304s, run148.589s, cleanup1.78111s, peakRSS2200504KiB (+2.6111%), FPR3.9549%. Scan4.21pages vs4.85; SCANmean/p99/p99.9=473.81/4935.68/11763.71us. All WALactivity0 and available memory/accounting checks pass. Newenginecorrectnessfix also differs from control; not solely WAL attribution. F now axiom-ycsb-eval-static-f-waloff-f-v17-hNITyN.service mainPID1037532 start2026-10-21T19:57:32Z packet/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-f-v17.hNITyN. Controller1028584 continues F; no stop authorization. Finish full1Blogicaloperations, verification/reopen/archive, then final requested WALcomparison. Original D failure remains recorded, corrected same-database recovery passed.
+
+ACTIVE UPDATE 2026-10-21T19:48:24.927041+00:00: Corrected v17 recovery of retained D PASSED all10000 reads and normal shutdown. Previously stuck163003-record fold finished with journal peak2009772 <= limit2009806; total route3314564 <=5347292. Original v16 D reopen/controller remain FAILED. Failure+recovery archive SHAfb591681d4ec608f6a8ca4f29993d86fb6ff0495e76d41100d13dc38b3bf0795; recovered catalog71f2be9cf3ccc1ef0133966e0ce5777a4de73f96cbec5c8fc3504c25d171dec7. Resumed only E->F, sharingON/WALOFF, exactprior settings; both actual-constructor preflights PASS. Newtracked controller/observer identities in waloff-v17-controller-launch.json; live waloff-v17-status.json. E/F use v17 compaction fix, so comparisons against retained v16 WAL-on controls are not solely the WALtoggle. No A/B/D/TX rerun or new controls. Complete E/F verification/reopen/archive and joint comparison. No benchmark stop authorization.
+
+ACTIVE UPDATE 2026-10-21T19:45:32.254984+00:00: Original D measured run exited 0, but its separate v16 reopen is FAILED (deadlocked shutdown; terminated only that standalone correctness process at19:35:03Z with exact identity verification). Original controller/observer have exited; E/F have NOT started. Failure evidence and abort receipt retained; raw D database still retained. Bounded ownership handoff fix frozen as v17 source manifest 50f1f0ab6ea7fd378909a6bc7a294a9e5b8ff23cdc5d5fb460cf01f77e3c4725. Old implementation reproduces deadlock; corrected focused test and ASan/UBSan pass; all23 relevant integration/crash checks pass. New YCSB binary f0056e74c632ee4d7d76b970fdcc8240568f51500f289c20ca44c05b4a6509dc replaces only compaction object. No benchmark configuration changes. Next preserve failed raw catalog/non-payload files, run v17 same10000-read normal recovery/shutdown, archive original failure and corrected validation, then resume E->F using explicit v17 provenance. Do not relabel original D reopen or original controller PASS; no A/B/D/TX rerun. No benchmark stop authorization.
+
+ACTIVE BLOCKER 2026-10-21T19:19:19.955934+00:00: BLOCKER: D measured1B operations completed normally at1288830ops/s (-0.1580%vs today sharing-on/WAL-on1290870); load248.833s, run775.9s, cleanup2.16398s, RSS2113060KiB, FPR5.0914% exceeds5%. Separate reopen read/decode10000 checks all succeeded, but shutdown is deadlocked. Reopen nativePID1014343/start302026595, wrapper1014308, started19:11:03Z under controller982639. Both compaction producers retain four55827-record buffers totaling2009772bytes of2009806-byte journal cap and wait for733743/733284 bytes to scatter them; all route consumers idle. Source compaction.cpp matches committedHEAD. Capture/decision in waloff-d-v16-reopen-diagnostic; evidence archive SHA169da440a7c22c24966335ad4688182e288823fde71a9a8a077088f79b73a687. No engine/config/test changes, no process termination or runtime mutation. D is NOT validated; controller waits; E/F have not started. Correct bounded routing handoff and add deterministic regression; preserve original result and raw data. No stop authorization. See waloff-v16-blocker.json.
+D's earlier resource observer captured constructor preflight; identity corrected18:56:05Z and original records preserved in waloff-d-v16-observer-identity-correction.json. First~2m of load process CPU/RSS samples missing; all measured-phase samples follow the correct PID, and separate device log is retained.
+
+ACTIVE UPDATE 2026-10-21T18:52:21.919568+00:00: B COMPLETE/PASS/reopened/archived. 903311 logical ops/s (+0.1992% vs sharing-on/WAL-on); load249.047s, run1107.04s, cleanup2.1663s. Peak RSS2231048KiB (+9.0683%); READ mean/p99/p99.9=111.01/360.96/477.44us (control111.31/360.45/476.67us); UPDATE2.18/8.38/16.96us. FPR4.9461%, within5%; all WAL activity zero. 225 complete route profiles within bounds. Archive SHA256 d47657e6c1314865d122944ea0ec96fe859af41cb6bf9e7bb7a07e7f4e4de7fb. Independent load/compaction topology differs; no causal precision-fix claim.
+D active axiom-ycsb-eval-static-d-waloff-d-v16-78sVmM.service mainPID1004290, started18:51:39Z; packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-d-v16.78sVmM. Controller982639 continues D->E->F. No stop authorization, engine or configuration change. Full details assessment-waloff-v16.json.
+
+ACTIVE UPDATE 2026-10-21T18:27:37Z
+WAL-off A complete, all checks/reopen/archive PASS:1605910ops/s(+1.7564%vsWAL-on), FPR4.9424%. READp99 improved, UPDATEp99.9 worsened75.97->110.33us; details retained. B now axiom-ycsb-eval-static-b-waloff-b-v16-vsW81K.service mainPID994569, packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-b-v16.vsW81K. Controller982639 continues B->D->E->F; same binary/settings except authorized WAL disable, sharing ON. No stop authorization or engine changes. Complete entire sequence; see ../20261020-pressure-service/waloff-rerun.md.
+
+ACTIVE UPDATE 2026-10-21T18:09:18.881819Z
+User explicitly requested WAL OFF for today's non-read-only workloads.
+Running A->B->D->E->F, same frozen v16 executable and sharing ON; sole property
+change axiom.disable_wal=false->true. Each fresh 1B load; A/B/D/F 1B logical
+operations, E 30M. C's completed sharing-on/WAL-on result is retained without
+a rerun. All five actual constructor configurations passed preflight. No
+engine edits, rebuild, qualification-suite repetition, TX run or commit.
+Controller axiom-ycsb-eval-waloff-v16-20261021.service PID982639/ticks301656067;
+observer axiom-ycsb-observe-waloff-v16-20261021.service PID982642/ticks301656075.
+Live R=/mnt/nvme1/axiom-pressure-service.20261020/waloff-v16-status.json;
+full checkpoint ../20261020-pressure-service/waloff-rerun.md. No stop request.
+Next complete the entire ordered sequence, counts/accounting/WAL-zero checks,
+normal reopen and archive, and compare with retained sharing-on/WAL-on controls.
+Preserve all prior evidence and original full raw-pool backup. Broader pressure
+scheduling and precision issues remain open; no intervening optimization.
+
+COMPLETED UPDATE 2026-10-21T17:55:27Z
+Requested sharing ON rerun A->B->C->D->E->F is complete. All six full runs,
+operation/error checks, sharing accounting, separate 10000-read reopen and
+archive verification passed. Controller and observer exited successfully;
+no benchmark active or queued. Raw device restored root:disk 660; final F
+database and all prior evidence retained. Same frozen v16 binary; only cache
+sharing changed. Rates and changes versus OFF:
+A 1578190 (+4.28%), B 901515 (+4.39%), C 783420 (+63.64%),
+D 1290870 (+6.59%), E 180910 (+28.82%), F 815836 (+1.32%).
+E FPR 3.9579% is within 5%; A/B/C/D/F measure 6.5541-6.8728%, associated
+with retained older fingerprint widths after growth. A read p99.9 +12.61%,
+D/F about +2.1%; C and E tails improved. Full phase/latency/RSS/precision
+details and the user's widening question are in
+../20261020-pressure-service/sharing-rerun.md and assessment-sharing-v16.json.
+515 current engine/test/driver/CMake files match source-v16; no engine edit,
+rebuild, new optimization, TX rerun or commit during this sharing comparison.
+The broader scheduling and precision issues are not declared resolved.
+Preserve final F data and evidence pending the user's next direction.
+
+HISTORICAL ACTIVE UPDATE 2026-10-21T17:28:06Z
+Sharing ON rerun A/B/C/D/E complete and validated/reopened/archived. Rates:
+A 1578190 (+4.2845%), B 901515 (+4.3941%), C 783420 (+63.6366%),
+D 1290870 (+6.5875%), E 180910 (+28.8202%) logical ops/s versus same-binary
+sharing OFF. E FPR 3.9579% is within 5%; A-D remain 6.5541-6.8728%.
+User's precision-threshold question was answered from code and C's actual
+routing levels: older K33 routes persist after global K35 becomes required;
+governor "settled" does not certify current precision on every route.
+No engine or benchmark configuration edits beyond authorized sharing toggle.
+F final arm: axiom-ycsb-eval-static-f-sharing-f-v16-ClpHoo.service,
+packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-f-v16.ClpHoo,
+main PID 969442, started 17:27:42Z, preparing fresh load. Controller PID
+931154 / axiom-ycsb-eval-sharing-v16-path-repaired-20261021.service continues.
+No stop authorization. Finish F and validation/archive, update all results,
+then report comparison and unresolved quality issues. Live state is
+/mnt/nvme1/axiom-pressure-service.20261020/sharing-v16-status.json;
+full checkpoint is ../20261020-pressure-service/sharing-rerun.md.
+
+ACTIVE UPDATE
+2026-10-21T16:58:47.140378+00:00: Sharing rerun A/B/C complete, all normal exit/operation checks/cache accounting/reopen/archive PASS. A1578190(+4.2845%), B901515(+4.3941%), C783420(+63.6366%) vs same-binary OFF. C load256.344s, run1276.45s, cleanup2.4244s, RSS2132408KiB, READmean/p99/p99.9=121.89/376.06/477.69us, 600MiB cache-page payload/607.03125MiB charged loan,39.9405% cache-lookup hits. A/B/C FPR6.5541/6.6709/6.7276% all above unchanged5%target. C216 complete merge transient profiles within bounds. These are recorded quality concerns, not waived. D now axiom-ycsb-eval-static-d-sharing-d-v16-dfNv14.service packet/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-d-v16.dfNv14; controller931154 continues D->E->F. No engine/configuration edits, no stop authorization. All summaries in assessment-sharing-v16.json; sharing-v16-status.json is live.
+
+ACTIVE UPDATE
+2026-10-21T16:30:17.246887+00:00: A and B complete/PASS/reopened/archived. B901515ops/s(+4.3941%vsOFF863569), FPR0.066709 vs OFF4.7682% exceeds5%target; preserve concern alongside A6.5541%. C now launched: axiom-ycsb-eval-static-c-sharing-c-v16-GcQrTW.service, packet/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-c-v16.GcQrTW. Controller931154/axiom-ycsb-eval-sharing-v16-path-repaired-20261021.service continues C->D->E->F. No engine/harness/settings change, no stop authorization. Read assessment-sharing-v16.json for complete phase/resource/latency comparisons.
+
+ACTIVE UPDATE
+2026-10-21T16:04:23.093000+00:00: A complete/validated/reopened/archived:1578190ops/s(+4.2845%off), load3922950/s, cleanup2.24484s, RSS2327064KiB, readp99/p99.9=424.70/1372.16us, FPR6.5541% remains above5%target. B attempt1 failed BEFORE format/constructor because generator replaced b-v16 inside ycsb-v16. Corrected token boundaries and B/D/E references; original tools/plan/failure preserved in sharing-v16-launch-path-failure-attempt1.tar.gz, SHA4032898b85cbab431c206865b952385d35506237ecaf1ed03a35d667d44a47f0. No engine/harness/settings/assertion relaxation; all five remaining actual constructor preflights PASS. Resumed B->C->D->E->F via axiom-ycsb-eval-sharing-v16-path-repaired-20261021.service, mainPID931154. Original A not rerun. See sharing-v16-path-repair.json, revised plan, and resumption receipt. No stop authorization.
+
+ACTIVE UPDATE
+A active at 2026-10-21T15:46:25.499092+00:00: packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-a-v16.hdgtbW; unit axiom-ycsb-eval-static-a-sharing-a-v16-hdgtbW.service; native PID 918876/start ticks 300791772, main PID 918652. Constructor and native log both confirm sharing=1. Controller918637 is a detached user service; observer918640 records process/device counters. A->F remains in progress; no stop authorization.
+
+ACTIVE UPDATE 2026-10-21T15:43:17.772369+00:00: User explicitly requested cache sharing ON and a YCSB rerun.
+Execute A -> B -> C -> D -> E -> F, each fresh1B load. A/B/C/D/F use1B
+logical operations; E retains30M. Exact frozen v16 binary58d6365b...479e1;
+438 current source/test/driver files match qualified source. Only changed
+engine property is axiom.page_cache_share_pipeline=false->true. WAL remains
+ON, rolling bottom OFF, 608MiB pipeline,64KiB protected floor,5%FPR,16/96
+clients,8flush/4compaction workers, glibc and all existing environment retained.
+No rebuild, engine edit, repeated qualification suite, TX rerun or new control.
+Constructor-entry preflight directly verified sharing=true,64KiB floor and
+608MiB pipeline before any database construction; all other effective printed
+configuration and commands match the same-workload completed v16 controls.
+No benchmark stop authorization. Old F normal close/reopen/archive verified;
+user-requested fresh runs authorize reuse of benchmark scratch. Preserve all
+old evidence and the full original pre-KV raw-pool backup. Sequential controller
+verifies predecessor identities, catalog and archive before replacement.
+Plan: R/sharing-v16-plan.json, tools copied to P and this checkpoint.
+R=/mnt/nvme1/axiom-pressure-service.20261020
+P=/home/ubuntu/axiom-pressure-service-results.20261020
+Next execute the whole ordered sharing comparison and compare all phases,
+latency/RSS/cache/routing/FPR/cleanup/reopen against the retained same-binary
+sharing-OFF runs. Existing A/D FPR and F/TX reporting limitations remain open.
+
+ACTIVE UPDATE 2026-10-21T00:47:42.447683+00:00: REQUESTED E/A/TX/B/C/D/F SEQUENCE COMPLETE.
+B863569,C478756,D1211090,F805223logicalops/s, each1Bload+1Boperations;
+all normalexit0, all10kreopenchecksPASS, all archivesverified. Controller867260
+and observer exited0; no measured benchmark active, rawroot:disk660.
+F native897297/startticks295231257 exited00:43:36Z; archiveSHA
+fe8324f4543484ad9a6f916da3cba355b96fa3c37eb78b612f75d0e8bbeb3b2e,
+30719670bytes; catalogcf8c869b63558478492e708d52bb6c448705305258d67e2886ba81fde384fdd4.
+F database remains on raw device; preserve until explicitly authorized reuse.
+F counts:READ1B,UPDATE499987569 -> pureREAD500012431/RMW499987569.
+Early F progress commentary was wrong (summedcallcount); correction preserved.
+F shutdown intentionally canceled compaction, retained durable source inputs,
+marked routingforreopen and suppressed finalFPR/settledmemory. Samepath inHEAD.
+Reopen10kchecksPASS30.299856s, itscloseusedsamepath. Missing final metrics stay
+unavailable; no freshrun or substitutedreading. All298 complete logged transient
+route peakswithinbound,1incompleteline. PeakRSS2132412KiB,close0.693793s.
+
+Jointreport R/P/W/joint-assessment-v16.json and topofW/ready-selection.md include
+fullresults/caveats. A/D FPR6.6892%/6.8931% above5%target remains unresolved;
+D349158624routes at33bits versus current35 corroborates oldprecision retention.
+TX exactfinalBPEunavailable, TXp99.9+27.59%v15, Eload/tail/RSScosts retained.
+No matchedv12/v15BCDFbaseline; no invented gains or freshcontrols.
+No engine/settings/harness changes during ordered runs.438worktree source/test
+files matchqualifiedsource. No commit requested/made. Latest requested sequence
+is verified complete; broaderparent optimization and unconditional acceptance
+remain open. Next review the recorded quality issues with the complete results;
+do not silently launch another optimization/rerun cycle or overwrite F evidence.
+
+ACTIVE UPDATE 2026-10-21T00:38:48.283106+00:00: F CONTINUES; INTERIM REPORTING CORRECTED.
+F native897297/startticks295231257, main897082, unit
+axiom-ycsb-eval-static-f-scan-feedback-f-v16-rUMSZp.service,
+packetR/kv/runs/scan-feedback-f-v16.rUMSZp. Same controller867260/exec62824,
+observerexec87383. Full1Blogicaloperations required; no stopauthorization.
+At920s:739299570logical operations /803586.49persecond, recent813004.2.
+Earlier F commentary wrongly used the status total (READ+UPDATE), reporting
+~1.21M logicalops/s and inflated progress. Explicitly acknowledged/corrected
+to user. Report R/P/f-v16-progress-reporting-correction.json records source
+semantics. R/bcdf_status_v16.py now displays READcount as logicalprogress and
+retains raw_call_progress separately. Final Run operations/rate and completion
+checks already used correct logical totals; no harness,engine,benchmarkconfig,
+acceptance assertions or frozen launch tools changed. F not completed yet.
+Working-tree438engine/include/test/workload/CMakefiles match qualified source,
+receipt R/P/W/validated-source-check-v16.json. D FPR6.8931% and A6.6892% remain
+above5%target; routingprecision evidence retained. Next finishF, verify/reopen,
+archive and report entire ordered sequence with caveats. No commit requested.
+
+ACTIVE UPDATE 2026-10-21T00:17:30.340393+00:00: D16 COMPLETE; F16 LAUNCHED.
+D normalexit0 at00:15:57Z, all1Boperations/zeroerrors, reopen10kPASS.
+949998363READ/50001637INSERT. Load260.362s/3840810persecond;
+run825.704s/1211090persecond; cleanup2.25238s; peakRSS2061244KiB.
+READmean/p99/p99.9=82.53/271.36/419.33us; INSERT2.13/8.09/17.95us.
+Routing1397280224B/10.645927966bpe excludingfences. FPR0.068931 exceeds5%target;
+71448falsecandidates/1Mnegativequeries. This concern was explicitly reported to
+user, along with earlier A6.6892% FPR. Do not declare unconditional acceptance.
+Validphysicalaccounting/zero duplicates/migrationflips. All224 complete logged
+route transient profiles withinbound; incomplete lines1.
+Archive/home/ubuntu/axiom-pressure-service-results.20261020/kv-d-v16-completed.tar.gz, SHAdb0e2baf90f3a18570918eddb1d7b20f54956117384f656a999e87f673fd5541,
+29463099bytes, catalog28d5bc39640da1fca7042eb023395915ba87d8b58cfed781767660087bfbd734.
+Partialreport R/P/W/assessment-bcdf-v16.json now includes B,C,D.
+
+F unitaxiom-ycsb-eval-static-f-scan-feedback-f-v16-rUMSZp.service, servicePID897082,
+started2026-10-21T00:16:33Z, packet/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/scan-feedback-f-v16.rUMSZp.
+Controller867260/exec62824, observerexec87383; exactsource/config unchanged.
+F fresh1Bload then1Blogicaloperations,50%read/50%RMW,Zipfian. Frozenharness
+recordsREAD=1B and UPDATE=RMWcount; sumREAD+UPDATE is not logicaloperations.
+No end-to-endRMWlatencyhistogram; preserveunderlyingcallscopelabel.
+Next: finishF/fullchecks/archive; complete jointreport with measured caveats.
+No stopauthorization, no commitrequest. Parent/finaljointreview unfinished.
+
+ACTIVE UPDATE 2026-10-20T23:56:13.424757+00:00: C16 COMPLETE; D16 LAUNCHED.
+C normalexit0 at23:55:03Z, all1Breads/zeroerrors, reopen10kPASS.
+Load262.731s/3806170persecond; run2088.75s/478756persecond;
+cleanup2.30238s, peakRSS2138552KiB. READmean/p99/p99.9=199.87/504.83/1700.86us.
+Routing1301663648B/10.413309184bpe excludingfences; FPR0.049549,
+50827falsecandidates/1Mnegativequeries. Duplicateentries0, validphysical
+accounting, migrationflips0. All215 complete logged route transient profiles
+withinbound; incomplete lines5.
+Archive/home/ubuntu/axiom-pressure-service-results.20261020/kv-c-v16-completed.tar.gz, SHA716a16eeec7f0148a85dd9e71f6ff42201361cddf4f033448b259035f2c176e5,
+29454889bytes, catalogb59a55d738a2da29e704b26f41ac7a852233978b1101ac2224844d11173c5938.
+Partialreport R/P/W/assessment-bcdf-v16.json now includes B,C.
+
+Complete B/C counters R/P/W/bcdf-v16-b-c-device-comparison.json:
+B474720 vsC472017device reads/s (only0.57%difference), but0.549721 vs0.985926
+device reads per workloadoperation. This accounts for almost all B863569 vs
+C478756logicaloperations/s. C Get admissionwait0. Average concurrent Get scopes
+B84.57/C88.77; raw C queue samples ~85. Scope times include software overhead;
+these are not proof of hardware maximum or matched-old-engine improvement.
+
+D unitaxiom-ycsb-eval-static-d-scan-feedback-d-v16-5dJld6.service, servicePID887340,
+started2026-10-20T23:55:35Z, packet/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/scan-feedback-d-v16.5dJld6.
+Controller867260/exec62824, observerexec87383; no source/configuration changes.
+D fresh1Bload then1B95read/5insertoperations,latestdistribution, sameKVsettings.
+Next: finish D then F, retain all counts/checks/archives and final jointreport.
+No stopauthorization, no commitrequest. Parent/finaljointreview unfinished.
+
+ACTIVE UPDATE 2026-10-20T23:14:13.245281+00:00: B16 COMPLETE; C16 LAUNCHED.
+B normalexit0 at23:13:19Z, all1Boperations/zeroerrors, reopen10kPASS.
+Load263.612s/3793450persecond; run1157.99s/863569persecond;
+cleanup2.14621s, peakRSS2088144KiB. READmean/p99/p99.9=116.13/361.73/481.02us;
+UPDATE2.40/8.95/17.17us. Routing1341837952B/10.510533558bpe excludingfences;
+FPR0.047682/49471falsecandidates/1Mnegativequeries. Duplicateentries0,
+physicalaccountingvalid1, migrationflips0. All222 complete logged route
+transient profiles withinbound; incomplete lines5.
+ArchiveP/kv-b-v16-completed.tar.gz SHA
+0944e5ce99322e3cad8763707be4590836b368ee98fd8ce175529a171661ec8b,
+29566245bytes/61files; catalog
+33fc047a66591af3e80652d3db411ec1b5271ccfd189bcf1c6ff85ff21b44d34.
+Partialreport R/P/W/assessment-bcdf-v16.json (no matched BCDFbaseline).
+
+C unitaxiom-ycsb-eval-static-c-scan-feedback-c-v16-YUZc4g.service, servicePID877236,
+Native877439/startticks294855182 (same unchanged revision).
+started2026-10-20T23:13:52Z, packet/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/scan-feedback-c-v16.YUZc4g.
+Controller867260/exec62824, observerexec87383 continue sameplan.
+C is fresh1Bload then1Ball-readZipfianoperations; exactsamequalifiedKVengine.
+C early read-only diagnosis R/bcdf-v16-c-early-io-comparison.json:
+C initially441klogicalreads/s, about435kdevice reads/s/~85outstanding;
+B needed0.57865device reads/logicalread (549721303/950005338), average84.57
+outstanding Get scopes. C later~487k/s, no workload writes. These observations
+show different disk work/read and concurrent I/O, not a hardware ceiling or a
+regression against a matched C control. At590s C272745988reads/462281persecond.
+Next retain full C and use final counters; no new profile/run or source change.
+Next: completeC->D->F withoutchanges, preservefullchecks/archive each.
+No stopauthorization or commitrequest. Parent and finaljointreview unfinished.
+
+ACTIVE UPDATE 2026-10-20T22:52:33.108710+00:00: B16 NATIVE RUNNING.
+Controller867260/exec62824; resource observer exec87383.
+Unit axiom-ycsb-eval-static-b-scan-feedback-b-v16-NaYd4v.service,
+service867279, native867543/startticks294697779.
+Packet R/kv/runs/scan-feedback-b-v16.NaYd4v. Configuration/source/binary and
+original-backup/predecessor catalog checks passed before pool replacement.
+At160s load615918743 keys /3.84949M inserts/s. Full1Bload then1B95/5Boperations.
+No stop authorization. Automatic C->D->F follow after each full validation,
+reopen and verified evidence archive. Plan/tool hashes unchanged.
+R/assess_bcdf_v16.py is a separate read-only results reporter, not a launch tool.
+Historical BCDF references found are5B and different settings; no matched
+v12/v15 BCDF control identified, no new control authorized/launched.
+Next: finish the ordered workloads and report measured results and limitations.
+
+ACTIVE UPDATE 2026-10-20T22:47:34.436657+00:00: TX16 COMPLETE; ASSESSMENT CORRECTED; RESUMING B/C/D/F.
+TX16 native 848448/startticks294395108 exited normally22:41:44Z. Full600+1800s,
+loaded/updated/reopened models PASS. Measured81,862.305 commits/s (+11.648%v12,
+-1.781%v15); wholemixed80,065.740/s (+8.462%v12,-3.609%v15).
+p99 7340.031us; p99.9 19398.655us (+27.6%v15). Wholeprocess peakRSS5682084KiB.
+Close1.28335s, reopen83.69359s, finalclose0.85682s. Archive verified:
+P/relational-v16-completed.tar.gz SHA
+263984a291a0e384ce0fadafc44943254b1138d04a5c68f5421b28d5368a1225.
+
+Original assessment failed because migration_flips_during_walk=2048 was treated
+as an engine error. Source src/trl_map.cpp878-883/include/trl_map.h1188-1194
+explicitly define this as possible double counting during a non-atomic memory
+walk. src/db.cpp omits BPE for this reason. The after snapshot occurs BEFORE
+updated validation/close while background migrations may still run. No engine
+failure established. Retain raw2764448016 routing bytes as upper bound; final
+exact BPE unavailable, no byte/BPE improvement claimed. All458 complete logged
+per-merge transient memory peaks satisfy their limits; these are not a stable
+whole-map BPE reading. Duplicate routes/stale probes/reclamation errors/obsolete
+bytes allzero. Corrected assessor rejects nonzero errors and BPE from dirtywalk.
+Original script/log/matrix/queue/summary preserved R/P/tx-v16-assessment-attempt1.
+New read-only assessor R/assess_relational_v16_v2.py; reports copied toW/P.
+Resumption receipt R/P/tx-v16-assessment-resumption.json. No engine/harness,
+benchmark parameters or tests changed; no new TX run. Original failed stage
+retained in matrix; new successful assess-tx-v2 appended.
+
+BCDF attempt1 stopped before any stage; its status preserved as
+bcdf-v16-attempt1-failed-status.json. Restarting same frozen controller and plan,
+no plan/tool hash changed. User order B->C->D->F, fresh1Bload+1Boperations each,
+same qualified binary/configuration. Next: monitor actual B launch and full
+ordered completion/reopen/archive. No stop authorization, no commit requested.
+E/A caveats remain; final joint acceptance and parent objective unfinished.
+
+ACTIVE UPDATE 2026-10-20T22:19:35Z: USER ORDERED B, C, D, F AFTER TX.
+User: "Unless something substantially degrades before the end of the measured
+section, this is probably commitable. After tx-mode, please run the other
+workloads (ycsb B, C, D, and F)". Preserve this order and the same frozen revision.
+No commit was made; "probably commitable" is recorded as a provisional
+assessment, not a completed commit request. No intervening engine optimization.
+
+TX16 same native 848448 / ticks 294395108, unit/main below. At measurement
+586.863s: 50,055,033 commits / 85,292.48 per second, +9.0943% v12 / -0.4174%
+v15. Full mixed 94,861,099 / 79,925.88, +4.1644% v12 / -4.7532% v15.
+Still provisional. Full measurement ends around 22:39:44Z, then updated/reopen
+model checks, archive and assessment. No stop authorization.
+
+BCDF controller is already active waiting for successful TX completion:
+R/run_bcdf_v16.py PID 857365 / exec 92580, state R/bcdf-v16-status.json.
+It waits for matrix-v16 ALL_THREE_COMPLETE_AWAITING_JOINT_REVIEW, then runs
+B -> C -> D -> F, each through full completion/reopen/catalog/archive.
+Exact standard mixes: B .95 read/.05 update Zipfian; C all-read Zipfian;
+D .95 read/.05 insert latest; F .5 read/.5 RMW Zipfian.
+All use a fresh 1B load and 1B workload operations, same qualified KV binary,
+16/96 clients and unchanged A16 engine properties/environment, raw device,
+allocator, memory/cache, workers, FPR target, WAL/sharing/rolling settings.
+The user was informed of this scale. No new control.
+
+Plan R/bcdf-v16-plan.json SHA
+b70d1f51187c84600fcdbfc7c18ba1716be54d364fe44a07f5f6610942895045.
+Exact generated argv/environment checks and syntax PASS; predecessor guard
+explicitly rejects current RUNNING_TX. Native constructor config check still
+runs before each new pool is created, as with A/E. Every replacement requires
+the immediately previous run's validated archive and matching pool catalog,
+plus original whole-pool backup verification. No new benchmark launched yet.
+For F, frozen YCSB records Read/Update call histograms, not an end-to-end RMW
+histogram. It performs one Read for every logical operation and an Update for
+each RMW; validate READ=1B, logical RMW=UPDATE, pure READ=READ-UPDATE.
+Reopen explicitly resets RMW to zero and checks 10k known-loaded keys.
+No engine or harness changed. Per-arm tools in R use suffix _{b,c,d,f}_v16.
+Next: monitor full TX and automatic B/C/D/F, assess/record each whole result.
+Parent remains unfinished, with A FPR and E tail/load/RSS costs still visible.
+
+ACTIVE UPDATE 2026-10-20T22:12:10Z: TX16 MEASUREMENT UNDERWAY; TIMING MATTERS.
+Same TX service/main/native identities below. Warmup complete; at mixed elapsed
+740.570s, measurement 140.570s has 12,844,037 commits / 91,371.20 per second,
++11.2665% versus v12 and +7.5781% versus v15 at matching measurement elapsed.
+Whole mixed interval 57,650,103 commits / 77,845.60 per second: +1.6231% v12,
+-5.9072% v15. These are provisional, not full-run conclusions.
+
+Earlier warmup deficit reached 25% versus v15, then narrowed. Saved telemetry
+at elapsed 297s showed similar CPU use but more CPU time and physical writes
+per commit. Completed-merge logs at 367s identify a 365,619,732,480-byte
+required tier3->tier4 merge already completed in v16 (126.284s), absent among
+v15's completions by then. After that interval v16 reached 90-93k commits/s.
+User said "it's probably compaction timing then"; evidence supports that as
+an explanation of the early gap, not yet a complete causal performance claim.
+Compare BOTH full 600+1800s and measurement-only totals to expose any cost
+shift into warmup. Full completion/reopen still required. No new optimization,
+benchmark stop or setting change authorized/undertaken.
+
+Read-only comparison tools now include compare_tx_resources_v16.py, using the
+runner's existing 1s telemetry for v12/v15/v16. Its counters are interpolated
+between adjacent samples; approximate early completed-merge comparison is
+tx-v16-early-compaction-comparison.json. Current resources also retained by
+watcher exec30729. Matrix exec21545 still owns completion. Next: finish TX,
+verify updated/reopened models and bounds, archive, assess the three workloads
+together. Keep the recorded A FPR concern and E load/tail/RSS costs visible.
+
+ACTIVE UPDATE 2026-10-20T21:59:40Z: TX16 NATIVE STARTED.
+Original whole-pool restoration and all 324,940 unit readbacks PASS in 276.716s;
+catalog SHA 0cec339c6b8340a403302982ae1cb626e484338a7298f97d512220f9551c6fb2.
+TX unit axiom-ycsb-eval-relational-pressure-service-v16.service,
+main PID 848408, native PID 848448 / start ticks 294395108,
+native started 21:59:09Z. Packet R/relational-v16/ready-selection.
+Currently opening the original database; no warmup samples yet.
+Matrix PID 836423 / exec 21545 owns full completion/reopen/archive/assessment.
+Resource watcher exec 30729 samples every 5s. Compact monitor tx_status_v16.py,
+full comparison observe_tx_progress_v16.py, raw process/device samples in packet.
+Keep the full 600s warmup + 1800s measurement. No stop authorization and no
+engine/configuration changes. Afterward compare BOTH v12 and v15, include
+latency, routing/RSS, cleanup/reopen and all model checks. A/E complete above.
+FPR concern from A remains recorded; parent objective not declared complete.
+
+ACTIVE UPDATE 2026-10-20T21:54:10Z: A16 COMPLETE; ORIGINAL TX IMAGE RESTORING.
+A16 completed normally at 21:52:56Z: all 1B operations, zero errors,
+660.784s / 1,513,350 ops/s. +8.4255% versus v12, -2.4539% versus v15.
+Load 288.018s / 3,472,000 inserts/s; cleanup 2.59734s; peak RSS 2,123,464 KiB
+(-1.8249% versus v15). Read mean/p99/p99.9 121.85/457.21/1218.56 us;
+update mean/p99/p99.9 2.99/18.69/109.89 us. Separate 10,000 reopened
+read/decode checks PASS. Archive 30,538,744 bytes, SHA
+27e6287f2d668c1eb232157b47fbf0881cfd216b1357e0892ceb466554338b56;
+catalog 02df73cbb4c141d5c26e47552621e56f550839bdba9cfa2c7280ec2c083044f5.
+
+Routing quality remains an explicit concern: measured negative-query FPR
+0.066892 against target 0.05, versus v15 0.047438 and v14 0.066753.
+Logs show the terminal routing level at 33 effective bits (342,262,176 entries)
+versus v15's 34 bits (388,209,760); global target is 35 in both.
+The governor skips stable-value levels; replacement merges re-witness them.
+This is a pre-existing mechanism, not statistical noise or a proven attribution
+of the throughput difference. Do not claim every acceptance criterion is met.
+Routing 1,479,589,280 bytes / 10.252307186 bits per physical route, fences excluded.
+Full comparisons in assessment-kv-a-v16.json and assessment-kv-a-v16-vs-v15.json.
+
+Matrix PID 836423 / exec 21545 now PREPARING_TX, preparation PID 848293;
+restoration started 21:53:35.528849Z. Native configuration check PASS.
+Same frozen source manifest d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4.
+No engine/config change between E, A and TX. No stop authorization.
+Read-only TX resource watcher exec 30729 awaits the tracked native identity.
+Next: complete original image restore/readback, full 600s warmup + 1800s
+measurement TX, updated/reopened validation, archive, joint review against
+both v12 and v15. User accepts E's range conditionally on good A and TX.
+Parent remains unfinished; no new optimization before TX completes.
+
+ACTIVE UPDATE 2026-10-20T21:38:45Z: USER ACCEPTS E RANGE IF A/TX HOLD UP.
+After E report, user explicitly said its slightly higher page count/lower
+performance is fine if good A and TX performance holds. Do not insert another
+E optimization before those checks. Compare A/TX against BOTH v12 and v15
+to determine whether v15's Get-heavy/transactional gains survived.
+Same A service/main below; native836598/start ticks294262702,
+load90s/360265537records/4002950 per second, recent4402253. No errors.
+Matrix836423/exec21545 and resource watcherexec92620 remain active.
+Remaining order unchanged: finish A/reopen/archive, then full TX, joint review.
+
+ACTIVE UPDATE 2026-10-20T21:35:30Z: E16 RECOVERED; ORDERED A THEN TX RUNNING.
+E16 normal full30M completed213.62s/140436ops/s, versus v12156532 (-10.2829%)
+and v1537996.9 (3.696x). Load295.912s/3379380 (-9.7744%v12).
+Cleanup2.24615s; scan mean697.71us,p995484.54,p99.912640.25 versus
+629.67/3819.52/6901.76. Tail regressions remain material (+43.6%,+83.1%).
+PeakRSS2185100KiB (+7.2115%); routing9.852810489bpe excluding fences;
+1Mnegative probes FPR.039429,40216false candidates. Scan4.83pages/2.85runs
+versusv124.36/2.52 andv159.25/7.05;50.50items per scan throughout.
+All30M successes, zero scan/DB/decode errors, normal exit/permission restore,
+10000 reopened read/decode checks PASS. E archive8d8724341caab703e825f6e87f36354ea9979c4f86ba22d9a6ed87b2f0a29994,
+29222853B; catalog55b877c2799eb00c1f740ab2086c5927583dd10ae26d5be98875ab423fa1de71.
+During initial compaction, feedback withheld scan replenishment and compaction
+read/write service reached~2.5GB/s each. Once that merge finished, scan waiting
+was zero; subsequent windows~500k read IOPS/~3GiB/s. No saturation ceiling
+has been established. Raw5s process/device samples retained in E packet.
+
+ready-v16/e-recovery-assessment.json explicitly permits ordered A/TX validation,
+not final candidate acceptance. User allows E below150k while prioritizing TX.
+All E costs above remain in joint assessment; no unavoidable-tradeoff claim.
+Frozen manifestd67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4.
+Matrix836423/exec21545 complete_recovered_v16.py launched A, then restores/runs
+full TX automatically. No intervening engine/config changes or new control.
+A packet R/kv/runs/scan-feedback-a-v16.ElYcGM,
+unit axiom-ycsb-eval-static-a-scan-feedback-a-v16-ElYcGM.service,
+main836433, started21:34:55Z. Currently verifying preserved backup; no native
+load PID yet. A resource watcher exec92620. Monitor monitor_kv_a_v16.py and
+a-v16-latest-resources.json. Next: finish A/reopen/archive, then full TX/reopen/
+archive, assess jointly. No stop authorization applies to these new runs.
+Parent remains unfinished. Source/tests and failed attempts all preserved.
+
+ACTIVE UPDATE 2026-10-20T21:23:50Z: E16 SERVICE ACTIVE; STORAGE CHECKS.
+Both exact benchmark builds and benchmark model/accounting checks PASS.
+Qualification archive qualified-ready-v16.tar.gz verified2647files/440529172B,
+SHA0f84ce56744723e31882559d51fc13c5fa68af1e39599c8939164fbd4edc6adf.
+E16 packet R/kv/runs/scan-feedback-e-v16.NCxAZA,
+unit axiom-ycsb-range-e-scan-feedback-e-v16-NCxAZA.service,
+main827503, started21:22:49Z; no native load PID yet.
+Native config preflight PASS. Guard827565 verifies original whole-pool backup
+before formatting raw device. No measured traffic yet. Preparation821133/
+exec30479 owns completion, reopen, archive and assessment. No stop authorization.
+Monitor with monitor_kv_e_v16.py, measure_kv_e_v16.py and
+observe_scan_feedback_v16.py after native launch. E recovery assessment remains
+required before complete_recovered_v16.py launches same-revision A then TX.
+
+ACTIVE UPDATE 2026-10-20T21:19:30Z: V16 CORRECTNESS GATES COMPLETE; BUILDING E.
+Validation PASS (qualify_accounting_clock_v16.py820664/exec86982).
+249 release and42 pressure integration tests PASS on repaired engine; all141
+sanitizer tests covered:140 unchanged passes retained from the full378.95s run,
+corrected accounting test CTest PASS0.67s on exactly the same engine. Focused
+normal/ASan+UBSan/TSan gates PASS. No ignored failures or reduced assertions.
+Only accounting test clock changed after those140 passes; every src/include
+file and CMakeLists.txt verified byte-identical. Failed attempt4 source/binary,
+full logs and debugger evidence archived SHA
+d846e57cb7fd14f09747e6bd83ba3ece6d15c74bfa4b80cafb7a45ff2530da06.
+Current manifestd67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4.
+Preparation821133/exec30479 builds exact KV/TX profiles, checks models/config,
+archives qualification, launches E ONLY. Builder821134. No E launch yet.
+Remaining order: assess recovered E -> same-revision A -> same-revision TX.
+No further optimization between recovered E and A/TX. Parent unfinished.
+
+ACTIVE UPDATE 2026-10-20T21:17Z: ROUTING REPAIR PASSED; ACCOUNTING CLOCK FAILURE.
+All249 release tests and42 pressure integration tests PASS on repaired engine
+manifest45eda39b0837cbe60733c0ea778accec16078a61ba3bbec1cf8dc45a42fb3f56.
+The new deterministic writer-admission test also PASSES under ASan/UBSan.
+The original timeout's exact attribution remains unproven without its stacks.
+Operational qualification attempt4 reused passed stages after reclaiming only
+temporary databases belonging to passed Release tests; original failed database,
+failed evidence and whole-pool backup remain. Receipts in ready-v16.
+
+Sanitizer suite (validator766290/exec60025) found scan_fold_accounting failure.
+Gdb captured its exact cause: test timestamps1,1000000001,... versus required
+compaction observation2941321225439467. That real sample makes all later test
+samples stale. Evidence ready-v16/accounting-clock.log and .gdb; the diagnostic
+disables leak detection only under ptrace, not in qualification.
+Worktree-only test-clock repair advances from max(monotonic_now,last_sample)
+by its existing1s test interval. Every counter equality, isolation and stale
+sample assertion remains; engine and all configuration unchanged.
+Standalone corrected-test compile/link/run against unchanged sanitizer objects:
+check_accounting_clock_v16.py, exec95899. Frozen source is NOT yet edited while
+original suite runs. Preserve complete failed attempt before replacing test.
+Preparation767173/exec34169 waits on validation; failure prohibits E launch.
+Next: finish current sanitizer suite, preserve failure, qualify test repair
+without rerunning unchanged passed engine checks, then E recovery -> A -> TX.
+Parent remains unfinished. No new control, benchmark stop or config change.
+
+ACTIVE UPDATE 2026-10-20T21:05:30Z: REPRODUCED RCU/WRITER DEADLOCK REPAIRED.
+Code inspection found the circular wait between empty-level birth publication
+and LevelWriterGuard inside a retained RCU snapshot. Link-wrapped production
+ordering reproduced it, and sudo gdb captured both blocked stacks at
+ready-v16/reproduce_writer_gate_rcu.sudo-stacks. The new deterministic
+trl_writer_admission test FAILS on unchanged attempt2, PASSES after repair.
+Source trl_map.cpp was byte-identical in v15 and failed v16:
+5ab6f1acc68360e713178a603bf41cf3efc30770f4402e422cca2312a830fa7c.
+This proves a pre-existing viable cause, not exact attribution to the original
+timed-out process whose stacks were not captured.
+
+Repair registers level writers outside RCU, then takes a fresh mutation
+snapshot; all3 batch paths share this ordering. Existing shared width freeze,
+writer exclusion and chunk/reclamation lifetimes remain. New regression forces
+publication to complete while admission is deliberately paused, then checks
+route survival, count and the new eleventh lookahead bit. No Get/config change.
+Attempt2 source, failing binary, logs and proof archive SHA
+3016896e643814a78c7beb20a9cb5ec6351b199f4b2f37abd45bc554c783e0c4.
+Attempt3 manifest45eda39b0837cbe60733c0ea778accec16078a61ba3bbec1cf8dc45a42fb3f56.
+Release rebuild64.93s; deterministic testPASS. Full release246/249PASS thus far,
+including original streaming_route_finish_crash_recovery3.78s;3 still running.
+Validation668812/exec11192. Watcherexec52770 captures any repeat before timeout.
+Preparation748373/exec42951 waits for all gates, then exact profile builds,
+verified archive and E ONLY. A/TX require E recovery assessment. No benchmark
+launched, no run stopped. Parent remains E recovery -> A -> TX.
+
+ACTIVE UPDATE 2026-10-20T20:54:00Z: V16 BLOCKED BY UNRESOLVED RECOVERY STALL.
+Corrected source manifest a7586413034c25f9215069e6d241c9752cf77b5b4e4cc49e372de9a06b212f34.
+Attempt1 compile typo and complete evidence archived in
+qualification-v16-attempt1.tar.gz; no assertions/settings changed.
+Attempt2 release build passed; release suite247/248 passed. Test192,
+streaming_route_finish_crash_recovery, timed out at its unchanged180s.
+Pressure integration42/42 passed. Qualification FAILED; no E/A/TX16 launch.
+Failed Release cache and original database
+/mnt/nvme1/axiom-bottom-epoch-crash-618858 are retained untouched.
+Failure after recovery/continuation writes: ~159puts/s, no flush/merge I/O,
+then no progress. Default legacy I/O, no scans. Cause NOT yet established.
+One single replay, four concurrent replays and bounded32-case capture all
+passed; these do not clear the original failure. Fresh repeats stopped.
+Next diagnostic: unchanged engine, original test config/write path, resume a
+COPY of the original failed database; capture stalled threads. New helper
+ready-v16/continue_failed_recovery.cpp is diagnostic only.
+User explicitly requires finding/fixing the stall. Then finish qualification,
+recover E, then A, then TX on unchanged recovered revision. Parent unfinished.
+
+ACTIVE UPDATE 2026-10-20T20:37:00Z: TX15 complete; v16 scan feedback qualifying.
+TX15 normal exit0; loaded/updated/reopened PASS; full600+1800. Measured
+150,024,038 commits/83,346.367 per second vs v12 73,321.800 (+13.672%).
+Mean1145.442us,p997340.031us,p99.915204.351us. Peak RSS6199488KiB (+9.42%);
+routing3053784032B/9.772437bpe excluding fences (+2.70% bpe). No negative-key
+FPR probe. Close1.612448s,reopen81.274831s,final-close1.618270s. TX delivered
+more committed work in the same interval; absolute memory/bytes comparisons
+must retain that caveat. All recorded transient-routing profiles are bounded.
+Archive relational-v15-completed.tar.gz SHA
+5809e371c3ca9651d6dd399a3fff7a0449eb14a233b46301081de8c415f64b3f,
+72 files/8495595B; catalog
+ccef1cf02fee2599bf224222060e228aa84bb5e8264fd01ec486e834c2c3e31a.
+Matrix346467 completed ALL_THREE_COMPLETE_AWAITING_JOINT_REVIEW. No run stopped.
+Joint v15 result remains rejected because E regressed75.7%; A and TX improved.
+
+V16 implements per-database scan/compaction transfer-progress feedback while
+preserving independent Get admission, ready selection, and all settings.
+The active compactions' direct run reduction and current scan/Get/write demand
+set pressure. Pending physical scans retain demand when completion stalls.
+Read/write progress is separate; later completions release scans despite an
+older held operation. No device depth, fixed I/O delay, or resource capacity
+was added. Existing ownership/drain boundaries return original charges.
+Frozen manifest bda3e76b069eb36a22f960270f42cc14bb083dc157a8dcb1f0a2ab607db6c1d0,
+source-v16; validation owner PID549530/exec17335. Focused normal, ASan/UBSan
+and TSan PASS; full release build running. No performance run launched.
+User's exact remaining order: recover E first; then A; then TX on the same
+recovered revision without an intervening optimization. Do not run A first.
+V15 passed build caches reclaimed after source/binary/archive verification and
+metadata preservation; free29,161,050,112B. V16 stages disk use by preserving
+and reclaiming its passed Release compilation cache before sanitizer build.
+Never reclaim failed-attempt evidence or the whole-pool-before-kv backup.
+
+ACTIVE UPDATE 2026-10-20T20:06:09Z: TX15 still healthy; no conditional stop.
+Same native528763/ticks293591785 and main528723. Mixed1223.850s, measured
+623.850s:53,564,947 measured commits/85,861.9 per second versus matched
+v12 78,457.7. Full mixed84,075/s versus76,914.8 (+9.31%). Recent40s89,389/s.
+Several slow windows recovered; none met the cumulative conditional stop.
+Continue full600+1800 and updated/reopened model checks. Matrix346467/
+exec35350 and completion528724 still own normal completion/archive/assessment.
+Expected measurement end about20:25:45Z, followed by close/reopen validation.
+No engine changes/builds/config changes or stop occurred.
+
+User's next explicit order remains: fix scan feedback; recover reasonable E
+performance; then A; then TX on the recovered revision without intervening
+optimization edits. A narrow secondary scan feedback proposal and its required
+tests are recorded in ready-selection.md. It is not implemented or accepted.
+Current E15 remains rejected. Do not end the parent task at TX completion.
+Read-only free space20:00Z roughly5.7GiB NVMe1/2.3GiB root; before next builds,
+preserve and reclaim only inactive reproducible caches from fully passed tests.
+Never delete original whole-pool backup, failed attempts, source, or results.
+
+ACTIVE UPDATE 2026-10-20T19:55:28Z: explicit next order E recovery -> A -> TX.
+User direction: after this TX run, fix scan feedback and recover reasonable E
+performance first; THEN test A, THEN TX. Preserve the get-heavy gains. This
+supersedes any implicit A-first order for the next candidate. Once E recovers,
+freeze that revision through A and TX; no optimization detour between them.
+Current TX15 remains unchanged, same exact identity below. At582.388s warmup:
+47,644,591 commits/81,809 per second versus matched75,169 (+8.83%).
+Latest40s recovered to82,175/s after a sustained~52k/s interval. The conditional
+stop remains false. No stop, engine edit, build or configuration change.
+The slow455..535s window measured~3,025MiB/s reads +2,174MiB/s writes and
+23.6CPU cores; foreground I/O scopes~612us Get/~647us scan. This differs from
+E's delayed writes and must not be labeled the same stall without evidence.
+
+ACTIVE UPDATE 2026-10-20T19:48:42Z: TX15 RUNNING, early regression condition false.
+Exact native PID528763/start ticks293591785, started19:45:15Z, is bound in
+tx-v15-conditional-stop-binding.json to main528723/unit below. Loaded sampled
+validation PASS and effective configuration matches the retained v12 image/run.
+At177.127s mixed traffic:15,771,179 commits/89,038.6 per second versus matched
+v12 82,486.1 (+7.94%). Latest two40s intervals are+6.97% and+6.78%.
+No stop issued. Continue full TX while checking the exact conditional stop;
+then implement the scan/Get feedback and effective submission correction.
+E15 remains an unacceptable regression; early TX progress is provisional.
+
+ACTIVE UPDATE 2026-10-20T19:44:45Z: TX15 LAUNCHED with conditional early-stop order.
+New explicit user order: "Honestly for this particular tx run, if it shows a
+serious regression early on as well, just kill it and move onto the fix".
+This supersedes the earlier unconditional finish-TX instruction for this
+specific planned v15 run. Authorization:
+tx-v15-conditional-stop-authorization.json; binding:
+tx-v15-conditional-stop-binding.json. Do not transfer it to any replacement.
+Operational condition communicated to user: at least25% deficit against v12
+at matching elapsed times, sustained across successive early intervals.
+Read-only assess_tx_early_v15.py checks >=120s, cumulative and two successive
+40s intervals, matching configuration/image and loaded-model PASS.
+If met, preserve exact evidence and generate a condition-triggered stop request
+with original authorization, then use bench/stop_tracked_ycsb_run.sh against the
+bound unit/main PID. Preserve partial results and move directly to the fix.
+Otherwise continue the existing full run. No stop has been issued.
+
+Exact bound unit axiom-ycsb-eval-relational-pressure-service-v15.service,
+main528723/start ticks293586145, started19:44:19Z. Native not yet present at
+19:44:45Z. Binary SHA5c4414751c9708bf8b5d8d00d66ce41455d1b1750a1d14f7b2beb90f23782d7a.
+All324940 original units restored/readback verified in261.784s; original
+catalog0cec339c6b8340a403302982ae1cb626e484338a7298f97d512220f9551c6fb2.
+TX runner is preparing its saved series28 image. Matrix346467/exec35350 owns
+normal completion; the root monitors the conditional abort separately.
+
+ACTIVE UPDATE 2026-10-20T19:40:03Z: E15 COMPLETE, major regression; TX restoring.
+E normal exit19:39:24Z,30M operations and separate10k reopen/decode PASS.
+Full E789.538s/37,996.9ops/s vs v12 191.654s/156,532 (-75.7258%).
+Cleanup0.757054s; peak RSS2053672KiB. Scan mean2649.21us,p997053.31us,
+p99.911796.48us. Scan pages9.25 vs4.36 baseline, runs7.05 vs2.52,
+same50.50 returned items/scan. No final E FPR probe; do not substitute a
+baseline or A value. This candidate fails cross-workload performance.
+Archive kv-e-v15-completed.tar.gz SHA
+cd82270f24b94175085981eb7b7b4d0be6397f3fb886b6b04424300a9437b248,
+61 files/29692347 bytes verified, including read-only diagnostic captures.
+Completed E catalog ac44ed2a57bb3932480a3886b77622ccab4bb20e69c87d9779109eec87c5bff3.
+Assessment copied into this checkpoint directory.
+
+Matrix346467/exec35350 automatically began prepare_relational_v15.py PID528571.
+Exact TX configuration check PASS before storage changes. Current stage
+restore-whole-original-pool, sudo PID528573, began19:39:57.72Z.
+Status relational-preparation-v15.json. Restore/check every original allocated
+unit, then automatically launch full600+1800 TX on frozen v15; no code/build
+changes between A/E/TX. No stop authorization.
+
+User's next design direction: live scan/Get balance and outstanding scan work
+must feed secondary pressure into compaction that removes that work. Discussed
+and recorded in ready-selection.md; not implemented before ordered TX run.
+Current code has per-database scan/Get measurements but only a job-start fold
+relief hint in I/O pressure. Effective device submission priority is also
+needed; today's near-zero ready contention cannot enforce the desired shares.
+
+ACTIVE UPDATE 2026-10-20T19:30:11Z: E15 RUNNING, major slowdown; finish E then TX.
+Same unit/main/native identity below. Load261.394s/3,825,640/s. At230s E
+9,219,946/30M,40,086.7/s cumulative,49,868.1/s latest10s. No errors.
+At matched100s candidate4,017,984 vs baseline10,844,705 (-62.95%).
+An initial update wrongly compared early E with baseline full-run speed;
+corrected immediately with matched40s (41.6k vs43.5k), then reported the
+widening matched100s difference. Do not repeat that comparison mistake.
+
+Read-only capture wait-diagnostic-192822:40 samples/19.503s,16.0ms capture/
+sample. Scan65,814.5 admissions/s,1421.85us I/O scope,zero sampled admission
+waiters; compaction write9.28 admissions/s,1,325,540us I/O scope,zero
+admission waiters. WAL write953,211us; CPU about4 cores. Device mean191.375
+requests inflight. Existing counter units are not interchangeable with kernel
+requests. kernel-write-waits-192930.json found14 threads inside
+submit_bio_wait -> blkdev_write_iter -> pwrite64; no attach/suspension.
+Evidence points to writes delayed after admission under sustained scans.
+The ready selector rarely queues requests, so its admission priorities do
+not provide effective device service priority here. Do not claim bandwidth
+control or accept A's improvement as joint success.
+
+User's order remains unchanged: finish E, then full TX on the frozen revision.
+No new optimization, rebuild, setting change or stop. Matrix346467/exec35350
+still owns E completion/reopen/archive, then restore and TX.
+
+ACTIVE UPDATE 2026-10-20T19:22:26Z: E15 native RUNNING, fresh1B load.
+Native519633/start ticks293451505, main519479, unit
+axiom-ycsb-range-e-ready-e-v15-jxuHSQ.service. Packet ready-e-v15.jxuHSQ;
+native identity and resource samples recorded. At20s load97015503 records.
+Complete1B load+30ME, then TX on the same revision. Matrix owner346467/
+exec35350 remains active. No stop authorization, no scheduler/build detour.
+
+ACTIVE UPDATE 2026-10-20T19:20:22Z: A15 COMPLETE; E15 LAUNCHED.
+A15 normal exit19:19:15Z, all1B operations PASS; separate10k reopened reads/
+decode PASS. Full load261.954s/3,817,470/s; A644.572s/1,551,420/s,
++11.1531% vs v12 and+2.8118% vs v14. Cleanup2.30513s. Whole-run point-read
+admission0.074326us/disk read vs16.7750us baseline; average queued callers
+0.03278 vs6.63452. Read mean120.06us,p99421.63us,p99.91340.41us;
+update mean2.25us,p9913.21us,p99.967.07us. Peak RSS2162936KiB.
+Routing live peak10.78976bpe excluding fences, final10.24783; zero duplicates.
+Settled-close negative FPR0.047438/1M probes. Reopen does not emit a final
+negative probe; do not invent one. Normal20s admission capture is preserved
+in wait-diagnostic-190858 (zero sampled admission sleepers).
+Archive kv-a-v15-completed.tar.gz SHA
+8b868d1ce3f58c81bcd77213950012186ba2e736bd8bb9c64081a020cf797541,
+77 files verified. Completed A catalog
+ce2da562702bc4d315e2ffef7b28ae19ac4f8764fd7f248564cd87e01b15c741.
+Assessment copied into this checkpoint directory.
+
+Owner346387/exec63568 completed/reaped0. Matrix owner346467/exec35350
+automatically launched E at19:19:55Z, main519479:
+axiom-ycsb-range-e-ready-e-v15-jxuHSQ.service,
+packet kv/runs/ready-e-v15.jxuHSQ. Startup configuration/backup checks run
+before fresh1B load+30ME; native not yet observed at19:20:22Z.
+No intervening engine edits/builds. No stop authorization. Next: complete E,
+reopen/archive/assess it, restore original pool and complete600+1800 TX.
+Transactional performance remains the primary acceptance requirement.
+
+ACTIVE UPDATE 2026-10-20T19:04:21Z: A15 native RUNNING, fresh1B load.
+Native PID508021/start ticks293344820, main507888, unit
+axiom-ycsb-eval-static-a-ready-v15-Zf9Xzd.service. Exact identity saved in
+kv/runs/ready-v15.Zf9Xzd/native-identity.json. Original backup and completed
+A14 catalog verified before reuse. Resource samples started; no errors.
+User reinforced supervisor/research-director role and explicit instructions.
+Follow A -> E -> TX on this frozen revision; no new optimization detours.
+No stop authorization. Existing completion/assessment/matrix owners remain.
+
+ACTIVE UPDATE 2026-10-20T19:02:34Z: A15 LAUNCHED; startup checks running.
+Unit axiom-ycsb-eval-static-a-ready-v15-Zf9Xzd.service, main PID507888,
+started19:02:08Z; packet kv/runs/ready-v15.Zf9Xzd. Native is not present yet.
+All benchmark builds and small model/configuration checks passed. Qualified
+archive verified2460 files,103079568 bytes:
+/home/ubuntu/axiom-pressure-service-results.20261020/qualified-ready-v15.tar.gz
+SHA c07da3580ee28caf146a029786bb156ed1e1cb9af63e86316bf16e395dda4433.
+Owner346387/exec63568 -> prepare501173 -> completion507891; matrix owner346467/
+exec35350 waits for full A assessment, then runs E and transactional mode.
+No stop issued or authorized. Record exact native identity when available;
+complete all three on this frozen revision with no scheduler changes between.
+
+ACTIVE UPDATE 2026-10-20T19:01:36Z: explicit user ordering A15 -> E15 -> TX15.
+Standing user direction: treat directions as orders, not loose commentary.
+Recorded in /home/ubuntu/.codex/AGENTS.md. No optimization or rerun detours
+ahead of explicitly ordered work.
+User objected that another scheduler change preceded the requested E/TX checks.
+Acknowledged the wrong ordering; no E/TX evidence exists for v14. Before any
+pending launch was blocked or process stopped, the user explicitly instructed:
+"No, just go ahead with the new A launch, fuck it. but then do E and tx".
+Continue existing v15 owners unchanged. No scheduler changes between the
+three runs. Both benchmark compilations pass; driver linking/model checks are
+finishing. No benchmark is active yet and no stop was issued.
+
+ACTIVE UPDATE 2026-10-20T18:59:36Z: v15 qualification PASS; benchmark builds running.
+Focused macro-off/ASan/UBSan/TSan, all248 release,42 pressure integration and
+140 ASan/UBSan tests passed. Qualification finished18:59:12.79Z,832.96s
+after starting; no allowlist, deadline change or benchmark setting change.
+These suites qualify the revised engine once, not separately for each benchmark
+executable. KV/TX retain their established compilation profiles and get small
+native configuration/model checks before representative runs.
+
+Owner continue_ready_v15.py PID346387/exec63568 now runs prepare_ready_v15.py
+PID501173; status preparation-ready-v15.json and benchmark-build-v15.json.
+Matrix owner346467/exec35350 still waits for complete A assessment, then
+automatically completes E and transactional mode before joint review.
+No active benchmark yet, no stop authorization. Source manifest remains
+a46c8be9a33447942785372af30d0c9b73052ce1c84cc183fc5dab8618752ce4.
+Next: finish exact benchmark builds/model checks, verify qualified archive,
+launch full A15, record native identity and measure same-pipeline waiting.
+Preserving transactional performance remains the priority; no further
+performance edits before all three results.
+
+ACTIVE UPDATE 2026-10-20T18:45:40Z: A14 COMPLETE; v15 full qualification running.
+User clarified joint acceptance: preserving transactional performance is the
+priority; E need not reach150k/s. Report modest E regressions explicitly.
+After the already-prepared v15 correction, measure A/E/TX before further
+performance changes. Never accept A alone or trade correctness/memory away.
+
+A14 exited normally18:42:17Z:1B load257.823s/3,878,620/s,1BA662.695s/
+1,508,990/s (+8.1132% vs v12). Cleanup2.15851s; all1B operations and separate
+10k reopened reads/decode PASS. Peak RSS2,069,500KiB; read mean123.34us,
+p99433.92us/p99.91324.03us; update mean2.27us,p9913.04us,p99.968.22us.
+Whole-A read admission16.522us/disk read, I/O179.987us. Same-pipeline waiting
+remains and motivated v15. Raw retains completed A14, catalog
+cb32d9d7cb80142541b48229b29545874e14433369ff1085c7049aae37e899a1.
+Archive /home/ubuntu/axiom-pressure-service-results.20261020/kv-a-v14-completed.tar.gz
+SHA7e1b5c27496837fa30d1535c573e4e74c994994cdb83e51373359dd92d07b060.
+
+A14 settled-close FPR0.066753 from1M negative probes; after the separate
+reopen it is0.028710. Preserve both; v12 andv13 A/reopen suppressed their
+final probes because close cancelled unfinished compaction. No matched
+baseline A FPR measurement exists. Final candidate quality remains to assess.
+Live peak routing10.0462bpe excluding fences; settled9.95335, no duplicates.
+
+The report parser initially assumed interrupted-close routing metadata and
+failed on the valid settled-close rows. Both forms now require their actual
+evidence. Original parser/log/failed owner states retained in
+ready-v14/assessment-attempt1; reporting recovery receipt
+ready-v14/assessment-recovery.json. No engine rerun or test relaxation.
+Qualification owner181346/exec22105 and initial v15 waiting owner345107/
+exec26716 exited1/reaped. Their failed records are preserved; A14 assessment
+is now complete. Initial matrix launch likewise refused the upstream report
+failure before any E/TX action.
+
+Current v15 owner346387/exec63568 runs continue_ready_v15.py; validator346393,
+status validation-v15.json / continuation-ready-v15.json. Frozen manifest
+a46c8be9a33447942785372af30d0c9b73052ce1c84cc183fc5dab8618752ce4.
+Focused macro-off/ASan/UBSan/TSan PASS; passed-build cache reclamation runs
+before full248 release/42 pressure/140 sanitizer gates and exact benchmark builds.
+New matrix owner346467/exec35350 runs complete_matrix_v15.py, waiting for
+V15_A_COMPLETE_ASSESSED, then full E15, assess E, restore whole original pool,
+full TX15, assess TX. Status matrix-v15.json. No active benchmark and no stop
+authorization. No further performance changes before the A/E/TX results.
+
+ACTIVE UPDATE 2026-10-20T18:38:52Z: A14 RUNNING; next correction prepared.
+Native334740/ticks293121632, main334596, unit
+axiom-ycsb-eval-static-a-ready-v14-OWdN0s.service, packet ready-v14.OWdN0s.
+Full load257.823s/3,878,620/s; at460s A691,444,020/1B. Complete normally.
+No stop authorization. Current owner181346/exec22105 retains completion,
+separate reopen/decode, evidence archive and full A assessment.
+
+Capture wait-diagnostic-183158:40samples/19.503s,14.05ms capture/sample;
+get440,445 disk reads/s,15.922us admission,174.396us I/O time,
+5.2 sampled sleepers,78.8 issued reads;29.13% contended but0.0684% mixed
+ready selection. Compared with v13 normal-window28.572us admission, this
+reduces waiting but leaves a same-pipeline dependency. Periodic counters at
+elapsed697122ms show16 callers waiting with zero compaction I/O outstanding.
+CPU capture15.64 cores, no individual sampled thread above0.158 core.
+
+Worktree v15 modifies ONLY pressure_io_gate.h and test_io_scheduler_outstanding.cpp
+relative to frozen corrected v14. Idle same-pipeline arrivals now use read-only
+sharing; published requests or an active mixed selector close that path.
+The last-pipeline hint changes neither pressure nor capacity nor service debt.
+Existing tests retained; added idle-state concurrency/queue-creation regression.
+Not yet compiled/tested. Frozen running v14 is unchanged.
+
+Prepared coordinator continue_ready_v15.py PID345107/exec26716 is WAITING for
+the v14 owner's V14_A_COMPLETE_ASSESSED state. It then freezes v15, runs all
+correctness gates, builds exact profiles, archives, and completes/assesses A15.
+No build/test work during A14. Plan ready-v15/plan.json; status
+continuation-ready-v15.json. It preserves all existing benchmark settings and
+uses retained v12 controls. Before new builds it archives metadata and reclaims
+only inactive reproducible ELF/static caches from fully passed v13 release and
+corrected v14 release/sanitizer trees. Failure evidence and benchmark binaries
+are preserved. E14/TX14 scripts remain unused; the selected final candidate
+still requires E and transactional validation. Parent objective remains open.
+
+ACTIVE UPDATE 2026-10-20T18:27:02Z: A14 native is RUNNING its fresh1B load.
+Native PID334740/start ticks293121632, exact identity saved in
+kv/runs/ready-v14.OWdN0s/native-identity.json. Main334596, unit
+axiom-ycsb-eval-static-a-ready-v14-OWdN0s.service; no stop authorization.
+Build/test launch14m30s after corrected validation started; startup verification
+added about118s before native execution. Same frozen source/settings as recorded.
+Collect process/device counters and a normal-A admission/concurrency capture;
+complete the full run before assessment. Owner exec22105 remains active.
+
+ACTIVE UPDATE 2026-10-20T18:25:49Z: corrected v14 A LAUNCHED.
+Unit axiom-ycsb-eval-static-a-ready-v14-OWdN0s.service, main PID334596,
+started18:24:56Z. Packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/ready-v14.OWdN0s.
+At18:25:49Z the exact configuration check passed; original backup verification
+is running before storage replacement and load. No native benchmark PID yet.
+Both benchmark builds and workload/model checks PASS; qualified source, binaries,
+tests and tooling archived and verified in qualified-ready-v14.tar.gz.
+Owner PID181346/exec22105 retains normal completion/reopen/archive/assessment.
+Monitor monitor_kv_a_v14.py a-v14, then measure_kv_a_v14.py. Record the native
+identity as soon as present. No stop authorization. Complete the full1B load
+and1BA, including any slow windows. E14/TX14 remain unlaunched and required
+before final acceptance of the pressure scheduling change.
+
+ACTIVE UPDATE 2026-10-20T18:23:44Z: corrected v14 qualification attempt2 PASS.
+All focused macro-off/ASan/UBSan/TSan checks, 248 release tests, 42 pressure
+integration tests, and 140 ASan/UBSan tests passed. Qualification took 691.6s:
+release compilation 40.4s, release tests 126.9s, pressure tests 98.2s,
+sanitizer compilation 51.3s, sanitizer tests 367.7s. No failure allowlist,
+deadline change, or benchmark configuration change.
+Owner qualify_corrected_v14.py PID181346/exec22105 now runs
+prepare_ready_v14.py PID328135. KV benchmark build passed in54.1s;
+transactional benchmark build is active. Exact profile/model checks and
+qualified archive verification must pass before A14 launches automatically.
+No benchmark is active yet; no stop authorization. Next: complete A14,
+including cleanup/reopen/archive/assessment, then E14 and TX14 as appropriate.
+The parent pressure scheduling performance objective remains open.
+
+ACTIVE UPDATE 2026-10-20T18:11:26.541101+00:00: corrected v14 qualification attempt2 RUNNING.
+Owner qualify_corrected_v14.py PID181346, exec22105; validator181353. State
+qualification-corrected-v14.json / validation-v14.json; focused macro-off,
+ASan/UBSan and TSan PASS, release rebuilding. Automatic A launch remains gated
+on every release/pressure/sanitizer check plus exact benchmark model/config checks.
+New source-v14 manifest8a36c1695b17e39380651aa2dfacd9c5f412a650002e6aac2d37e98bf9dc6d3d.
+Original immutable source renamed source-v14-attempt1; original source/binaries,
+failed248/140 results, diagnostics and CTest metadata archived and verified in
+/home/ubuntu/axiom-pressure-service-results.20261020/qualification-v14-attempt1.tar.gz.
+Receipt ready-v14/attempt1-receipt.json. No failure ignored or test timeout changed.
+
+Upper fusion failure reproduced1/12 under original12-process sanitizer concurrency.
+Exact-binary stack: ready-v14/upper-fusion-parallel-180528/5/stacks.log, worker
+blocked in OptionalCompactionIo::Acquire before AsyncPageWriter::Submit, writer
+idle in cv_work wait. Merge telemetry:29.241538743s rate wait, minimum86.6154B/s,
+zero ingest, mean caller idle0.00793. This older per-merge limiter hid ready work
+before the shared pressure selector. Another12-process diagnostic had no failure;
+all outcomes retained, no retry-to-green qualification claim.
+
+Correction: pressure mode uses per-merge accounting without rate/share delays,
+and dispatches independent ranges through the existing bounded executor without
+earlier idle-derived range delays. Optional work classification, all buffer/worker
+bounds, configured settings, publication/recovery and exact permit returns remain.
+Other scheduler modes retain existing rate/share behavior. New deterministic test
+holds one request and requires a second to be ready despite zero old rate/share.
+Existing fusion assertions/timeouts unchanged; continuation test only checks raw
+SST geometry while closed before reopening starts legitimate promotion.
+
+Next: full qualification -> complete A14 -> assess, then E14 and TX14 required.
+No benchmark currently active, no stop authorization. Raw retains completed v13A;
+original whole-pool backup intact. Parent performance objective remains open.
+
+ACTIVE UPDATE 2026-10-20T18:04Z: v14 qualification FAILED, no benchmark launched.
+Release 247/248: database_get_continuation inspected raw SST files after reopen
+started a legitimate promotion. Worktree correction checks the identical geometry
+while closed, then reopens and retains all read/value assertions and settings.
+Pressure integration 42/42 PASS; ASan/UBSan 139/140, upper_cohort_fusion FAILED:
+three merge ranges completed in ~0.25s, fourth remained unfinished until 30s
+assertion. Cause under investigation; no timeout/assertion changes or allowlist.
+Original continue_ready_v14.py PID7038/exec18881 exited1/reaped; validator7743
+finished18:02:42Z. Retry coordinator158911/exec56485 refused the unexpected second
+failure and exited1/reaped BEFORE changing source/logs or launching a benchmark.
+Frozen source-v14 remains original attempt1; old manifest94526e4...8b0c unchanged.
+Diagnostic script diagnose_upper_fusion_v14.py runs the exact failed sanitizer
+binary with pressure enabled and captures unfinished worker stacks. Its timings
+are diagnostic only. No active benchmark, no stop authorization, raw completed
+v13 A and original backup unchanged. Parent KV/TX objective remains open; next
+resolve the stall, qualify corrected source, then same-settings A/E/TX.
+
+ACTIVE UPDATE 2026-10-20T17:50:20.384338+00:00: v13 A COMPLETE.
+Full1B load275.072s /3,635,410 inserts/s; full1BA715.158s /1,398,290 ops/s,
++0.18198% vs retained v12 A. Cleanup0.596515s; peak RSS2,249,896KiB;
+read mean130.80us/p99495.36us/p99.9928.77us. No errors. Separate10k read/decode
+reopen PASS, completed archive verified: /home/ubuntu/axiom-pressure-service-results.20261020/kv-a-v13-completed.tar.gz
+SHA 7c098247c357522e1c4101a9c21962313c604f4253be5b008c2d42ce26f15f42.
+Native4189815 from unit axiom-ycsb-eval-static-a-ready-v13-MFWtOs.service
+exited normally17:48:18Z; main4189571, ticks292790926. No stop issued.
+Exec72413 completed/reaped0. Raw currently holds completed v13 A; catalog
+b635a123ba867a9b482e4d97c5ab3b9d097715acc67777a40b398e9f71036144. Original whole-pool backup retained.
+
+V13 whole-run admission8,276.027 summed thread-seconds (29.2567us/disk read),
+versus4,753.362 (16.7750us/read) v12. I/O scope179.0737us versus191.6803us.
+Full throughput is effectively unchanged and load is slower; not accepted as
+final fix. Slow-window capture improved read concurrency (86.05 issued,2.8sleeping
+vs retained65.27/24.56), but normal same-pipeline serialization is unnecessary.
+Two capture receipts and full assessment retained, including all caveats.
+
+Revision v14 FROZEN; only pressure_io_gate.h and its test differ from v13.
+Source /mnt/nvme1/axiom-pressure-service.20261020/source-v14, manifest SHA94526e4dac3cf74a4661f39ca9ddf10d58397629d55940846a8c8244e75f8b0c.
+Concurrent same-pipeline admission; queued work closes that path and mixed ready
+selection retains pressure/cost ordering. No configuration or capacity changes.
+Focused macro-off/ASan/UBSan/TSan PASS. Full release build now running.
+Owner continuation_ready_v14.py PID7038, exec18881 -> validate-v14.py PID7743.
+State continuation-ready-v14.json, validation-v14.json. After all gates PASS,
+coordinator builds exact benchmark profiles, archives and runs candidate A.
+A14 backup guard requires this completed v13 A archive/reopen/catalog. No new
+control. No benchmark is currently active; no stop authorization.
+
+Only passed v11 RELEASE and v13 SANITIZER ELF/static compilation caches reclaimed;
+all logs/metadata/sources/benchmark binaries retained. Failed v11 sanitizer cache
+untouched. Cache receipt ready-v14/cache-reclamation.json. Free~31GiB before
+release build; sufficient space planned for release+sanitizer+test scratch.
+Next: qualify v14, complete/assess A14, then E and TX if the correction passes.
+E/TX scripts are prepared but neither launched nor scheduled. Parent KV/TX
+performance objective remains open; do not stop after one candidate arm.
+
+ACTIVE UPDATE 2026-10-20T17:44Z: v13 A is still RUNNING, unchanged frozen binary.
+Unit axiom-ycsb-eval-static-a-ready-v13-MFWtOs.service; main4189571,
+native4189815/start ticks292790926; launched17:29:38Z. No stop authorization.
+At17:43:01Z: 572,500,771/1B A, cumulative1,467,950.7/s, load3,635,410/s.
+Packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/ready-v13.MFWtOs.
+Coordinator exec72413 still owns completion/reopen/archive. Complete normally.
+
+Read-only exact-binary capture wait-diagnostic-173828: 40samples/19.50s,
+15.53ms capture/sample; point-read admission28.572us/disk read, service179.240us;
+10.575 sampled sleepers and72.475 issued reads; device mean67.125 active I/Os.
+43.20% read admissions contend; only1.78% share a captured ready set with another
+pipeline. Maintenance reads do compete with callers:39.94% of their admissions.
+No attach, suspension, configuration change, or device-capacity claim.
+
+Identified removable dependency: v13 exclusively owns selection even when all
+ready requests belong to one pipeline. Worktree revision v14 allows concurrent
+same-pipeline admission; queued work disables sharing, preserving ordered mixed
+selection and all completion independence. A deterministic regression holds the
+admission owner and requires other callers to proceed, then publishes maintenance
+and requires pressure ordering. Only pressure_io_gate.h and its test changed
+since frozen v13; no build/test load during the active A benchmark. Revision is
+not yet qualified/frozen. Do not run v13 E/TX with this known unnecessary waiting.
+Next: finish A and archive/assess; qualify v14, run candidate A/E/TX at unchanged
+settings against retained v12. No fresh control, no commit authorized.
+
+ACTIVE UPDATE 2026-10-20T17:30Z: v13 all correctness gates PASS after the
+full clean sanitizer retry (140/140). Initial disk-exhausted attempt retained;
+no assertions weakened or failures allowlisted. Release248 + pressure42 and
+focused macro-off/ASan/UBSan/TSan passed. Exact KV and TX benchmark builds and
+workload correctness/model checks passed. Qualified evidence archived before
+launch at /home/ubuntu/axiom-pressure-service-results.20261020/qualified-ready-v13.tar.gz.
+
+Candidate A launched: unit axiom-ycsb-eval-static-a-ready-v13-MFWtOs.service,
+main PID4189571, started2026-10-20T17:29:38Z, packet
+/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/ready-v13.MFWtOs.
+At17:30:18 it was in the startup safeguards; native PID not yet present.
+No stop authorization. Complete normal1B load +1BA, then separate10k read/decode
+reopen and archive. Same validated v12 A configuration; source immutable v13.
+Native identity will be recorded in packet/native-identity.json by
+monitor_kv_a_v13.py a-v13. measure_kv_a_v13.py reads that exact identity.
+Coordinator exec72413 owns retry_sanitizer_v13.py -> prepare_ready_v13.py ->
+complete_kv_a_v13.py; statuses preparation-a-v13.json, preparation-ready-v13.json,
+completion-kv-a-v13.json. Monitor every40-50s, including slow intervals.
+
+Readiness counters quantify actual competing classes; do not credit pressure
+priority for merely removing old waits. Assess full A with assess_kv_a_v13.py,
+then decide next candidate action. E and transactional validation remain required
+before declaring the KV/TX scheduling objective satisfied. No fresh control.
+
+ACTIVE UPDATE 2026-10-20T17:21:42.829223+00:00: v13
+release248 and pressure-integration42 PASS. Full sanitizer attempt1 was invalidated
+by filesystem exhaustion (including truncated logs), not accepted. Its32 failed
+test names, original state and surviving CTest metadata are preserved under
+ready-v13/sanitizer-attempt1. Unchanged flush_version_groups separately reran PASS.
+No fixture assertion, engine source, configuration or acceptance criterion changed.
+
+Only reproducible inactive build-cache artifacts and63 closed correctness-fixture
+directories from the completely passing v12 test intervals were reclaimed. Frozen
+source, actual benchmark binaries, logs/results, all candidate failure artifacts,
+and original whole-pool backup remain. Exact remediation receipts in ready-v13/.
+
+A full140-test ASan/UBSan retry is now running, same binary, argv and environment.
+Owner PID4135908, CTest PID4135910; exec72413 runs
+retry_sanitizer_v13.py, then automatically restarts prepare_ready_v13.py ONLY after
+the full gate passes. The original qualification exec78977 and preparation
+exec36069 exited1 and were reaped. preparation-ready-v13.json currently records
+that OLD failure until the new preparation begins; use validation-v13.json and
+ready-v13/retry-and-benchmark.log for current progress. No benchmark is active,
+no raw data replacement occurred, and no stop authorization exists. The next
+step remains full same-settings A, then E/TX if this candidate remains justified.
+
+ACTIVE UPDATE 2026-10-20T17:06:52.964958+00:00: User authorized implementing pressure-weighted
+selection among ready I/O requests. Parent objective remains strong KV and TX
+performance with the validated configuration and all correctness guarantees.
+
+Candidate v13 changes only include/io_account.h, include/pressure_io_gate.h,
+src/database.cpp telemetry, and tests/test_io_scheduler_outstanding.cpp.
+It removes completion-dependent replenishment gates and orders currently ready
+requests by pressure and device-transfer cost. It adds no depth, worker, memory,
+cache, allocator, storage or compaction setting. Existing submission paths and
+buffer/worker/ring bounds remain. This orders admission, not kernel execution;
+the effect of priority must be measured from actual competing ready requests.
+See ready-selection.md for the decision record and acceptance criteria.
+
+The old test assertions requiring a held I/O to stop independent replenishment
+were replaced because that is exactly the behavior the user asked to remove.
+Deterministic tests now prove independent progress while old I/O is held,
+pressure/cost-sensitive selection, per-pipeline FIFO, finite-arrival progress
+including zero pressure, exact transfer return, and concurrent request lifetime.
+Focused macro-off, ASan/UBSan and TSan PASS. Full release248 PASS; pressure
+integration and full ASan/UBSan qualification are still in progress.
+
+Frozen source /mnt/nvme1/axiom-pressure-service.20261020/source-v13;
+manifest SHA ad238eec27753b437dfd8d655fc5536c6a119f06fd549e4253e6a6814657a21f.
+Qualification exec78977; coordinator exec36069 waits for all gates, then builds
+and qualifies the exact benchmark profiles, archives them, and launches candidate
+A (fresh1B +1BA) with the existing settings. No new control. No benchmark active
+as of this update. No stop authorization. Source remains uncommitted.
+Current raw retains the completed v12 A catalog below; the new replacement guard
+requires its archive/reopen and the original whole-pool backup before formatting.
+The coordinator records preparation-ready-v13.json, preparation-a-v13.json and
+completion-kv-a-v13.json. Continue monitoring through full normal close/reopen,
+then assess before continuing the remaining KV E and TX verification.
+
+Inactive v12 build cache was losslessly archived and tar-diff verified before
+removing only rebuildable ELF/archive files. Source, benchmark binaries, logs,
+results and original pool backup remain intact. Candidate release cache is being
+preserved similarly after its tests to reserve space for the sanitizer build.
+
+ACTIVE UPDATE 2026-10-20T16:26:31.598207+00:00: Requested A COMPLETE.
+Committed v12 unchanged. 1B fresh keys +1B A, same KV config. Full1B operations
+716.459s/1,395,750 ops/s; cleanup0.645675s; exit0/no errors. 10k read/decode
+reopen PASS. 9.058% below historical WAL-on A1,534,770/s, but old engine/5B load/
+scheduler off/sampling differs; not an isolated comparison. Earlier1.65–1.69M
+references were WAL-off/2xmemory and must not be treated as matched controls.
+
+No active benchmark. Prior unit axiom-ycsb-eval-static-a-committed-v12-wn3AlM.service,
+main3975913/native3976045 ticks292267791, exited16:20:54Z. Reopen3987386 is separate,
+finished16:21:25Z. Coordinator3975993/exec10745 completed and reaped0. No stop issued.
+Raw root:disk660, catalog 926ce85b960db0a24f27bf76f345320eb6975044d8e44807cbd3a8d129cff21d.
+Archive /home/ubuntu/axiom-pressure-service-results.20261020/kv-a-v12-completed.tar.gz, SHA 70927bf4e8f5a9a3c88312b3c35b2aa3aebdcfdadc2d8e2871d38d715699c8ce.
+Original whole-pool backup retained. Current assessment and exact evidence under
+bench/checkpoints/20261020-pressure-service/assessment-kv-a-v12.json and README.
+
+Measured added scheduler waiting:4,753.362 summed thread-seconds=9.5068us/logical
+read; mean read latency rises9.62us. Disk-read service191.68us vs190.26 historical.
+Slow56s large compaction sample:24.56 callers waiting for permission to read,
+65.27 in I/O,166us admission/441us service per disk read. Normal sample2.99waiters,
+80.37 in I/O,6.84us/183.73us. I/O completion worker not observed blocked on mutex.
+No proven capacity ceiling or unavoidable tradeoff. Need establish which of that
+added delay can be removed without slowing compaction or losing prior KV/TX gains;
+current evidence is not a counterfactual speedup. No new control authorized.
+
+Final settled routing/FPR suppressed because close cancelled unfinished compaction
+and retained durable sources; do not mislabel live peak as settled. Reopen read
+checks PASS. Broader scheduler goal and historical5B A-F matrix remain open.
+User explicitly requires plain language: no 'parking', 'cohorts', or corporate
+phrasing. Explain which threads wait, for which operation, and why. No new code
+change or follow-on benchmark is active. Current requested A measurement is done.
+
+ACTIVE UPDATE 2026-10-20T16:02:35.690755+00:00: User requested workload A on committed
+v12 (01f0278). Tracked launch axiom-ycsb-eval-static-a-committed-v12-wn3AlM.service;
+packet /mnt/nvme1/axiom-pressure-service.20261020/kv/runs/committed-v12.wn3AlM.
+1B fresh loaded keys, 1B A operations (50% reads/50% updates, Zipfian), same
+validated KV profile as E: 16 load/96 run, WAL on, sharing/rolling off, 608 MiB,
+64 KiB cache, FPR .05, glibc arena16, same raw device. No engine/config changes.
+Startup checks frozen source/binary/effective configuration, original full pool
+backup and archived completed TX v12 catalog before formatting. No stop permission.
+Next: normal completion, error/count checks, separate read/decode reopen and archive.
+Broader scheduler investigation and historical 5B A-F matrix remain open; this
+candidate A run is not a completion claim for either. Durable launch and helper
+hashes: /mnt/nvme1/axiom-pressure-service.20261020/preparation-a-v12.json.
+
 ACTIVE UPDATE 2026-10-20: v12 COMPLETED and USER ACCEPTED FOR COMMIT.
 The user explicitly requested committing the current validated candidate after
 full results, including memory/tail costs, were reported. No new engine changes,

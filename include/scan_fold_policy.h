@@ -26,6 +26,7 @@ public:
         uint64_t now_ns = 0, scans = 0, gets = 0, runs = 0, pages = 0, get_pages = 0;
         uint64_t scan_io_pages = 0, scan_io_ns = 0, get_io_pages = 0, get_io_ns = 0;
         uint64_t scan_io_ops = 0, get_io_ops = 0;
+        uint64_t outstanding_scan_transfers = 0;
         uint64_t process_cpu_ns = 0;
         uint32_t cpu_count = 1;
         uint64_t geometry_epoch = 0;
@@ -79,6 +80,12 @@ public:
         const double pages_per_run = runs > 0 ? std::min(1.0, pages / runs) : 0;
         const double avoidable_pages = std::min(pages, excess_runs * pages_per_run);
         const double io_pages = static_cast<double>(sample.scan_io_pages - previous_.scan_io_pages);
+        // A waiting physical wave remains demand. In particular, feedback that
+        // withholds scan replenishment must not erase its own pressure merely
+        // because no wave finishes during this observation. Point traffic
+        // below is still observed normally and can immediately dominate it.
+        const bool pending_without_completion = sample.outstanding_scan_transfers != 0 &&
+            scans == 0 && sample.scan_io_ops == previous_.scan_io_ops;
         const double io_fraction = pages > 0 ? std::min(1.0, io_pages / pages) : 0;
         const double alpha = 1.0 - std::exp(-seconds / 1.0);
         write_rate_ = static_cast<double>(sample.writes - previous_.writes) / seconds;
@@ -89,10 +96,12 @@ public:
         write_bytes_per_sec_ = write_bytes > write_bytes_per_sec_ ? write_bytes
             : write_bytes_per_sec_ + alpha * (write_bytes - write_bytes_per_sec_);
         write_pressure_pct_ = sample.write_pressure_pct;
-        scan_rate_ += alpha * (scans / seconds - scan_rate_);
+        if (!pending_without_completion) {
+            scan_rate_ += alpha * (scans / seconds - scan_rate_);
+            avoidable_rate_ += alpha * (avoidable_pages * io_fraction / seconds - avoidable_rate_);
+            pages_per_run_ += alpha * (pages_per_run * io_fraction - pages_per_run_);
+        }
         get_rate_ = gets / seconds;
-        avoidable_rate_ += alpha * (avoidable_pages * io_fraction / seconds - avoidable_rate_);
-        pages_per_run_ += alpha * (pages_per_run * io_fraction - pages_per_run_);
 
         // Both sides are foreground device BYTES/SECOND. Timing a multi-page
         // scan wave once but each Get separately previously inverted this
@@ -103,9 +112,10 @@ public:
         // Traffic mix and target benefit are different: the full scan byte
         // stream determines pressure; only removable startup pages determine
         // ReliefPerWorkPage. Discounting both suppressed valid mixed folds.
-        const double scan_pressure = io_pages * 4096.0 / seconds;
+        const double scan_pressure = pending_without_completion ? scan_pressure_
+            : io_pages * 4096.0 / seconds;
         const double point_pressure = point_pages * 4096.0 / seconds;
-        scan_read_bytes_per_sec_ = io_pages * 4096.0 / seconds;
+        scan_read_bytes_per_sec_ = scan_pressure;
         // React immediately to rising point traffic; smooth only its release.
         // This cannot bank old scan demand across a point-heavy workload switch.
         const double share = scan_pressure + point_pressure > 0
@@ -142,7 +152,8 @@ public:
         const bool get_headroom = service_ok(sample.get_io_ops, previous_.get_io_ops,
             sample.get_io_ns, previous_.get_io_ns, get_service_floor_, get_service_ratio_);
         const bool service_headroom = scan_headroom && get_headroom;
-        recent_scans_ = scans > 0 && avoidable_pages > 0 && io_pages > 0;
+        if (!pending_without_completion)
+            recent_scans_ = scans > 0 && avoidable_pages > 0 && io_pages > 0;
         healthy_windows_ = recent_scans_ && cpu_headroom && service_headroom &&
             scan_pressure_share_ > 0.5
             ? std::min(healthy_windows_ + 1u, 2u) : 0u;

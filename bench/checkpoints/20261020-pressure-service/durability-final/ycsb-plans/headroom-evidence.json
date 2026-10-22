@@ -1,0 +1,41 @@
+{
+  "current_1b": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-a-v16.hdgtbW/run.log": {
+      "records": 1000000000,
+      "peak_allocated_bytes": 208365682688,
+      "sha256": "361426a52e3e6cd0a237b55437a7a340c60101da9caf3484aa8064074914aeaa"
+    },
+    "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-e-v16.uYwCaQ/run.log": {
+      "records": 1000000000,
+      "peak_allocated_bytes": 262541410304,
+      "sha256": "0b5dd608990145bfe56e7349038044aa3a50533ef4f72ffc01561faeef325cc3"
+    },
+    "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-b-v16.gFXYL9/run.log": {
+      "records": 1000000000,
+      "peak_allocated_bytes": 197575835648,
+      "sha256": "5257329351ac21e01097a8d7b1a60f5a2dd576a4bb86b9aa869bcf3e2d751d5a"
+    },
+    "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-c-v16.GcQrTW/run.log": {
+      "records": 1000000000,
+      "peak_allocated_bytes": 202307010560,
+      "sha256": "985d69dac1f529f28338fab98ff2976a8d72358c1df714a490d2ad58c7f4ee4f"
+    },
+    "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-d-v16.dfNv14/run.log": {
+      "records": 1000000000,
+      "peak_allocated_bytes": 202891067392,
+      "sha256": "a041e00658568325a1bdc5325df5b73a12154e8194ee33d39c2e1713da1d942c"
+    },
+    "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-f-v16.ClpHoo/run.log": {
+      "records": 1000000000,
+      "peak_allocated_bytes": 206886141952,
+      "sha256": "9967c2147b122ddb5ad26d3386c217eef07a39652cf9d24a62fe3d0e29aa6340"
+    }
+  },
+  "prior_5b": {
+    "path": "/mnt/nvme1/axiom-peak-space-5b-queue.V4lvYfHP/final-storage-peak.json",
+    "sha256": "c640694500c08ebd0d16705c5a985af999de36cfefaa11a4d6fb56a9ef98c54b",
+    "peak_allocated_bytes": 1210301022208
+  },
+  "max_1b_peak_allocated_bytes": 262541410304,
+  "max_5b_estimate_bytes": 1312707051520
+}

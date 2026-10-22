@@ -197,14 +197,19 @@ Status Database::Write(const WriteBatch& batch) {
 }
 
 Status Database::Write(const WriteOptions& options, const WriteBatch& batch) {
-    const auto status = WriteBatchImpl(options, batch);
+    uint64_t mark = 0;
+    auto status = WriteBatchImpl(options, batch, false, &mark);
+    if (status.ok() && options.sync) status = WaitForWal(mark);
     if (options.no_slowdown && status.IsBusy())
         no_slowdown_rejections_.fetch_add(1, std::memory_order_relaxed);
     return status;
 }
 
-Status Database::WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch) {
-    const auto status = WriteBatchImpl(options, batch, true);
+Status Database::WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch, uint64_t* durable_mark) {
+    uint64_t mark = 0;
+    auto status = WriteBatchImpl(options, batch, true, &mark);
+    if (durable_mark) *durable_mark = mark;
+    else if (status.ok() && options.sync) status = WaitForWal(mark);
     if (options.no_slowdown && status.IsBusy())
         no_slowdown_rejections_.fetch_add(1, std::memory_order_relaxed);
     return status;
@@ -235,12 +240,13 @@ bool Database::ReclaimRetiredBatchEmpty(bool wait) {
 }
 
 Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch,
-                                bool key_owned) {
-    if (options.sync)
-        return Status::NotSupported("synchronous write acknowledgement is not implemented");
-    if (batch.Count() == 0) return Status::OK();
-    if (!config_.disable_wal)
-        return Status::NotSupported("atomic batch WAL framing is not implemented");
+                                bool key_owned, uint64_t* wal_mark) {
+    if (options.sync && config_.disable_wal)
+        return Status::InvalidArgument("sync requires WAL enabled");
+    if (batch.Count() == 0) {
+        if (wal_mark) *wal_mark = wal_ring_enq_.position.load(std::memory_order_acquire);
+        return Status::OK();
+    }
     if (config_.record_format_version != kTypedRecordFormat)
         return Status::NotSupported("atomic batches require typed records");
     BatchValidation validation(config_.merge_operators.get());
@@ -248,7 +254,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
     if (!valid.ok()) return valid;
     if (validation.range_count == 0)
         return WritePointBatchImpl(options, batch, validation.bytes,
-                                   validation.has_merges, key_owned);
+                                   validation.has_merges, key_owned, wal_mark);
 
     try {
         auto batch_lock = LockBatchPreparation(options.no_slowdown);
@@ -415,6 +421,9 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
             batch.Count() - 1 > kMaxRecordSequence - publication.first())
             return Status::InvalidArgument("record sequence space exhausted");
 
+        const auto logged = EnqueueWalBatch(options, batch, publication.first(), wal_mark);
+        if (!logged.ok()) return logged;
+
         // Constant-size metadata and ownership handoff. Records are already
         // copied, ordered within each key, and immutable. Earlier point
         // reservations are not a dependency of this publication.
@@ -437,6 +446,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         queue_lock.unlock();
         range_publication.Complete();
         publication.Publish();
+        RotateWALAsync();
         active_lock.unlock();
         foreground_write_counters_[0].bytes.fetch_add(validation.bytes, std::memory_order_relaxed);
         foreground_write_counters_[0].operations.fetch_add(batch.Count(), std::memory_order_relaxed);
@@ -452,7 +462,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
     }
 }
 Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
-                                     size_t bytes, bool has_merges, bool key_owned) {
+                                    size_t bytes, bool has_merges, bool key_owned, uint64_t* wal_mark) {
     try {
         // Pacing reserves time on one common atomic clock. It needs no batch,
         // shard or publication ownership, just as for ordinary point writes.
@@ -473,6 +483,8 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
                     return Status::InvalidArgument("record sequence space exhausted");
                 if (point_batch_publication_test_hook_)
                     point_batch_publication_test_hook_(batch.Count());
+                const auto logged = EnqueueWalBatch(options, batch, first, wal_mark);
+                if (!logged.ok()) return logged;
                 auto epoch = range_write_epoch_.Begin();
                 append.Publish(first);
                 return Status::OK();
@@ -628,6 +640,7 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
             active_memtable_set_.store(nullptr, std::memory_order_release);
             seal.set = nullptr;
             queue_lock.unlock();
+            RotateWALAsync();
             flush_backlog_cv_.notify_all();
             active_memtable_set_.store(AcquirePreparedMemtableSet(AdaptiveSetBytes(),
                 successor_shards, options.no_slowdown), std::memory_order_release);

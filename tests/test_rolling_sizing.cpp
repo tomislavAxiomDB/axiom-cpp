@@ -26,6 +26,18 @@
 namespace axiom {
 struct RollingSizingTestPeer {
     static inline std::shared_ptr<const BucketMetadata> pinned_image;
+    static void BottomSiblingPlan(Database& db, bool scan_driven) {
+        if (!db.CanGrowYoungResident(2, false) || !db.CanGrowYoungResident(2, true))
+            throw std::runtime_error("small bottom sibling has no growth path");
+        if (db.TierWantsMerge(3, 4))
+            throw std::runtime_error("count-based bottom demand bypassed small sibling growth");
+        if (scan_driven) {
+            const auto plans = db.SnapshotScanFoldTopology(4);
+            if (std::none_of(plans.begin(), plans.end(), [](const auto& p) {
+                    return p.source_tier == 2 && p.grow_resident;
+                })) throw std::runtime_error("scan plan excluded small bottom sibling");
+        }
+    }
     static void HoldReference(Database& db, bool held) {
         std::lock_guard<std::mutex> lock(db.compacting_mutex_);
         if (held) {
@@ -207,7 +219,7 @@ void Unchanged(const std::vector<Stamp>& stamps) {
 void Add(const fs::path& dir, Model& model, size_t residents, size_t feeders, unsigned round,
          size_t resident_records = 512, size_t feeder_records = 512,
          bool upper = false, bool stable_upper = false, size_t older_records = 0,
-         bool full_bottom = false) {
+         bool full_bottom = false, size_t bottom_young_records = 65536) {
     if (round == 0) {
         fs::create_directory(dir);
         // Seed an empty, valid four-tier durable layout before any run exists.
@@ -245,7 +257,8 @@ void Add(const fs::path& dir, Model& model, size_t residents, size_t feeders, un
         // one bottom run so they isolate preterminal growth; the count-due
         // case is CountFullBottomMerges.
         if (upper || full_bottom) {
-            write(upper ? 4 : 3,2,0,65536,1); write(upper ? 4 : 3,2,65536,65536,2);
+            write(upper ? 4 : 3,2,0,65536,1);
+            write(upper ? 4 : 3,2,65536,bottom_young_records,2);
         } else {
             write(3,2,0,131072,1);
         }
@@ -401,10 +414,9 @@ void FullCohortPromotes(const fs::path& dir) {
     Check(db,model,true); db.Shutdown();
     axiom::Database reopened(Config(dir)); Check(reopened,model,true); reopened.Shutdown();
 }
-// A full bottom under a full preterminal cohort is due by count even though
-// the cohort is far below one bottom run of mass: required bottom work is not
-// held for mass. The merge runs, the bottom is rewritten (or the tree deepens),
-// and every row survives, including after reopen.
+// A full bottom with similarly sized siblings still progresses under demand,
+// even when the incoming tier is much smaller. Its merge or depth growth must
+// not be blocked by the small-sibling replacement rule.
 void CountFullBottomMerges(const fs::path& dir) {
     Model model; Add(dir,model,4,0,0,512,512,false,false,0,true);
     const auto bottom = Bottom(dir);
@@ -429,6 +441,95 @@ void CountFullBottomMerges(const fs::path& dir) {
               << "s\n";
     Check(db,model,true); db.Shutdown();
     axiom::Database reopened(Config(dir)); Check(reopened,model,true); reopened.Shutdown();
+}
+// Same geometry as the observed 164 GB + 9.6 GB bottom: the younger run is
+// much smaller. Required writes and scan-funded arrivals must replace that
+// run without touching its older sibling, adding a level or widening routes.
+std::pair<uint16_t,uint16_t> BottomSiblingIds(const fs::path& dir) {
+    axiom::BucketIdAllocator alloc(dir.string(),27,{{0,3},{4,11},{12,19},{20,27}});
+    std::error_code ec;
+    Require(alloc.Load(ec) && !ec,"load bottom sibling identities");
+    const auto runs = alloc.GetCompleteRunsInTier(3);
+    Require(runs.size() == 2,"bottom sibling count");
+    return {static_cast<uint16_t>(runs.front().id),static_cast<uint16_t>(runs.back().id)};
+}
+void SmallBottomEligibility(const fs::path& dir) {
+    Model model; Add(dir,model,3,0,0,512,512,false,false,0,true,4096);
+    axiom::Database db(Config(dir));
+    axiom::RollingSizingTestPeer::BottomSiblingPlan(db,false);
+    Check(db,model,true); db.Shutdown();
+}
+void SmallBottomSibling(const fs::path& dir, bool optional, bool full_source = false) {
+    Model model;
+    // Seed actual upstream demand. Seven upstream runs plus a new L0 close
+    // instead trigger a valid growth job one level higher and never demand
+    // this edge. Eight complete upstream runs exercise this edge directly.
+    Add(dir,model,optional ? 1 : full_source ? 4 : 3,optional ? 0 : 8,0,
+        optional ? 2048 : 512,512,false,false,0,true,4096);
+    const auto [older, young] = BottomSiblingIds(dir);
+    const auto large = Bottom(dir,older,1);
+    // Required work may begin as soon as Database starts its workers. Arm
+    // the existing publication/retirement gate before that, not after open.
+    axiom::test::CompactionRetirementGate::Arm(dir.string(),"bucket-"+std::to_string(young));
+    axiom::Database db(Config(dir,optional));
+    bool held = true;
+    try {
+        if (optional) axiom::RollingSizingTestPeer::BottomSiblingPlan(db,true);
+        else Require(!db.CompactionQuiescent(),"required bottom growth invisible to drain");
+        Require(Until([&] {
+            Check(db,model,false,optional);
+            return axiom::RollingSizingTestPeer::Published(db,young);
+        }), "small bottom sibling did not absorb incoming work");
+        Require(axiom::RollingSizingTestPeer::SelectedPublication(db,young),
+                "bottom growth did not preserve the selected logical route value");
+        Require(db.GetBucketIdAllocator()->NumTiers() == 4,
+                "small bottom sibling caused another level");
+        // Publication deliberately precedes withdrawing the old allocator
+        // entry. During that interval both physical generations are complete
+        // and name the same logical value. Wait for withdrawal while the
+        // directory-sync gate keeps this exact replacement open for inspection.
+        Require(Until([&] {
+            Check(db,model);
+            const auto runs = db.GetBucketIdAllocator()->GetCompleteRunsInTier(3);
+            Require(std::all_of(runs.begin(),runs.end(),[](const auto& run) {
+                return run.route_value == 20 || run.route_value == 21;
+            }), "bottom publication introduced another logical route value");
+            return runs.size() == 2 && std::none_of(runs.begin(),runs.end(),[young](const auto& run) {
+                return run.id == young;
+            });
+        }), "bottom growth changed logical run count or failed to withdraw its old generation");
+        const auto window = db.GetTRLMap()->GetLevelLayout().back().cfg;
+        Require(window.valueMin == 20 && window.valueMax == 21 && window.valueBits == 1,
+                "bottom growth expanded its routing window");
+        Unchanged(large); Check(db,model);
+        axiom::test::CompactionRetirementGate::Release(); held = false;
+        Require(Until([&] { return db.CompactionQuiescent(); }), "bottom growth stranded required work");
+        axiom::RollingSizingTestPeer::NoTransitions(db);
+        Require(db.GetRouteTransientMemoryStats().gate_reserved_peak_bytes <= (8u<<20),
+                "bottom growth exceeded the routing workspace bound");
+        Unchanged(large); Check(db,model,true);
+    } catch (...) {
+        if (held) axiom::test::CompactionRetirementGate::Release();
+        throw;
+    }
+    db.Shutdown();
+    axiom::Database reopened(Config(dir)); Check(reopened,model,true); Unchanged(large); reopened.Shutdown();
+}
+void CrashSmallBottomSibling(const fs::path& dir, const char* hook, int expected) {
+    Model model; Add(dir,model,3,8,0,512,512,false,false,0,true,4096);
+    const auto large = Bottom(dir,BottomSiblingIds(dir).first,1);
+    const pid_t child = fork(); Require(child >= 0, "fork bottom growth");
+    if (child == 0) {
+        setenv(hook,"1",1);
+        axiom::Database db(Config(dir));
+        Until([&] { return db.CompactionQuiescent(); });
+        _exit(99);
+    }
+    int status = 0;
+    Require(waitpid(child,&status,0) == child && WIFEXITED(status) && WEXITSTATUS(status) == expected,
+            "bottom growth crash boundary not reached");
+    axiom::Database recovered(Config(dir));
+    Check(recovered,model,true); Unchanged(large); recovered.Shutdown();
 }
 void EmptyFeederCoalesces(const fs::path& dir) {
     Model model; Add(dir,model,2,0,0,512,512,true,false);
@@ -568,7 +669,10 @@ int main(int argc, char** argv) {
         const bool crash_only = argc == 2 && std::string(argv[1]) == "--crash";
         const bool poll_only = argc == 2 && std::string(argv[1]) == "--poll-only";
         const bool count_only = argc == 2 && std::string(argv[1]) == "--count-progress";
-        Require(argc == 1 || crash_only || poll_only || count_only, "unknown test case group");
+        const bool bottom_only = argc == 2 && std::string(argv[1]) == "--bottom-sibling";
+        const bool bottom_crash = argc == 2 && std::string(argv[1]) == "--bottom-sibling-crash";
+        Require(argc == 1 || crash_only || poll_only || count_only || bottom_only || bottom_crash,
+                "unknown test case group");
         // Quiescence is a snapshot, not a monotonic event: another legal job
         // may start after success. A poller must return its successful sample,
         // not take a fresh sample and turn it into a spurious drain failure.
@@ -580,6 +684,21 @@ int main(int argc, char** argv) {
         setenv("AXIOM_EXACT_COHORT_CARRY","1",1); setenv("AXIOM_FUSE_UPPER_COHORTS","1",1);
         std::string pattern = (fs::temp_directory_path()/"axiom-sizing-XXXXXX").string();
         Require(mkdtemp(pattern.data()) != nullptr, "mkdtemp"); const fs::path root(pattern);
+        if (bottom_only || bottom_crash) {
+            if (bottom_only) {
+                SmallBottomEligibility(root/"bottom-eligibility");
+                SmallBottomSibling(root/"bottom-required",false);
+                SmallBottomSibling(root/"bottom-full-source",false,true);
+                SmallBottomSibling(root/"bottom-scans",true);
+            } else {
+                CrashSmallBottomSibling(root/"bottom-pre-marker","AXIOM_YOUNG_FOLD_CRASH_BEFORE_REGISTRATION",87);
+                CrashSmallBottomSibling(root/"bottom-registered","AXIOM_PRETERMINAL_FOLD_CRASH_AFTER_OUTPUT_REGISTRATION",88);
+                CrashSmallBottomSibling(root/"bottom-route-finish","AXIOM_CRASH_AFTER_STREAM_ROUTE_FINISH",88);
+            }
+            fs::remove_all(root);
+            std::cout << "bottom sibling growth/progress/recovery PASS\n";
+            return 0;
+        }
         if (count_only) {
             CountFullBottomMerges(root/"count-full-bottom");
             fs::remove_all(root);

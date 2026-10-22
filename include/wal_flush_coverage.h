@@ -17,7 +17,8 @@ public:
     uint64_t recovered_before() const { return covered_before_; } // startup only
     void Publish(uint64_t before);
     // Read-only: validate ALL logs before any recovery cleanup can mutate them.
-    std::vector<std::string> ValidateRetainedLogs(size_t read_buffer_bytes) const;
+    std::vector<std::string> ValidateRetainedLogs(size_t read_buffer_bytes,
+        std::vector<std::string>* replay = nullptr, size_t maximum_payload = 0) const;
     void RetireCoveredLogs(const std::vector<std::string>& logs) const;
 
 private:

@@ -1,0 +1,12 @@
+{
+  "started_utc": "2026-10-22T02:39:34Z",
+  "unit": "axiom-ycsb-eval-relational-durable-v22.service",
+  "controller_pid": 1309775,
+  "native_pid": 1309784,
+  "native_start_ticks": 304718351,
+  "state": "PASS",
+  "returncode": 0,
+  "native_finished_utc": "2026-10-22T03:26:10Z",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-22T03:26:16Z"
+}

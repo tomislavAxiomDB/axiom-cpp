@@ -64,6 +64,26 @@ void NoUnproductiveWork() {
     Require(point.policy.Select(choices, 2) == 2, "point-only selection returned a target");
 }
 
+void PendingScansRemainDemandWhileGetsStillCompete() {
+    Fixture f;
+    for (size_t i = 0; i < 8; ++i) f.Step();
+    const double demand = f.policy.ScanPressure();
+    const double relief = f.policy.ReliefBytesPerSecond({5000, 3});
+    f.sample.outstanding_scan_transfers = 64;
+    f.Step(0, 0, 4, 100000, 1, true);
+    Require(f.policy.ScanPressure() == demand &&
+            f.policy.ReliefBytesPerSecond({5000, 3}) == relief,
+            "waiting physical scans erased their own pressure signal");
+    f.Step(0, 1000000, 4, 100000, 1, true);
+    Require(f.policy.ScanPressure() == demand && f.policy.OptionalIoShare() < 0.01 &&
+            !f.policy.Eligible(),
+            "pending scans overrode rising Get pressure");
+    f.sample.outstanding_scan_transfers = 0;
+    f.Step(0, 1000000, 4, 100000, 1, true);
+    Require(f.policy.ScanPressure() == 0 && f.policy.ScanRate() == 0,
+            "drained scans retained old demand");
+}
+
 void HysteresisWithoutCreditsOrDemandAge() {
     Fixture f;
     f.Step();
@@ -587,6 +607,46 @@ void RollingRelativeSizing() {
             "resident fold preempted a cheaper coalescing target");
 }
 
+void RollingBottomSiblingGrowth() {
+    using axiom::ShouldGrowRollingBottomSibling;
+    // Actual v19 payload pages: 163.624 GB older run and 9.557 GB younger run.
+    constexpr uint64_t older = 39947217, young = 2333254;
+    Require(ShouldGrowRollingBottomSibling(older, young, 2, 2),
+            "small bottom arrival still forces a full-bottom rewrite");
+    Require(!ShouldGrowRollingBottomSibling(older, older, 2, 2) &&
+            !ShouldGrowRollingBottomSibling(1001, 501, 2, 2) &&
+            ShouldGrowRollingBottomSibling(1001, 500, 2, 2),
+            "bottom size band prevents balanced full-bottom progress");
+    Require(ShouldGrowRollingBottomSibling(UINT64_MAX, UINT64_MAX / 2, 2, 2) &&
+            !ShouldGrowRollingBottomSibling(UINT64_MAX, UINT64_MAX / 2 + 1, 2, 2),
+            "bottom reference comparison overflows");
+    Require(!ShouldGrowRollingBottomSibling(older, young, 1, 2) &&
+            !ShouldGrowRollingBottomSibling(older, young, 3, 2) &&
+            !ShouldGrowRollingBottomSibling(0, young, 2, 2) &&
+            !ShouldGrowRollingBottomSibling(older, 0, 2, 2) &&
+            !ShouldGrowRollingBottomSibling(older, young, 1, 1),
+            "invalid or non-full bottom gained a replacement claim");
+    std::vector<axiom::ScanFoldLevel> levels(4);
+    levels[2] = {1200000, 600000, 2, true, false};
+    levels[2].fanout = 4;
+    levels[3] = {older + young, young, 2, true, false};
+    levels[3].fanout = 2;
+    levels[2].rolling_growth = ShouldGrowRollingBottomSibling(older, young, 2, 2) &&
+        axiom::RollingGrowthScanBatchReady(levels[2].pages, young, 2, 2, 4);
+    const auto plans = axiom::PlanScanFolds(levels, 2, false);
+    Require(plans.size() == 1 && plans[0].source_tier == 2 && plans[0].grow_resident &&
+            plans[0].target.work_pages == 2 * (1200000 + young) &&
+            plans[0].target.incoming_pages == 1200000 && plans[0].target.removed_runs == 2,
+            "bottom growth omitted young-run work or charged the untouched large sibling");
+    levels[2].rolling_growth = false;
+    Require(axiom::PlanScanFolds(levels, 2, false).empty(),
+            "full bottom admitted promotion without a legal replacement");
+    levels[2].rolling_growth = true;
+    levels[2].promotion_blocked = true;
+    Require(axiom::PlanScanFolds(levels, 2, false).empty(),
+            "unready incoming batch bypassed bottom growth sizing");
+}
+
 void SingletonResidentInputs() {
     using axiom::ScanFoldHasEnoughInputs;
     Require(ScanFoldHasEnoughInputs(1, true, 2) &&
@@ -789,12 +849,14 @@ void SubstantialSiblingsWithoutBottomPromotion() {
 
 int main() {
     RollingRelativeSizing();
+    RollingBottomSiblingGrowth();
     SingletonResidentInputs();
     GroupedDiskTiers();
     GroupedPromotionWithoutResident();
     PressureCanCoalesceBeyondGeometricBatch();
     SubstantialSiblingsWithoutBottomPromotion();
     NoUnproductiveWork();
+    PendingScansRemainDemandWhileGetsStillCompete();
     HysteresisWithoutCreditsOrDemandAge();
     HeadroomAndCounterReset();
     FullScalePressureAndNoSizeCeiling();

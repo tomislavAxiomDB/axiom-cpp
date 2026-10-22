@@ -10262,6 +10262,20 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
     }
 }
 
+TRLMap::LevelWriterGuard TRLMap::RegisterLevelWriterWidthFrozen(uint16_t value) {
+    uint32_t level;
+    {
+        RcuReadGuard rcu;
+        level = LevelForValue(rcu_dereference(layout_)->levels, value);
+    }
+    // Shared width admission keeps this value's level identity stable; appends
+    // do not renumber existing levels. Do not retain the lookup's RCU section
+    // while waiting: an encoding-only empty-level birth closes this gate and
+    // waits for readers before reopening it. The caller takes its mutation
+    // snapshot AFTER registration, including any birth completed during wait.
+    return LevelWriterGuard(level < kTrlMaxLevels ? &level_writers_[level] : nullptr);
+}
+
 void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
                                     bool replace, bool append_to_run,
                                     bool width_frozen,
@@ -10281,6 +10295,7 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
     MmapLargeVector<uint64_t> deferred(
         MmapLargeAllocator<uint64_t>("axiom-trl-work"));
     {
+    auto wguard = RegisterLevelWriterWidthFrozen(value);
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
 
@@ -10291,10 +10306,8 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
     (void)GlobalSlotForHashAndValueWithLevels(hashes[0], value, lay.levels, &levelIdx, &localSlot);
     const LevelState& st = lay.levels[levelIdx];
     const MigrationState* mig = MigrationForLevel(lay, levelIdx);
-    // Register BEFORE any chunk_segs load: ReleaseLevelSegments must either see us and
-    // decline, or have already nulled the pointer so our load takes the EnsureSegment path
-    // into a segment it is not holding. Registering after the load would reopen the window.
-    LevelWriterGuard wguard(levelIdx < kTrlMaxLevels ? &level_writers_[levelIdx] : nullptr);
+    // Registration preceded this snapshot and every chunk_segs load. A
+    // releaser therefore sees the writer or completed its detach before entry.
     if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
         std::fprintf(stderr,
                      "[trlmap] PutHashBatch unroutable value=%u routed-level=%u "
@@ -10920,6 +10933,7 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     ObservePublishedInsertionDuplication(
         hashes, retained_actions, n, insert_count, value);
 
+    auto writer = RegisterLevelWriterWidthFrozen(value);
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     if (HasEagerMigrations(lay)) {
@@ -10945,8 +10959,6 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     }
     const LevelState& st = use_staging
         ? MigrationForLevel(lay, level_idx)->staging_levels[level_idx] : lay.levels[level_idx];
-    LevelWriterGuard writer(
-        level_idx < kTrlMaxLevels ? &level_writers_[level_idx] : nullptr);
     if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
         throw std::invalid_argument(
             "TRLMap: published destination value out of routed level range");
@@ -13021,6 +13033,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             static_cast<uint8_t>(~(1u << (value_index % 8u)));
     };
 
+    auto writer = RegisterLevelWriterWidthFrozen(output_value);
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     if (HasEagerMigrations(lay)) {
@@ -13048,9 +13061,6 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                      output_level, static_cast<unsigned>(output_value));
         std::abort();
     }
-    LevelWriterGuard writer(
-        output_level < kTrlMaxLevels
-            ? &level_writers_[output_level] : nullptr);
 
     std::vector<uint32_t> value_levels(values.size());
     std::vector<size_t> source_counts(values.size(), 0);

@@ -8,12 +8,17 @@ from validate_relational import require
 KINDS = ('new-order', 'payment', 'order-status', 'delivery', 'stock-level')
 
 
-def validate(path):
+def validate(path, durable_transactions=False):
     rows = [json.loads(line) for line in Path(path).read_text().splitlines()]
     require(rows and rows[-1].get('event') == 'complete' and rows[-1].get('status') == 'PASS', 'native completion missing')
     require(not any(r.get('event') == 'failure' for r in rows), 'native failure')
     configs = [r for r in rows if r.get('event') == 'config']; require(len(configs) == 1, 'configuration count')
     c, done = configs[0], rows[-1]
+    require(c.get('transaction_sync', False) == durable_transactions and
+            c['engine_config'].get('transaction_sync', False) == durable_transactions,
+            'transaction durability differs from requested validation contract')
+    if durable_transactions:
+        require(c.get('wal') == 'on' and c['engine_config'].get('wal') == 'on', 'durable commits require WAL')
     require(c['driver'] == 'relational-mixed-v1' and c['public_api'] and not c['tpc_c_compliant'], 'mixed identity')
     w, d, u, i, o, l = (c[k] for k in ('warehouses', 'districts', 'customers', 'items', 'initial_orders', 'lines'))
     per = 1 + i + d * (1 + u + o * (l + 3)); records = i + w * per
@@ -29,7 +34,7 @@ def validate(path):
     require(c['transaction_callers'] == callers, 'transaction pool differs from mixed protocol')
     if c['profile'] == 'validated-production-v1':
         from snapshot_profile import check_config
-        check_config(c, c['engine'])
+        check_config(c, c['engine'], durable_transactions=durable_transactions)
         require(c['writers'] == 16 and c['read_callers'] == 96, 'established caller settings changed')
         require(protocol['warmup_seconds'] > 0 and protocol['measurement_seconds'] > 0, 'production interval missing')
     else:
@@ -91,5 +96,6 @@ def validate(path):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(); parser.add_argument('output'); args = parser.parse_args()
-    print(json.dumps(validate(args.output), sort_keys=True))
+    parser = argparse.ArgumentParser(); parser.add_argument('output')
+    parser.add_argument('--durable-transactions', action='store_true'); args = parser.parse_args()
+    print(json.dumps(validate(args.output, args.durable_transactions), sort_keys=True))

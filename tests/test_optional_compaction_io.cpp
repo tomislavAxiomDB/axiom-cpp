@@ -64,6 +64,58 @@ void DynamicShare() {
     Require(gate.GetStats().inflight == 16384, "wide request lost forward progress");
 }
 
+void PressureSelectionReceivesReadyWork() {
+    std::atomic<bool> release{false}, first_ready{false}, second_ready{false};
+    std::atomic<unsigned> feedback_calls{0};
+    Gate gate([&]() -> Gate::Control {
+        feedback_calls.fetch_add(1);
+        return release.load() ? Gate::Control{1} : Gate::Control{0, 0};
+    }, Gate::Scheduling::kReadyPriority);
+    Gate::Capacity capacity(&gate, 8192);
+    std::thread producer([&] {
+        auto first = gate.Acquire(4096);
+        first_ready.store(true);
+        // The first request is still outstanding. Neither a zero per-merge
+        // rate nor a zero share may hide this second request from IoScheduler.
+        auto second = gate.Acquire(4096);
+        second_ready.store(true);
+        while (!release.load()) std::this_thread::yield();
+    });
+    const bool ready = Until([&] { return second_ready.load(); });
+    const auto held = gate.GetStats();
+    release.store(true); // Also releases the old rate/share path on failure.
+    producer.join();
+    Require(ready && first_ready.load() && feedback_calls.load() == 0 &&
+            held.inflight == 8192 && held.peak_inflight == 8192 &&
+            held.capacity == 8192 && held.admitted_bytes == 8192 &&
+            held.waits == 0 && held.rate_waits == 0 && gate.GetStats().inflight == 0,
+            "per-merge pacing hid ready work from shared pressure selection");
+}
+
+void PressureProgressFollowsPermitOwnership() {
+    using Pressure = axiom::ScanCompactionPressure;
+    Pressure pressure;
+    std::atomic<unsigned> observations{0};
+    Gate gate([] { return Gate::Control{0, 0}; }, Gate::Scheduling::kReadyPriority,
+              &pressure, 128u << 10, [&] { observations.fetch_add(1); });
+    Gate::Capacity capacity(&gate, 2u << 20);
+    auto read = gate.Acquire(1u << 20);
+    auto write = gate.Acquire((128u << 10) + 4096, Pressure::kWrite);
+    auto moved = std::move(write);
+    Require(pressure.GetStats().compaction_outstanding[Pressure::kRead] == 8 &&
+            pressure.GetStats().compaction_outstanding[Pressure::kWrite] == 2 &&
+            observations.load() == 1,
+            "permit did not retain separate transfer charges or pressure observation");
+    moved.Disarm(); // Queue owns settlement, including a short/error result.
+    gate.Release((128u << 10) + 4096, Pressure::kWrite);
+    read.Reset();
+    gate.Release(0);
+    const auto stats = pressure.GetStats();
+    Require(stats.compaction_outstanding[0] == 0 && stats.compaction_outstanding[1] == 0 &&
+            gate.GetStats().inflight == 0,
+            "moved/disarmed permit did not return its original transfer charge");
+}
+
 void RequiredReadBypassesWaitingOptional() {
     File file;
     Buffer expected, optional, required;
@@ -263,6 +315,8 @@ int main() {
     try {
         ::setenv("AXIOM_IO_SCHED_MODE", "off", 1);
         DynamicShare();
+        PressureSelectionReceivesReadyWork();
+        PressureProgressFollowsPermitOwnership();
         RequiredReadBypassesWaitingOptional();
         RequiredWriterBypassesWaitingOptional();
         RequiredRangeRunsWhileAllOptionalRangesWait(false);

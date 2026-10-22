@@ -1,0 +1,32 @@
+{
+  "state": "QUALIFIED_AWAITING_COMMIT_AND_LAUNCH",
+  "utc": "2026-10-22T03:30:26.219045+00:00",
+  "series": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final",
+  "order": [
+    "e1b",
+    "a1b",
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "selection_unit": "axiom-durable-tx-selection.service",
+  "selection_status": "/mnt/nvme1/axiom-pressure-service.20261020/durable-tx-selection-status.json",
+  "namespace_adapter": "Prepared unapplied patch; small file-pool checks required after active TX exits.",
+  "engine_version": "Not selected until v22 completion and archive verification.",
+  "configuration": "No settings changed; all eight property hashes, resource settings, record counts and operation counts compared to existing authorized plans.",
+  "scripts": {
+    "prepare_selected_ycsb_sequence.py": "3f91a3fc6380a2f4a8779ca6a1a9e104d82bc874aa0b9b3c10a23bfdb6a1e849",
+    "select_completed_durable_tx.py": "a8693c7bce27cec751c8624a680ac2caf02dde4ff0fc0116dd4739391223b306",
+    "build_ycsb_durability_final.py": "aca7b87f4a8cf6a8c0634f2d419eb8b4e39648ed0db1dd037323c17694911eeb",
+    "qualify_ycsb_namespace_final.py": "55b462aec3d2c0b094314fcceb8301174de025dd6ca8fddd9522a714d73d40bd",
+    "run_ycsb_durability_final.py": "73c23771b1550377c2be654dc841ea01a2fdcc78e7d6c950f1fd62f08e75e127",
+    "run_ordered_ycsb_durability_final.py": "e5bf3ed592593e98983a4583a6972866ff0cba80a5297434b2a9ad279427f2a8",
+    "measure_v22_wal_sizes.py": "7bcd37b81f754b7407a31ce00ae9440fb8f86bef66b5a30fbeb488524e64153f"
+  },
+  "engine_selection": "v22",
+  "build": "PASS",
+  "namespace_checks": "PASS"
+}

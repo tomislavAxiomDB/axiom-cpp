@@ -38,6 +38,7 @@
 #include "flush.h"
 #include "flush_service_rate.h"
 #include "scan_fold_policy.h"
+#include "scan_compaction_pressure.h"
 #include "scan_fold_planner.h"
 #include "wal.h"
 #include "wal_flush_coverage.h"
@@ -1091,6 +1092,8 @@ public:
     // All legal topology choices are compared together before any claim.
     bool IdleFoldEligible() const;
     void ObserveScanFoldPolicy(uint64_t now_ns) const;
+    void ChangeScanCompactionRuns(int64_t change) const;
+    void PublishScanCompactionPressureLocked() const;
     bool UpstreamNeedsRoom(uint32_t tier) const;
     bool CanGrowYoungPreterminal(uint32_t feeder_tier) const;
     // Scan-funded growth is legal at every disk edge, including complete L0
@@ -1122,6 +1125,8 @@ public:
     mutable std::mutex scan_fold_mutex_;
     mutable ScanFoldPolicy scan_fold_policy_;
     mutable uint64_t scan_fold_sample_ns_ = 0; // Guarded by scan_fold_mutex_.
+    mutable uint64_t scan_compaction_removed_runs_ = 0; // Same mutex.
+    mutable ScanCompactionPressure scan_compaction_pressure_;
     // Fixed per-database, cache-line-separated foreground counters. Reuse
     // the existing writer ordinal; no new TLS registration, global hot line,
     // per-record state, or per-Put clock. Collisions remain atomic above128
@@ -1263,7 +1268,8 @@ private:
     friend class Transaction;
     // Only the facade may supply this proof: every conflicting point/range
     // mutation owns exact-key access through the lifetime of this call.
-    Status WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch);
+    Status WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch,
+                         uint64_t* durable_mark = nullptr);
     Status PrepareExternalFile(const std::string& directory, uint32_t family, uint64_t ttl,
                                std::unique_ptr<struct PreparedExternalRun>* output);
     Status IngestExternalFile(struct PreparedExternalRun& prepared);
@@ -1294,9 +1300,9 @@ private:
     Status WriteWithOptions(const WriteOptions& options, Slice key, Slice value,
                             RecordType type);
     Status WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch,
-                          bool key_owned = false);
+                          bool key_owned = false, uint64_t* wal_mark = nullptr);
     Status WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
-                              size_t bytes, bool has_merges, bool key_owned);
+                              size_t bytes, bool has_merges, bool key_owned, uint64_t* wal_mark);
     std::unique_lock<std::shared_mutex> LockBatchPreparation(bool no_wait = false);
     std::shared_lock<std::shared_mutex> LockSharedBatchPreparation(bool no_wait);
     bool GetOnce(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
@@ -1939,6 +1945,27 @@ private:
     WalRingProducerCursor wal_ring_enq_;
     WalRingConsumerCursor wal_ring_deq_;  // drainer-only
     std::thread wal_drain_thread_;
+    Status EnqueueWalBatch(const WriteOptions&, const WriteBatch&, uint64_t first, uint64_t* mark);
+    Status WaitForWal(uint64_t mark);
+    void RememberWalError(int error);
+    std::atomic<uint64_t> wal_sync_wanted_{0}, wal_durable_before_{0};
+    uint64_t wal_drained_before_ = 0; // complete frames only, protected by wal_mutex_
+    uint64_t wal_published_before_ = 0; // prefix captured by a pending/active sync, wal_mutex_
+    uint64_t wal_sync_before_ = 0;
+    std::string wal_last_retired_path_; // wal_mutex_: latest FIFO retirement dependency
+    std::string wal_sync_retired_path_; // wal_sync_mutex_: prepared request
+    std::condition_variable wal_durable_cv_, wal_drain_cv_;
+    std::mutex wal_drain_mutex_;
+    std::atomic<int> wal_error_{0};
+    std::atomic<bool> wal_replaying_{false};
+    std::atomic<uint64_t> wal_covered_before_{0};
+    std::mutex wal_coverage_mutex_;
+    void AdvanceWalCoverage();
+    void ReplayWal(const std::vector<std::string>& paths);
+    size_t MaximumWalPayload() const;
+    std::function<void()> wal_before_sync_test_hook_;
+    std::function<void()> wal_before_coverage_test_hook_;
+    friend struct WalDurabilityTestPeer;
     // Periodic durability barriers must not run on the sole WAL drainer. On a
     // device with ~10 ms fsync latency, doing so leaves the bounded ring without
     // a consumer for most of the run and serializes every producer behind it.
@@ -1998,6 +2025,8 @@ private:
     void WalDrainThreadMain();
     void WalSyncThreadMain();
     bool TryScheduleWalSync();
+    bool PrepareWalSync(int& fd, uint64_t& mark, WalWritePipeline*& pipeline,
+                        uint64_t& before, std::string& retired_path);
     void StopWalSyncThread();
     // Rotation, async flavor: pre-generates the next WAL path (so callers pair
     // {set, old path} exactly as before), updates current_wal_file_path_, and

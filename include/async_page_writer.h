@@ -306,7 +306,7 @@ public:
         if (retry_context_ != nullptr) retry_context_->ThrowIfFailed();
         if (mode_ != WriteMode::kSequential)
             throw std::logic_error("positional page writer requires SubmitAt");
-        auto permit = optional_io_ ? optional_io_->Acquire(nbytes)
+        auto permit = optional_io_ ? optional_io_->Acquire(nbytes, ScanCompactionPressure::kWrite)
                                   : OptionalCompactionIo::Permit{};
         {
             std::lock_guard<std::mutex> l(m_);
@@ -329,7 +329,7 @@ public:
             static_cast<uint64_t>(nbytes) >
                 static_cast<uint64_t>(std::numeric_limits<off_t>::max() - offset))
             throw std::invalid_argument("unaligned or overflowing positional page write");
-        auto permit = optional_io_ ? optional_io_->Acquire(nbytes)
+        auto permit = optional_io_ ? optional_io_->Acquire(nbytes, ScanCompactionPressure::kWrite)
                                   : OptionalCompactionIo::Permit{};
         std::lock_guard<std::mutex> l(m_);
         queue_.push_back(Item{fd, buf, nbytes, offset});
@@ -383,7 +383,7 @@ private:
         static_cast<AsyncPageWriter*>(ctx)->Complete(r, err);
     }
     void Complete(const PageWritePool::Request& r, int err) {
-        if (optional_io_) optional_io_->Release(r.n);
+        if (optional_io_) optional_io_->Release(r.n, ScanCompactionPressure::kWrite);
         // I/O has completed and no producer owns this buffer (see Run()).
         if (recycle_ == RecyclePolicy::kReuseUntilDrain)
             std::memset(r.buf, 0, r.n);
@@ -491,7 +491,7 @@ private:
                 }
                 io.Settle(static_cast<ssize_t>(off));
             }
-            if (optional_io_) optional_io_->Release(it.n);
+            if (optional_io_) optional_io_->Release(it.n, ScanCompactionPressure::kWrite);
             // I/O has completed and no producer owns this buffer. Reuse keeps
             // only already-written pages resident until Drain/destruction;
             // zeroing the submitted prefix never faults an untouched suffix.

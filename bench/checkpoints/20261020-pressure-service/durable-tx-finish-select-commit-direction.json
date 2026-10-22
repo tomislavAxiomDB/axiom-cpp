@@ -1,0 +1,19 @@
+{
+  "state": "AUTHORIZED_FINISH_SELECT_COMMIT_AND_ADVANCE",
+  "recorded_utc": "2026-10-22T02:57:31.147376+00:00",
+  "user_direction": "ok honestly after this run is done, let's just commit the best result and move on",
+  "current_run": "relational-durable-v22",
+  "unit": "axiom-ycsb-eval-relational-durable-v22.service",
+  "native_pid": 1309784,
+  "native_start_ticks": 304718351,
+  "requirements": [
+    "Allow v22 to complete measurement, model checks, close/reopen and preservation.",
+    "Select the best completed, correctness-qualified synchronous TX result; do not launch another optimization candidate.",
+    "Commit the selected implementation with required tests and reproducibility tooling, preserving unrelated work.",
+    "Proceed in previously requested order: A1B, E1B, A5B, B5B, C5B, D5B, E5B, F5B.",
+    "Preserve validated configuration and raw root F plus original backup; no fresh control runs."
+  ],
+  "acceptance_update": "User explicitly chose best available completed durable result and advancement; this supersedes requiring further recovery toward WAL-off throughput before ordered YCSB. Correctness and configuration requirements remain.",
+  "selection": "Pending v22 full result; no version selected prematurely.",
+  "stop_scope": "No new stop request."
+}

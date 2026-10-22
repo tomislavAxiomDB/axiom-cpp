@@ -438,7 +438,7 @@ public:
         uint32_t issue_depth = 0;
         uint32_t depth_weight = 1;   // device requests this ticket occupies
         uint64_t pressure_units = 1;
-        unsigned pressure_generation = 0;
+        uint64_t pressure_order = 0;
         bool valid = false;
         // latency engine
         bool foreground = false;         // never admitted
@@ -483,12 +483,11 @@ public:
     //            opens to the cap so idle-time folds run at device speed.
     //            Knobs: AXIOM_IO_BG_LATENCY_FACTOR (1.5), AXIOM_IO_BG_FLOOR_UNITS
     //            (64 = 256 KiB), AXIOM_IO_BG_CAP_UNITS (16384 = 64 MiB).
-    //   pressure  BOUNDED REPLENISHMENT across caller, merge-read, merge-write
-    //             and flush pipelines. Fullness determines relative service
-    //             entitlement, not an occupancy share. Existing outstanding
-    //             work supplies the parallel-work allowance; a closed cohort
-    //             bounds replenishment until that cohort completes. There is
-    //             no device-depth estimate, latency target or persistent cap.
+    //   pressure  READY-REQUEST SELECTION across caller, merge-read, merge-write
+    //             and flush pipelines. Fullness and transfer cost order ready
+    //             requests. Already submitted operations never hold up their
+    //             selection. Existing producer/buffer/ring bounds are retained;
+    //             no device-depth estimate, latency target or cap is invented.
     //             Gets/scans share caller pressure, flush pressure is immutable
     //             sets / stop limit, and merge pressure is tier debt or the
     //             scan work removed by an active fold. WAL retains its commit-
@@ -583,8 +582,8 @@ public:
         std::array<uint64_t, IoAccount::kNumClasses> pr_outstanding{};
         std::array<uint64_t, IoAccount::kNumClasses> pr_inflight{};
         std::array<uint64_t, IoAccount::kNumClasses> pr_latency_us{}; // unused by this engine (0)
-        std::array<std::array<uint64_t, PressureIoGate::kPipes>,
-                   IoAccount::kNumClasses> pr_blocked_ns{};
+        std::array<uint64_t, IoAccount::kNumClasses> pr_contended{};
+        std::array<uint64_t, IoAccount::kNumClasses> pr_competing{};
         uint64_t pr_steps = 0;                                        // callers inside, last push
         std::array<ClassStats, IoAccount::kNumClasses> classes{};
     };
@@ -773,23 +772,33 @@ public:
     // from, and pushes how many callers are inside the engine.
     void RegisterPressurePipeline(const std::atomic<size_t>* immutable_sets, size_t stop_sets,
                                   const std::atomic<uint32_t>* tier_pressure_pct) {
+        std::lock_guard<std::mutex> lock(pr_registration_mutex_);
+        SetFoldRelief(0);
         pr_stop_sets_.store(stop_sets, std::memory_order_relaxed);
         pr_tier_pct_.store(tier_pressure_pct, std::memory_order_release);
         pr_immutable_sets_.store(immutable_sets, std::memory_order_release);
     }
     void UnregisterPressurePipeline(const std::atomic<size_t>* immutable_sets) {
+        std::lock_guard<std::mutex> lock(pr_registration_mutex_);
         const std::atomic<size_t>* expected = immutable_sets;
-        if (pr_immutable_sets_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel))
+        if (pr_immutable_sets_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel)) {
             pr_tier_pct_.store(nullptr, std::memory_order_release);
+            SetFoldRelief(0);
+        }
     }
     void SetCallersInside(uint64_t callers) {
         pr_callers_.store(callers, std::memory_order_relaxed);
-        NotifyPressureWaiters();
     }
     // Fraction of scan read work the running optional fold removes (0 = none).
     void SetFoldRelief(double fraction) {
         pr_fold_relief_.store(std::clamp(fraction, 0.0, 1.0), std::memory_order_relaxed);
-        NotifyPressureWaiters();
+    }
+    void SetFoldReliefForPipeline(const std::atomic<size_t>* immutable_sets, double fraction) {
+        std::lock_guard<std::mutex> lock(pr_registration_mutex_);
+        // The existing ready selector has one registered pipeline. An older
+        // database's observations must not overwrite its replacement's hint.
+        if (pr_immutable_sets_.load(std::memory_order_acquire) == immutable_sets)
+            SetFoldRelief(fraction);
     }
     // Established storage configuration supplies this read-only capability.
     // It changes the unit of service accounting, never the request size,
@@ -849,14 +858,11 @@ public:
         }
     }
 
-    bool PressureFits(size_t c, uint64_t /*requests*/,
-                      PressureIoGate::Pipe* blocker = nullptr) const {
-        const auto p = PressurePipe(static_cast<IoAccount::Class>(c));
-        if (p == PressureIoGate::kPipes) return true;
-        return pr_gate_.Fits(p, {{PressureFullness(IoAccount::kGetRead),
+    PressureIoGate::Weights PressureWeights() const {
+        return {{PressureFullness(IoAccount::kGetRead),
             PressureFullness(IoAccount::kCompactRead),
             PressureFullness(IoAccount::kCompactWrite),
-            PressureFullness(IoAccount::kFlushWrite)}}, blocker);
+            PressureFullness(IoAccount::kFlushWrite)}};
     }
 
     bool PressureNeverWaits(IoAccount::Class c) const {
@@ -877,38 +883,24 @@ public:
         const uint64_t arrival_ns = NowNs();
         pr_out_ops_[c].fetch_add(1);
         pr_out_[c].fetch_add(r);
-        const auto pipe = PressurePipe(io_class);
-        if (pipe != PressureIoGate::kPipes)
-            pr_gate_.Announce(pipe, r);
-        bool waited = false;
         // WAL writes and fsyncs retain their commit-path admission exemption.
-        if (PressureNeverWaits(io_class) || PressureFits(c, r)) {
-            pr_inflight_[c].fetch_add(r);
-        } else {
-            waited = true;
-            std::unique_lock<std::mutex> lk(pr_mu_[c]);
-            pr_waiters_[c].fetch_add(1);
-            // Every change that can release this class's gate notifies under
-            // this mutex, so the re-check below cannot miss it.
-            PressureIoGate::Pipe blocker;
-            while (!PressureFits(c, r, &blocker)) {
-                const uint64_t begin = NowNs();
-                pr_cv_[c].wait(lk);
-                // Attribute this sleep to the specific unfinished cohort that
-                // refused it, not to a later periodic pressure snapshot.
-                pr_blocked_ns_[c][blocker].fetch_add(
-                    NowNs() - begin, std::memory_order_relaxed);
+        if (!PressureNeverWaits(io_class)) {
+            const auto selected = pr_gate_.Acquire(
+                PressurePipe(io_class), r, [this] { return PressureWeights(); },
+                [this, c](bool waiting) {
+                    if (waiting) pr_waiters_[c].fetch_add(1, std::memory_order_relaxed);
+                    else pr_waiters_[c].fetch_sub(1, std::memory_order_relaxed);
+                });
+            t.pressure_order = selected.order;
+            if (selected.contended) {
+                t.queued_ns = NowNs() - arrival_ns;
+                lt_class_wait_ns_[c].fetch_add(t.queued_ns, std::memory_order_relaxed);
+                pr_contended_[c].fetch_add(1, std::memory_order_relaxed);
+                if (selected.competing_pipes)
+                    pr_competing_[c].fetch_add(1, std::memory_order_relaxed);
             }
-            pr_waiters_[c].fetch_sub(1);
-            pr_inflight_[c].fetch_add(r);
         }
-        if (pipe != PressureIoGate::kPipes)
-            t.pressure_generation = pr_gate_.Admit(pipe, r);
-        if (waited) {
-            const uint64_t w = NowNs() - arrival_ns;
-            t.queued_ns = w;
-            lt_class_wait_ns_[c].fetch_add(w, std::memory_order_relaxed);
-        }
+        pr_inflight_[c].fetch_add(r);
         lt_class_grants_[c].fetch_add(1, std::memory_order_relaxed);
         lt_class_inflight_[c].fetch_add(t.requested_units, std::memory_order_relaxed);
         return t;
@@ -926,23 +918,8 @@ public:
         pr_inflight_[c].fetch_sub(r);
         pr_out_[c].fetch_sub(r);
         pr_out_ops_[c].fetch_sub(1);
-        const auto pipe = PressurePipe(t.io_class);
-        if (pipe != PressureIoGate::kPipes) {
-            // Return the exact admitted transfer charge even on short/error
-            // completion. A scan charges its separate requests, and a large
-            // transfer includes the backing device's unavoidable splits.
-            pr_gate_.Complete(pipe, t.pressure_generation,
-                              r, r);
-        }
-        NotifyPressureWaiters();
-    }
-
-    void NotifyPressureWaiters() {
-        for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
-            if (pr_waiters_[i].load() == 0) continue;
-            { std::lock_guard<std::mutex> lk(pr_mu_[i]); }
-            pr_cv_[i].notify_all();
-        }
+        // Completion returns its exact charge, including short/error results.
+        // Ready selection has no dependency on completion and needs no wake.
     }
 
     // `requests` is the number of device requests the operation will issue
@@ -1036,8 +1013,7 @@ public:
                              std::memory_order_relaxed);
         flush_pressure_.store(std::min<uint32_t>(flush_pressure, 200),
                               std::memory_order_relaxed);
-        // A pipeline gauge moved: pressure-mode shares moved with it.
-        if (mode_ == Mode::kPressure) NotifyPressureWaiters();
+        // Pressure-mode selection samples the live gauges at each ready group.
     }
 
     Stats GetStats() const {
@@ -1051,9 +1027,8 @@ public:
                 st.pr_outstanding[i] = pr_out_[i].load(std::memory_order_relaxed);
                 st.pr_inflight[i] = pr_inflight_[i].load(std::memory_order_relaxed);
                 st.pr_latency_us[i] = 0;
-                for (size_t p = 0; p < PressureIoGate::kPipes; ++p)
-                    st.pr_blocked_ns[i][p] =
-                        pr_blocked_ns_[i][p].load(std::memory_order_relaxed);
+                st.pr_contended[i] = pr_contended_[i].load(std::memory_order_relaxed);
+                st.pr_competing[i] = pr_competing_[i].load(std::memory_order_relaxed);
                 inflight += st.pr_inflight[i];
                 ClassStats& c = st.classes[i];
                 c.grants = lt_class_grants_[i].load(std::memory_order_relaxed);
@@ -1387,17 +1362,16 @@ private:
     std::atomic<uint64_t> pr_out_ops_[IoAccount::kNumClasses]{};    // outstanding operations
     std::atomic<uint64_t> pr_inflight_[IoAccount::kNumClasses]{};   // issued requests
     std::atomic<uint32_t> pr_waiters_[IoAccount::kNumClasses]{};
-    std::mutex pr_mu_[IoAccount::kNumClasses];                     // waiters of one class only
-    std::condition_variable pr_cv_[IoAccount::kNumClasses];
     std::atomic<uint64_t> pr_callers_{0};
     std::atomic<double> pr_fold_relief_{0};
+    std::mutex pr_registration_mutex_;
     std::atomic<const std::atomic<size_t>*> pr_immutable_sets_{nullptr};
     std::atomic<size_t> pr_stop_sets_{0};
     std::atomic<const std::atomic<uint32_t>*> pr_tier_pct_{nullptr};
     PressureIoGate pr_gate_;
     std::atomic<size_t> pr_transfer_bytes_{0};
-    std::array<std::array<std::atomic<uint64_t>, PressureIoGate::kPipes>,
-               IoAccount::kNumClasses> pr_blocked_ns_{};
+    std::array<std::atomic<uint64_t>, IoAccount::kNumClasses> pr_contended_{};
+    std::array<std::atomic<uint64_t>, IoAccount::kNumClasses> pr_competing_{};
 
     // ─── latency engine state (fixed size; nothing scales with items) ───
     static constexpr uint64_t kTickCompletions = 256;      // power of two

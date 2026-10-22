@@ -1709,6 +1709,10 @@ private:
         LevelWriterGuard& operator=(const LevelWriterGuard&) = delete;
     };
 
+    // Caller holds the shared width freeze. Admission may wait for a layout
+    // publication, so it must finish before retaining that layout under RCU.
+    LevelWriterGuard RegisterLevelWriterWidthFrozen(uint16_t value);
+
     void LevelLoadWorkerMain();
     // Returns true if the level actually widened. blocking=true waits for width_freeze_
     // instead of skipping when a sweep holds it -- only EnsureLevelCapacity does that,

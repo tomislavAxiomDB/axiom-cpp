@@ -1,0 +1,25 @@
+{
+  "state": "PASS",
+  "utc": "2026-10-21T23:38:12.901507+00:00",
+  "scope": "Affected correctness/recovery coverage and native rebuild PASS. Final small synchronous driver check and representative performance still pending.",
+  "release": {
+    "passed": 27,
+    "broad_run_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/release-gates.log",
+    "latest_bottom_groups_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/release-publication-gates.log",
+    "latest_bottom_groups_passed": 2
+  },
+  "asan_ubsan": {
+    "passed": 9,
+    "original_broad_run_passed": 8,
+    "original_broad_run_failed": 1,
+    "original_broad_run_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/qualification-attempt-4-publication-window/sanitizer-gates.log",
+    "corrected_growth_result": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/sanitizer-publication-growth.json",
+    "correction": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/publication-test-correction.json"
+  },
+  "engine_unchanged_after_broad_checks": true,
+  "engine_identity_proof": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/qualification-attempt-4-publication-window/source-manifest.json",
+  "current_source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/source-manifest.json",
+  "previous_engine_gap_reproduced": true,
+  "native_build_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/build-workload.log",
+  "native_binary_sha256": "81bc7dae7de9b3d98797a7e9650e8373a94bb7c3a00493a357f1ae09cd28355d"
+}

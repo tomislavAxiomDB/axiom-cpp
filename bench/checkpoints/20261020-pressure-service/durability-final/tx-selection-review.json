@@ -1,0 +1,27 @@
+{
+  "state": "SELECTED_FOR_COMMIT",
+  "selected_version": 22,
+  "selected_run": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22",
+  "qualification": "/mnt/nvme1/axiom-pressure-service.20261020/validation-durability-v22.json",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v22-manifest.json",
+  "committed_s": 62981.87942179881,
+  "peak_rss_kib": 5297416,
+  "correctness": "PASS",
+  "proceed_with_ordered_ycsb": true,
+  "order": [
+    "e1b",
+    "a1b",
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "authorization": [
+    "/mnt/nvme1/axiom-pressure-service.20261020/durable-tx-finish-select-commit-direction.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/durable-ycsb-e-then-a-direction.json"
+  ],
+  "basis": "Highest measured throughput among completed correctness-qualified synchronous TX candidates; single-run 0.544% improvement over v20 is not a robust algorithm ranking. User directed commit best completed result and move on.",
+  "utc": "2026-10-22T03:30:26.219045+00:00"
+}

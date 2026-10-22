@@ -14,6 +14,7 @@
 #include "optional_compaction_io.h"
 #include "phase_trace.h"
 #include "wal_write_pipeline.h"
+#include "wal_frame.h"
 #include "write_pace_sleep.h"
 #include "flush_sort_executor.h"
 #include "flush_workspace.h"
@@ -190,8 +191,11 @@ Database::Database(const DatabaseConfig& config)
     // surviving records as already published; validate before any cleanup.
     // This also applies to a WAL-off open of a previously WAL-backed DB.
     wal_flush_coverage_ = std::make_unique<WalFlushCoverage>(config_.data_directory);
+    std::vector<std::string> replay_wals;
     const auto covered_wals = wal_flush_coverage_->ValidateRetainedLogs(
-        config_.wal_max_bytes_threshold);
+        config_.wal_max_bytes_threshold, &replay_wals, MaximumWalPayload());
+    wal_covered_before_.store(wal_flush_coverage_->recovered_before(), std::memory_order_relaxed);
+    wal_replaying_.store(!replay_wals.empty(), std::memory_order_relaxed);
     if (config_.column_family_key_space) {
         ColumnFamilyRegistry registry(config_.data_directory);
         const auto default_ttl = config_.ttl_seconds.find("default");
@@ -1262,6 +1266,7 @@ Database::Database(const DatabaseConfig& config)
     if (config_.page_cache_share_pipeline)
         page_cache_thread_ = std::thread(&Database::PageCacheThreadMain, this);
     smoothing_sample_thread_ = std::thread(&Database::SmoothingSampleThreadMain, this);
+    if (!replay_wals.empty()) ReplayWal(replay_wals);
 }
 
 Database::~Database() {
@@ -1488,6 +1493,7 @@ void Database::ObserveScanFoldPolicy(uint64_t now_ns) const {
     // databases must not determine whether this instance can observe service.
     sample.scan_io_ns = scan_stat_device_ns_.load(std::memory_order_relaxed);
     sample.scan_io_ops = scan_stat_device_ops_.load(std::memory_order_relaxed);
+    sample.outstanding_scan_transfers = scan_compaction_pressure_.OutstandingScans();
     sample.get_io_ns = stat_get_device_ns_.load(std::memory_order_relaxed);
     sample.get_io_ops = stat_get_device_ops_.load(std::memory_order_relaxed);
     timespec cpu{};
@@ -1498,6 +1504,32 @@ void Database::ObserveScanFoldPolicy(uint64_t now_ns) const {
     sample.merge_active = in_flight_compactions_.load(std::memory_order_relaxed) != 0;
     scan_fold_policy_.Observe(sample);
     scan_fold_sample_ns_ = now_ns;
+    PublishScanCompactionPressureLocked();
+}
+void Database::PublishScanCompactionPressureLocked() const {
+    if (IoScheduler::Instance().mode() != IoScheduler::Mode::kPressure) return;
+    ScanFoldPolicy::Target target;
+    target.removed_runs = static_cast<uint32_t>(
+        std::min<uint64_t>(scan_compaction_removed_runs_, UINT32_MAX));
+    const double total = scan_fold_policy_.ScanPressure() +
+        scan_fold_policy_.PointPressure() + 2 * scan_fold_policy_.WriteBytesPerSecond();
+    const double pressure = total > 0
+        ? scan_fold_policy_.ReliefBytesPerSecond(target) / total /
+            std::max(1.0, scan_fold_policy_.GetServiceRatio())
+        : 0;
+    scan_compaction_pressure_.SetPressure(pressure);
+    IoScheduler::Instance().SetFoldReliefForPipeline(&immutable_memtable_sets_, pressure);
+}
+void Database::ChangeScanCompactionRuns(int64_t change) const {
+    std::lock_guard<std::mutex> lock(scan_fold_mutex_);
+    if (change < 0) {
+        const uint64_t removed = static_cast<uint64_t>(-change);
+        if (scan_compaction_removed_runs_ < removed) std::abort();
+        scan_compaction_removed_runs_ -= removed;
+    } else {
+        scan_compaction_removed_runs_ += static_cast<uint64_t>(change);
+    }
+    PublishScanCompactionPressureLocked();
 }
 bool Database::IdleFoldEligible() const {
     if (optional_compaction_closed_.load(std::memory_order_acquire) ||
@@ -1715,11 +1747,12 @@ std::vector<ScanFoldPlan> Database::SnapshotScanFoldTopology(size_t num_tiers) c
         if (trl_map_ && compaction_executor_ && compaction_executor_->route_pipeline())
             for (size_t t = 1; t + 1 < num_tiers; ++t)
                 levels[t].sibling_coalescence_legal = TierHasRoomFor(static_cast<uint32_t>(t));
-        // Every upper edge uses its actual next-tier reference, not the
-        // bottom's size and not a depth-specific policy. L0 is priced by its
-        // generation-close planner, including any resident it will rewrite.
-        for (size_t feeder = 0; feeder + 2 < num_tiers; ++feeder) {
-            if (feeder >= 1)
+        // Upper edges use the next tier as their size reference. At the
+        // bottom, the older sibling supplies that reference. L0 is priced
+        // by its generation-close planner, including any resident rewritten.
+        for (size_t feeder = 0; feeder + 1 < num_tiers; ++feeder) {
+            const bool bottom_destination = feeder + 2 == num_tiers;
+            if (feeder >= 1 && !bottom_destination)
                 levels[feeder].grouped_resident_legal =
                     CanGrowYoungResident(static_cast<uint32_t>(feeder), true, true);
             if (!CanGrowYoungResident(static_cast<uint32_t>(feeder), true)) continue;
@@ -1734,7 +1767,10 @@ std::vector<ScanFoldPlan> Database::SnapshotScanFoldTopology(size_t num_tiers) c
                 RunsPerMergeForTier(static_cast<uint32_t>(feeder + 1)),
                 levels[feeder].runs, RunsPerMergeForTier(static_cast<uint32_t>(feeder)));
             levels[feeder].rolling_growth = ready;
-            levels[feeder].promotion_blocked = levels[feeder].promotion_blocked || !ready;
+            // This replaces the small bottom sibling, not the large reference
+            // run. The promotion mass guard must not veto that growth job.
+            levels[feeder].promotion_blocked = bottom_destination
+                ? !ready : levels[feeder].promotion_blocked || !ready;
         }
     }
     if (num_tiers >= 4 && geometric_front_insertion_enabled_ &&
@@ -1818,25 +1854,31 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
     const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
     const size_t tiers = bucket_id_allocator_->NumTiers();
     const bool penultimate = static_cast<size_t>(feeder_tier) + 3 == tiers;
+    const bool bottom_destination = config_.rolling_bottom &&
+        static_cast<size_t>(feeder_tier) + 2 == tiers;
     if ((!geometric_front_insertion_enabled_ && !config_.rolling_bottom) ||
-        (!scan_driven && (feeder_tier == 0 || !penultimate)) ||
+        (!scan_driven && (feeder_tier == 0 || (!penultimate && !bottom_destination))) ||
         (!config_.rolling_bottom && !penultimate) ||
         enabled == nullptr || std::strcmp(enabled, "1") != 0 ||
         streaming == nullptr || std::strcmp(streaming, "1") != 0 ||
-        static_cast<size_t>(feeder_tier) + 2 >= tiers || !trl_map_ ||
+        (static_cast<size_t>(feeder_tier) + 2 >= tiers && !bottom_destination) ||
+        (bottom_destination && grouped) || !trl_map_ ||
         !compaction_executor_ || !compaction_executor_->route_pipeline()) return false;
     const auto source = bucket_id_allocator_->GetCompleteRunsInTier(feeder_tier);
     const auto residents = bucket_id_allocator_->GetCompleteRunsInTier(feeder_tier + 1);
-    const auto bottom = bucket_id_allocator_->GetCompleteRunsInTier(feeder_tier + 2);
+    const auto bottom = bottom_destination ? std::vector<BucketIdAllocator::TierRun>{}
+        : bucket_id_allocator_->GetCompleteRunsInTier(feeder_tier + 2);
     const auto range = bucket_id_allocator_->TierRange(feeder_tier + 1);
     if (config_.rolling_bottom) {
         const uint32_t fanout = TierAddressableWindow(feeder_tier + 1);
-        if (residents.empty() || residents.size() > fanout || bottom.empty() ||
+        if (residents.empty() || residents.size() > fanout ||
+            (!bottom_destination && bottom.empty()) ||
             fanout < 2 ||
             (residents.size() == fanout && fanout >= range.second - range.first + 1u) ||
             bucket_id_allocator_->GetPhysicalRunCountInTier(feeder_tier) != source.size() ||
             bucket_id_allocator_->GetPhysicalRunCountInTier(feeder_tier + 1) != residents.size() ||
-            bucket_id_allocator_->GetPhysicalRunCountInTier(feeder_tier + 2) != bottom.size()) return false;
+            (!bottom_destination &&
+             bucket_id_allocator_->GetPhysicalRunCountInTier(feeder_tier + 2) != bottom.size())) return false;
         CompactionCohortOrder older, newer;
         older.Observe(residents.back().min_seq, residents.back().max_seq);
         for (const auto& run : source) newer.Observe(run.min_seq, run.max_seq);
@@ -1855,6 +1897,8 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
                     if (pages > UINT64_MAX - cohort) return false;
                     cohort += pages;
                     youngest = pages;
+                    if (bottom_destination && run.id != residents.back().id)
+                        reference = std::max(reference, pages);
                 } else if (runs == &bottom) reference = std::max(reference, pages);
             }
         }
@@ -1862,6 +1906,9 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
         // real arrivals, not a runnable job. Scheduler claims still require
         // an actual complete input cohort and ordinary progress/scan pressure.
         if (grouped) return scan_driven && !source.empty() && residents.size() < fanout;
+        if (bottom_destination)
+            return ShouldGrowRollingBottomSibling(reference, youngest,
+                                                   residents.size(), fanout);
         return ShouldGrowRollingPreterminal(reference, cohort, youngest,
                                             residents.size(), fanout);
     }
@@ -1890,8 +1937,8 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
 }
 
 bool Database::TierWantsMerge(uint32_t tier, uint64_t upstream_runs_ahead) const {
-    // A tier merges iff it is FULL and something upstream needs room in it. Used by both
-    // the compaction scheduler and CompactionQuiescent, deliberately: they must agree on
+    // Full-tier promotion and near-full young-resident growth both follow
+    // upstream demand. The scheduler and CompactionQuiescent must agree on
     // what "work remains" means, or the drain waits for a merge the scheduler will never
     // run (a full-but-undemanded tier is now the normal resting state, so the old
     // "any tier at/above k" test would never report quiescence and drains would ride
@@ -1899,7 +1946,13 @@ bool Database::TierWantsMerge(uint32_t tier, uint64_t upstream_runs_ahead) const
     const uint32_t k = RunsPerMergeForTier(tier);
     if (k == 0) return false;
     if (tier == 0) return L0GenerationReadyOnDisk();
-    if (bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < k) return false;
+    const size_t runs = bucket_id_allocator_->GetCompleteRunsInTier(tier).size();
+    // The scheduler can consume K-1 source runs by growing an existing young
+    // destination. Include that same required work in drain/reopen decisions,
+    // even before its worker has claimed it or finished preparing routing.
+    if (runs + 1 >= k && UpstreamNeedsRoom(tier) && CanGrowYoungPreterminal(tier))
+        return true;
+    if (runs < k) return false;
     const uint32_t k_above = RunsPerMergeForTier(tier - 1);
     if (k_above == 0) return false;
     if (tier == 1 && FusedL0GenerationReady()) return true;
@@ -1921,12 +1974,16 @@ bool Database::TierWantsMerge(uint32_t tier, uint64_t upstream_runs_ahead) const
             // The retiring merge's commit wakes the scheduler, so the hold
             // is re-decided on the settled state at once.
             if (!RollingTiersSettled(feeder)) return false;
-            // No mass hold on REQUIRED bottom work: a full feeder cohort is
-            // due by count, as for every other tier. Holding it for mass
-            // deferred the bottom rewrite into the heaviest foreground phase;
-            // merge pacing now prices that work by foreground consumption
-            // (merge_pace.h), aggressive when the foreground is light.
-            // Optional promotions and carries keep the mass rule.
+            // Occupied bottom IDs do not imply comparable run sizes. A small
+            // young sibling has an existing bounded replacement path; let
+            // incoming work grow it instead of rewriting the large sibling
+            // and adding a level. Equal-size full bottoms still progress.
+            if (tier + 1u == num_tiers && CanGrowYoungResident(tier - 1, false))
+                return false;
+            // Required incoming work remains due by count. A destination
+            // with a small bottom sibling consumes that work through growth;
+            // otherwise the existing required promotion/deepening path runs.
+            // Optional plain promotions and carries keep their mass guard.
         }
     }
     if (!config_.rolling_bottom && static_cast<size_t>(tier) + 2u == num_tiers) {
@@ -2213,6 +2270,9 @@ uint32_t Database::TierHardCap(uint32_t tier) const {
 }
 
 uint32_t Database::L0RoutingLevel(uint64_t generation_seq) const {
+    // Legacy runs all share one routing level; only tiered layouts reserve
+    // separate levels for independently live L0 generations.
+    if (!config_.size_tiered) return 0;
     return static_cast<uint32_t>(
         generation_seq % std::max<uint32_t>(1, config_.l0_max_generations));
 }
@@ -2623,7 +2683,6 @@ Status Database::Put(const WriteOptions& options, Slice key, Slice value) {
 
 Status Database::Merge(const WriteOptions& options, Slice key, Slice operand) {
     if (!key.valid() || !operand.valid()) return Status::InvalidArgument("invalid merge key or operand");
-    if (!config_.disable_wal) return Status::NotSupported("merge WAL framing is not implemented");
     if (!config_.merge_operators || !config_.merge_operators->Lookup(key))
         return Status::NotSupported("no merge operator registered for this family");
     return WriteWithOptions(options, key, operand, RecordType::kMerge);
@@ -2635,10 +2694,14 @@ Status Database::Delete(const WriteOptions& options, Slice key) {
 
 Status Database::WriteWithOptions(const WriteOptions& options, Slice key,
                                    Slice value, RecordType type) {
-    if (options.sync)
-        return Status::NotSupported("synchronous write acknowledgement is not implemented");
     if (!key.valid() || !value.valid())
         return Status::InvalidArgument("invalid write slice");
+    if (options.sync) {
+        WriteBatch batch;
+        const auto status = type == RecordType::kPut ? batch.Put(key, value) :
+            type == RecordType::kMerge ? batch.Merge(key, value) : batch.Delete(key);
+        return status.ok() ? Write(options, batch) : status;
+    }
     if (options.no_slowdown && !config_.disable_wal &&
         (key.size() > kWalCellPayload || value.size() > kWalCellPayload - key.size()))
         return Status::NotSupported("no_slowdown WAL record exceeds the bounded ring cell");
@@ -2690,6 +2753,10 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
     if (config_.record_format_version == kLegacyRecordFormat &&
         (type != RecordType::kPut || key_len == 0))
         return std::make_error_code(std::errc::operation_not_supported);
+    if (!config_.disable_wal) {
+        if (const int error = wal_error_.load(std::memory_order_acquire))
+            return std::error_code(error, std::system_category());
+    }
     const auto caller = caller_slack_.Enter();
     // Write admission control against the SLOWEST downstream stage. See
     // WritePressurePct/ApplyWriteBackpressure. Applied at entry holding no locks.
@@ -2754,26 +2821,22 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
     // Previously this was a global mutex around the whole Append (buffer copy
     // + threshold file write), which serialized all writers and cost ~60% of
     // every Put (measured: 186k -> 449k puts/s single-writer without it).
-    uint32_t memtable_index = 0;
     if (!NoSlowdown && !config_.disable_wal) {
         if (key_len + value_len <= kWalCellPayload) {
             WalRingEnqueue(/*kind=*/0, key, key_len, value, value_len,
                            PackRecordSequence(sequence_number, type));
         } else {
-            // Oversized entry: legacy synchronous path. Format-safe (the
-            // drainer serializes on the same mutex); ordering vs ring entries
-            // is irrelevant — replay resolves by sequence number.
-            std::error_code error;
-            {
-                std::lock_guard<std::mutex> lock(wal_mutex_);
-                if (wal_) {
-                    error = wal_->Append(key, key_len, value, value_len,
-                                         PackRecordSequence(sequence_number, type), memtable_index);
-                }
-            }
-            if (error) {
-                return error;
-            }
+            // Oversized points must join the same ordered durability prefix.
+            // A direct append could escape a subsequent read-only sync commit
+            // (and could split a transaction frame streaming through the ring).
+            WriteBatch batch;
+            const Slice k(key, key_len), v(value, value_len);
+            const auto built = type == RecordType::kPut ? batch.Put(k, v) :
+                type == RecordType::kMerge ? batch.Merge(k, v) : batch.Delete(k);
+            if (!built.ok()) return std::make_error_code(std::errc::invalid_argument);
+            uint64_t mark = 0;
+            const auto logged = EnqueueWalBatch({}, batch, sequence_number, &mark);
+            if (!logged.ok()) return std::make_error_code(std::errc::io_error);
         }
     }
     
@@ -3766,7 +3829,7 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
                     }
                 }
             }
-            if (!config_.rolling_bottom && physical == bottom_route_value_) {
+            if (config_.size_tiered && !config_.rolling_bottom && physical == bottom_route_value_) {
                 bool covered = false;
                 if (bottom_transition_.active) {
                     covered = bottom_transition_.output_complete;
@@ -4802,7 +4865,7 @@ void Database::ResolveReadCandidates(const uint8_t* key, size_t key_len,
     // and the published partition frontiers to exactly one physical run.
     auto bottom_it = std::find(candidates.begin(), candidates.end(),
                                bottom_route_value_);
-    if (!config_.rolling_bottom && bottom_it != candidates.end()) {
+    if (config_.size_tiered && !config_.rolling_bottom && bottom_it != candidates.end()) {
         std::optional<uint16_t> selected;
         bool selected_new = false;
         {
@@ -6211,11 +6274,10 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
                         AdaptiveSetBytes(), successor_shards);
                 // Rotate asynchronously (marker rides the ring).
                 RotateWALAsync();
-            } else if (!wal_file_path.empty()) {
-                // WAL file exists but is empty (only header), delete it
-                std::error_code ec;
-                axiom::storage::fs::remove(wal_file_path, ec);
             }
+            // Keep the current WAL linked even when it is empty. A later
+            // synchronous write still uses its open descriptor; unlinking it
+            // here would acknowledge data that no restart could discover.
             if (close_generation && closed_before && !has_data && !close_partial)
                 *closed_before = active_memtable_set_.load(std::memory_order_relaxed)->L0GenerationSeq();
         } else if (close_generation) {
@@ -6272,7 +6334,11 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
         // advances after the replacement and directory sync both succeed.
         for (uint64_t attempt = 1;; ++attempt) {
             try {
+                if (wal_before_coverage_test_hook_) wal_before_coverage_test_hook_();
                 wal_flush_coverage_->Publish(durable_before);
+                auto previous = wal_covered_before_.load(std::memory_order_relaxed);
+                while (previous < durable_before && !wal_covered_before_.compare_exchange_weak(
+                    previous, durable_before, std::memory_order_release)) {}
                 break;
             } catch (const std::system_error& error) {
                 const int failure = error.code().value();
@@ -6467,6 +6533,13 @@ void Database::Shutdown() {
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
         if (wal_) RequireWalSuccess(wal_->Close(), "shutdown WAL close");
     }
+    {
+        std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+        if (!wal_error_.load(std::memory_order_acquire))
+            wal_durable_before_.store(wal_ring_enq_.position.load(std::memory_order_acquire),
+                                     std::memory_order_release);
+    }
+    wal_durable_cv_.notify_all();
 
     // Wait for all flush threads to complete
     for (auto& thread : flush_threads_) {
@@ -7126,7 +7199,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 merging_tiers_.count(static_cast<uint32_t>(t + 1)) == 0;
         }
         const bool below_trigger = (runs < k && !fused_ready);
-        const bool young_progress = t >= 1 && t + 3 == num_tiers &&
+        const bool young_progress = t >= 1 &&
+            (t + 3 == num_tiers || (config_.rolling_bottom && t + 2 == num_tiers)) &&
             runs + 1 >= k && UpstreamNeedsRoom(static_cast<uint32_t>(t)) &&
             CanGrowYoungPreterminal(static_cast<uint32_t>(t));
         // DEMAND-DRIVEN, NOT FILL-DRIVEN. Being full is necessary but NOT sufficient: a
@@ -7320,6 +7394,10 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         std::vector<BucketIdAllocator::TierRun> optional_bottom_snapshot;
         std::vector<std::shared_ptr<const BucketMetadata>> fold_images;
         bool fold_snapshot_ready = false;
+        const bool bottom_resident_growth = config_.rolling_bottom &&
+            t + 2u == num_tiers && (c.young_progress ||
+                (c.fold && c.grow_resident &&
+                 CanGrowYoungResident(static_cast<uint32_t>(t), true)));
         std::vector<uint32_t> merge_source_levels;
 
         // Snapshot optional upstream inputs OUTSIDE compacting_mutex_. Exact
@@ -7500,7 +7578,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             }
         }
         if (preterminal_fold_enabled && ((c.fold && c.grow_resident) || c.young_progress || c.l0_growth) &&
-            !c.exact_carry && !combined_bottom && t + 2u < num_tiers &&
+            !c.exact_carry && !combined_bottom &&
+            (t + 2u < num_tiers || bottom_resident_growth) &&
             (config_.rolling_bottom || (t + 3u == num_tiers &&
              TierAddressableWindow(static_cast<uint32_t>(t + 1)) == 2))) {
             if (!grouped)
@@ -7515,11 +7594,13 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             }
             fold_resident_snapshot = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t + 1));
-            fold_bottom_snapshot = bucket_id_allocator_->GetCompleteRunsInTier(
-                static_cast<uint32_t>(t + 2));
+            if (!bottom_resident_growth)
+                fold_bottom_snapshot = bucket_id_allocator_->GetCompleteRunsInTier(
+                    static_cast<uint32_t>(t + 2));
             const uint32_t destination_fanout = TierAddressableWindow(static_cast<uint32_t>(t + 1));
             fold_snapshot_ready = !fold_source_snapshot.empty() && !fold_resident_snapshot.empty() &&
-                fold_resident_snapshot.size() <= destination_fanout && !fold_bottom_snapshot.empty() &&
+                fold_resident_snapshot.size() <= destination_fanout &&
+                (bottom_resident_growth || !fold_bottom_snapshot.empty()) &&
                 (config_.rolling_bottom || fold_bottom_snapshot.size() == 1);
             if (fold_snapshot_ready) {
                 std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
@@ -7551,6 +7632,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     if (i >= fold_source_snapshot.size() && i < resident_end) {
                         if (count > UINT64_MAX - resident_cohort_pages) { fold_snapshot_ready = false; break; }
                         resident_cohort_pages += count;
+                        if (bottom_resident_growth && i + 1 < resident_end)
+                            destination_fold_bottom_pages = std::max(destination_fold_bottom_pages, count);
                     }
                     // Only the youngest resident participates. The older
                     // sibling remains in the snapshot for claim revalidation.
@@ -7572,6 +7655,14 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     ? config_.rolling_bottom && fold_resident_snapshot.size() < destination_fanout &&
                       RollingGroupedGrowthAmortized(destination_fold_incoming_pages,
                           destination_fold_resident_pages, destination_fanout, grouped_populated_tiers)
+                    : bottom_resident_growth
+                    ? ShouldGrowRollingBottomSibling(destination_fold_bottom_pages,
+                          destination_fold_resident_pages, fold_resident_snapshot.size(),
+                          destination_fanout) &&
+                      (!c.fold || RollingGrowthScanBatchReady(destination_fold_incoming_pages,
+                          destination_fold_resident_pages, destination_fanout,
+                          static_cast<uint32_t>(fold_source_snapshot.size()),
+                          RunsPerMergeForTier(static_cast<uint32_t>(t))))
                     : config_.rolling_bottom
                     ? ShouldGrowRollingPreterminal(destination_fold_bottom_pages,
                           resident_cohort_pages, destination_fold_resident_pages,
@@ -7639,9 +7730,11 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             // here too. Otherwise a stale optional/carry candidate can slip a
             // newly tiny cohort past the scheduler's size guard.
             if (!c.same_tier && config_.rolling_bottom && t + 2 == num_tiers &&
-                RollingPreterminalNeedsMass() && (c.fold || c.exact_carry))
+                RollingPreterminalNeedsMass() && (c.fold || c.exact_carry) &&
+                !(bottom_resident_growth && fold_snapshot_ready))
                 continue;
-            if (!c.manual && config_.rolling_bottom && t + 3 == num_tiers &&
+            if (!c.manual && config_.rolling_bottom &&
+                (t + 3 == num_tiers || t + 2 == num_tiers) &&
                 !c.fold && !c.young_progress && CanGrowYoungPreterminal(static_cast<uint32_t>(t)))
                 continue;
             // INVARIANT: the output lands in t+1, so t+1 must have room for one more
@@ -7837,25 +7930,26 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     fold_claim_runs.end());
             }
             if (fold_snapshot_ready && (c.fold || c.young_progress || c.l0_growth) && !c.exact_carry &&
-                !combined_bottom && t + 2u < num_tiers &&
+                !combined_bottom && (t + 2u < num_tiers || bottom_resident_growth) &&
                 claimed.size() == fold_claim_runs.size() && fused_sets.empty() &&
                 (config_.rolling_bottom || (t + 3u == num_tiers &&
                  TierAddressableWindow(static_cast<uint32_t>(t + 1)) == 2))) {
                 const auto resident = bucket_id_allocator_->GetCompleteRunsInTier(
                     static_cast<uint32_t>(t + 1));
-                const auto bottom = bucket_id_allocator_->GetCompleteRunsInTier(
-                    static_cast<uint32_t>(t + 2));
+                const auto bottom = bottom_resident_growth ? std::vector<BucketIdAllocator::TierRun>{}
+                    : bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t + 2));
                 const uint32_t fanout = TierAddressableWindow(static_cast<uint32_t>(t + 1));
                 const auto destination_range = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t + 1));
-                bool eligible = !resident.empty() && resident.size() <= fanout && !bottom.empty() &&
+                bool eligible = !resident.empty() && resident.size() <= fanout &&
+                    (bottom_resident_growth || !bottom.empty()) &&
                     (!grouped || resident.size() < fanout) &&
                     (config_.rolling_bottom || bottom.size() == 1) &&
                     (resident.size() < fanout ||
                      fanout < destination_range.second - destination_range.first + 1u) &&
                     bucket_id_allocator_->GetPhysicalRunCountInTier(
                         static_cast<uint32_t>(t + 1)) == resident.size() &&
-                    bucket_id_allocator_->GetPhysicalRunCountInTier(
-                        static_cast<uint32_t>(t + 2)) == bottom.size() &&
+                    (bottom_resident_growth || bucket_id_allocator_->GetPhysicalRunCountInTier(
+                        static_cast<uint32_t>(t + 2)) == bottom.size()) &&
                     (t == 0 ? L0GenerationReadyOnDisk() && logical_claimed == c.k :
                      bucket_id_allocator_->GetPhysicalRunCountInTier(
                         static_cast<uint32_t>(t)) == runs.size());
@@ -7901,7 +7995,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             // plain promotion after a stale snapshot. Re-snapshot, releasing
             // no data and reserving no IDs, instead of consuming the last slot.
             if (c.young_progress && !destination_fold) continue;
-            if (c.fold && c.grow_resident && config_.rolling_bottom &&
+            if (c.fold && c.grow_resident && !bottom_resident_growth && config_.rolling_bottom &&
                 t + 2u == num_tiers) {
                 if (grouped || c.same_tier || c.exact_carry || combined_bottom ||
                     destination_fold || !fused_sets.empty() ||
@@ -8023,7 +8117,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                           << logical_claimed << " k=" << c.k << std::endl;
             }
             if (destination_fold && !oversized_bottom_fold)
-                std::cerr << (t + 3u == num_tiers ? "[tiering] preterminal-fold-claim source-tier=" :
+                std::cerr << (bottom_resident_growth ? "[tiering] bottom-resident-fold-claim source-tier=" :
+                              t + 3u == num_tiers ? "[tiering] preterminal-fold-claim source-tier=" :
                               "[tiering] upper-resident-fold-claim source-tier=") << t
                           << " destination-tier=" << t + 1
                           << " resident=" << destination_fold->resident_value
@@ -8032,11 +8127,12 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                           << " incoming-pages=" << destination_fold_incoming_pages
                           << (t + 3u == num_tiers ? " bottom-pages=" : " reference-pages=")
                           << destination_fold_bottom_pages
-                          << " reference-tier=" << t + 2
+                          << " reference-tier=" << t + (bottom_resident_growth ? 1 : 2)
                           << " stable-value=" << destination_fold->stable_route_value.has_value()
                           << " optional=" << (c.fold || c.l0_growth)
                           << " existing-id-window=" << TierAddressableWindow(static_cast<uint32_t>(t + 1))
-                          << " rolling=" << config_.rolling_bottom << " bottom-untouched=1\n";
+                          << " rolling=" << config_.rolling_bottom
+                          << (bottom_resident_growth ? " older-sibling-untouched=1\n" : " bottom-untouched=1\n");
             if (oversized_bottom_fold)
                 std::cerr << "[tiering] rolling-oversized-fold-claim source-tier=" << t
                           << " destination-tier=" << t + 1
@@ -8781,8 +8877,13 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             scan_source_buckets.push_back(static_cast<uint16_t>(
                 bucket_id_allocator_->ParseBucketId(input_id)));
 
-        // MERGE PACING (merge_pace.h). Every merge, required or optional, is
-        // paced by the foreground's measured consumption:
+        // Pressure mode exposes ready work to the shared I/O selector.
+        // Applying the older per-merge delays first would hide requests from
+        // it: an idle-time estimate can fall to zero without a full device.
+        // Other scheduler modes retain the existing merge pacing below.
+        const bool pressure_selection =
+            IoScheduler::Instance().mode() == IoScheduler::Mode::kPressure;
+        // MERGE PACING (merge_pace.h), outside pressure mode:
         //  - bytes: the deadline rate (remaining work by the time slack more
         //    bytes are ingested) plus the idle callers' share s/(1-s) of the
         //    foreground's device read rate -- unless the merge's relief (the
@@ -8804,6 +8905,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             uint64_t ingest0 = 0, last_ramp_ns = 0;
             size_t peak_running = 0, serial_admits = 0, schedule_admits = 0;
             size_t share_admits = 0, close_admits = 0, staging_admits = 0;
+            size_t ready_admits = 0;
             uint64_t first_slack = UINT64_MAX, rate_samples = 0, unlimited_samples = 0;
             double min_rate = 0, max_rate = 0, idle_sum = 0, relief_sum = 0;
             uint32_t max_relief_runs = 0;
@@ -8879,11 +8981,18 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         };
         const std::function<bool(size_t, size_t, size_t)> range_gate =
             [this, merge_pace, pace_now_ns, pace_source_tier, upstream_run_bytes, pace_workers,
-             pace_sample](size_t submitted, size_t running, size_t total) -> bool {
+             pace_sample, pressure_selection](size_t submitted, size_t running, size_t total) -> bool {
                 MergePace& p = *merge_pace;
                 {
                     std::lock_guard<std::mutex> lock(p.mutex);
                     p.peak_running = std::max(p.peak_running, running);
+                    if (pressure_selection) {
+                        // Dispatch through the same bounded executor. Its
+                        // workers may prepare independent requests together;
+                        // IoScheduler orders those requests when they are ready.
+                        ++p.ready_admits;
+                        return true;
+                    }
                     if (shutdown_flag_.load(std::memory_order_relaxed) ||
                         force_flush_active_.load(std::memory_order_relaxed)) {
                         ++p.close_admits;
@@ -8927,6 +9036,19 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         // merge raises its relief (past the headroom, the merge runs
         // unlimited), and a pending deepening shrinks MergeSlackBytes, which
         // raises the deadline term continuously.
+        // Claims own disjoint input runs. Count their direct run reduction,
+        // never another job's upstream benefit, for the life of each merge.
+        // Sampling during execution updates its scan/Get contribution.
+        struct ScanReliefScope {
+            Database* database;
+            uint32_t removed;
+            ScanReliefScope(Database* db, uint32_t count) : database(db), removed(count) {
+                if (database) database->ChangeScanCompactionRuns(removed);
+            }
+            ~ScanReliefScope() {
+                if (database) database->ChangeScanCompactionRuns(-int64_t{removed});
+            }
+        } scan_relief_scope(pressure_selection ? this : nullptr, pace_removed_runs);
         std::unique_ptr<OptionalCompactionIo> optional_io;
         {
             const uint32_t first_source = grouped ? c.first_source_tier : static_cast<uint32_t>(t);
@@ -8980,7 +9102,11 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     }
                 }
                 return {share, sample.rate};
-            });
+            }, pressure_selection ? OptionalCompactionIo::Scheduling::kReadyPriority
+                                  : OptionalCompactionIo::Scheduling::kRateAndShare,
+                pressure_selection ? &scan_compaction_pressure_ : nullptr,
+                storage_mount_->max_transfer_bytes(),
+                [this, pace_now_ns] { ObserveScanFoldPolicy(pace_now_ns()); });
             pace_io = optional_io.get();
         }
         std::error_code error;
@@ -8992,25 +9118,9 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 filters = config_.compaction_filters.get();
             else if (filter_publication.owns_lock()) filter_publication.unlock();
         }
-        const auto retention = snapshots_.Capture(write_sequences_, next_sequence_number_);
-        // An optional fold has no backlog of its own: its pipeline fullness is
-        // the fraction of scan read work it removes. Cleared on every exit.
-        struct FoldReliefScope {
-            bool set = false;
-            ~FoldReliefScope() { if (set) IoScheduler::Instance().SetFoldRelief(0); }
-        } fold_relief_scope;
-        if (c.fold) {
-            const double relief = MergeReliefBytesPerSecond(pace_source_tier, pace_removed_runs, nullptr);
-            double scan_read = 0;
-            {
-                std::lock_guard<std::mutex> lock(scan_fold_mutex_);
-                scan_read = scan_fold_policy_.ScanReadBytesPerSecond();
-            }
-            if (relief > 0 && scan_read > 0) {
-                IoScheduler::Instance().SetFoldRelief(relief / scan_read);
-                fold_relief_scope.set = true;
-            }
-        }
+        const auto retention = snapshots_.Capture(write_sequences_, next_sequence_number_,
+            config_.disable_wal && !wal_replaying_.load(std::memory_order_acquire) ? UINT64_MAX :
+            wal_covered_before_.load(std::memory_order_acquire));
         auto metadata_opt = CompactRuns(
             config_.data_directory, input_ids, bucket_id_allocator_.get(),
             config_.pages_before_flush, config_.chunk_num_pages,
@@ -9370,6 +9480,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                  << " schedule-admits=" << p.schedule_admits
                  << " share-admits=" << p.share_admits
                  << " close-admits=" << p.close_admits
+                 << " ready-admits=" << p.ready_admits
                  << " required-staging-admits=" << p.staging_admits
                  << " rate-samples=" << p.rate_samples
                  << " unlimited-samples=" << p.unlimited_samples
@@ -9484,11 +9595,6 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     WaitForReaderSlots(item.first);
                     item.first->WaitForReaders();
                     delete item.first;
-                    if (!item.second.empty()) {
-                        WaitWalRetired(item.second);
-                        std::error_code wal_ec;
-                        axiom::storage::fs::remove(item.second, wal_ec);
-                    }
                     const size_t old_immutable =
                         immutable_memtable_sets_.fetch_sub(
                             1, std::memory_order_acq_rel);
@@ -9499,6 +9605,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 if (old_flushes < fused_count) std::abort();
                 fused_l0_promotions_.fetch_add(1, std::memory_order_relaxed);
                 fused_sets.clear();
+                AdvanceWalCoverage();
                 flush_backlog_cv_.notify_all();
                 flush_complete_cv_.notify_all();
             }
@@ -10419,7 +10526,7 @@ std::string Database::EffectiveKDiagString() const {
         for (const auto& [bid, md] : bucket_metadata_) {
             const uint32_t id = bid;   // map is keyed by bucket number
             uint16_t value = static_cast<uint16_t>(bucket_id_allocator_->RouteValue(id));
-            if (!config_.rolling_bottom && id >= bottom_route_value_ &&
+            if (config_.size_tiered && !config_.rolling_bottom && id >= bottom_route_value_ &&
                 id <= static_cast<uint32_t>(bottom_route_value_) + 2u)
                 value = bottom_route_value_;
             for (const auto& [route, transition] : young_transitions_)
@@ -10921,7 +11028,9 @@ void Database::FlushMemtableSets(
         // already accounted, wall - cpu - io is the flush's blocked time, which
         // is what distinguishes "flush is CPU-bound" from "flush is waiting".
         CpuScope cpu(CpuAccount::kFlushWork);
-        const auto retention = snapshots_.Capture(write_sequences_, next_sequence_number_);
+        const auto retention = snapshots_.Capture(write_sequences_, next_sequence_number_,
+            config_.disable_wal && !wal_replaying_.load(std::memory_order_acquire) ? UINT64_MAX :
+            wal_covered_before_.load(std::memory_order_acquire));
         metadata_opt = FlushMemtables(
             memtables, bucket_id, config_.data_directory,
             config_.pages_before_flush, config_.chunk_num_pages,
@@ -10966,16 +11075,7 @@ void Database::FlushMemtableSets(
             pending_flush_buckets_.erase(flush_bucket_num);
         }
 
-        // The one physical run now durably covers every input sequence range;
-        // retire all contributing WALs only after publication.
-        for (const auto& item : flush_batch) {
-            if (!item.second.empty()) {
-                WaitWalRetired(item.second);
-                std::error_code ec;
-                axiom::storage::fs::remove(item.second, ec);
-                // Ignore errors - file might already be deleted or not exist.
-            }
-        }
+        // WAL retirement follows the durable prefix across all memory owners.
         if (flush_batch.size() > 1) {
             coalesced_l0_flushes_.fetch_add(1, std::memory_order_relaxed);
             coalesced_l0_input_sets_.fetch_add(
@@ -11005,6 +11105,7 @@ void Database::FlushMemtableSets(
     // boundary rather than leaving it live until this function returns.
     immutable_guard.successful_retired_bytes = published ? set_bytes : 0;
     immutable_guard.Release();
+    if (published) AdvanceWalCoverage();
 
     if (published) {
         // Eligibility is the final ownership transfer: a run can become a
@@ -11203,16 +11304,30 @@ void Database::SmoothingSampleThreadMain() {
                      << "/i" << io.pr_inflight[c] << "/l" << io.pr_latency_us[c]
                      << "/q" << io.classes[c].queue_ns / 1000000;
             line << '\n';
-            line << "[io-pressure-blocked] elapsed_ms="
+            const auto scan_pressure = scan_compaction_pressure_.GetStats();
+            line << "[scan-compaction-pressure] elapsed_ms="
+                 << ns_since(opened, now) / 1000000
+                 << " pressure=" << scan_pressure.pressure
+                 << " scans_outstanding=" << scan_pressure.scans_outstanding
+                 << " read_outstanding=" << scan_pressure.compaction_outstanding[0]
+                 << " write_outstanding=" << scan_pressure.compaction_outstanding[1]
+                 << " read_lead=" << scan_pressure.scan_lead[0]
+                 << " write_lead=" << scan_pressure.scan_lead[1]
+                 << " read_allowance=" << scan_pressure.allowance[0]
+                 << " write_allowance=" << scan_pressure.allowance[1]
+                 << " waiters=" << scan_pressure.waiters
+                 << " waits=" << scan_pressure.waits
+                 << " wait_ms=" << scan_pressure.wait_ns / 1000000 << '\n';
+            line << "[io-pressure-ready] elapsed_ms="
                  << ns_since(opened, now) / 1000000;
             for (size_t c = 0; c < IoAccount::kNumClasses; ++c) {
-                line << ' ' << IoAccount::Name(static_cast<IoAccount::Class>(c)) << '=';
-                for (size_t p = 0; p < PressureIoGate::kPipes; ++p) {
-                    if (p) line << ',';
-                    line << io.pr_blocked_ns[c][p] / 1000000;
-                }
+                line << ' ' << IoAccount::Name(static_cast<IoAccount::Class>(c))
+                     << "=grants:" << io.classes[c].grants
+                     << ",contended:" << io.pr_contended[c]
+                     << ",competing:" << io.pr_competing[c]
+                     << ",sleeping:" << io.classes[c].queued;
             }
-            line << '\n'; // caller, merge read, merge write, flush; cumulative ms
+            line << '\n';
         }
         if (ns_since(opened, now) / 1000000000 % 10 == 0) {
             // Memtable cursor sources and order-index merges (cumulative).
@@ -11244,58 +11359,73 @@ void Database::StopSmoothingSampleThread() {
     smoothing_sample_thread_.join();
 }
 
-bool Database::TryScheduleWalSync() {
-    bool expected = false;
-    if (!wal_sync_busy_.compare_exchange_strong(
-            expected, true, std::memory_order_acq_rel,
-            std::memory_order_relaxed)) {
-        wal_sync_busy_skips_.fetch_add(1, std::memory_order_relaxed);
-        return false;
-    }
-
-    int sync_fd = -1;
-    std::error_code flush_error;
-    uint64_t mark = 0;
-    WalWritePipeline* pipeline = nullptr;
+bool Database::PrepareWalSync(int& sync_fd, uint64_t& mark,
+                              WalWritePipeline*& pipeline, uint64_t& before,
+                              std::string& retired_path) {
+    int prepared_fd = -1;
+    std::error_code error;
+    uint64_t prepared_mark = 0;
     {
         const auto publish_t0 = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
+        // Another preparation already captured this complete-frame prefix.
+        // In particular, the drainer need not queue it again after the worker
+        // extends the pending request immediately before claiming it.
+        if (wal_drained_before_ <= wal_published_before_) return true;
         if (wal_) {
-            // Publish every serialized byte before handing the inode to the
-            // barrier worker, but do NOT drain the pipeline here: the barrier
-            // thread waits for the completion mark itself. Future appends
-            // proceed on the original fd meanwhile.
-            flush_error = wal_->PublishForBarrier(&mark);
-            if (!flush_error) {
-                pipeline = wal_->Pipeline();
-                sync_fd = wal_->DuplicateFileDescriptorNoDrain();
-            }
+            error = wal_->PublishForBarrier(&prepared_mark);
+            if (!error) prepared_fd = wal_->DuplicateFileDescriptorNoDrain();
+        }
+        if (!error && prepared_fd >= 0) {
+            sync_fd = prepared_fd;
+            mark = prepared_mark;
+            pipeline = wal_->Pipeline();
+            before = wal_drained_before_;
+            retired_path = wal_last_retired_path_;
+            wal_published_before_ = before;
         }
         wal_barrier_publish_ns_.fetch_add(static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - publish_t0).count()), std::memory_order_relaxed);
     }
-
-    if (flush_error || sync_fd < 0) {
-        const int error_value = flush_error ? flush_error.value() : errno;
+    if (error || prepared_fd < 0) {
+        const int failure = error ? error.value() : (errno ? errno : EIO);
         wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
-        wal_sync_busy_.store(false, std::memory_order_release);
-        std::fprintf(stderr, "[wal-sync] schedule failed: %s\n",
-                     std::strerror(error_value));
-        RequireWalSuccess(flush_error, "publish bytes before periodic sync");
+        std::fprintf(stderr, "[wal-sync] prepare failed: %s\n", std::strerror(failure));
+        RememberWalError(failure);
         return false;
     }
+    return true;
+}
 
+bool Database::TryScheduleWalSync() {
     {
         std::lock_guard<std::mutex> lock(wal_sync_mutex_);
-        // Single-flight admission above makes an occupied slot impossible.
+        // The first successor is submitted while the active sync runs. Later
+        // full buffers still issue from Append, but its short tail stays in
+        // the existing packing buffer until this request is actually claimed.
+        if (wal_sync_pending_) return false;
+    }
+    int sync_fd = -1;
+    uint64_t mark = 0, before = 0;
+    WalWritePipeline* pipeline = nullptr;
+    std::string retired_path;
+    if (!PrepareWalSync(sync_fd, mark, pipeline, before, retired_path)) return false;
+    if (sync_fd < 0) return true; // the active worker already captured it
+    {
+        std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+        // Only the drainer creates a new pending request. The worker keeps
+        // its slot occupied while refreshing it, then takes an immutable copy.
         if (wal_sync_pending_ || wal_sync_fd_ >= 0) std::abort();
         wal_sync_fd_ = sync_fd;
         wal_sync_mark_ = mark;
         wal_sync_pipeline_ = pipeline;
+        wal_sync_before_ = before;
+        wal_sync_retired_path_ = std::move(retired_path);
         wal_sync_pending_ = true;
+        wal_sync_busy_.store(true, std::memory_order_release);
+        wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
     }
-    wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
     wal_sync_cv_.notify_one();
     return true;
 }
@@ -11305,6 +11435,9 @@ void Database::WalSyncThreadMain() {
     NameCurrentThreadStack();
     for (;;) {
         int sync_fd = -1;
+        uint64_t mark = 0, before = 0;
+        WalWritePipeline* pipeline = nullptr;
+        std::string retired_path;
         {
             std::unique_lock<std::mutex> lock(wal_sync_mutex_);
             wal_sync_cv_.wait(lock, [this] {
@@ -11312,9 +11445,32 @@ void Database::WalSyncThreadMain() {
             });
             if (!wal_sync_pending_ && wal_sync_stop_) break;
             sync_fd = wal_sync_fd_;
+            mark = wal_sync_mark_;
+            before = wal_sync_before_;
+            pipeline = wal_sync_pipeline_;
+            retired_path = wal_sync_retired_path_;
+        }
+        // Keep the pending slot occupied while sealing its remaining tail.
+        // The drainer continues serializing frames and issuing full buffers.
+        // wal_mutex_ spans complete frames and the rotation/retirement handoff,
+        // so this captures one consistent prefix without rewriting any page
+        // belonging to an executing or completed durability barrier.
+        const int prepared_fd = sync_fd;
+        PrepareWalSync(sync_fd, mark, pipeline, before, retired_path);
+        if (sync_fd != prepared_fd && storage::close(prepared_fd) != 0) {
+            const int failure = errno ? errno : EIO;
+            wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
+            RememberWalError(failure);
+        }
+        {
+            std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+            if (!wal_sync_pending_ || wal_sync_fd_ != prepared_fd) std::abort();
             wal_sync_fd_ = -1;
             wal_sync_pending_ = false;
         }
+        // Slot release permits the next data submission immediately. No WAL
+        // or publication mutex is held during the current durability barrier.
+        { std::lock_guard<std::mutex> wake(wal_drain_mutex_); wal_drain_cv_.notify_one(); }
 
         int rc;
         int sync_errno = 0;
@@ -11323,15 +11479,27 @@ void Database::WalSyncThreadMain() {
             // them here, off the drainer. The pipeline object outlives every
             // rotation (it is handed from WAL to WAL) and this thread is
             // stopped before the final WAL is closed.
-            if (wal_sync_pipeline_ != nullptr && wal_sync_mark_ != 0) {
-                if (const auto error = wal_sync_pipeline_->WaitCompleted(wal_sync_mark_)) {
+            if (pipeline != nullptr && mark != 0) {
+                if (const auto error = pipeline->WaitCompleted(mark)) {
                     RequireWalSuccess(error, "barrier wait for pipelined WAL blocks");
                 }
             }
+            if (!retired_path.empty()) WaitWalRetired(retired_path);
+            if (wal_before_sync_test_hook_) wal_before_sync_test_hook_();
             IoScope io(IoAccount::kWalFsync, 0);
             rc = axiom::storage::fsync(sync_fd);
             if (rc != 0) sync_errno = errno;
             io.Settle(0);
+        }
+        // A file's contents and directory entry are separate persistence
+        // obligations. Pool Sync commits both in its catalog transaction.
+        if (rc == 0 && !storage::IsPoolFd(sync_fd)) {
+            const int directory = storage::open(config_.data_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (directory < 0) { rc = -1; sync_errno = errno; }
+            else {
+                if (storage::fsync(directory) != 0) { rc = -1; sync_errno = errno; }
+                if (storage::close(directory) != 0 && rc == 0) { rc = -1; sync_errno = errno; }
+            }
         }
         if (axiom::storage::close(sync_fd) != 0 && rc == 0) {
             rc = -1;
@@ -11341,11 +11509,17 @@ void Database::WalSyncThreadMain() {
             wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
             std::fprintf(stderr, "[wal-sync] fsync failed: %s\n",
                          std::strerror(sync_errno));
-            RequireWalSuccess(std::error_code(sync_errno, std::system_category()),
-                              "asynchronous durability barrier");
+            RememberWalError(sync_errno);
         }
         wal_sync_completions_.fetch_add(1, std::memory_order_relaxed);
-        wal_sync_busy_.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+            if (rc == 0 && wal_error_.load(std::memory_order_acquire) == 0)
+                wal_durable_before_.store(before, std::memory_order_release);
+            wal_sync_busy_.store(wal_sync_pending_, std::memory_order_release);
+        }
+        wal_durable_cv_.notify_all();
+        { std::lock_guard<std::mutex> wake(wal_drain_mutex_); wal_drain_cv_.notify_one(); }
     }
 }
 
@@ -11395,10 +11569,15 @@ void Database::WalDrainThreadMain() {
     const auto kFsyncInterval = std::chrono::milliseconds(fsync_ms);
     auto last_fsync = std::chrono::steady_clock::now();
     bool dirty_since_fsync = false;
+    bool frame_open = false;
+    uint64_t frame_first = 0;
     auto maybe_fsync = [&](bool force) {
-        if (!dirty_since_fsync) return;
+        if (!dirty_since_fsync || frame_open) return;
+        if (!force && wal_error_.load(std::memory_order_acquire)) return;
         const auto now = std::chrono::steady_clock::now();
-        if (!force && now - last_fsync < kFsyncInterval) return;
+        const bool requested = wal_sync_wanted_.load(std::memory_order_acquire) >
+                               wal_durable_before_.load(std::memory_order_acquire);
+        if (!force && !requested && now - last_fsync < kFsyncInterval) return;
         if (force) {
             // Shutdown is an explicit synchronous durability boundary. It is
             // rare and ring reclamation is already complete, so it remains on
@@ -11423,7 +11602,21 @@ void Database::WalDrainThreadMain() {
                 maybe_fsync(/*force=*/true);
                 break;  // stopped and fully drained
             }
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            std::unique_lock<std::mutex> idle(wal_drain_mutex_);
+            wal_drain_cv_.wait_for(idle, std::chrono::microseconds(50), [&] {
+                if (wal_drain_stop_.load(std::memory_order_relaxed) ||
+                    c.seq.load(std::memory_order_acquire) == wal_ring_deq_.position + 1)
+                    return true;
+                if (wal_sync_wanted_.load(std::memory_order_acquire) <=
+                    wal_durable_before_.load(std::memory_order_acquire) ||
+                    wal_error_.load(std::memory_order_acquire) || !dirty_since_fsync)
+                    return false;
+                // New ring data always wakes the drainer. A short tail alone
+                // needs another preparation only when the worker releases the
+                // pending slot; the worker refreshes that tail before claiming.
+                std::lock_guard<std::mutex> sync(wal_sync_mutex_);
+                return !frame_open && !wal_sync_pending_;
+            });
             continue;
         }
         if (c.kind == 1) {
@@ -11453,19 +11646,26 @@ void Database::WalDrainThreadMain() {
                     retiring = std::move(wal_);
                 }
                 WALConfig wal_config;
+                wal_config.framed = true;
                 wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
                 wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
                 wal_config.num_memtables = config_.num_memtables;
                 wal_config.wal_file_path = path;
                 wal_ = std::make_unique<WAL>(wal_config);
                 if (spare) wal_->SetSparePipeline(std::move(spare));
+                if (retiring) {
+                    wal_last_retired_path_ = retiring->GetConfig().wal_file_path;
+                    EnqueueWalRetire(std::move(retiring));
+                }
+                // Publish the new file, predecessor dependency and complete
+                // ring prefix together for the sync worker's preparation.
+                wal_drained_before_ = wal_ring_deq_.position + 1;
             }
-            if (retiring) EnqueueWalRetire(std::move(retiring));
             wal_rotations_.fetch_add(1, std::memory_order_relaxed);
             wal_rotate_ns_.fetch_add(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - rotate_t0).count()), std::memory_order_relaxed);
-            dirty_since_fsync = false;  // old file handed to the retire helper; new file empty
+            dirty_since_fsync = true; // a barrier also covers earlier rotated files
             // Free the rotation cell and advance. (The data-cell path below does
             // this inside its batch loop; the rotation cell is consumed alone,
             // so it must be released here — omitting it deadlocks the drainer on
@@ -11496,11 +11696,20 @@ void Database::WalDrainThreadMain() {
             unsigned drained = 0;
             for (;;) {
                 WalRingCell& cc = wal_ring_[wal_ring_deq_.position & mask];
-                if (cc.seq.load(std::memory_order_acquire) !=
-                    wal_ring_deq_.position + 1) break;
-                if (cc.kind != 0) break;  // rotation: next outer pass handles it
+                if (cc.seq.load(std::memory_order_acquire) != wal_ring_deq_.position + 1) {
+                    if (!frame_open) break;
+                    // A large frame can exceed the ring. Its producer needs
+                    // only freed cells, never wal_mutex_, to finish streaming.
+                    std::this_thread::yield(); continue;
+                }
+                if (cc.kind == 1) break;  // rotation: next outer pass handles it
                 if (wal_) {
-                    RequireWalSuccess(
+                    if (cc.kind == 2 || cc.kind == 3) {
+                        if (cc.kind == 2) { frame_first = wal_frame::Load64(cc.payload + 16); frame_open = true; }
+                        RequireWalSuccess(wal_->AppendFrameFragment(cc.payload, cc.key_len,
+                            frame_first, cc.op_seq, cc.value_len != 0), "drain transaction frame");
+                        if (cc.value_len) frame_open = false;
+                    } else RequireWalSuccess(
                         wal_->AppendRawBatched(cc.payload, cc.key_len,
                                               cc.payload + cc.key_len,
                                               cc.value_len, cc.op_seq),
@@ -11511,7 +11720,8 @@ void Database::WalDrainThreadMain() {
                 cc.seq.store(wal_ring_deq_.position + kWalRingCells,
                              std::memory_order_release);
                 wal_ring_deq_.position++;
-                if (++drained >= kWalDrainBatch) break;
+                if (!frame_open) wal_drained_before_ = wal_ring_deq_.position;
+                if (++drained >= kWalDrainBatch && !frame_open) break;
             }
         }
         maybe_fsync(/*force=*/false);
@@ -11554,6 +11764,8 @@ void Database::WalRetireThreadMain() {
         // Footer at the recorded end offset, fsync, close: the same durable
         // shape the synchronous rotation produced, one file behind it.
         RequireWalSuccess(wal->Close(), "retire rotated WAL");
+        const auto range = wal->GetSequenceNumberRange();
+        UpdateWALMetadata(path, range.first, range.second);
         wal.reset();
         wal_retire_ns_.fetch_add(static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -11591,7 +11803,7 @@ void Database::RotateWALAsync() {
     // normally when a memtable set fills, so this guard must precede every
     // access to the ring (and path publication).  Without it, the first
     // memtable rotation dereferences a null wal_ring_.
-    if (config_.disable_wal) return;
+    if (config_.disable_wal || wal_replaying_.load(std::memory_order_acquire)) return;
 
     if (!wal_ring_) {
         std::fprintf(stderr,
@@ -11638,10 +11850,10 @@ void Database::CreateNewWAL() {
     // Check if we should reuse an existing empty WAL file
     const std::string existing_path = current_wal_file_path_;
     if (!existing_path.empty() && axiom::storage::fs::exists(existing_path)) {
-        auto range = WAL::ReadSequenceNumberRange(existing_path);
-        if (range.first == 0 && range.second == 0) {
+        if (storage::fs::file_size(existing_path) == 0) {
             // Reuse the empty WAL file
             WALConfig wal_config;
+                wal_config.framed = true;
             wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
             wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
             wal_config.num_memtables = config_.num_memtables;
@@ -11659,6 +11871,7 @@ void Database::CreateNewWAL() {
 
     // Create new WAL
     WALConfig wal_config;
+                wal_config.framed = true;
     wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
     wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
     wal_config.num_memtables = config_.num_memtables;
@@ -11667,74 +11880,20 @@ void Database::CreateNewWAL() {
 }
 
 void Database::LoadWALMetadata() {
-    std::lock_guard<std::mutex> lock(wal_metadata_mutex_);
-    
-    uint64_t max_wal_id = 0;
-    std::string highest_wal_path;
-    bool highest_wal_is_empty = false;
-    
-    // Scan data directory for .wal files
-    try {
-        for (const auto& entry : axiom::storage::fs::directory_iterator(config_.data_directory)) {
-            if (entry.is_regular_file() && entry.path().extension() == ".wal") {
-                std::string wal_file_path = entry.path().string();
-                std::string filename = entry.path().filename().string();
-                
-                // Extract WAL ID from filename (e.g., "wal-7.wal" -> 7)
-                // Format: "wal-<id>.wal"
-                size_t dash_pos = filename.find('-');
-                size_t dot_pos = filename.find('.');
-                if (dash_pos != std::string::npos && dot_pos != std::string::npos) {
-                    try {
-                        uint64_t wal_id = std::stoull(filename.substr(dash_pos + 1, dot_pos - dash_pos - 1));
-                        if (wal_id >= max_wal_id) {
-                            // Check if this is the highest WAL file and if it's empty
-                            auto range = WAL::ReadSequenceNumberRange(wal_file_path);
-                            bool is_empty = (range.first == 0 && range.second == 0);
-                            
-                            if (wal_id > max_wal_id || (wal_id == max_wal_id && is_empty)) {
-                                max_wal_id = wal_id;
-                                highest_wal_path = wal_file_path;
-                                highest_wal_is_empty = is_empty;
-                            }
-                            
-                            // Add to metadata if it has valid data
-                            if (range.first > 0 || range.second > 0) {
-                                wal_metadata_[wal_file_path] = range;
-                            }
-                        } else {
-                            // Still check and add to metadata if it has valid data
-                            auto range = WAL::ReadSequenceNumberRange(wal_file_path);
-                            if (range.first > 0 || range.second > 0) {
-                                wal_metadata_[wal_file_path] = range;
-                            }
-                        }
-                    } catch (...) {
-                        // Skip invalid WAL IDs
-                        continue;
-                    }
-                }
-            }
-        }
-        
-        // Set next_wal_id_ based on whether the highest WAL is empty
-        if (max_wal_id > 0 || !wal_metadata_.empty()) {
-            if (highest_wal_is_empty && !highest_wal_path.empty()) {
-                // Reuse the empty WAL file
-                next_wal_id_.store(max_wal_id, std::memory_order_relaxed);
-                // Store the path so CreateNewWAL can reuse it
-                {
-                    std::lock_guard<std::mutex> wal_lock(wal_mutex_);
-                    current_wal_file_path_ = highest_wal_path;
-                }
-            } else {
-                // Create a new WAL file
-                next_wal_id_.store(max_wal_id + 1, std::memory_order_relaxed);
-            }
-        }
-    } catch (const std::filesystem::filesystem_error&) {
-        // Directory might not exist yet, that's okay
+    // Never append to a retained stream: it may end in an incomplete frame.
+    // Its complete prefix is replayed separately before Open returns.
+    uint64_t next = 0;
+    for (const auto& entry : storage::fs::directory_iterator(config_.data_directory)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() < 7 || name.compare(0, 4, "wal-") || entry.path().extension() != ".wal") continue;
+        size_t used = 0;
+        const std::string digits = name.substr(4, name.size() - 8);
+        const uint64_t id = std::stoull(digits, &used);
+        if (used != digits.size() || id == UINT64_MAX)
+            throw std::runtime_error("invalid WAL segment identity");
+        next = std::max(next, id + 1);
     }
+    next_wal_id_.store(next, std::memory_order_relaxed);
 }
 
 void Database::UpdateWALMetadata(const std::string& wal_file_path, uint64_t first_seq, uint64_t last_seq) {

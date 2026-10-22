@@ -2,6 +2,66 @@
 
 Status: AUTHORIZED, IN PROGRESS. Created 2026-09-23.
 
+Direction received 2026-10-21: implement production-style crash durability for
+transactions without a dramatic transaction-performance loss, before the
+production-system comparisons. Atomic WAL/replay and synchronous acknowledgement
+are now explicitly authorized; other validated configuration stays unchanged.
+The earlier pending implementation decision below is superseded.
+
+Extension requested 2026-10-21: include PostgreSQL and high-performance relational
+engines on datasets larger than memory, and evaluate the real-world document
+and relational workload claims in the supplied Medium article. This explicitly
+extends the original ordered-KV scope below. Preparation is authorized;
+established Axiom configuration remains unchanged. The concrete comparison
+contract is `bench/workloads/relational_comparison_contract.json`.
+
+The initial engine order is PostgreSQL, a high-performance relational system
+from the Umbra/CedarDB family subject to full-scale availability, then the
+article-specific MongoDB and SQLite/libSQL/Turso comparisons. DuckDB is relevant
+for joins and aggregation. Supabase and Neon use PostgreSQL; their hosted
+deployment, storage and network behavior need separate end-to-end measurements.
+They must not be counted as independent local storage engines or represented
+by a local PostgreSQL result. No paid service, license, or external contact is
+authorized by this preparation.
+
+Start from the existing five-transaction order-processing workload: native SQL
+tables, secondary indexes, joins, scans and updates must implement the same
+business operations and final-state checks. Preserve the existing 999,561,142
+initial entries, 96 mixed callers, 600-second warmup, 1,800-second measurement,
+and Axiom resource profile. The transaction workload uses rolling-bottom ON;
+the YCSB setting must not be copied into it. It is TPC-C-style, not compliant
+TPC-C. Add a content/catalog document workload and analytical queries over
+operational data only with explicit semantic contracts and resource profiles.
+
+Concrete capability gap verified on 2026-10-21: the current public transaction
+path rejects WAL-enabled atomic batches and synchronous acknowledgement in
+`src/database_write_batch.cpp:237`. Existing relational results use WAL OFF,
+optimistic transactions and `serializable=false`. They establish useful
+performance and clean-reopen evidence, but cannot establish equivalence to
+crash-durable PostgreSQL commits. Durable transaction logging/replay and its
+crash tests are required before claiming that equivalence. Do not turn off a
+competitor's durability and describe that result as a production ACID win.
+Changing this implementation milestone requires the user's direction rather
+than silently inserting it ahead of requested comparisons.
+
+The article's claims are hypotheses. MongoDB supports server-side schema
+validation, multi-document transactions, and data/index compression. The
+Guardian migration is a documented 2018 event, not evidence by itself of a
+2026 industry-wide exodus. Test malformed writes, orphan references, joins,
+index selectivity, document updates, storage and total resident memory instead
+of adopting the article's categorical conclusions. References and exact
+claim-to-workload mappings are in the comparison contract.
+
+Before representative launch, resolve the common total-memory allowance,
+including OS page cache and all server/client processes, without silently
+changing Axiom's established profile. Summing PostgreSQL backend RSS would
+double-count shared mappings; record process-group/cgroup memory and shared
+memory correctly. The current filesystem has only about 5 GiB free, while the
+raw device retains the completed F database. No large SQL dataset can be
+placed there until an explicit scratch-storage plan is ready. CedarDB
+Community Edition is limited to a 64 GiB database, so it cannot be silently
+substituted for a full-scale licensed run by shrinking the workload.
+
 User objective: write a durable, comprehensive evaluation plan, then execute it.
 The user wants to establish how strong Axiom really is across mixed traffic,
 memory budgets, realistic data, changing demand, sustained operation and

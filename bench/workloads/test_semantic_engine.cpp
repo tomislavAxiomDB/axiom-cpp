@@ -63,6 +63,12 @@ int main(int argc, char** argv) {
             std::cerr << "production mapping drift: " << Json::diff(expected, actual).dump() << '\n';
             throw std::runtime_error("public workload configuration does not match recorded production profile");
         }
+        const auto durable_settings = SemanticEngine::BuildSettings(std::string(root) + "/never-opened-durable",
+            expected, true, profile.at("raw_capacity_bytes").get<uint64_t>(), true);
+        auto durable_expected = expected;
+        durable_expected["wal"] = "on"; durable_expected["transaction_sync"] = true;
+        Require(SemanticEngine::Configuration(durable_settings) == durable_expected,
+                "durability enablement changed resource settings");
         Require(!std::filesystem::exists(std::string(root) + "/never-opened"), "preflight touched storage");
         const auto path = std::string(root) + "/db";
         auto settings = SemanticEngine::BuildSettings(path, {}, false);

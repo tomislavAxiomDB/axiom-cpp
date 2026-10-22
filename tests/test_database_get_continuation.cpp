@@ -169,8 +169,12 @@ void Run(const std::string& path, const Case& test, bool routed, uint32_t format
         CheckReads(db, records, routed);
     }
     {
-        axiom::Database reopened(config);
+        // Closing completes the partial L0 generation. Reopening may start
+        // its promotion immediately, creating an output SST beside its input.
+        // Inspect the stable persisted layout before starting those workers;
+        // the reopened reads below still run with normal background activity.
         CheckGeometry(path, test, records);
+        axiom::Database reopened(config);
         CheckReads(reopened, records, routed);
     }
     std::cout << "get-continuation passed case=" << test.name

@@ -1,0 +1,86 @@
+{
+  "state": "VALID_CAPTURE_CURRENT_IMPLEMENTATION",
+  "stats": {
+    "@padding_bytes[axiom-wal]": {
+      "count": 19756,
+      "average": 1638,
+      "total": 32364926
+    },
+    "@padding_bytes[axiom-walsync]": {
+      "count": 19696,
+      "average": 2060,
+      "total": 40579346
+    },
+    "@prepare_us[axiom-wal]": {
+      "count": 24081,
+      "average": 13,
+      "total": 335142
+    },
+    "@prepare_us[axiom-walsync]": {
+      "count": 19434,
+      "average": 18,
+      "total": 360527
+    },
+    "@prepared_to_sync_us": {
+      "count": 18938,
+      "average": 165,
+      "total": 3137256
+    },
+    "@retire_us": {
+      "count": 19121,
+      "average": 7,
+      "total": 141591
+    },
+    "@sync_return_to_next_prepare_us": {
+      "count": 18780,
+      "average": 129,
+      "total": 2423242
+    },
+    "@sync_us": {
+      "count": 18784,
+      "average": 110,
+      "total": 2068743
+    },
+    "@write_bytes": {
+      "count": 48184,
+      "average": 31073,
+      "total": 1497260032
+    },
+    "@write_us": {
+      "count": 47886,
+      "average": 108,
+      "total": 5187475
+    }
+  },
+  "write_sizes": {
+    "32768": 1434,
+    "36864": 1436,
+    "24576": 1440,
+    "28672": 1455,
+    "53248": 1529,
+    "49152": 1564,
+    "40960": 1573,
+    "45056": 1576,
+    "57344": 1636,
+    "61440": 1782,
+    "20480": 1834,
+    "16384": 2201,
+    "12288": 3870,
+    "8192": 6033,
+    "65536": 9367,
+    "4096": 9454
+  },
+  "mean_write_bytes": 31073.801095799434,
+  "minimum_page_write_fraction": 0.19620620953013448,
+  "padding_bytes": 72944272,
+  "padding_fraction_of_submitted_bytes": 0.04871850609847842,
+  "source": "wal-size-timing.log",
+  "limits": [
+    "No reported losses; matched-return counts differ slightly between probes, so stage totals are approximate and not an exact partition.",
+    "Probes ran only during warmup and perturb timing. This does not measure old v21 write sizes.",
+    "Captured padding/submitted ratio includes bounded edge mismatch and headers in submitted bytes.",
+    "Prepared-to-sync includes write completion, retired-file wait and short descriptor/lock/notification work; it is not pure device service.",
+    "Sync-return-to-next-prepare includes acknowledgement, wakeups, locks and any wait for next work; source or targeted timing must distinguish these before changing them."
+  ],
+  "decision": "Padding is about five percent of current submitted bytes; its count alone does not explain the remaining throughput gap. Full run determines candidate acceptance. Inspect remaining pre-sync and acknowledgement/dependency intervals if performance remains insufficient."
+}

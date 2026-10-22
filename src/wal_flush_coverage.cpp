@@ -1,4 +1,5 @@
 #include "wal_flush_coverage.h"
+#include "wal_frame.h"
 #include "record_format.h"
 #include "storage_io.h"
 #include "io_retry.h"
@@ -178,12 +179,21 @@ void WalFlushCoverage::Publish(uint64_t before) {
     covered_before_ = before;
 }
 
-std::vector<std::string> WalFlushCoverage::ValidateRetainedLogs(size_t read_buffer_bytes) const {
+std::vector<std::string> WalFlushCoverage::ValidateRetainedLogs(size_t read_buffer_bytes,
+    std::vector<std::string>* replay, size_t maximum_payload) const {
     std::vector<std::string> logs;
     std::error_code error;
     for (const auto& entry : storage::fs::directory_iterator(directory_, error)) {
         if (entry.path().extension() != ".wal") continue;
         const std::string path = entry.path().string();
+        if (wal_frame::IsFramed(path)) {
+            const auto result = wal_frame::Read(path, maximum_payload ? maximum_payload : read_buffer_bytes);
+            if (result.frames == 0 || result.last < covered_before_) logs.push_back(path);
+            else if (replay) replay->push_back(path);
+            else throw std::system_error(std::make_error_code(std::errc::operation_not_supported),
+                                         "WAL replay required: " + path);
+            continue;
+        }
         if (!LogIsCovered(path, covered_before_, read_buffer_bytes))
             throw std::system_error(std::make_error_code(std::errc::operation_not_supported),
                 "WAL record replay is required before opening retained log: " + path);

@@ -82,6 +82,12 @@ public:
         // A publication boundary never leaves holes from out-of-order jobs.
         return PublishStaged();
     }
+    // Version-3 barriers close the page before submission. Transfer a short
+    // job to a worker, advance by its actual length, and never rewrite it.
+    std::error_code PublishAligned() {
+        if (staged_ % kPage || published_) return Remember(EINVAL);
+        return staged_ ? Submit(0, staged_, staged_) : Error();
+    }
     // Write the staged partial block WITHOUT waiting for the outstanding full
     // blocks. The group-sync barrier used to Flush() here, draining the whole
     // pipeline on the drainer thread every 5 ms, so the pipeline never stayed
@@ -204,7 +210,7 @@ private:
         auto old = maximum.load(std::memory_order_relaxed);
         while (old < value && !maximum.compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
     }
-    std::error_code Submit(size_t from = 0, size_t length = kBlock) {
+    std::error_code Submit(size_t from = 0, size_t length = kBlock, size_t advance = kBlock) {
         std::unique_lock<std::mutex> lock(queue_mutex_);
         available_.wait(lock, [this] { return outstanding_ < kSlots || error_.load(std::memory_order_relaxed); });
         if (auto error = Error()) return error;
@@ -214,7 +220,7 @@ private:
         slot.free = false; slot.offset = stage_offset_; slot.index = submit_seq_++; slot.fd = fd_;
         slot.from = from; slot.length = length;
         std::swap(slot.data, stage_); // transfer ownership, no second 64KiB copy
-        staged_ = 0; published_ = 0; stage_offset_ += kBlock;
+        staged_ = 0; published_ = 0; stage_offset_ += advance;
         ready_[(head_ + ready_count_) % kSlots] = index;
         ++ready_count_; ++outstanding_;
         totals_.submitted.fetch_add(1, std::memory_order_relaxed);

@@ -204,17 +204,23 @@ void ModelAndFailures(const axiom::DatabaseConfig& config) {
     }
 }
 
-void WalRejection(axiom::DatabaseConfig config) {
+void WalAtomicBatch(axiom::DatabaseConfig config) {
     config.disable_wal = false;
+    {
     axiom::Database db(config);
     axiom::WriteBatch batch;
     Check(batch.Put("a", "one"));
     Check(batch.Put("b", "two"));
-    Require(db.Write(batch).IsNotSupported(), "WAL batch silently used point framing");
-    Verify(db, {});
+    axiom::WriteOptions writes;
+    writes.sync = true;
+    Check(db.Write(writes, batch));
+    Verify(db, {{"a", "one"}, {"b", "two"}});
     Put(db, "ordinary", "still works");
     db.ForceFlush();
-    Verify(db, {{"ordinary", "still works"}});
+    Verify(db, {{"a", "one"}, {"b", "two"}, {"ordinary", "still works"}});
+    }
+    axiom::Database reopened(config);
+    Verify(reopened, {{"a", "one"}, {"b", "two"}, {"ordinary", "still works"}});
 }
 
 void SharedGeneration(const axiom::DatabaseConfig& config) {
@@ -709,7 +715,7 @@ int main(int argc, char** argv) {
         DirectPublication(Config((root / "direct-publication").string(), mode), false);
         DirectPublication(Config((root / "direct-rollback").string(), mode), true);
         DirectSequenceExhaustion(Config((root / "direct-sequence").string(), mode));
-        WalRejection(Config((root / "wal").string(), mode));
+        WalAtomicBatch(Config((root / "wal").string(), mode));
         std::cout << "PASS atomic batch model, rejection, independent publication, scans and reopen\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << " evidence=" << root << '\n';

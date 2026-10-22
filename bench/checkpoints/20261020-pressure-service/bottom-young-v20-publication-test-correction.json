@@ -1,0 +1,10 @@
+{
+  "utc": "2026-10-21T23:34:08.360487+00:00",
+  "engine_source_changed": false,
+  "failure": "Sanitizer optional growth inspected complete physical generation count before MarkRunsRetiring withdrew the old generation.",
+  "evidence": [
+    "src/compaction.cpp registration at 11310-11324 precedes MarkRunsRetiring at 12186",
+    "Existing rolling sizing growth test already waits for replacement count after publication"
+  ],
+  "correction": "Retain publication and all live-model checks; additionally assert every complete generation uses only existing 20/21 route values, then wait for exactly two complete runs with the retired old ID absent. Original deadline unchanged."
+}

@@ -1,0 +1,7 @@
+{
+  "state": "FAILED_BEFORE_LOAD",
+  "cause": "8 MiB small-test budget with adaptive shard maximum 32 gives a minimum per-shard reservation below the first-entry requirement. Constructor rejected configuration before data creation.",
+  "correction": "Explicitly disable adaptive shard count only for the small 2-shard namespace test. Keep every correctness assertion and all representative benchmark plans unchanged.",
+  "scope": "Small lifecycle test only; no representative performance result.",
+  "utc": "2026-10-22T03:32:23.789918+00:00"
+}

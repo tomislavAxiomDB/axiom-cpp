@@ -1,0 +1,57 @@
+{
+  "state": "PASS",
+  "started_utc": "2026-10-21T19:39:20.679130+00:00",
+  "source_manifest_sha256": "50f1f0ab6ea7fd378909a6bc7a294a9e5b8ff23cdc5d5fb460cf01f77e3c4725",
+  "targets": [
+    "test_bottom_epoch_crash_recovery",
+    "test_compaction_reader_lifetime",
+    "test_compaction_versions",
+    "test_database_io_close",
+    "test_database_write_stalls",
+    "test_flush_compaction_handoff",
+    "test_manual_compaction",
+    "test_workload_d_visibility"
+  ],
+  "tests": [
+    "bottom_epoch_crash_recovery",
+    "compaction_reader_lifetime",
+    "compaction_versions",
+    "database_close_compaction_active_routes",
+    "database_close_compaction_fragment",
+    "database_close_compaction_stream",
+    "database_io_close",
+    "database_io_close_compaction_active_routes",
+    "database_io_close_compaction_data",
+    "database_io_close_compaction_fragment",
+    "database_io_close_compaction_journal",
+    "database_write_stalls",
+    "database_write_stalls_coalesced",
+    "database_write_stalls_fused",
+    "flush_compaction_handoff",
+    "inline_route_journal",
+    "manual_compaction",
+    "manual_compaction_streaming",
+    "rolling_finish_crash_recovery",
+    "rolling_streaming_crash_recovery",
+    "streaming_route_crash_recovery",
+    "streaming_route_finish_crash_recovery",
+    "workload_d_visibility"
+  ],
+  "original_settings": "Original CTest arguments, per-test environment, timeouts, and source assertions retained. Run under pressure I/O scheduling; temporary correctness databases are separate from raw benchmark storage.",
+  "built": [
+    "test_bottom_epoch_crash_recovery",
+    "test_compaction_reader_lifetime",
+    "test_compaction_versions",
+    "test_database_io_close",
+    "test_database_write_stalls",
+    "test_flush_compaction_handoff",
+    "test_manual_compaction",
+    "test_workload_d_visibility"
+  ],
+  "environment": {
+    "TMPDIR": "/mnt/nvme1/axiom-pressure-service.20261020/journal-handoff-checks-v17/tmp",
+    "AXIOM_IO_SCHED_MODE": "pressure"
+  },
+  "returncode": 0,
+  "finished_utc": "2026-10-21T19:40:41.167574+00:00"
+}

@@ -1,0 +1,10 @@
+{
+  "state": "PASS",
+  "release": "19/19 PASS",
+  "asan_ubsan": "10/10 PASS",
+  "previous_engine_dependency_reproduced": true,
+  "final_axiom_sync_driver": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-tail-v22/driver-check/result.json",
+  "binary_sha256": "bd6ff8d1c9ce94c85a5ca7e76b52d4d29e343685ccde49112aec1e503025bcbb",
+  "source_manifest_sha256": "d4c96ae8c91bed9c6fd16715fdaec6b60f77249732e2195211e670e8a28c684f",
+  "scope": "Correctness qualification; performance remains to be measured."
+}

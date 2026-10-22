@@ -1,0 +1,15 @@
+{
+  "utc": "2026-10-22T03:26:20.311665+00:00",
+  "user_direction": "Alright, and then we need to rerun workloads E and A as well to make sure that our run-fusion change to solve the 9-level issue from earlier didn't negatively impact kv workloads",
+  "order": [
+    "e1b",
+    "a1b",
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "scope": "Commit best completed synchronous TX, then 1B E and A regression checks, then full 5B A-F. Same validated KV settings, existing retained controls; no new optimization cycle."
+}

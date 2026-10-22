@@ -1,0 +1,92 @@
+{
+  "state": "BEST_COMPLETED_RESULT_SELECTED_NOT_COMMITTED",
+  "selected": {
+    "version": 22,
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22",
+    "committed_s": 62981.87942179881,
+    "peak_rss_kib": 5297416,
+    "correctness": "PASS",
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v22-completed.tar.gz",
+      "sha256": "49222e0372101b48e166697fdd0e4dba3d053c287a13f1f8c8d2f6217ffba0d2",
+      "bytes": 49247920,
+      "files": 30,
+      "utc": "2026-10-22T03:26:28.351631+00:00"
+    }
+  },
+  "candidates": [
+    {
+      "version": 22,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22",
+      "committed_s": 62981.87942179881,
+      "peak_rss_kib": 5297416,
+      "correctness": "PASS",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v22-completed.tar.gz",
+        "sha256": "49222e0372101b48e166697fdd0e4dba3d053c287a13f1f8c8d2f6217ffba0d2",
+        "bytes": 49247920,
+        "files": 30,
+        "utc": "2026-10-22T03:26:28.351631+00:00"
+      }
+    },
+    {
+      "version": 20,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v20",
+      "committed_s": 62641.03125012608,
+      "peak_rss_kib": 5266332,
+      "correctness": "PASS",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v20-completed.tar.gz",
+        "sha256": "74544c3d63680eb837376503e4e5e20434c0901caf2c0c566983eb69e3f48924",
+        "bytes": 43246755,
+        "files": 17,
+        "utc": "2026-10-22T00:25:06.043070+00:00"
+      }
+    },
+    {
+      "version": 21,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v21",
+      "committed_s": 61654.40379096092,
+      "peak_rss_kib": 5303396,
+      "correctness": "PASS",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v21-completed.tar.gz",
+        "sha256": "3155a7fda212b79f6bb2c9053d8bc2c9b938f9f07b9dc12a8b6c6ccc392dd6c0",
+        "bytes": 48425124,
+        "files": 24,
+        "utc": "2026-10-22T02:28:25.928346+00:00"
+      }
+    },
+    {
+      "version": 18,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v18",
+      "committed_s": 60575.063856294626,
+      "peak_rss_kib": 5471484,
+      "correctness": "PASS",
+      "archive": {
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v18-completed.tar.gz",
+        "sha256": "a1247745c63cff31e11392251407f76c4d332420900a1f1fc936686cda81170f",
+        "all_files_verified": true,
+        "correctness": "PASS",
+        "performance": "FAILED_REQUIREMENT",
+        "committed_s": 60575.063856294626,
+        "vs_retained_percent": -26.003715810394677,
+        "peak_rss_kib": 5471484,
+        "database_retained": true,
+        "state": "VERIFIED",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v18"
+      }
+    }
+  ],
+  "basis": "Highest measured throughput among completed, correctness-qualified synchronous candidates. These are single runs with independent compaction timing, not a statistical ranking of algorithms.",
+  "authorization": "/mnt/nvme1/axiom-pressure-service.20261020/durable-tx-finish-select-commit-direction.json",
+  "excluded": {
+    "v19": "Stopped incomplete by user; no full result."
+  },
+  "next": "Qualify YCSB namespace adapter, commit selected v22 implementation, then E1B, A1B, and 5B A-F. No further optimization candidate.",
+  "utc": "2026-10-22T03:26:43.216186+00:00"
+}

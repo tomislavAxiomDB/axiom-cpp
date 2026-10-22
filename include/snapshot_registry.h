@@ -71,7 +71,8 @@ private:
 
 public:
     VersionRetention Capture(const WriteSequenceDomain& writers,
-                             const std::atomic<uint64_t>& clock) const {
+                             const std::atomic<uint64_t>& clock,
+                             uint64_t replay_before = UINT64_MAX) const {
         std::lock_guard<std::mutex> lock(state_->mutex);
         VersionRetention::Boundaries boundaries;
         boundaries.reserve(state_->count);
@@ -82,7 +83,7 @@ public:
         // either it preceded capture, or the boundary's own slot still pins S.
         // Loading the clock after dropping this mutex would break that proof.
         const uint64_t completed_before = writers.CompletedBefore(clock);
-        return VersionRetention(std::move(boundaries), completed_before);
+        return VersionRetention(std::move(boundaries), std::min(completed_before, replay_before));
     }
 
     bool Owns(const Handle& handle) const {

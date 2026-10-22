@@ -2,6 +2,7 @@
 #define _GNU_SOURCE   // O_DIRECT, sync_file_range
 #endif
 #include "wal.h"
+#include "wal_frame.h"
 #include "record_format.h"
 #include "wal_write_pipeline.h"
 #include "storage_io.h"
@@ -36,10 +37,7 @@ WAL::WAL(const WALConfig& config)
       header_written_(false) {
     // Open WAL file
     std::error_code error = OpenWALFile();
-    if (error) {
-        // TODO: Handle error appropriately
-        // For now, we'll fail on first Append if file can't be opened
-    }
+    if (error) pipeline_open_error_ = error;
 }
 
 WAL::~WAL() {
@@ -51,7 +49,7 @@ std::error_code WAL::Close() {
     if (closed_) return close_error_;
     close_error_ = Flush();
     // Never publish a success-looking range over a failed asynchronous write.
-    if (!close_error_ && header_written_ && last_sequence_number_ > 0) {
+    if (!config_.framed && !close_error_ && header_written_ && last_sequence_number_ > 0) {
         close_error_ = WriteFooter();
         if (!close_error_) close_error_ = SyncFile();
     }
@@ -96,6 +94,7 @@ std::error_code WAL::AppendRawBatched(const uint8_t* key, size_t key_len,
 
 std::error_code WAL::FlushRaw(bool fsync_now) {
     std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (fsync_now) if (auto error = PadFramedBoundary()) return error;
     return FlushFlatLocked(fsync_now);
 }
 
@@ -145,7 +144,11 @@ std::shared_ptr<WalWritePipeline> WAL::ReleasePipeline(std::error_code* error) {
         // short block; this file's blocks complete on their own descriptor in
         // pipeline order. Close() only waits for them, fsyncs and closes. The
         // successor adopts the same buffers and threads.
-        if (header_written_ && last_sequence_number_ > 0) {
+        if (config_.framed) {
+            ec = PadFramedBoundary();
+            if (!ec) ec = FlushFlatLocked(false, true);
+            if (!ec) ec = write_pipeline_->PublishAligned();
+        } else if (header_written_ && last_sequence_number_ > 0) {
             uint8_t footer_buf[16];
             EncodeFooter(footer_buf);
             ec = write_pipeline_->Append(footer_buf, sizeof footer_buf);
@@ -182,13 +185,16 @@ std::error_code WAL::PublishForBarrier(uint64_t* mark) {
     std::lock_guard<std::mutex> lock(buffer_.lock);
     if (mark) *mark = 0;
     if (pipeline_open_error_) return pipeline_open_error_;
+    if (const auto error = PadFramedBoundary()) return error;
     if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && !pipeline_detached_) {
         if (!buffer_.flat.empty()) {
             if (const auto error = FlushFlatLocked(/*fsync_now=*/false, /*defer_pool_drain=*/true))
                 return error;
         }
         if (write_pipeline_) {
-            if (write_pipeline_->Outstanding() == 0) {
+            if (config_.framed) {
+                if (const auto error = write_pipeline_->PublishAligned()) return error;
+            } else if (write_pipeline_->Outstanding() == 0) {
                 if (const auto error = write_pipeline_->PublishStaged()) return error;
             }
             if (mark) *mark = write_pipeline_->Mark();
@@ -213,7 +219,38 @@ int WAL::DuplicateFileDescriptorNoDrain() const {
 
 std::error_code WAL::Flush() {
     std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (auto error = PadFramedBoundary()) return error;
     return FlushFlatLocked(/*fsync_now=*/true);
+}
+
+std::error_code WAL::PadFramedBoundary() {
+    if (!config_.framed || pipeline_detached_ || !header_written_) return {};
+    const size_t padding = (wal_frame::kPage - stream_bytes_ % wal_frame::kPage) % wal_frame::kPage;
+    const size_t old = buffer_.flat.size();
+    buffer_.flat.resize(old + padding);
+    if (padding) std::memset(buffer_.flat.data() + old, 0, padding);
+    stream_bytes_ += padding;
+    buffer_.total_bytes = buffer_.flat.size();
+    return {};
+}
+
+std::error_code WAL::AppendFrameFragment(const uint8_t* bytes, size_t size,
+                                         uint64_t first, uint64_t last, bool final) {
+    if (!config_.framed || closed_) return std::make_error_code(std::errc::invalid_argument);
+    if (!header_written_) {
+        if (auto error = WriteHeader(first)) return error;
+        first_sequence_number_ = first; header_written_ = true;
+    }
+    const size_t old = buffer_.flat.size();
+    buffer_.flat.resize(old + size);
+    if (size) std::memcpy(buffer_.flat.data() + old, bytes, size);
+    stream_bytes_ += size;
+    buffer_.total_bytes = buffer_.flat.size();
+    if (final) { ++buffer_.num_entries; last_sequence_number_ = std::max(last_sequence_number_, last); }
+    if (buffer_.total_bytes >= config_.max_bytes_threshold ||
+        buffer_.num_entries >= config_.max_entries_threshold)
+        return FlushFlatLocked(false, true);
+    return {};
 }
 
 size_t WAL::GetBufferedEntries() const {
@@ -275,11 +312,17 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
                                value_len_bytes + value_len;
     auto& flat = buffer_.flat;
     const size_t old_size = flat.size();
-    if (entry_bytes > flat.max_size() - old_size) {
+    const size_t framing = config_.framed ? wal_frame::kHeader + wal_frame::kTrailer : 0;
+    if (framing > flat.max_size() - old_size || entry_bytes > flat.max_size() - old_size - framing) {
         return std::error_code(EOVERFLOW, std::system_category());
     }
-    flat.resize(old_size + entry_bytes);
+    flat.resize(old_size + entry_bytes + framing);
     uint8_t* out = flat.data() + old_size;
+    if (config_.framed) {
+        const auto header = wal_frame::Header(wal_frame::kPointMagic, entry_bytes, logical_sequence);
+        std::memcpy(out, header.data(), header.size()); out += header.size();
+    }
+    uint8_t* payload = out;
     for (size_t i = 0; i < sequence_bytes; ++i) {
         *out++ = static_cast<uint8_t>(sequence_number >> (8 * i));
     }
@@ -292,6 +335,10 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
     if (value_len != 0) {
         std::memcpy(out, value, value_len);
     }
+    if (config_.framed) {
+        wal_frame::Store64(payload + entry_bytes, wal_frame::Checksum(payload, entry_bytes));
+        stream_bytes_ += entry_bytes + framing;
+    }
 
     buffer_.total_bytes = flat.size();
     buffer_.num_entries++;
@@ -303,6 +350,7 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
 
     if (buffer_.total_bytes >= config_.max_bytes_threshold ||
         buffer_.num_entries >= config_.max_entries_threshold) {
+        if (fsync_on_flush) if (auto error = PadFramedBoundary()) return error;
         return FlushFlatLocked(fsync_on_flush, /*defer_pool_drain=*/!fsync_on_flush);
     }
     return std::error_code();
@@ -342,8 +390,8 @@ std::error_code WAL::DioAppend(const uint8_t* data, size_t len) {
                        dio_pos_ + static_cast<off_t>(off));
             io.Settle(w);
         }
-        if (w < 0) return std::error_code(errno, std::system_category());
-        if (w == 0) break;
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return std::error_code(w < 0 ? errno : EIO, std::system_category());
         off += static_cast<size_t>(w);
     }
     // Advance only past COMPLETE blocks; carry the remainder as the new tail.
@@ -356,7 +404,10 @@ std::error_code WAL::DioAppend(const uint8_t* data, size_t len) {
 std::error_code WAL::SyncFile() {
     if (pipeline_open_error_) return pipeline_open_error_;
     if (write_pipeline_) {
-        if (const auto error = write_pipeline_->Flush()) return error;
+        if (config_.framed) {
+            if (const auto error = write_pipeline_->PublishAligned()) return error;
+            if (const auto error = write_pipeline_->Drain()) return error;
+        } else if (const auto error = write_pipeline_->Flush()) return error;
     }
     int rc;
     int sync_errno = 0;
@@ -420,7 +471,10 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now, bool defer_pool_drain) {
             buffer_.flat.clear(); buffer_.total_bytes = 0; buffer_.num_entries = 0;
         }
         if (!defer_pool_drain || fsync_now) {
-            if (const auto error = write_pipeline_->Flush()) return error;
+            if (config_.framed) {
+                if (const auto error = write_pipeline_->PublishAligned()) return error;
+                if (const auto error = write_pipeline_->Drain()) return error;
+            } else if (const auto error = write_pipeline_->Flush()) return error;
         }
         return fsync_now ? SyncFile() : write_pipeline_->Error();
     }
@@ -447,9 +501,8 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now, bool defer_pool_drain) {
             written = axiom::storage::write(wal_fd_, buffer_.flat.data() + off, buffer_.flat.size() - off);
             io.Settle(written);
         }
-        if (written < 0) {
-            return std::error_code(errno, std::system_category());
-        }
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return std::error_code(written < 0 ? errno : EIO, std::system_category());
         off += static_cast<size_t>(written);
     }
     }
@@ -502,6 +555,21 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now, bool defer_pool_drain) {
 }
 
 std::error_code WAL::WriteHeader(uint64_t first_sequence_number) {
+    if (config_.framed) {
+        std::array<uint8_t, wal_frame::kPage> page{};
+        const auto header = wal_frame::Header(wal_frame::kFileMagic, wal_frame::kPage, first_sequence_number);
+        std::copy(header.begin(), header.end(), page.begin());
+        const int target = dio_enabled_ ? meta_fd_ : wal_fd_;
+        size_t done = 0;
+        while (done < page.size()) {
+            const auto n = storage::write(target, page.data() + done, page.size() - done);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return std::error_code(n < 0 ? errno : EIO, std::system_category());
+            done += n;
+        }
+        if (dio_enabled_) dio_pos_ = wal_frame::kPage;
+        return {};
+    }
     // Write first sequence number as fixed 8-byte little-endian header
     uint8_t seq_buf[8];
     seq_buf[0] = static_cast<uint8_t>(first_sequence_number & 0xFF);
@@ -577,6 +645,13 @@ std::error_code WAL::OpenWALFile() {
                 meta_fd_ = axiom::storage::open(config_.wal_file_path.c_str(), O_RDWR, 0644);
                 if (meta_fd_ < 0) return std::error_code(errno, std::system_category());
             }
+            if (config_.framed) {
+                struct stat info{};
+                if (storage::fstat(wal_fd_, &info) != 0) return std::error_code(errno, std::system_category());
+                // Restart replays retained segments and allocates a new name.
+                // Appending to a retained segment would mix recovery histories.
+                if (info.st_size != 0) return std::error_code(EEXIST, std::system_category());
+            }
             // Read existing header to get first_sequence_number.
             // Via meta_fd_ under O_DIRECT: an 8-byte pread on the direct fd is EINVAL.
             uint8_t seq_buf[8];
@@ -625,6 +700,7 @@ std::pair<uint64_t, uint64_t> WAL::GetSequenceNumberRange() const {
 
 std::error_code WAL::WriteFooter() {
     std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (config_.framed) return {};
     if (pipeline_open_error_) return pipeline_open_error_;
     if (write_pipeline_) {
         if (write_pipeline_->Error()) return write_pipeline_->Drain();
@@ -676,6 +752,10 @@ void WAL::EncodeFooter(uint8_t* footer_buf) const {
 }
 
 std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wal_file_path) {
+    if (wal_frame::IsFramed(wal_file_path)) {
+        const auto result = wal_frame::Read(wal_file_path, SIZE_MAX - wal_frame::kTrailer);
+        return result.frames ? std::make_pair(result.first, result.last) : std::make_pair(uint64_t{0}, uint64_t{0});
+    }
     int fd = axiom::storage::open(wal_file_path.c_str(), O_RDONLY);
     if (fd < 0) {
         return {0, 0};

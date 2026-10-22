@@ -21,6 +21,18 @@ inline constexpr bool RollingPreterminalNeedsMass(uint64_t reference_pages,
     return reference_pages != 0 && cohort_pages < reference_pages;
 }
 
+// A full bottom can contain an older large run and a much smaller arrival.
+// Grow the arrival from above before treating the two occupied IDs as a
+// geometrically full level. The existing destination fanout defines the size
+// band; no deeper reference level, extra route value or tuning knob is needed.
+inline constexpr bool ShouldGrowRollingBottomSibling(
+    uint64_t older_pages, uint64_t youngest_pages, uint32_t residents,
+    uint32_t fanout) {
+    return fanout >= 2 && residents == fanout && older_pages != 0 &&
+        youngest_pages != 0 &&
+        youngest_pages < older_pages / fanout + (older_pages % fanout != 0);
+}
+
 inline constexpr bool ShouldGrowRollingPreterminal(
     uint64_t reference_pages, uint64_t cohort_pages, uint64_t youngest_pages,
     uint32_t residents, uint32_t fanout) {

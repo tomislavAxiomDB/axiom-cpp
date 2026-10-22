@@ -14,7 +14,7 @@ namespace axiom {
 
 // Public engine options. Families share these budgets and compaction policy.
 // Default geometry follows the validated configuration; WAL remains enabled
-// by default. Atomic batches currently require disable_wal until replay lands.
+// by default. Synchronous writes acknowledge after their complete WAL image is durable.
 struct Options {
     // Registered by column-family name (including "default"). Reopen requires
     // the same stable operator Name for every family with a persisted binding.
@@ -67,8 +67,9 @@ struct WriteOptions {
     // Return Busy before installing/logging this write when engine admission
     // would wait. This is not a wall-clock deadline for allocation or execution.
     bool no_slowdown = false;
-    // Synchronous durability is deferred to the WAL recovery milestone.
-    // Requesting it currently returns NotSupported before any write effect.
+    // Wait for the transaction's complete WAL image to reach durable storage.
+    // Concurrent commits share barriers. Requires WAL enabled; an I/O error
+    // leaves the commit outcome uncertain and must never be treated as rollback.
     bool sync = false;
     // Waiting for a pessimistic transaction's point/range locks. Ordinary
     // writes do not enter the lock manager when no such transactions exist.

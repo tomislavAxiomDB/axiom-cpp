@@ -1265,6 +1265,7 @@ void PrintL0Debt(axiom::Database* db, const char* phase) {
 
 namespace ycsbc {
 std::mutex AxiomDB::mu_;
+std::unique_ptr<axiom::storage::Mount> AxiomDB::pool_mount_;
 std::unique_ptr<axiom::Database> AxiomDB::db_;
 unsigned AxiomDB::refs_ = 0;
 bool AxiomDB::debug_misses_ = false;
@@ -1527,7 +1528,27 @@ void AxiomDB::Init() {
             << " memory_sample_ms=" << memory_sample_ms
             << " memory_sampler=" << memory_sampler << '\n';
   std::cerr << config_line.str();
-  db_ = std::make_unique<axiom::Database>(c);
+  const std::string storage_namespace = props_->GetProperty("axiom.storage_namespace", "");
+  if (!storage_namespace.empty()) {
+    // Reuse the pool's existing mount/child-directory mechanism. This changes
+    // only the logical filename prefix; it preserves the device and resources.
+    if (c.storage.backend == axiom::storage::Backend::Directory ||
+        storage_namespace == "." || storage_namespace == ".." ||
+        storage_namespace.find('/') != std::string::npos ||
+        storage_namespace.find('\0') != std::string::npos)
+      throw std::invalid_argument("axiom.storage_namespace requires a pool and one child name");
+    pool_mount_ = std::make_unique<axiom::storage::Mount>(c.data_directory, c.storage);
+    c.data_directory += "/" + storage_namespace;
+    // Resolve all file operations through the enclosing pool mount.
+    c.storage = {};
+    std::cerr << "[axiom-storage-namespace] name=" << storage_namespace << '\n';
+  }
+  try {
+    db_ = std::make_unique<axiom::Database>(c);
+  } catch (...) {
+    pool_mount_.reset();
+    throw;
+  }
   routing_samples_path = props_->GetProperty(
       "axiom.routing_samples_path", "");
   memory_ledger.Start(
@@ -1674,7 +1695,7 @@ void AxiomDB::Cleanup() {
                 << " peak_buffer_bytes=" << wal_pipeline.peak_buffer_bytes
                 << " errors=" << wal_pipeline.errors << '\n';
     }
-    const auto storage_stats = db_->GetStorageStats();
+    const auto storage_stats = pool_mount_ ? pool_mount_->stats() : db_->GetStorageStats();
     if (storage_stats.capacity_bytes) {
       std::cerr << "[axiom-storage] phase=settled capacity_bytes=" << storage_stats.capacity_bytes
                 << " usable_bytes=" << storage_stats.usable_bytes
@@ -2126,6 +2147,7 @@ void AxiomDB::Cleanup() {
     rinne_dump_pool_stats();
     memory_ledger.PrintAndClose();
     db_.reset();
+    pool_mount_.reset();
   }
 }
 

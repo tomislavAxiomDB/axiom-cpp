@@ -5,7 +5,9 @@
 #include "database.h"
 #include "io_account.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -21,6 +23,20 @@ struct ScanFoldPolicyTestPeer {
         db.ObserveScanFoldPolicy(now_ns);
         std::lock_guard<std::mutex> lock(db.scan_fold_mutex_);
         return db.scan_fold_policy_.previous_;
+    }
+    static ScanFoldPolicy::Sample ObserveNext(Database& db) {
+        uint64_t now_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        {
+            std::lock_guard<std::mutex> lock(db.scan_fold_mutex_);
+            // Required compactions can sample even with idle folding disabled.
+            // Advance the controlled test clock from the latest observation,
+            // in the same clock domain, rather than making every later sample
+            // stale as soon as a real coordinator observes the database.
+            now_ns = std::max(now_ns, db.scan_fold_sample_ns_) + 1000000000ull;
+        }
+        return Observe(db, now_ns);
     }
     static uint64_t ScanPages(const Database& db) {
         return db.stat_scan_page_reads_.load(std::memory_order_relaxed);
@@ -62,7 +78,7 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
     config.trlmap_lookahead_bits = 8;
     config.trlmap_governor_fpr = 0;
     config.malloc_trim_interval_ms = 0;
-    config.fold_idle_ms = 0; // Only the test samples; no scheduler clock races.
+    config.fold_idle_ms = 0;
     config.page_cache_bytes = cache_bytes;
     const std::vector<uint8_t> value(128, 0x5a);
     {
@@ -77,10 +93,8 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
     }
     {
         axiom::Database db(config); // Empty memtable and page cache, real SSTs.
-        uint64_t now_ns = 1;
         auto observe = [&] {
-            auto sample = axiom::ScanFoldPolicyTestPeer::Observe(db, now_ns);
-            now_ns += 1000000000ull;
+            auto sample = axiom::ScanFoldPolicyTestPeer::ObserveNext(db);
             Require(db.GetReadStats().page_reads == sample.get_pages +
                         axiom::ScanFoldPolicyTestPeer::ScanPages(db),
                     "aggregate page counter no longer equals point + scan pages");

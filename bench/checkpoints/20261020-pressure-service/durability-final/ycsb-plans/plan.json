@@ -1,0 +1,29 @@
+{
+  "state": "PREPARED_NOT_LAUNCHED",
+  "created_utc": "2026-10-22T03:00:05.909544+00:00",
+  "prerequisite": "Finish v22; choose the best completed synchronous TX result per explicit user direction; qualify namespace adapter; commit selected implementation; then execute this order.",
+  "order": [
+    "e1b",
+    "a1b",
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "plans": [
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/e1b/plan.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a1b/plan.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a5b/plan.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/b5b/plan.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/c5b/plan.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/d5b/plan.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/e5b/plan.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/f5b/plan.json"
+  ],
+  "preserve": "Retained root F data and original full pool backup. No raw format/discard/image restore.",
+  "no_new_control": "No new YCSB control; synchronous RocksDB TX separately authorized.",
+  "selection": "Not selected yet; tx-review.json must record the actual completed result and commit.",
+  "latest_user_purpose": "Rerun E then A at 1B to check whether the run-fusion fix for nine-tier TX growth regressed KV performance, followed by 5B A-F."
+}

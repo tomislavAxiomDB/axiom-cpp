@@ -100,6 +100,7 @@ add_library(axiom_core STATIC
     src/sst_file_writer.cpp
     src/column_family_registry.cpp
     src/database_write_batch.cpp
+    src/database_wal.cpp
     src/database_ingest.cpp
     src/checkpoint.cpp
     src/database_identity.cpp
@@ -110,6 +111,7 @@ add_library(axiom_core STATIC
     src/database_scan.cpp
     src/database_cache.cpp
     src/wal.cpp
+    src/wal_frame.cpp
     src/wal_flush_coverage.cpp
     src/write_batch.cpp
     src/range_tombstone_codec.cpp
@@ -322,6 +324,11 @@ if(BUILD_TESTING)
     add_test(NAME database_governor_shutdown COMMAND test_database_governor_shutdown)
     set_tests_properties(database_governor_shutdown PROPERTIES TIMEOUT 30)
     add_executable(test_wal_flush_coverage tests/test_wal_flush_coverage.cpp)
+    add_executable(test_wal_durability tests/test_wal_durability.cpp)
+    target_link_libraries(test_wal_durability PRIVATE axiom_core)
+    target_link_options(test_wal_durability PRIVATE "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
+    add_test(NAME wal_durability COMMAND test_wal_durability)
+    set_tests_properties(wal_durability PROPERTIES TIMEOUT 180)
     target_link_libraries(test_wal_flush_coverage PRIVATE axiom_core)
     target_link_options(test_wal_flush_coverage PRIVATE "-Wl,--wrap=fsync")
     add_test(NAME wal_flush_coverage COMMAND test_wal_flush_coverage)
@@ -711,6 +718,13 @@ if(BUILD_TESTING)
     add_test(NAME trl_migration_concurrency COMMAND test_trl_migration_concurrency)
     set_tests_properties(trl_migration_concurrency PROPERTIES TIMEOUT 60)
 
+    add_executable(test_trl_writer_admission tests/test_trl_writer_admission.cpp)
+    target_link_libraries(test_trl_writer_admission PRIVATE axiom_core)
+    target_link_options(test_trl_writer_admission PRIVATE
+        "-Wl,--wrap=urcu_memb_synchronize_rcu" "-Wl,--wrap=sched_yield")
+    add_test(NAME trl_writer_admission COMMAND test_trl_writer_admission)
+    set_tests_properties(trl_writer_admission PROPERTIES TIMEOUT 60)
+
     add_executable(test_trl_value_visibility
         tests/test_trl_value_visibility.cpp
     )
@@ -829,6 +843,10 @@ if(BUILD_TESTING)
     add_test(NAME rolling_sizing_crash COMMAND test_rolling_sizing --crash)
     set_tests_properties(rolling_sizing PROPERTIES TIMEOUT 180)
     set_tests_properties(rolling_sizing_crash PROPERTIES TIMEOUT 180)
+    add_test(NAME rolling_bottom_sibling_growth COMMAND test_rolling_sizing --bottom-sibling)
+    add_test(NAME rolling_bottom_sibling_crash COMMAND test_rolling_sizing --bottom-sibling-crash)
+    set_tests_properties(rolling_bottom_sibling_growth rolling_bottom_sibling_crash
+        PROPERTIES TIMEOUT 180)
     add_executable(test_grouped_scan_fold tests/test_grouped_scan_fold.cpp)
     target_link_libraries(test_grouped_scan_fold PRIVATE axiom_core)
     target_link_options(test_grouped_scan_fold PRIVATE "-Wl,--wrap=fsync"
@@ -1145,6 +1163,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_compaction_route_pipeline PRIVATE axiom_core)
     add_test(NAME compaction_route_pipeline
              COMMAND test_compaction_route_pipeline)
+
+    add_executable(test_inline_route_journal
+        tests/test_inline_route_journal.cpp)
+    target_link_libraries(test_inline_route_journal PRIVATE axiom_core)
+    add_test(NAME inline_route_journal COMMAND test_inline_route_journal)
+    set_tests_properties(inline_route_journal PROPERTIES TIMEOUT 30)
 
     add_executable(test_io_scheduler_work_conserving
         tests/test_io_scheduler_work_conserving.cpp

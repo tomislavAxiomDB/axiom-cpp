@@ -20,11 +20,17 @@ def environment(engine='axiom'):
     return {**os.environ, **expected, 'TMPDIR': '/mnt/nvme1'}
 
 
-def check_config(config, engine):
+def check_config(config, engine, *, durable_transactions=False):
     if config.get('profile') != PROFILE_NAME:
         raise RuntimeError('representative launch requires the validated production profile')
     actual = config.get('engine_config', {})
-    expected = PROFILE['engines'][engine]
+    expected = dict(PROFILE['engines'][engine])
+    if durable_transactions:
+        if config.get('driver') != 'relational-mixed-v1':
+            raise RuntimeError('durable transaction profile requires the mixed transaction driver')
+        # Explicitly requested functional changes; every resource setting is
+        # still checked against the recorded representative configuration.
+        expected.update(wal='on', transaction_sync=True)
     differences = {key: {'expected': expected.get(key), 'actual': actual.get(key)}
                    for key in actual.keys() | expected.keys() if actual.get(key) != expected.get(key)}
     if differences:

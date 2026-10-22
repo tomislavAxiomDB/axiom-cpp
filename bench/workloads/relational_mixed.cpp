@@ -290,10 +290,17 @@ int main(int argc, char** argv) {
     } redirect;
     try {
         std::string mixed_path;
+        bool durable = false, durability_seen = false;
         std::vector<char*> ordinary{argv[0]};
         for (int i = 1; i < argc; i += 2) {
             Require(i + 1 < argc, "missing mixed option value");
             if (std::string(argv[i]) == "--mixed-profile") { Require(mixed_path.empty(), "duplicate mixed profile"); mixed_path = argv[i + 1]; }
+            else if (std::string(argv[i]) == "--durability") {
+                Require(!durability_seen, "duplicate durability option"); durability_seen = true;
+                const std::string value = argv[i + 1];
+                Require(value == "off" || value == "sync", "durability must be off or sync");
+                durable = value == "sync";
+            }
             else { ordinary.push_back(argv[i]); ordinary.push_back(argv[i + 1]); }
         }
         const MixedProfile mixed(mixed_path);
@@ -312,7 +319,7 @@ int main(int argc, char** argv) {
             expected = profile.at("engines").at(engine);
             raw_capacity = profile.at("raw_capacity_bytes").get<uint64_t>();
         }
-        auto settings = SemanticEngine::BuildSettings(options.path, expected, production, raw_capacity);
+        auto settings = SemanticEngine::BuildSettings(options.path, expected, production, raw_capacity, durable);
         const auto actual = SemanticEngine::Configuration(settings);
         if (production && actual != expected)
             throw std::runtime_error("production configuration drift: " + Json::diff(expected, actual).dump());

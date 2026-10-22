@@ -572,6 +572,9 @@ void Memtable::BatchAppend::Publish(uint64_t sequence_base) noexcept {
                 const MemSlot* old = old_id ? table.RecordForId(old_id) : nullptr;
                 if (!old || (old->hash_tag == record->hash_tag && old->key_len() == key.len &&
                     (key.len == 0 || std::memcmp(old->key, key.data, key.len) == 0))) {
+                    // WAL frames can arrive out of sequence. Retain the exact
+                    // historical record without replacing a newer lookup head.
+                    if (old && old->sequence() > sequence) break;
                     if (!old) ++table.entries_;
                     else table.total_on_disk_size_ -= VarintSize(old->key_len()) + old->key_len() +
                                                       VarintSize(old->value_len()) + old->value_len();

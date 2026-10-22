@@ -894,6 +894,12 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             // share rounding. A small request beside a large one still costs
             // a separate transfer. No submitted I/O shape changes here.
             if (transfers > UINT32_MAX) std::abort();
+            auto scan_pressure = scheduler.mode() == IoScheduler::Mode::kPressure
+                ? scan_compaction_pressure_.AcquireScan(transfers, [this] {
+                    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+                    ObserveScanFoldPolicy(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()));
+                }) : ScanCompactionPressure::Scan{};
             IoScope io(IoAccount::kScanRead, wave_bytes,
                        static_cast<uint32_t>(transfers));
             issue_wave();

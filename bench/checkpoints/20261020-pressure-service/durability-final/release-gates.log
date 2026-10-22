@@ -1,0 +1,43 @@
+Test project /mnt/ebs-archive/axiom-durability-build
+      Start  60: database_write_stalls
+      Start  61: database_write_stalls_coalesced
+      Start  62: database_write_stalls_fused
+      Start 188: wal_pipeline_handoff
+ 1/19 Test #188: wal_pipeline_handoff ..............   Passed    1.04 sec
+      Start  73: database_batch_fused
+ 2/19 Test  #62: database_write_stalls_fused .......   Passed    2.43 sec
+      Start  72: database_batch_coalesced
+ 3/19 Test  #61: database_write_stalls_coalesced ...   Passed    2.53 sec
+      Start  70: database_batch
+ 4/19 Test  #60: database_write_stalls .............   Passed    2.54 sec
+      Start  34: wal_durability
+ 5/19 Test  #73: database_batch_fused ..............   Passed    1.97 sec
+      Start 187: wal_async_sync_pool
+ 6/19 Test #187: wal_async_sync_pool ...............   Passed    0.36 sec
+      Start 186: wal_async_sync
+ 7/19 Test #186: wal_async_sync ....................   Passed    0.51 sec
+      Start  23: database_merge_streaming
+ 8/19 Test  #72: database_batch_coalesced ..........   Passed    1.97 sec
+      Start  22: database_merge
+ 9/19 Test  #70: database_batch ....................   Passed    1.98 sec
+      Start  25: transactions_streaming
+10/19 Test  #23: database_merge_streaming ..........   Passed    0.63 sec
+      Start  24: transactions
+11/19 Test  #22: database_merge ....................   Passed    0.53 sec
+      Start 183: wal_write_pipeline
+12/19 Test  #25: transactions_streaming ............   Passed    0.63 sec
+      Start  35: wal_flush_coverage
+13/19 Test  #24: transactions ......................   Passed    0.74 sec
+      Start  71: database_batch_keyshard
+14/19 Test  #35: wal_flush_coverage ................   Passed    0.22 sec
+      Start 182: wal_serialization_pool
+15/19 Test #182: wal_serialization_pool ............   Passed    0.02 sec
+      Start 181: wal_serialization
+16/19 Test #181: wal_serialization .................   Passed    0.00 sec
+17/19 Test #183: wal_write_pipeline ................   Passed    0.46 sec
+18/19 Test  #71: database_batch_keyshard ...........   Passed    0.21 sec
+19/19 Test  #34: wal_durability ....................   Passed    6.22 sec
+
+100% tests passed, 0 tests failed out of 19
+
+Total Test time (real) =   8.76 sec

@@ -1,0 +1,25 @@
+Test project /mnt/ebs-archive/axiom-durability-sanitizer
+      Start 34: wal_durability
+      Start 60: database_write_stalls
+      Start 61: database_write_stalls_coalesced
+      Start 62: database_write_stalls_fused
+ 1/10 Test #60: database_write_stalls .............   Passed    5.08 sec
+      Start 72: database_batch_coalesced
+ 2/10 Test #61: database_write_stalls_coalesced ...   Passed    5.19 sec
+      Start 73: database_batch_fused
+ 3/10 Test #62: database_write_stalls_fused .......   Passed    5.19 sec
+      Start 70: database_batch
+ 4/10 Test #72: database_batch_coalesced ..........   Passed    3.03 sec
+      Start 25: transactions_streaming
+ 5/10 Test #73: database_batch_fused ..............   Passed    3.05 sec
+      Start 24: transactions
+ 6/10 Test #70: database_batch ....................   Passed    3.04 sec
+      Start 71: database_batch_keyshard
+ 7/10 Test #71: database_batch_keyshard ...........   Passed    0.34 sec
+ 8/10 Test #25: transactions_streaming ............   Passed    0.99 sec
+ 9/10 Test #24: transactions ......................   Passed    0.99 sec
+10/10 Test #34: wal_durability ....................   Passed   12.19 sec
+
+100% tests passed, 0 tests failed out of 10
+
+Total Test time (real) =  12.20 sec

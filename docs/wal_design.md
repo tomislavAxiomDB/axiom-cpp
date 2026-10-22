@@ -1,4 +1,84 @@
-# WAL write path: decoupled logging (ring + drainer)
+# Transaction WAL and durable acknowledgement
+
+Database WALs use version 3 framing. Standalone WAL serialization tests retain
+version 2 support; an uncovered legacy log is refused because that format has
+no supported atomic transaction recovery contract.
+
+A 4 KiB file header identifies the format. Each frame has a 32-byte checksummed
+header containing its type, payload length and first sequence number, followed
+by a serialized WriteBatch (or a typed scalar record) and an 8-byte payload
+checksum. The complete ordered batch is one recovery unit. A truncated final
+frame is ignored; malformed complete headers, payloads or checksums fail open.
+Recovery bounds lengths by the configured write capacity before allocating.
+
+Writers reserve contiguous positions in the existing 8 MiB ring. Large frames
+stream through those positions without growing the ring. A rotation marker
+cannot split a frame. The serializer may return cells to writers while a frame
+is in progress, but submits a durability boundary only after its final cell.
+The existing pool executor still has four 64 KiB jobs and one packing stage.
+
+With WriteOptions.sync=true, a writer publishes its prepared memtable changes,
+releases publication/shard/key/snapshot ownership, and waits for a shared WAL
+completion position. A request triggers the next eligible barrier immediately;
+it does not wait for the 5 ms asynchronous-logging timer. Independent writers
+continue publishing while the barrier worker waits for disk. There is one
+active barrier, at most one prepared successor, and one maximum requested
+position. The successor's WAL data write can finish while the active barrier
+persists its metadata. The worker copies the descriptor, data-completion mark,
+retired-file dependency and acknowledgement position before releasing that
+pending slot; finishing an older barrier cannot acknowledge the successor.
+While the request is pending, later complete frames accumulate in the existing
+packing buffer, and full buffers continue reaching the device independently of
+the active barrier. Immediately before taking the request, the sync worker
+seals its remaining short tail and refreshes the descriptor, completion mark,
+retired-file dependency and acknowledgement prefix under the WAL mutex. The
+pending slot stays occupied during this preparation; after it is released,
+the worker's dependency snapshot is immutable. The latest retirement dependency
+covers earlier files because retirement is FIFO, and rotation publishes that
+dependency together with the new file and complete-frame prefix under the same
+mutex. Thus late arrivals join the next sync without padding a separate page
+for every arrival or forcing another sync solely because a successor existed.
+The existing four write jobs and packing stage remain the data-buffer bound.
+Clients waiting for durability count as active engine callers for pressure
+accounting. A ready ring cell wakes the drainer without waiting for its idle poll.
+Read-only synchronous commits also wait for the prefix containing their reads.
+
+Every barrier closes the current 4 KiB page with zero padding. Subsequent
+appends start on a new page and cannot rewrite a page containing an acknowledged
+transaction. Pool jobs before the captured completion mark must finish before
+sync; rotated predecessor logs must also finish retirement. The worker then
+synchronizes the file and directory, or the pool's data and catalog transaction,
+before advancing the durable position and waking covered callers. An I/O error
+cannot advance that position. Errors are sticky; a failed commit has an
+uncertain outcome and must not be interpreted as a rollback.
+
+Flush coverage is an exclusive global sequence prefix derived from outstanding
+writers and every active, queued or flushing memory owner. Persisting an SST is
+not by itself permission to delete its apparent associated WAL: an early scalar
+append can belong to a later memory owner. Logs retire only after all their
+sequences fall below the durable coverage proof. Compaction and flush retain
+uncovered versions unchanged, so a crash between SST publication and that proof
+can replay original sequence identities without applying a merge twice.
+Recovery validates retained logs, replays uncovered complete batches, flushes
+those versions, persists coverage, and only then removes the logs.
+
+An empty current WAL stays linked while its descriptor can receive writes.
+Shutdown drains all producers and helpers and wakes all covered synchronous
+waiters. Async writes retain their existing acknowledgement semantics: return
+after publication, with durability provided later by a barrier or flush.
+
+Qualification lives in test_wal_durability: held-barrier concurrency, transaction
+key ownership and read dependencies, error injection, every byte truncation of
+a final frame, corruption, repeated abrupt exits, WAL rotation, the SST/coverage
+crash gap, and transactions larger than the ring. These checks establish
+correctness properties, not representative throughput or power-cut certification.
+
+## Historical measurements and design context
+
+The following records describe the earlier buffered-acknowledgement path. The
+version-3 contract above supersedes their recovery, oversized-write and barrier
+details.
+
 
 ## Problem (measured)
 
