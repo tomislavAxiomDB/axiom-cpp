@@ -1,0 +1,10 @@
+{
+  "state": "RECOVERED_BEFORE_NATIVE_LAUNCH",
+  "cause": "Instantaneous zero-inflight assertion after successful namespace deletion",
+  "correction": "Bounded wait until idle, retaining original catalog guard and content comparison",
+  "retained_catalog_match": true,
+  "retained_entries": 5905,
+  "native_workload_started": false,
+  "engine_and_workload_configuration_changed": false,
+  "utc": "2026-10-22T03:37:23.137916+00:00"
+}

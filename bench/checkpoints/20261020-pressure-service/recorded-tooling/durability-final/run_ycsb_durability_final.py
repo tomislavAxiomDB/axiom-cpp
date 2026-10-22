@@ -69,9 +69,21 @@ def check_counters(text):
             for key in ('errors','decode_errors','pipeline_errors'):
                 if key in values: assert int(values[key]) == 0, line
 
+def idle_catalog():
+    # The deletion helper has exited and synced, but kernel requests can still
+    # be finishing. Retain the original no-inflight catalog guard and wait for
+    # its prerequisite instead of assuming process exit makes it instantaneous.
+    deadline = time.monotonic() + 30
+    inflight = Path('/sys/class/block/nvme2n1/inflight')
+    while inflight.read_text().split() != ['0', '0']:
+        if time.monotonic() >= deadline:
+            raise TimeoutError('device did not become idle before catalog verification')
+        time.sleep(0.01)
+    return observe.catalog()
+
 def measured_and_reopen(plan, env, packet):
     argv = plan['argv']
-    before = observe.catalog(); save(packet/'catalog-before.json', before)
+    before = idle_catalog(); save(packet/'catalog-before.json', before)
     ns = plan['namespace']
     assert not any(n == ns or n.startswith(ns+'/') for n in before['nodes']), 'child already exists'
     assert before['info']['capacity_bytes'] == observe.CAPACITY
@@ -85,7 +97,7 @@ def measured_and_reopen(plan, env, packet):
     text = (packet/'preflight.log').read_text()
     assert q.returncode == 0 and 'CONFIG_PREFLIGHT_STOPPED_BEFORE_DATABASE_CONSTRUCTION' in text
     assert [l for l in text.splitlines() if l.startswith('AXIOM_CONFIG ')] == [plan['expected_configuration']]
-    assert observe.catalog()['nodes'] == before['nodes'], 'preflight changed pool'
+    assert idle_catalog()['nodes'] == before['nodes'], 'preflight changed pool'
     (packet/'command.json').write_text(json.dumps(argv,indent=2)+'\n')
     (packet/'environment.json').write_text(json.dumps(plan['environment'],indent=2)+'\n')
     run_native(packet, argv, env)
@@ -113,7 +125,7 @@ def measured_and_reopen(plan, env, packet):
     run_native(packet, reopened, env, 'reopen-')
     text = (packet/'reopen-run.log').read_text(); check_counters(text)
     assert 'Run operations(ops): 10000' in text
-    after = observe.catalog(); save(packet/'catalog-after.json',after)
+    after = idle_catalog(); save(packet/'catalog-after.json',after)
     assert all(after['nodes'].get(k) == v for k,v in before['nodes'].items()), 'retained files changed'
     metrics.update(state='PASS',reopen='PASS',retained_files_unchanged=True)
     save(packet/'summary.json',metrics)
@@ -158,7 +170,7 @@ def delete_child(namespace, logical_root, packet, env):
     if native:
         identity = Path('/proc')/str(native)/'stat'
         assert not identity.exists() or int(identity.read_text().rsplit(')',1)[1].split()[19]) != completed['native_start_ticks']
-    before = observe.catalog()
+    before = idle_catalog()
     nodes = before['nodes']
     selected = {k:v for k,v in nodes.items() if k == namespace or k.startswith(namespace+'/')}
     assert selected and nodes[namespace]['directory']
@@ -173,7 +185,7 @@ def delete_child(namespace, logical_root, packet, env):
         q = subprocess.run([helper,'raw',DEVICE,logical_root,namespace,str(packet/'delete-manifest.json')],
                            env=env,stdout=out,stderr=subprocess.STDOUT)
     assert q.returncode == 0
-    after = observe.catalog()
+    after = idle_catalog()
     assert not any(k == namespace or k.startswith(namespace+'/') for k in after['nodes'])
     assert all(after['nodes'].get(k) == v for k,v in nodes.items() if k not in selected)
     save(packet/'deletion.json',{'state':'PASS','namespace':namespace,'removed_entries':len(selected),
