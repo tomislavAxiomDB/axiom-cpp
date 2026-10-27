@@ -1,0 +1,12 @@
+[
+  {
+    "name": "candidate-focused-build",
+    "returncode": 0,
+    "seconds": 51.39525634981692
+  },
+  {
+    "name": "candidate-focused-tests",
+    "returncode": 0,
+    "seconds": 8.78452011803165
+  }
+]

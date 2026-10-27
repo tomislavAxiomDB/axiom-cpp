@@ -1,0 +1,217 @@
+{
+  "state": "ACCEPTED",
+  "reviewer": "root",
+  "utc": "2026-10-23T21:23:57.870835+00:00",
+  "scope": "Completed E performance/correctness accepted; user redirected to additional KV competitors then additional TX competitors. No AxiomTX selection implied.",
+  "candidate_binding_sha256": "0248308da6dd00fbd7421b0d0964236a9b8a3d0e68cf04464577687fc557ae6b",
+  "summary_sha256": "644fe616fd46147c387a928a22c8f58d35130ace6640098ec8006bcbfeea1ae5",
+  "run_status_sha256": "8cff0673045c0a6438ddef8200c1cfadcc222860a34bfd24f3ac31d2d0e9eec1",
+  "comparison": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/final-e-comparison.json",
+  "comparison_sha256": "8f7699d888bd00bc8063819b0a5ac2e033fd0b303982f94ebb394702c4f19a9d",
+  "measured": {
+    "load_seconds": {
+      "control": 1460.92,
+      "candidate": 1420.99,
+      "delta": -39.930000000000064,
+      "delta_percent": -2.733209210634402
+    },
+    "load_ops_s": {
+      "control": 3422500.0,
+      "candidate": 3518660.0,
+      "delta": 96160.0,
+      "delta_percent": 2.809642074506935
+    },
+    "run_seconds": {
+      "control": 1259.04,
+      "candidate": 1271.76,
+      "delta": 12.720000000000027,
+      "delta_percent": 1.0102935569958005
+    },
+    "run_ops_s": {
+      "control": 158851.0,
+      "candidate": 157262.0,
+      "delta": -1589.0,
+      "delta_percent": -1.000308465165467
+    },
+    "cleanup_seconds": {
+      "control": 5.4477,
+      "candidate": 4.0226,
+      "delta": -1.4251000000000005,
+      "delta_percent": -26.159663711291014
+    },
+    "native_elapsed_seconds": {
+      "control": 2726.001606767997,
+      "candidate": 2697.001018157229,
+      "delta": -29.000588610768318,
+      "delta_percent": -1.063850752646911
+    },
+    "native_user_seconds": {
+      "control": 44754.342556,
+      "candidate": 42520.148137,
+      "delta": -2234.1944190000067,
+      "delta_percent": -4.99212878885309
+    },
+    "native_system_seconds": {
+      "control": 7918.011304,
+      "candidate": 7811.038788,
+      "delta": -106.97251599999981,
+      "delta_percent": -1.3510023147600192
+    },
+    "native_peak_rss_kib": {
+      "control": 8539288,
+      "candidate": 8466540,
+      "delta": -72748,
+      "delta_percent": -0.851921143776857
+    },
+    "reopen_elapsed_seconds": {
+      "control": 165.00114794122055,
+      "candidate": 153.00094348099083,
+      "delta": -12.000204460229725,
+      "delta_percent": -7.272800589547801
+    },
+    "reopen_user_seconds": {
+      "control": 561.447691,
+      "candidate": 515.788182,
+      "delta": -45.65950899999996,
+      "delta_percent": -8.132460019325283
+    },
+    "reopen_system_seconds": {
+      "control": 11.819194,
+      "candidate": 11.429334,
+      "delta": -0.38985999999999876,
+      "delta_percent": -3.2985328779610468
+    },
+    "reopen_peak_rss_kib": {
+      "control": 7656392,
+      "candidate": 7549404,
+      "delta": -106988,
+      "delta_percent": -1.3973683688087046
+    },
+    "E_with_cleanup_ops_s": {
+      "control": 158166.82123519274,
+      "candidate": 156766.52119256055,
+      "delta": -1400.3000426321814,
+      "delta_percent": -0.8853310901089317
+    },
+    "native_cpu_seconds": {
+      "control": 52672.35386,
+      "candidate": 50331.186924999995,
+      "delta": -2341.1669350000084,
+      "delta_percent": -4.444773706568517
+    },
+    "reopen_cpu_seconds": {
+      "control": 573.266885,
+      "candidate": 527.217516,
+      "delta": -46.049368999999956,
+      "delta_percent": -8.03279767328614
+    },
+    "native_plus_reopen_seconds": {
+      "control": 2891.0027547092177,
+      "candidate": 2850.0019616382197,
+      "delta": -41.00079307099804,
+      "delta_percent": -1.4182204774523588
+    },
+    "native_plus_reopen_cpu_seconds": {
+      "control": 53245.620745,
+      "candidate": 50858.404441,
+      "delta": -2387.2163040000014,
+      "delta_percent": -4.483404025718252
+    },
+    "sampled_native_plus_reopen_read_bytes": {
+      "control": 7447375851520,
+      "candidate": 7527285764096,
+      "delta": 79909912576,
+      "delta_percent": 1.0729942219807498
+    },
+    "sampled_native_plus_reopen_write_bytes": {
+      "control": 4879239032832,
+      "candidate": 4884546310144,
+      "delta": 5307277312,
+      "delta_percent": 0.10877264418258648
+    }
+  },
+  "latencies": {
+    "INSERT": {
+      "Avg": {
+        "control": 2.34,
+        "candidate": 2.49,
+        "delta": 0.15000000000000036,
+        "delta_percent": 6.410256410256432
+      },
+      "90": {
+        "control": 3.02,
+        "candidate": 3.02,
+        "delta": 0.0,
+        "delta_percent": 0.0
+      },
+      "99": {
+        "control": 9.54,
+        "candidate": 9.69,
+        "delta": 0.15000000000000036,
+        "delta_percent": 1.572327044025168
+      },
+      "99.9": {
+        "control": 22.51,
+        "candidate": 22.16,
+        "delta": -0.3500000000000014,
+        "delta_percent": -1.5548645046645992
+      },
+      "99.99": {
+        "control": 87.42,
+        "candidate": 91.65,
+        "delta": 4.230000000000004,
+        "delta_percent": 4.8387096774193505
+      },
+      "Max": {
+        "control": 17317.89,
+        "candidate": 25542.65,
+        "delta": 8224.760000000002,
+        "delta_percent": 47.492852766705425
+      }
+    },
+    "SCAN": {
+      "Avg": {
+        "control": 604.53,
+        "candidate": 616.56,
+        "delta": 12.029999999999973,
+        "delta_percent": 1.989975683588896
+      },
+      "90": {
+        "control": 967.68,
+        "candidate": 985.6,
+        "delta": 17.920000000000073,
+        "delta_percent": 1.85185185185186
+      },
+      "99": {
+        "control": 3735.55,
+        "candidate": 3706.88,
+        "delta": -28.670000000000073,
+        "delta_percent": -0.7674907309499268
+      },
+      "99.9": {
+        "control": 13172.74,
+        "candidate": 13205.5,
+        "delta": 32.76000000000022,
+        "delta_percent": 0.24869541188849986
+      },
+      "99.99": {
+        "control": 29917.18,
+        "candidate": 28377.09,
+        "delta": -1540.0900000000001,
+        "delta_percent": -5.147844816924585
+      },
+      "Max": {
+        "control": 215089.15,
+        "candidate": 215482.37,
+        "delta": 393.22000000000116,
+        "delta_percent": 0.18281721788384608
+      }
+    }
+  },
+  "rationale": "All lifecycle/configuration/reopen/archive/retained-catalog checks passed. E throughput1.00% below validv32control, nativeHWM0.85% lower, scanp99 andp99.9 within1%. Useracceptedcurrentperformanceandredirectedtonewcompetitors.",
+  "retained_issues": [
+    "Allocation-time memtable reservation timing reduces cache in a measured interval; no newpolicyimplemented",
+    "Insertmaximum25.543ms vs17.318ms; mean2.49vs2.34us",
+    "v36originalsyncTXandfullAxiommatrixpending; notlaunchbeforeadditionalKVcomparisons"
+  ]
+}

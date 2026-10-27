@@ -1,0 +1,24 @@
+{
+  "requested_utc": "2026-10-27T07:44:55.317209+00:00",
+  "unit": "axiom-ycsb-eval-static-a5b-refresh-delete-20261027.service",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-a5b-refresh-delete-20261027.service",
+    "--property=WorkingDirectory=/mnt/ebs-archive/axiom-refresh-delete.20261027",
+    "--property=StandardOutput=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/a5b/controller.log",
+    "--property=StandardError=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/a5b/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/run_arm.py",
+    "a5b"
+  ],
+  "systemd": {
+    "ActiveState": "active",
+    "SubState": "running",
+    "InvocationID": "229f82cd37a04b0e89ac7fd3d70e66e0",
+    "MainPID": "3659437"
+  },
+  "launch_stdout": "",
+  "launch_stderr": "Running as unit: axiom-ycsb-eval-static-a5b-refresh-delete-20261027.service; invocation ID: 229f82cd37a04b0e89ac7fd3d70e66e0\n"
+}

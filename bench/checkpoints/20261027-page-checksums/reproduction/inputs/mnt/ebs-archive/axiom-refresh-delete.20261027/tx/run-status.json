@@ -1,0 +1,13 @@
+{
+  "started_utc": "2026-10-27T06:56:38Z",
+  "unit": "axiom-ycsb-eval-relational-refresh-delete-20261027.service",
+  "controller_pid": 3633912,
+  "controller_start_ticks": 349459995,
+  "native_pid": 3633929,
+  "native_start_ticks": 349460545,
+  "state": "PASS",
+  "returncode": 0,
+  "native_finished_utc": "2026-10-27T07:43:13Z",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-27T07:43:15Z"
+}

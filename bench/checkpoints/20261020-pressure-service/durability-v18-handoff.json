@@ -1,0 +1,35 @@
+{
+  "utc": "2026-10-21T22:01:00.142322+00:00",
+  "state": "TX_RUNNING_YCSB_PREPARATION_ONLY",
+  "active_status": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v18/tracked-service.status",
+  "unit": "axiom-ycsb-eval-relational-durable-v18.service",
+  "service_pid": 1089436,
+  "native_pid": 1089446,
+  "native_start_ticks": 302923339,
+  "measurement_expected_end_utc": "2026-10-21T22:25:08Z",
+  "next_order": [
+    "TX finish/assess",
+    "A 1B",
+    "E 1B",
+    "A 5B",
+    "B 5B",
+    "C 5B",
+    "D 5B",
+    "E 5B",
+    "F 5B"
+  ],
+  "pending_build": "/mnt/nvme1/axiom-pressure-service.20261020/build_ycsb_durability_v18.py",
+  "pending_small_lifecycle_checks": "/mnt/nvme1/axiom-pressure-service.20261020/qualify_ycsb_namespace_v18.py",
+  "pending_patch_applied": false,
+  "queue_plan": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-v18/plan.json",
+  "ycsb_controller_written": false,
+  "hardware_sync_probe": {
+    "write_cache": "write through",
+    "duration_seconds": 20,
+    "wal_sync_calls": 111444,
+    "total_syscall_us": 109434,
+    "returns_nonzero": 0,
+    "scope": "warmup only"
+  },
+  "comparison_answer": "Representative Rocks TX WAL off; historical YCSB rocksdb.sync=false, WAL on. Only new small correctness checks exercised Rocks sync."
+}

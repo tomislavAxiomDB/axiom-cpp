@@ -1,0 +1,164 @@
+{
+  "candidate": "/mnt/ebs-archive/axiom-page-checksums.20261027/e5b",
+  "reference": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-4x-rssmatch-e-v37/followups/e5b",
+  "metrics": {
+    "peak_rss_kib": {
+      "candidate": 95786588.0,
+      "reference": 95782852.0,
+      "change_percent": 0.0039004894111904775
+    },
+    "load_ops_s": {
+      "candidate": 4389260.0,
+      "reference": 4381380.0,
+      "change_percent": 0.17985201009727003
+    },
+    "run_ops_s": {
+      "candidate": 179365.0,
+      "reference": 182686.0,
+      "change_percent": -1.8178732907830897
+    },
+    "cleanup_seconds": {
+      "candidate": 22.07,
+      "reference": 20.9374,
+      "change_percent": 5.409458672041412
+    },
+    "workload_including_cleanup_ops_s": {
+      "candidate": 175882.93232024767,
+      "reference": 179256.86199749148,
+      "change_percent": -1.8821760236386487
+    },
+    "routing_bytes_without_fences": {
+      "candidate": 5616121184.0,
+      "reference": 5605758320.0,
+      "change_percent": 0.18486105551549503
+    },
+    "routing_bpe_without_fences": {
+      "candidate": 8.967854936,
+      "reference": 8.951309569,
+      "change_percent": 0.18483739024399704
+    },
+    "routing_physical_routes": {
+      "candidate": 5010001811.0,
+      "reference": 5010000628.0,
+      "change_percent": 2.361277149365293e-05
+    },
+    "routing_route_scratch_reserved_peak_bytes": {
+      "candidate": 473255424.0,
+      "reference": 485633664.0,
+      "change_percent": -2.54888425527271
+    },
+    "routing_route_map_transient_reserved_peak_bytes": {
+      "candidate": 1438184.0,
+      "reference": 1063968.0,
+      "change_percent": 35.17173448825528
+    },
+    "routing_route_gate_reserved_peak_bytes": {
+      "candidate": 615263940.0,
+      "reference": 611786319.0,
+      "change_percent": 0.5684371964519208
+    },
+    "routing_query_fpr": {
+      "candidate": 0.046062,
+      "reference": 0.045851,
+      "change_percent": 0.4601862554796998
+    },
+    "routing_mean_false_candidates": {
+      "candidate": 0.047141,
+      "reference": 0.046921,
+      "change_percent": 0.46887321242088387
+    },
+    "INSERT_latency_us_Avg": {
+      "candidate": 2.54,
+      "reference": 2.69,
+      "change_percent": -5.576208178438657
+    },
+    "INSERT_latency_us_99": {
+      "candidate": 10.58,
+      "reference": 10.68,
+      "change_percent": -0.9363295880149725
+    },
+    "INSERT_latency_us_99.9": {
+      "candidate": 84.22,
+      "reference": 84.99,
+      "change_percent": -0.9059889398752796
+    },
+    "INSERT_latency_us_99.99": {
+      "candidate": 183.04,
+      "reference": 185.85,
+      "change_percent": -1.5119720204465947
+    },
+    "INSERT_latency_us_Max": {
+      "candidate": 150863.87,
+      "reference": 192020.48,
+      "change_percent": -21.433448140531684
+    },
+    "SCAN_latency_us_Avg": {
+      "candidate": 505.47,
+      "reference": 495.83,
+      "change_percent": 1.9442147510235541
+    },
+    "SCAN_latency_us_99": {
+      "candidate": 8626.17,
+      "reference": 7696.38,
+      "change_percent": 12.080874385100525
+    },
+    "SCAN_latency_us_99.9": {
+      "candidate": 21561.34,
+      "reference": 17530.88,
+      "change_percent": 22.990631388726634
+    },
+    "SCAN_latency_us_99.99": {
+      "candidate": 38699.01,
+      "reference": 33685.5,
+      "change_percent": 14.883288061628907
+    },
+    "SCAN_latency_us_Max": {
+      "candidate": 607125.5,
+      "reference": 685768.7,
+      "change_percent": -11.467889975147594
+    },
+    "process_elapsed_seconds": {
+      "candidate": 2277.001170524396,
+      "reference": 2258.001207461115,
+      "change_percent": 0.8414505271520323
+    },
+    "process_user_seconds": {
+      "candidate": 40051.474768,
+      "reference": 40510.162474,
+      "change_percent": -1.1322781198283005
+    },
+    "process_system_seconds": {
+      "candidate": 8610.140624,
+      "reference": 8615.286244,
+      "change_percent": -0.05972662839363041
+    },
+    "process_peak_rss_kib": {
+      "candidate": 95786588.0,
+      "reference": 95782852.0,
+      "change_percent": 0.0039004894111904775
+    },
+    "reopen-process_elapsed_seconds": {
+      "candidate": 150.00125317601487,
+      "reference": 149.00096844509244,
+      "change_percent": 0.6713276707936533
+    },
+    "reopen-process_user_seconds": {
+      "candidate": 507.386019,
+      "reference": 503.134361,
+      "change_percent": 0.8450343148000528
+    },
+    "reopen-process_system_seconds": {
+      "candidate": 13.036389,
+      "reference": 12.681331,
+      "change_percent": 2.7998480601129305
+    },
+    "reopen-process_peak_rss_kib": {
+      "candidate": 9477936.0,
+      "reference": 9483220.0,
+      "change_percent": -0.05571947081265405
+    }
+  },
+  "performance_acceptance": "PENDING_REVIEW",
+  "caveat": "Independent single runs; compare full lifecycle and resources, not throughput alone.",
+  "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=47841280 memtable_pipeline_budget_bytes=2550136832 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap"
+}

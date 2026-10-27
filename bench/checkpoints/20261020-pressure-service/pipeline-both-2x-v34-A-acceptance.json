@@ -1,0 +1,28 @@
+{
+  "state": "ACCEPTED",
+  "utc": "2026-10-23T07:39:31.802153+00:00",
+  "scope": "Proceed to E cross-workload validation of both-doubled capacities; no claim of completed E/TX validation or parent matrix",
+  "control": "pipeline-profile-v32/full5b/a5b",
+  "validated": "native,exact configuration,joint memory/counters,reopen,archive,own namespace retirement,permissions",
+  "metrics": {
+    "load_ops_s": 4039680,
+    "A_ops_s": 1649130,
+    "peak_rss_kib": 8679540,
+    "cleanup_seconds": 2.79593,
+    "reopen_seconds": 156.00101289711893,
+    "reopen_peak_rss_kib": 8486884
+  },
+  "caveats": [
+    "Read p99 472.06us versus411.90us(+14.6%); read p99.9 1779.71versus1754.11us(+1.46%). Means improve.",
+    "Existing terminal shutdown cancelled newly starting bucket39 merge;nativefinalrouting/FPRwithheld. Do not compare postrollbacksettledrouting as valid steady state.",
+    "Separate reopened negative-queryFPR3.5683%,not nativefinalFPR. Reopen156svs162;shutdown+reopen158.797svs167.986s.",
+    "Representative E and originalsyncTX at these capacities remain to be run."
+  ],
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-pipeline-both-2x-v34-completed.tar.gz",
+    "sha256": "9d73a70640227691a71b85b713e1b2c68872e07dd4f6104e473335e2564fb36b",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b"
+  },
+  "no_engine_changes_or_rebuild": true
+}

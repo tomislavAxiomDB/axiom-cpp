@@ -1,0 +1,11 @@
+[
+  "systemd-run",
+  "--user",
+  "--unit=axiom-ycsb-eval-relational-durable-both-2x-v34.service",
+  "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups",
+  "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/tx/controller.log",
+  "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/tx/controller.log",
+  "/usr/bin/python3",
+  "-B",
+  "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/run_tx.py"
+]

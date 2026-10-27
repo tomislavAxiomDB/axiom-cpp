@@ -1,0 +1,18 @@
+{
+  "utc": "2026-10-22T19:16:36.697376+00:00",
+  "parent": "Restore load/A performance without regressing E or original synchronous TX, then full 5B A-F.",
+  "state": "IMPLEMENTED_QUALIFICATION_PENDING",
+  "benchmark_running": false,
+  "v25_stop_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/caller-v25-a-stop-receipt.json",
+  "v25_namespace": "axiom-ycsb-a5b-caller-v25.20261022 retained; guarded cleanup prepared",
+  "changes": [
+    "Compaction emits re-encoded metadata and borrowed payload directly to owned output pages; same format, lifetime, drain and publication.",
+    "Pacing prepayment bounded by one measured sleep overhead across all writers; local debit and per-writer stall diagnostics avoid shared per-write RMW. Direct atomic charge for large writes. Existing pressure/stop/rate/sleep settings preserved."
+  ],
+  "rejected": [
+    "Waiting on unused prepaid time underfed deterministic rate test by15.1%; subtract global prepayment bound for deadlines, retaining exact aggregate service accounting and at most one overhead admission lead."
+  ],
+  "first_slice_qualification": "/mnt/nvme1/axiom-pressure-service.20261020/record-slices-v26/qualification-record-slices-first-pass/qualification-status.json",
+  "pacer_review": "Standalone accounting/concurrency/rate/idle/lifetime tests PASS after deadline fix; not an end-to-end performance claim.",
+  "next": "Run combined release/sanitizer qualification, guarded v25 namespace cleanup, freeze/build v26, exact-profile A5B then E5B then original synchronous TX on acceptance; full A-F after all three."
+}

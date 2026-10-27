@@ -1,0 +1,203 @@
+{
+  "schema_version": 1,
+  "created_utc": "2026-10-23T20:26:22.028414+00:00",
+  "state": "READ_ONLY_HISTORICAL_AUDIT_COMPLETE",
+  "answer": "Yes: retained Axiom YCSB comparisons have additional engine instrumentation continuously enabled at least since the reviewed September22/23 runs. This is not evidence that every historical Axiom run was instrumented, and other engines still have common harness measurements and some engine statistics.",
+  "scope": "v36, v35, retained v32 fast A; September23 shared-cache A-F references and the retained September5% FPR v39 1x A reference. No source, configuration, build, benchmark, or live sampling changes.",
+  "recent_ycsb": [
+    {
+      "name": "v36",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/a5b",
+      "environment_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/a5b/environment.json",
+      "command_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/a5b/command.json",
+      "build_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/benchmark-build.json",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v36-manifest.json",
+      "source_manifest_sha256": "6f8026a285dabe60591c36a3f440066ecf248fefe10ecf59832915a519d242b8",
+      "binary_sha256": {
+        "/mnt/ebs-archive/axiom-load-underfeeding-v36-bin/ycsb": "65cc356f7b0366e88b457bd15ec860dd16352f9dd2c637bed8bd3ed085cc34ca"
+      },
+      "core_sha256": {
+        "/mnt/ebs-archive/axiom-durability-build/libaxiom_core.a": "241b40f298128b8493d46d91949120b4424516e321db5e510e21e0bfb4c9776e"
+      },
+      "AXIOM_INSTRUMENT": 1,
+      "instrument_evidence": "No -DAXIOM_INSTRUMENT override in retained YCSB compile command; instrumented core preserved by build receipt and current core flags. Frozen io_account.h defaults to 1.",
+      "AXIOM_PHASE_TRACE": "1",
+      "AXIOM_SCAN_PROGRESS": "1",
+      "routing_sample_ms": 250,
+      "memory_sample_ms": 250,
+      "memory_sampler": "pagemap; confirmed by AXIOM_CONFIG and routing-sampler startup lines in run.log",
+      "measurementtype": "hdrhistogram",
+      "status_interval_seconds": 10,
+      "additional_notes": "Preserved v32 compiler/link flags and unchanged shared YCSB generator/measurement objects. Flush final-witness handoff and enqueue-to-start diagnostics changed; handle-cost geometry model and all benchmark settings are unchanged. TX native build deferred to its evaluation turn."
+    },
+    {
+      "name": "v35",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b",
+      "environment_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/environment.json",
+      "command_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/command.json",
+      "build_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/benchmark-build.json",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v35-manifest.json",
+      "source_manifest_sha256": "6d676773b95d3eaf7b5c546bec65a58f0d26dc041879ed50241a4946950228e7",
+      "binary_sha256": {
+        "/mnt/ebs-archive/axiom-handle-cost-v35-bin/ycsb": "a79d3e34453ee7b794e36136bd83b2b779776f17cb6c038bb80cdb8ff4e601ee"
+      },
+      "core_sha256": {
+        "/mnt/ebs-archive/axiom-durability-build/libaxiom_core.a": "5b0f88404ef298859a62a5d2d0e89c72002a0ca6f4cbd6495c98effb2ab08d20"
+      },
+      "AXIOM_INSTRUMENT": 1,
+      "instrument_evidence": "No -DAXIOM_INSTRUMENT override in retained YCSB compile command; instrumented core preserved by build receipt and current core flags. Frozen io_account.h defaults to 1.",
+      "AXIOM_PHASE_TRACE": "1",
+      "AXIOM_SCAN_PROGRESS": "1",
+      "routing_sample_ms": 250,
+      "memory_sample_ms": 250,
+      "memory_sampler": "pagemap; confirmed by AXIOM_CONFIG and routing-sampler startup lines in run.log",
+      "measurementtype": "hdrhistogram",
+      "status_interval_seconds": 10,
+      "additional_notes": "Preserved v32 compiler/link flags and unchanged shared YCSB generator/measurement objects. Only handle-cost model and consistent capacity coefficients changed. TX native build deferred to its evaluation turn."
+    },
+    {
+      "name": "v32_fast",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+      "environment_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/environment.json",
+      "command_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/command.json",
+      "build_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32-manifest.json",
+      "source_manifest_sha256": null,
+      "binary_sha256": {
+        "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd"
+      },
+      "core_sha256": {
+        "/mnt/ebs-archive/axiom-durability-build/libaxiom_core.a": "5530aad259c054568bd33b07bbe276a94dd02013812b72056b343a1294466985"
+      },
+      "AXIOM_INSTRUMENT": 1,
+      "instrument_evidence": "No -DAXIOM_INSTRUMENT override in retained YCSB compile command; instrumented core preserved by build receipt and current core flags. Frozen io_account.h defaults to 1.",
+      "AXIOM_PHASE_TRACE": "1",
+      "AXIOM_SCAN_PROGRESS": "1",
+      "routing_sample_ms": 250,
+      "memory_sample_ms": 250,
+      "memory_sampler": "pagemap; confirmed by AXIOM_CONFIG and routing-sampler startup lines in run.log",
+      "measurementtype": "hdrhistogram",
+      "status_interval_seconds": 10,
+      "additional_notes": "Preserved instrumented YCSB core and unchanged shared YCSB generator and measurement objects. TX build deferred until after A and E acceptance. No new benchmark settings."
+    }
+  ],
+  "september_ycsb": {
+    "AXIOM_INSTRUMENT": 1,
+    "AXIOM_PHASE_TRACE": 1,
+    "AXIOM_SCAN_PROGRESS": 1,
+    "routing_sample_ms": 250,
+    "memory_sample_ms": 250,
+    "memory_sampler": "pagemap",
+    "measurementtype": "hdrhistogram",
+    "status_interval_seconds": 10,
+    "A_D_reference_root": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0",
+    "E_F_reference_root": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1",
+    "five_percent_FPR_A_reference": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x",
+    "explicit_launch_evidence": [
+      "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/environment.txt",
+      "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/command.txt",
+      "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/run.log",
+      "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E/environment.txt",
+      "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E/command.txt",
+      "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E/run.log",
+      "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x/run.log"
+    ],
+    "source_binding": {
+      "archive": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/source.tar.gz",
+      "member": "include/io_account.h",
+      "member_lines": "15-16: #ifndef AXIOM_INSTRUMENT / #define AXIOM_INSTRUMENT 1",
+      "binding_member": "third_party/YCSB-cpp/axiom/axiom_db.cc",
+      "binding_lines": "1450-1455 memory_sample_ms and default pagemap; 1518-1520 ledger and routing sampler startup",
+      "source_commit_receipt": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/source-commit.txt",
+      "patch_receipt": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/source.patch",
+      "build_configuration": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/build-config.txt",
+      "configuration_evidence": "AXIOM_ROOT=/home/ubuntu/axiom-rolling-oversized; CMAKE_CXX_FLAGS empty, no AXIOM_INSTRUMENT override; archive member confirms default 1. Retained associated core flags likewise have no override."
+    },
+    "external_passive_sampling": {
+      "runner": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runner.sh",
+      "lines": "198: iostat every1s; 213: sample_process_system_io.sh every250ms",
+      "sampler": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/sample_process_system_io.sh",
+      "kind": "/proc and sysfs counter reads, not perf stack sampling"
+    }
+  },
+  "core_compile_flags": {
+    "current_v36": {
+      "path": "/mnt/ebs-archive/axiom-durability-build/CMakeFiles/axiom_core.dir/flags.make",
+      "CXX_DEFINES": "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+      "CXX_FLAGS": "-Wall -Wextra -Wshadow -Wformat=2 -Wcast-qual -Wstrict-aliasing=2 -Wuninitialized -Wmaybe-uninitialized -O3 -DNDEBUG -O3 -DNDEBUG -fno-omit-frame-pointer -g -march=native -std=gnu++17",
+      "sha256": "54896bd864c5e4cda4bd671ab338cf6a35bd537e86c931b91da8b2f8f41bdeaf"
+    },
+    "retained_September_build": {
+      "path": "/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/CMakeFiles/axiom_core.dir/flags.make",
+      "CXX_DEFINES": "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+      "CXX_FLAGS": "-Wall -Wextra -Wshadow -Wformat=2 -Wcast-qual -Wstrict-aliasing=2 -Wuninitialized -Wmaybe-uninitialized -O3 -DNDEBUG -O3 -DNDEBUG -fno-omit-frame-pointer -g -march=native -std=gnu++17",
+      "sha256": "71baf861dc380e6f0807bb7a6c1ae9f2f0f3489510da511af8985c8dc80f32e7"
+    }
+  },
+  "what_the_extra_Axiom_measurement_is": [
+    {
+      "kind": "Compile-time optional per-operation instrumentation",
+      "evidence": "/home/ubuntu/axiom-pressure-service/include/io_account.h:15,1413,1460",
+      "detail": "AXIOM_INSTRUMENT=1 retains I/O accounting, clock reads, atomic counter/histogram updates, and instrumented stall scopes. Source comments about earlier measured costs are not treated as a current overhead estimate."
+    },
+    {
+      "kind": "Runtime phase traces",
+      "evidence": "/home/ubuntu/axiom-pressure-service/include/phase_trace.h:18",
+      "detail": "AXIOM_PHASE_TRACE=1 enables phase timestamps and formatted trace records. The same flag also gates additional flush/compaction diagnostics."
+    },
+    {
+      "kind": "Routing and memory observer",
+      "evidence": "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/axiom/axiom_db.cc:883",
+      "detail": "One existing sampler captures route/memory statistics, uses PAGEMAP_SCAN for resident memory, and supplies that process snapshot to the memory ledger. It also writes scan/I/O counters because phase tracing or AXIOM_SCAN_PROGRESS is enabled. The250ms setting is a sleep interval after work, not a guaranteed exact4Hz frequency; these are not two independent whole-process page walks each tick."
+    },
+    {
+      "kind": "Pagemap versus full smaps",
+      "evidence": "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/axiom/axiom_db.cc:603",
+      "detail": "Periodic resident sampling uses bounded page-table queries. Full smaps remains for explicit full-detail/settled cross-checks."
+    },
+    {
+      "kind": "Scheduler product accounting remains distinct",
+      "evidence": "/home/ubuntu/axiom-pressure-service/include/io_account.h:430,1408",
+      "detail": "AXIOM_INSTRUMENT=0 does not disable product I/O scheduling/service feedback. Those counters/timers are required behavior, not all removable diagnostic overhead."
+    }
+  ],
+  "debug_checks": {
+    "build": "Both reviewed core flag sets contain -O3 -DNDEBUG; these are optimized builds, not general Debug builds.",
+    "off_in_reviewed_explicit_environments": [
+      "AXIOM_TRLMAP_VALIDATE",
+      "AXIOM_VERIFY_FLUSH_HASHES",
+      "AXIOM_VERIFY_FLUSH_ROUTES",
+      "AXIOM_GET_MISS_TRACE",
+      "AXIOM_LAYOUT_TRACE",
+      "AXIOM_TRANSFER_TRACE"
+    ],
+    "binding_debug_misses": "axiom.debug_misses defaults false at third_party/YCSB-cpp/axiom/axiom_db.cc:1354 and is not enabled by reviewed commands.",
+    "qualification": "Tests/sanitizers are separate qualification runs; their presence does not mean measured YCSB runs use sanitizer instrumentation."
+  },
+  "one_off_external_perf": {
+    "v35_successful_capture": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/load-cpu-capture.json",
+    "successful_start_utc": "2026-10-23T19:03:11.505368+00:00",
+    "successful_end_utc": "2026-10-23T19:03:42.871241+00:00",
+    "elapsed_seconds": 31.365848685,
+    "settings": "perf record -e cycles -F99 --call-graph fp; selected stable native threads; requested sleep30s.",
+    "failed_attach_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/failed-process-attach/load-cpu-capture.json",
+    "failed_attach_elapsed_seconds": 0.245857608,
+    "distinction": "This extra v35 profiling interval is separate from continuously enabled phase traces/counters/samplers. Its overhead was not independently measured.",
+    "other_runs": "The reviewed v32 full5b and v36 launch paths do not start perf; no corresponding capture was found in their retained packets. September reviewed runner starts iostat and passive counters, not perf. This is a bounded packet/launcher statement, not proof that no historical manual attachment ever occurred."
+  },
+  "comparison_context": {
+    "common_harness": "Rocks and Axiom recorded commands both enable measurementtype=hdrhistogram and10s status output; engine-independent latency measurement is not unique to Axiom.",
+    "rocks_command_evidence": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/runs/rocks-A.Y8E3XO74/command.txt",
+    "rocks_passive_artifacts_root": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/runs/rocks-A.Y8E3XO74",
+    "rocks_passive_artifacts": [
+      "iostat.log",
+      "cpu-io-samples.tsv",
+      "fast-rss-samples.tsv",
+      "time.log"
+    ],
+    "rocks_binding": "third_party/YCSB-cpp/rocksdb/rocksdb_db.cc reports built-in state/properties. No CreateDBStatistics or explicit perf-context enabling was found in the reviewed binding; do not infer that Rocks has no internal bookkeeping.",
+    "splinter_binding": "third_party/YCSB-cpp/splinterdb/splinterdb_db.cc:24 explicitly sets c.use_stats=1. Thus describing competitors as completely uninstrumented is false.",
+    "native_TX": "Existing native transactional target uses AXIOM_INSTRUMENT=0, as recorded in bench/checkpoints/20260923-comprehensive-evaluation/ACTIVE.md:115 and227. This distinguishes native TX from the instrumented YCSB binary; this audit did not rebuild or run either.",
+    "performance_limit": "Evidence establishes an instrumentation asymmetry and its history, not its current throughput cost or a corrected ranking. A change in diagnostic settings is a benchmark-configuration change and was not made."
+  }
+}

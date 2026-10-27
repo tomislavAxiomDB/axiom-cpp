@@ -1,0 +1,9 @@
+state=RUNNING
+unit=axiom-ycsb-eval-static-e5b-refresh-delete-20261027.service
+service_pid=3675382
+started_utc=2026-10-27T08:17:26Z
+result_dir=/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b
+service_scope=user
+state=EXITED
+exit=0
+finished_utc=2026-10-27T08:59:52Z

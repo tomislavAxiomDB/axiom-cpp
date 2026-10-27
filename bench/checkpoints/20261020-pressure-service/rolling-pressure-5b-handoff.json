@@ -1,0 +1,182 @@
+{
+  "state": "RUNNING",
+  "parent_objective": "Complete 1B E then A to check KV performance after durable TX/run fusion; then 5B A-F at retained scale and operation counts. Broader evaluation remains open.",
+  "engine_commit": "46a8c5ac6af58ac3ebd8bbcbaf73b5c4ff6e4f87",
+  "controller_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+  "series_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/series-status.json",
+  "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/b5b/tracked-service.status",
+  "unit": "axiom-ycsb-eval-static-b5b-rolling-pressure-5b.service",
+  "controller_pid": 1495136,
+  "started_utc": "2026-10-22T06:05:51Z",
+  "native_pid": 1495183,
+  "native_start_ticks": 305955697,
+  "binary_sha256": "a0336e82f5e031a1943559782c82506b9ed37e5e9f1796e413fc818aef622a96",
+  "preflight": "PASS, exact configuration and unchanged retained catalog",
+  "order": [
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "rejected_hypotheses": "The 15.4% rolling-off A throughput gap was concentrated in a 172-second, 347GB-input merge: seven L3 runs existed at load end and A produced the eighth. September began with two L3 runs. Do not claim an inherent throughput tradeoff or use the mismatched run as the requested comparison.",
+  "stop_authorization": "Both earlier stop requests consumed. Latest stopped only B controller 1439773/native 1439850 at request 2026-10-22T05:17:58Z. No stop applies to this corrected A or successors.",
+  "next": "Monitor corrected B5B, then C,D,E,F in order. Preserve current configuration and engine. User sizing discussion is recorded; no optimization or extra run inserted.",
+  "completed": [
+    "e1b",
+    "a1b"
+  ],
+  "e1b": {
+    "ops_s": 178329.0,
+    "peak_rss_kib": 2256332,
+    "correctness": "PASS"
+  },
+  "a1b": {
+    "ops_s": 1542420.0,
+    "peak_rss_kib": 2346548,
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a1b",
+    "records": 1000000000,
+    "operations": 1000000000,
+    "engine_commit": "46a8c5ac6af58ac3ebd8bbcbaf73b5c4ff6e4f87",
+    "correctness": "PASS",
+    "reopen": "PASS"
+  },
+  "waloff_direction": "/mnt/nvme1/axiom-pressure-service.20261020/durability-5b-waloff-direction.json",
+  "replacement_queue": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/series-status.json",
+  "replacement_queue_unit": "axiom-ycsb-rolling-pressure-5b-sequence.service",
+  "replacement_queue_pid": 1442363,
+  "original_queue_state": "SUPERSEDED_BY_USER_STOP_AFTER_LOAD",
+  "wal": "off",
+  "wal_on_load": {
+    "operations": 5000000000,
+    "seconds": 1711.04,
+    "ops_s": 2922210,
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a5b",
+    "workload": "STOPPED_INCOMPLETE",
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-wal-on-load-workload-user-stopped.tar.gz",
+      "sha256": "efb58070776a1c5b14f720b8410cfd22ea8b9df7ba680dcd46d7b5e8f3af38ea",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a5b"
+    },
+    "cleanup": "PASS"
+  },
+  "updated_utc": "2026-10-22T06:07:05.257034+00:00",
+  "current_matrix_completed": [
+    "a5b"
+  ],
+  "configuration": {
+    "rolling_bottom": true,
+    "io_scheduler": "pressure",
+    "target_fpr": 0.05,
+    "wal": "off",
+    "sharing": true,
+    "routing_sample_ms": 250,
+    "memory_sample_ms": 250,
+    "baseline": "September 23 recorded commands and environment; only explicitly retained scheduler and FPR differ, plus operational paths/namespace."
+  },
+  "configuration_audit": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/configuration-audit.json",
+  "authorization": "/mnt/nvme1/axiom-pressure-service.20261020/rolling-pressure-5b-direction.json",
+  "unresolved": "Corrected 5B matrix incomplete. A early workload incurred205s447GB-input L4-to-L5 merge; September equivalent merge ended during load. Current mandatory L3 growth rewrote five residents (228GB existing inputs), first two only2.16% below nominal reference/fanout target. User proposes sizing against actual current upstream merge output instead. No implementation change authorized in this design question; ordered A-F continues.",
+  "rolling_off_a": {
+    "state": "COMPLETED_AT_ROLLING_OFF_SETTINGS_EXCLUDED_FROM_CORRECTED_MATRIX",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/a5b",
+    "validation": "PASS",
+    "load_ops_s": 3520930,
+    "load_seconds": 1420.08,
+    "workload_ops_s": 1371490,
+    "workload_seconds": 729.135,
+    "operations": 1000000000,
+    "peak_rss_kib": 8731576,
+    "reopen": "PASS",
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-durability-waloff-final-completed.tar.gz",
+      "sha256": "792c60fd7ff593fd0455bdec87a3cd0f624b158028b7061824ac65b827469b62",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/a5b"
+    },
+    "september_workload_ops_s": 1621390,
+    "workload_change_percent": -15.412701447523425,
+    "intervals": [
+      {
+        "start_s": 0,
+        "end_s": 200,
+        "operations": 322459704,
+        "ops_s": 1612298.52
+      },
+      {
+        "start_s": 200,
+        "end_s": 400,
+        "operations": 141711510,
+        "ops_s": 708557.55
+      },
+      {
+        "start_s": 400,
+        "end_s": 729.135,
+        "operations": 535828786,
+        "ops_s": 1627990.9034286842
+      }
+    ],
+    "large_merge": {
+      "source_level": 3,
+      "destination_level": 4,
+      "input_runs": 8,
+      "input_records": 2288167645,
+      "input_bytes": 347125526528,
+      "seconds": 172.48,
+      "load_end_existing_inputs": 7,
+      "workload_new_input_records": 247085261
+    },
+    "september": {
+      "load_end_level3_runs": 2,
+      "largest_workload_merge_seconds": 17.83,
+      "rolling_bottom": true,
+      "fpr": 0.025,
+      "io_scheduler": "off"
+    },
+    "recorded_current_settings": {
+      "rolling_bottom": false,
+      "fpr": 0.05,
+      "io_scheduler": "pressure"
+    },
+    "user_correction": "Repeat A-F with rolling bottom ON, pressure scheduler ON, FPR 5%, WAL OFF and sharing ON; remaining September settings matched."
+  },
+  "latest_stopped_predecessor": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/b5b",
+    "stop": {
+      "state": "STOPPED_INCOMPLETE",
+      "user_direction": "Match the September 23 settings; stop the mismatched current B run before correcting the comparison.",
+      "request_utc": "2026-10-22T05:17:58Z",
+      "unit": "axiom-ycsb-eval-static-b5b-durability-waloff-final.service",
+      "controller_pid": 1439773,
+      "native_pid": 1439850,
+      "native_start_ticks": 305662871,
+      "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/b5b/tracked-service.status",
+      "scope": "Only this B run; no stop applies to replacement runs.",
+      "stop_helper_returncode": 0,
+      "consumed": true,
+      "finished_utc": "2026-10-22T05:18:12.066488+00:00"
+    },
+    "cleanup": {
+      "state": "PASS",
+      "started_utc": "2026-10-22T05:20:47Z",
+      "namespace": "axiom-ycsb-b5b-waloff.20261022",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-b5b-rolling-off-user-stopped-config-correction.tar.gz",
+        "sha256": "50423c6aac88c7b5d4045006d23f8d587f51c23d78216ef99e06884496738e61",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/b5b"
+      },
+      "removed_entries": 1840,
+      "retained_entries": 5905,
+      "retained_allocated_bytes": 184707710976,
+      "other_files_unchanged": true,
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-22T05:20:54Z"
+    }
+  },
+  "growth_analysis": "/mnt/nvme1/axiom-pressure-service.20261020/rolling-pressure-a5b-growth-rule-analysis.json",
+  "size_reference_discussion": "/mnt/nvme1/axiom-pressure-service.20261020/rolling-size-reference-user-direction.json",
+  "a5b_assessment": "/mnt/nvme1/axiom-pressure-service.20261020/rolling-pressure-a5b-assessment.json"
+}

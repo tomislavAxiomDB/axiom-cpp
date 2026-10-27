@@ -1,0 +1,61 @@
+{
+  "state": "A_LAUNCHED",
+  "pid": 1999738,
+  "steps": [
+    {
+      "name": "assess-v24-e",
+      "argv": [
+        "python3",
+        "/mnt/nvme1/axiom-pressure-service.20261020/assess_geometric_v24_kv.py",
+        "e5b"
+      ],
+      "returncode": 0,
+      "seconds": 1.4012905401177704
+    },
+    {
+      "name": "qualify",
+      "argv": [
+        "python3",
+        "/mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/qualify.py"
+      ],
+      "returncode": 0,
+      "seconds": 159.16702242009342
+    },
+    {
+      "name": "build-ycsb",
+      "argv": [
+        "python3",
+        "/mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/build_benchmarks.py"
+      ],
+      "returncode": 0,
+      "seconds": 11.583577651064843
+    },
+    {
+      "name": "validate-plans",
+      "argv": [
+        "python3",
+        "/mnt/nvme1/axiom-pressure-service.20261020/validate_caller_measurement_v25_plan.py"
+      ],
+      "returncode": 0,
+      "seconds": 0.06658340198919177
+    },
+    {
+      "name": "launch-a",
+      "argv": [
+        "systemd-run",
+        "--user",
+        "--unit=axiom-ycsb-eval-static-a5b-caller-measurement-v25.service",
+        "--property=Type=exec",
+        "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020",
+        "python3",
+        "/mnt/nvme1/axiom-pressure-service.20261020/run_ycsb_caller_measurement_v25.py",
+        "a5b"
+      ],
+      "returncode": 0,
+      "seconds": 0.021067112684249878
+    }
+  ],
+  "utc": "2026-10-22T18:16:29.033254+00:00",
+  "current": "a5b",
+  "unit": "axiom-ycsb-eval-static-a5b-caller-measurement-v25.service"
+}

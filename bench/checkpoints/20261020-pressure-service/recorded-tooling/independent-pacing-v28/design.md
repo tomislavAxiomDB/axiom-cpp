@@ -1,0 +1,13 @@
+# Independent pacing replenishment — implemented v28
+
+The v27 caller profile attributed 1,304 of 11,544 on-CPU samples to acquiring or releasing the shared refill mutex. The original progress test had exercised prepaid consumption and large exact charges, but missed a small write whose credits were exhausted. The new test reproduces that failure on v27. A try-lock fallback to a shared charge on every failed refill was rejected.
+
+Each writer now owns its credit and refill mutex. Registration divides the existing measured sleep granularity among writers, shrinking existing allowances before publishing a new writer. The sum of allowances stays within the original bound. Ordinary prepaid writes update only local credit. Replenishment charges the shared clock atomically and holds only the calling writer’s mutex; another paused refiller does not own a shared lock. Registration and retirement retain the administration mutex and may wait for individual writers; they are outside normal steady admission.
+
+The shared clock and idle generation form one aligned native atomic pair. Resetting an idle clock invalidates old credits in the same atomic operation. Refunds apply only to the generation that funded those credits. Refill snapshots use epoch/clock/epoch ordinary aligned reads; no reader waits on a writer’s in-progress marker. On this x86 machine the update uses CMPXCHG16B directly, with no hidden libatomic mutex. Unsupported machines retain exact 64-bit pacing. Large writes retain the existing single-word exact charge. The shared pair update remains a possible contention point and must be measured, not assumed cheap.
+
+The original consumed-plus-unused accounting, maximum unused-service bound, deadline/rate assertions, slot recycling and engine-state lifetime checks are unchanged. Added tests hold the administration lock during empty-credit and idle admission, and pause one refill after charging while another writer exhausts credit and resets idle state. These verify independent progress and stale-refund safety. All 19 release and 19 ASan/UBSan integration checks pass on the final source.
+
+This implementation does not use the earlier proposed interval-ticket representation and does not change the deadline contract. There are no new configuration or resource-capacity settings.
+
+Acceptance still requires representative load/A improvement, bounded memory and cleanup, then E and original synchronous TX without substantial regression. Candidate profiling asks whether the previous futex contention disappeared without dominant atomic retries, and whether deep compaction has independently measured pipeline or cache-line contention. No performance acceptance follows from the concurrency tests alone.

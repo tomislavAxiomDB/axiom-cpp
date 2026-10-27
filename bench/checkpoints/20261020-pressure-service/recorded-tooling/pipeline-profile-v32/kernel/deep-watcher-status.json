@@ -1,0 +1,76 @@
+{
+  "state": "COMPLETE",
+  "utc": "2026-10-23T03:57:21.753660+00:00",
+  "pid": 2465916,
+  "start_ticks": "313716791",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+  "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "build_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+  "selected": {
+    "out": "bucket-65",
+    "plan_line": 248738,
+    "plan": "[tiering] cooperative-plan out=bucket-65 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=389308751872 reader-prefetch=uring-shared async-depth=64",
+    "tasks": 128,
+    "workers": 8,
+    "active_ranges": 8,
+    "input_bytes": 389308751872,
+    "destination_tier": 5,
+    "bottom_birth": {
+      "source_tier": 4,
+      "destination_tier": 5,
+      "source_runs_at_birth": 2,
+      "birth_line": 248618,
+      "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=4 new-tier=5 source-runs=2 concurrent-merges=1 existing-levels-unchanged=1 whole-tree-rewrite=0"
+    },
+    "complete_source_runs_at_plan": [
+      {
+        "out": "bucket-56",
+        "plan_line": 109926,
+        "completion_line": 112988,
+        "output_records": 1367793072,
+        "prior_merge_input_bytes": 207500460032
+      },
+      {
+        "out": "bucket-57",
+        "plan_line": 170052,
+        "completion_line": 177548,
+        "output_records": 1198447824,
+        "prior_merge_input_bytes": 181810008064
+      }
+    ],
+    "source_run_count_at_plan": 2,
+    "streaming_plan": "[tiering] streaming-route-plan out=bucket-65 producers=128 domains=64 active-producers=8 extra-control-per-producer=8221 records-per-buffer=7744284 fixed-bytes=10755712 projected-buffers=3 projected-inner-lanes=4 projected-map-headroom=69907889 memory-limit=320780112 scratch-io=direct mode=hash-spool frontier=per-producer",
+    "domains": 64,
+    "producers": 128,
+    "active_producers": 8,
+    "producer_begin_ns": 3138211877374000,
+    "producer_begin_line": 248741,
+    "body_age_seconds": 21.217370469
+  },
+  "command": [
+    "sudo",
+    "-n",
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/capture_kernel.py",
+    "--pid",
+    "2465916",
+    "--start-ticks",
+    "313716791",
+    "--expected-binary",
+    "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+    "--expected-sha256",
+    "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+    "--seconds",
+    "8",
+    "--label",
+    "load-deep-kernel",
+    "--mode",
+    "both",
+    "--stack-every",
+    "16"
+  ],
+  "producer_body_overlap_seconds": 8.002131025,
+  "capture": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/load-deep-kernel",
+  "note": "One capture only. No automatic repeat for incomplete overlap."
+}

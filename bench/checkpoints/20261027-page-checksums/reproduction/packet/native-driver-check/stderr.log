@@ -1,0 +1,224 @@
+[io-pressure-device] max_transfer_bytes=262144
+[config] optional_compaction_mode=paced
+[config] nofile soft=4096 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=3000 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[config] page_cache_bytes=65536 slots=16 enabled=1
+[memtable-shards] mode=fixed initial=2 maximum=2 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=8388608 compaction_workspace_budget_bytes=0 minimum_set_bytes=1671168 preferred_set_bytes=524288 shard_alignment_bytes=8192
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=0
+[config] page_cache_share_pipeline=1 floor_bytes=65536 elastic_slab_bytes=1060864 elastic_control_bytes=9336 idle_tail_policy=drain sample_ms=250 growth_confirmations=4
+[flush-sort] threads=2
+[trl-replay-validation] files=0 validation-lanes=1 workspace-ceiling=138412032 seconds=5.0561e-05
+[trl-replay-budget] pipeline-loan=8388608 route-allowance=0 workspace-ceiling=138412032 batch-records=4089997 record-bytes=8 record-encoding=slot workers=4
+[trl-replay-timing] input-seconds=0 sort-seconds=0 merge-seconds=0 trim-seconds=0.000180912
+[trl-replay-input] input-lanes=0 parallel-files=0 parallel-records=0 boundary-files=0
+[trl-replay-build] chunk-merges=0 batches=0 batch-records=4089997 workspace-ceiling=138412032 record-bytes=8 reused-chunks=0 entry-allocations=0 grown-chunks=0 presized-chunks=0 trimmed-chunks=0 trimmed-bytes=0 workers=4 scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=2 range-workers=4 per-job-partitions=2 scheduling=required-first-least-active optional-range-limit=3
+No buckets found in data directory.
+[trl-validate] structural validation disabled (set AXIOM_TRLMAP_VALIDATE=1)
+[tiering] alloc-out bucket-9
+[tiering] cooperative-plan out=bucket-9 tasks=4 workers=4 weighted-boundaries=3 active-ranges=4 input-work-bytes=0 reader-prefetch=uring-shared async-depth=8
+[tiering] route-epoch pipeline out=bucket-9 scope=upper source-routes=3331 exact-journal-bytes=29979 involved-entries=3331 transient-bits-per-entry=1 population-budget=417 inline-journal-limit=0 data-ranges=4 route-cohorts=1 hash-domains=32 scheduler-domains=32 source-retirement-domains=8 mutation-domains-per-source-domain=4 physical-scratch-files=1 projected-route-lanes=28 destination-bits-per-entry=3 destination-chunks-per-domain=1 route-workers=28 producer-write-task-limit=28 memory-admission=pre-submit-domain route-parallelism=memory-adaptive producer-buffer-per-cohort=6291456 producer-stage-records=128 producer-stage-bytes-per-partition=36928 producer-block-records=21843 producer-direct-block-bytes=196608 consumer-direct-read-bytes=196608 extent-index-bytes=4096 scheduler-metadata-bytes=212992 extent-capacity=32 scratch-io=direct producer-reserved=6656256 producer-budget=8388608 consumer-admission-bytes=8171520 memory-limit-source=8MiB-fixed-floor memory-limit=8388608
+[tiering] fragment-commit out=bucket-9 sealed-ssts=1 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=0: open=0.00s loop=0.03s keys=646 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.01 refill=0.00 routeio=0.00 sum=0.01 (35% of loop)
+[tiering] fragment-commit out=bucket-9 sealed-ssts=2 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=18: open=0.00s loop=0.06s keys=711 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.01 refill=0.00 routeio=0.00 sum=0.01 (22% of loop)
+[tiering] fragment-commit out=bucket-9 sealed-ssts=3 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=36: open=0.00s loop=0.03s keys=688 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.01 (44% of loop)
+[tiering] fragment-commit out=bucket-9 sealed-ssts=4 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=54: open=0.00s loop=0.08s keys=874 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.06 sum=0.07 (84% of loop)
+[tiering] range-queue out=bucket-9 tasks=4 active-cap=4 first-start-us=169 last-start-us=87550
+[tiering] route-epoch profile bucket-9 scope=upper producer-partitions=4 route-cohorts=1 work-items=32 slices=32 whole-slices=32 peak-active-tasks=28 peak-active-retirements=1 peak-admitted-domains=32 partial-slices=0 adaptive-slices=0 target-tasks-peak=18 batches=32 output-routes=2919 source-routes=3331 inserted-routes=2919 reused-routes=0 refreshed-routes=0 fused-routes=0 removed-routes=0 deferred-routes=3331 retired-routes=3331 retired-domains=8 retirement=1.6181e-05s retirement-wall=0.00320708s retirement-reclaim=6.9739e-05s omitted-routes=0 involved-entries=3331 transient-bits-per-entry=1 population-budget-bytes=417 memory-peak-bytes=7291193 map-debt-peak-bytes=2574 map-transient-reserve-peak-bytes=0 destination-bits-per-entry=3 scratch-peak-bytes=131072 memory-limit-bytes=8388608 memory-deferrals=0 memory-admission-wait=0s read=0.0299613s sort=0.000849432s insert=0.00175582s fused=0s remove=5.0231e-05s
+[tiering] route-epoch bottleneck bucket-9 activity=0.179369s target-lanes=28 average-lanes=0.396289 zero-active=0.174727s below-target=0.178172s inner-parallel-domains=0 inner-tasks=0 inner-peak-lanes=1 inner-partition=0s producer-create-ops=1 producer-create-open=2.5225e-05s producer-write-ops=32 producer-physical-bytes=131072 producer-payload-bytes=26271 producer-padding-bytes=104289 scratch-peak-bytes=131072 producer-write=0.940511s producer-write-tasks=32 producer-write-task-limit=28 producer-write-tasks-peak=28 producer-write-queue-wait=0.00591918s producer-write-reuse-wait=0s producer-write-final-drain=0.0516994s producer-close=0s producer-stage-flushes=128 producer-stage-records=2919 producer-stage-deferred-flushes=0 producer-stage-deferred-records=0 producer-stage-backpressure-flushes=0 producer-lock-acquisitions=128 producer-lock-contended=0 producer-lock-wait=0s consumer-open-ops=0 consumer-open=0s consumer-read-ops=32 consumer-read-bytes=131072 consumer-read-syscall=0.0299405s consumer-copy=8.001e-06s consumer-alloc=0.0035671s consumer-close=3.243e-06s insert-chunk-rebuilds=32 insert-lock-contended=0 insert-lock-wait=0s insert-lock-hold=0.00171023s insert-resident-read=0 insert-result-written=2919 insert-rebuild-amp=1 insert-allocated-bytes=1408 insert-inplace-chunks=0 insert-inplace-newcomers=0 insert-inplace-bytes-avoided=0 insert-stream-chunks=32 fused-chunk-rebuilds=0 fused-lock-contended=0 fused-lock-wait=0s fused-lock-hold=0s fused-resident-read=0 fused-result-written=0 fused-rebuild-amp=0 fused-allocated-bytes=0
+[tiering] source-domain-retirement committed level=0 retired=3331 destination=2919 domains=8
+[tiering] route-flip sweep: bucket-9 keys=0 remove-values=[ 1 0 ] inputs=2 insert=0.00s total=0.00s (inline)
+[tiering] free-inputs bucket-1 bucket-0 (out=bucket-9)
+[tiering] merge bucket-9 phases: prep=0.00 body=0.18 endw=0.03 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.01 sweep+del=0.01 total=0.22 P=4
+[tiering] fragment-metadata bucket-9 image-writes=4 image-bytes=2842 manifest-writes=4 manifest-bytes=136 actual-bytes=2978 former-flat-bytes=18740 avoided-bytes=15762
+[merge-pace] source-tier=0 first-source-tier=0 out-tier=1 optional=0 runway=0 seconds=0.215267 work-bytes=1064960 admitted-bytes=1724416 ingested-bytes=170716 first-slack-bytes=3342336 upstream-run-bytes=0 peak-running=2 serial-admits=2 schedule-admits=0 share-admits=1 close-admits=0 ready-admits=0 required-staging-admits=0 rate-samples=1 unlimited-samples=1 mean-idle-share=1 removed-runs=1 max-relief-runs=1 mean-relief-bps=0 min-rate=0 max-rate=0 rate-waits=0 wait-ns=0
+[gb-ratio] tier=1 gained=2919 inputs=3331 r=0.88
+[merge-smoothing] elapsed_ms=1000 ingest_Bps=1011410 flush_Bps=0 cmp_rd_Bps=0 cmp_wr_Bps=0 amp_cum=0 floor_Bps=0 calls_ps=5717 callers_active=8 caller_timing=1 callers_inside=5.85186 callers_outside_cpu=0.0465702 callers_idle=0.124018 tiers=3 hold_settled=-1 needs_mass=-1 reference_pages=0 cohort_pages=0 can_grow=-1
+[trl-rela-parallel] level=1 entries=2087 chunks=16 workers=1 tasks=1 transient-limit=8388608 transient-peak=25333 transient-max-parent=25333 seconds=0.000288 worker_cpu_s=0.000235 worker_wall_s=0.000236 admission_s=0.000000 deferrals=0 reclaim_s=0.000051
+[trl-governor-action] level=1 entries=2087 from=14/2 target=14/3 k_target=17 to=14/3 widen_steps=0 narrow_steps=0 rela=1 duration_ms=0 compaction_quiescent=1
+[trl-lazy-narrow-begin] level=4 parents=32 from=15/1 to=14/2
+[trl-governor-action] level=4 entries=2919 from=15/1 target=14/3 k_target=17 to=15/1 widen_steps=0 narrow_steps=1 rela=0 duration_ms=0 compaction_quiescent=1
+[trl-lazy-widen-complete] level=4 parents=32 demand=0 tail=0 demand_s=0.00 tail_s=0.00
+[trl-lazy-widen-drain] level=4 worker_parents=16 workers=16 tasks=16 transient-limit=8388608 transient-peak=407657 transient-max-parent=25554 transient-deferrals=0 worker_s=0.00 worker_sum_s=0.01 completion_tail=0 completion_tail_s=0
+[trl-lazy-widen-begin] level=4 parents=16 from=14/2 to=16/4
+[trl-active-incoming] level=4 bound=7077 k=17 target-bsp=16 owner=1 fresh-value=8
+[tiering] alloc-out bucket-8
+[tiering] cooperative-plan out=bucket-8 tasks=4 workers=4 weighted-boundaries=3 active-ranges=4 input-work-bytes=0 reader-prefetch=uring-shared async-depth=8
+[tiering] route-epoch pipeline out=bucket-8 scope=upper source-routes=4158 exact-journal-bytes=37422 involved-entries=7077 transient-bits-per-entry=1 population-budget=885 inline-journal-limit=0 data-ranges=4 route-cohorts=1 hash-domains=16 scheduler-domains=16 source-retirement-domains=16 mutation-domains-per-source-domain=1 physical-scratch-files=1 projected-route-lanes=16 destination-bits-per-entry=6 destination-chunks-per-domain=4 route-workers=28 producer-write-task-limit=28 memory-admission=pre-submit-domain route-parallelism=memory-adaptive producer-buffer-per-cohort=6291456 producer-stage-records=128 producer-stage-bytes-per-partition=18464 producer-block-records=43688 producer-direct-block-bytes=393216 consumer-direct-read-bytes=393216 extent-index-bytes=4096 scheduler-metadata-bytes=204800 extent-capacity=16 scratch-io=direct producer-reserved=6574208 producer-budget=8388608 consumer-admission-bytes=8179712 memory-limit-source=8MiB-fixed-floor memory-limit=8388608
+[tiering] fragment-commit out=bucket-8 sealed-ssts=1 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-8 base=18: open=0.00s loop=0.08s keys=1080 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.01 refill=0.00 routeio=0.00 sum=0.01 (20% of loop)
+[tiering] fragment-commit out=bucket-8 sealed-ssts=2 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-8 base=0: open=0.00s loop=0.10s keys=648 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.01 refill=0.00 routeio=0.00 sum=0.02 (20% of loop)
+[tiering] fragment-commit out=bucket-8 sealed-ssts=3 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-8 base=36: open=0.00s loop=0.05s keys=898 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.01 (26% of loop)
+[tiering] fragment-commit out=bucket-8 sealed-ssts=4 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-8 base=54: open=0.00s loop=0.04s keys=1288 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.01 trlseg=0.00 refill=0.00 routeio=0.02 sum=0.03 (68% of loop)
+[tiering] range-queue out=bucket-8 tasks=4 active-cap=4 first-start-us=115 last-start-us=165070
+[tiering] route-epoch profile bucket-8 scope=upper producer-partitions=4 route-cohorts=1 work-items=16 slices=16 whole-slices=16 peak-active-tasks=16 peak-active-retirements=1 peak-admitted-domains=16 partial-slices=0 adaptive-slices=0 target-tasks-peak=9 batches=16 output-routes=3914 source-routes=4158 inserted-routes=3914 reused-routes=0 refreshed-routes=0 fused-routes=0 removed-routes=0 deferred-routes=4158 retired-routes=4158 retired-domains=16 retirement=0.00s retirement-wall=0.00s retirement-reclaim=0.00s omitted-routes=0 involved-entries=7077 transient-bits-per-entry=1 population-budget-bytes=885 memory-peak-bytes=7835697 map-debt-peak-bytes=5960 map-transient-reserve-peak-bytes=25837 destination-bits-per-entry=6 scratch-peak-bytes=65536 memory-limit-bytes=8388608 memory-deferrals=0 memory-admission-wait=0.00s read=0.01s sort=0.00s insert=0.02s fused=0.00s remove=0.00s
+[tiering] route-epoch bottleneck bucket-8 activity=0.220144s target-lanes=16 average-lanes=0.155137 zero-active=0.216935s below-target=0.218684s inner-parallel-domains=0 inner-tasks=0 inner-peak-lanes=1 inner-partition=0s producer-create-ops=1 producer-create-open=2.8105e-05s producer-write-ops=16 producer-physical-bytes=65536 producer-payload-bytes=35226 producer-padding-bytes=30054 scratch-peak-bytes=65536 producer-write=0.137412s producer-write-tasks=16 producer-write-task-limit=28 producer-write-tasks-peak=16 producer-write-queue-wait=8.8e-07s producer-write-reuse-wait=0s producer-write-final-drain=0.0158195s producer-close=0s producer-stage-flushes=64 producer-stage-records=3914 producer-stage-deferred-flushes=0 producer-stage-deferred-records=0 producer-stage-backpressure-flushes=0 producer-lock-acquisitions=64 producer-lock-contended=0 producer-lock-wait=0s consumer-open-ops=0 consumer-open=0s consumer-read-ops=16 consumer-read-bytes=65536 consumer-read-syscall=0.0116693s consumer-copy=5.593e-06s consumer-alloc=0.00149781s consumer-close=3.487e-06s insert-chunk-rebuilds=64 insert-lock-contended=0 insert-lock-wait=0s insert-lock-hold=0.000195101s insert-resident-read=2919 insert-result-written=6833 insert-rebuild-amp=1.74578 insert-allocated-bytes=5664 insert-inplace-chunks=0 insert-inplace-newcomers=0 insert-inplace-bytes-avoided=0 insert-stream-chunks=64 fused-chunk-rebuilds=0 fused-lock-contended=0 fused-lock-wait=0s fused-lock-hold=0s fused-resident-read=0 fused-result-written=0 fused-rebuild-amp=0 fused-allocated-bytes=0
+[tiering] source-domain-retirement committed level=1 retired=4158 destination=3914 domains=16
+[tiering] route-flip sweep: bucket-8 keys=0 remove-values=[ 3 2 ] inputs=2 insert=0.00s total=0.00s (inline)
+[tiering] free-inputs bucket-3 bucket-2 (out=bucket-8)
+[tiering] merge bucket-8 phases: prep=0.00 body=0.22 endw=0.01 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.00 total=0.24 P=4
+[tiering] fragment-metadata bucket-8 image-writes=4 image-bytes=3315 manifest-writes=4 manifest-bytes=136 actual-bytes=3451 former-flat-bytes=20234 avoided-bytes=16783
+[merge-pace] source-tier=0 first-source-tier=0 out-tier=1 optional=0 runway=0 seconds=0.2372 work-bytes=1589248 admitted-bytes=2404352 ingested-bytes=142894 first-slack-bytes=3342336 upstream-run-bytes=0 peak-running=2 serial-admits=2 schedule-admits=0 share-admits=1 close-admits=0 ready-admits=0 required-staging-admits=0 rate-samples=1 unlimited-samples=1 mean-idle-share=0.0228224 removed-runs=1 max-relief-runs=1 mean-relief-bps=76498.5 min-rate=0 max-rate=0 rate-waits=0 wait-ns=0
+[gb-ratio] tier=1 gained=3914 inputs=4158 r=0.94
+[merge-smoothing] elapsed_ms=2000 ingest_Bps=1150330 flush_Bps=0 cmp_rd_Bps=0 cmp_wr_Bps=0 amp_cum=0 floor_Bps=0 calls_ps=4391 callers_active=7 caller_timing=1 callers_inside=7.78431 callers_outside_cpu=0.0627827 callers_idle=0.180125 tiers=3 hold_settled=-1 needs_mass=-1 reference_pages=0 cohort_pages=0 can_grow=-1
+[trl-lazy-widen-complete] level=4 parents=16 demand=16 tail=0 demand_s=0.02 tail_s=0.00
+[trl-lazy-widen-drain] level=4 worker_parents=0 workers=16 tasks=16 transient-limit=8388608 transient-peak=360540 transient-max-parent=25837 transient-deferrals=0 worker_s=0.00 worker_sum_s=0.00 completion_tail=0 completion_tail_s=0
+[trl-rela-parallel] level=2 entries=2083 chunks=16 workers=1 tasks=1 transient-limit=8388608 transient-peak=25373 transient-max-parent=25373 seconds=0.000497 worker_cpu_s=0.000242 worker_wall_s=0.000243 admission_s=0.000000 deferrals=0 reclaim_s=0.000253
+[trl-governor-action] level=2 entries=2083 from=14/3 target=14/4 k_target=18 to=14/4 widen_steps=0 narrow_steps=0 rela=1 duration_ms=0 compaction_quiescent=1
+[trl-rela-parallel] level=4 entries=6833 chunks=64 workers=1 tasks=1 transient-limit=8388608 transient-peak=25232 transient-max-parent=25232 seconds=0.000457 worker_cpu_s=0.000236 worker_wall_s=0.000237 admission_s=0.000002 deferrals=0 reclaim_s=0.000220
+[trl-governor-action] level=4 entries=6833 from=16/4 target=16/2 k_target=18 to=16/2 widen_steps=0 narrow_steps=0 rela=1 duration_ms=0 compaction_quiescent=1
+[scan-fold-policy] source-tier=1 first-source-tier=1 estimated-work-pages=498 removed-runs=1 bottom-fold=0 same-tier=0 scan-rate=206.37 get-rate=1137.98 scan-read-bytes-per-sec=4354501.16 avoidable-scan-bytes-per-sec=1156392.00 point-read-bytes-per-sec=2943888.11 write-ops-per-sec=0.00 write-bytes-per-sec=781999.23 repeated-rewrite-bytes-per-sec=1563998.46 pressure-funded=0 funded-relief-bytes-per-sec=311478.75 foreground-scan-byte-share=0.53 relief-per-work-page=0.31 topology-targets=1
+[tiering] idle-fold tier=1 inputs=2 k=2
+[tiering] alloc-out bucket-11
+[tiering] cooperative-plan out=bucket-11 tasks=4 workers=4 weighted-boundaries=3 active-ranges=4 input-work-bytes=0 reader-prefetch=uring-shared async-depth=8
+[tiering] route-epoch pipeline out=bucket-11 scope=upper source-routes=6833 exact-journal-bytes=61497 involved-entries=6833 transient-bits-per-entry=1 population-budget=855 inline-journal-limit=0 data-ranges=4 route-cohorts=1 hash-domains=32 scheduler-domains=32 source-retirement-domains=32 mutation-domains-per-source-domain=1 physical-scratch-files=1 projected-route-lanes=28 destination-bits-per-entry=4 destination-chunks-per-domain=2 route-workers=28 producer-write-task-limit=28 memory-admission=pre-submit-domain route-parallelism=memory-adaptive producer-buffer-per-cohort=6291456 producer-stage-records=128 producer-stage-bytes-per-partition=36928 producer-block-records=21843 producer-direct-block-bytes=196608 consumer-direct-read-bytes=196608 extent-index-bytes=4096 scheduler-metadata-bytes=212992 extent-capacity=32 scratch-io=direct producer-reserved=6656256 producer-budget=8388608 consumer-admission-bytes=8171520 memory-limit-source=8MiB-fixed-floor memory-limit=8388608
+[tiering] fragment-commit out=bucket-11 sealed-ssts=1 source-view-updates=2 source-file-updates=0
+[tiering] partition bucket-11 base=0: open=0.03s loop=0.14s keys=1830 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.16 routeio=0.00 sum=0.17 (118% of loop)
+[merge-smoothing] elapsed_ms=3000 ingest_Bps=146313 flush_Bps=0 cmp_rd_Bps=0 cmp_wr_Bps=0 amp_cum=0 floor_Bps=0 calls_ps=1901 callers_active=1 caller_timing=1 callers_inside=1.27812 callers_outside_cpu=0.0316999 callers_idle=2.09703 tiers=3 hold_settled=-1 needs_mass=-1 reference_pages=0 cohort_pages=0 can_grow=-1
+[tiering] fragment-commit out=bucket-11 sealed-ssts=2 source-view-updates=2 source-file-updates=0
+[tiering] partition bucket-11 base=48: open=0.27s loop=0.24s keys=1340 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.26 routeio=0.00 sum=0.27 (113% of loop)
+[tiering] fragment-commit out=bucket-11 sealed-ssts=3 source-view-updates=2 source-file-updates=0
+[tiering] partition bucket-11 base=96: open=0.15s loop=0.24s keys=1326 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.26 routeio=0.00 sum=0.27 (113% of loop)
+[tiering] fragment-commit out=bucket-11 sealed-ssts=4 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-11 base=144: open=0.16s loop=0.15s keys=1811 tombstones-dropped=52 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.04 sum=0.05 (32% of loop)
+[tiering] range-queue out=bucket-11 tasks=4 active-cap=4 first-start-us=13 last-start-us=892474
+[tiering] route-epoch profile bucket-11 scope=upper producer-partitions=4 route-cohorts=1 work-items=32 slices=32 whole-slices=32 peak-active-tasks=28 peak-active-retirements=2 peak-admitted-domains=28 partial-slices=0 adaptive-slices=0 target-tasks-peak=18 batches=32 output-routes=6307 source-routes=6833 inserted-routes=6307 reused-routes=0 refreshed-routes=0 fused-routes=0 removed-routes=0 deferred-routes=6833 retired-routes=6833 retired-domains=32 retirement=0.00s retirement-wall=0.00s retirement-reclaim=0.00s omitted-routes=0 involved-entries=6833 transient-bits-per-entry=1 population-budget-bytes=855 memory-peak-bytes=7320964 map-debt-peak-bytes=5381 map-transient-reserve-peak-bytes=0 destination-bits-per-entry=4 scratch-peak-bytes=131072 memory-limit-bytes=8388608 memory-deferrals=0 memory-admission-wait=0.00s read=0.03s sort=0.00s insert=0.08s fused=0.00s remove=0.00s
+[tiering] route-epoch bottleneck bucket-11 activity=1.21632s target-lanes=28 average-lanes=0.12684 zero-active=1.20927s below-target=1.21203s inner-parallel-domains=0 inner-tasks=0 inner-peak-lanes=1 inner-partition=0s producer-create-ops=1 producer-create-open=4.5019e-05s producer-write-ops=32 producer-physical-bytes=131072 producer-payload-bytes=57231 producer-padding-bytes=73329 scratch-peak-bytes=131072 producer-write=0.613725s producer-write-tasks=32 producer-write-task-limit=28 producer-write-tasks-peak=28 producer-write-queue-wait=0.0044366s producer-write-reuse-wait=0s producer-write-final-drain=0.0340413s producer-close=0s producer-stage-flushes=128 producer-stage-records=6359 producer-stage-deferred-flushes=0 producer-stage-deferred-records=0 producer-stage-backpressure-flushes=0 producer-lock-acquisitions=128 producer-lock-contended=0 producer-lock-wait=0s consumer-open-ops=0 consumer-open=0s consumer-read-ops=32 consumer-read-bytes=131072 consumer-read-syscall=0.0282077s consumer-copy=1.1085e-05s consumer-alloc=0.0439145s consumer-close=3.936e-06s insert-chunk-rebuilds=64 insert-lock-contended=0 insert-lock-wait=0s insert-lock-hold=0.0758376s insert-resident-read=0 insert-result-written=6307 insert-rebuild-amp=1 insert-allocated-bytes=3616 insert-inplace-chunks=0 insert-inplace-newcomers=0 insert-inplace-bytes-avoided=0 insert-stream-chunks=64 fused-chunk-rebuilds=0 fused-lock-contended=0 fused-lock-wait=0s fused-lock-hold=0s fused-resident-read=0 fused-result-written=0 fused-rebuild-amp=0 fused-allocated-bytes=0
+[tiering] source-domain-retirement committed level=4 retired=6833 destination=6307 domains=32
+[tiering] route-flip sweep: bucket-11 keys=0 remove-values=[ 9 8 ] inputs=2 insert=0.00s total=0.00s (inline)
+[tiering] free-inputs bucket-9 bucket-8 (out=bucket-11)
+[tiering] merge bucket-11 phases: prep=0.00 body=1.22 endw=0.02 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.01 sweep+del=0.01 total=1.25 P=4
+[tiering] fragment-metadata bucket-11 image-writes=4 image-bytes=4289 manifest-writes=4 manifest-bytes=136 actual-bytes=4425 former-flat-bytes=23005 avoided-bytes=18580
+[merge-pace] source-tier=1 first-source-tier=1 out-tier=2 optional=1 runway=0 seconds=1.2483 work-bytes=2039808 admitted-bytes=2576384 ingested-bytes=0 first-slack-bytes=5013504 upstream-run-bytes=0 peak-running=2 serial-admits=2 schedule-admits=0 share-admits=1 close-admits=0 ready-admits=0 required-staging-admits=0 rate-samples=6 unlimited-samples=0 mean-idle-share=0.238364 removed-runs=1 max-relief-runs=1 mean-relief-bps=807462 min-rate=1.51373e+06 max-rate=3.1854e+06 rate-waits=17 wait-ns=1222865992
+[optional-compaction-io] source-tier=1 admitted-payload-bytes=2576384 peak-outstanding-bytes=241664 waits=17 wait-ns=1222865992 required-progress-samples=0 close-samples=0 feeder-dependency-samples=0 geometry-dependency-samples=0 staging-dependency-samples=0 legacy-maintenance-samples=0 terminal-share=0.53 rate-waits=17 rate-limited=1 terminal-bytes-per-sec=1513728.27
+[gb-ratio] tier=2 gained=6307 inputs=6833 r=0.92
+[merge-smoothing] elapsed_ms=4000 ingest_Bps=0 flush_Bps=0 cmp_rd_Bps=0 cmp_wr_Bps=0 amp_cum=0 floor_Bps=0 calls_ps=1671 callers_active=1 caller_timing=1 callers_inside=0.765829 callers_outside_cpu=0.0263828 callers_idle=0.208396 tiers=3 hold_settled=-1 needs_mass=-1 reference_pages=0 cohort_pages=0 can_grow=-1
+[trl-lazy-narrow-begin] level=5 parents=64 from=16/2 to=15/3
+[trl-governor-action] level=5 entries=6307 from=16/2 target=15/3 k_target=18 to=16/2 widen_steps=0 narrow_steps=1 rela=0 duration_ms=0 compaction_quiescent=1
+[trl-lazy-widen-complete] level=5 parents=64 demand=0 tail=0 demand_s=0.00 tail_s=0.00
+[trl-lazy-widen-drain] level=5 worker_parents=32 workers=28 tasks=28 transient-limit=8388608 transient-peak=715893 transient-max-parent=25734 transient-deferrals=0 worker_s=0.00 worker_sum_s=0.04 completion_tail=0 completion_tail_s=0
+[shutdown] stop-request monotonic_ns=3537013141486706 compactions=0 active-work=0 io-errno=0
+[tiering] alloc-out bucket-8
+[tiering] cooperative-plan out=bucket-8 tasks=4 workers=4 weighted-boundaries=3 active-ranges=4 input-work-bytes=0 reader-prefetch=uring-shared async-depth=8
+[tiering] route-epoch pipeline out=bucket-8 scope=upper source-routes=2377 exact-journal-bytes=21393 involved-entries=2377 transient-bits-per-entry=1 population-budget=298 inline-journal-limit=0 data-ranges=4 route-cohorts=1 hash-domains=16 scheduler-domains=16 source-retirement-domains=16 mutation-domains-per-source-domain=1 physical-scratch-files=1 projected-route-lanes=16 destination-bits-per-entry=6 destination-chunks-per-domain=1 route-workers=28 producer-write-task-limit=28 memory-admission=pre-submit-domain route-parallelism=memory-adaptive producer-buffer-per-cohort=6291456 producer-stage-records=128 producer-stage-bytes-per-partition=18464 producer-block-records=43688 producer-direct-block-bytes=393216 consumer-direct-read-bytes=393216 extent-index-bytes=4096 scheduler-metadata-bytes=204800 extent-capacity=16 scratch-io=direct producer-reserved=6574208 producer-budget=8388608 consumer-admission-bytes=8179712 memory-limit-source=8MiB-fixed-floor memory-limit=8388608
+[axiom-wal-drain] rotations=6 retired=6 rotate_ns=356877 barrier_publish_ns=21596507 retire_ns=32988149 retire_max_depth=1
+[tiering] range-queue out=bucket-8 tasks=4 active-cap=4 first-start-us=112 last-start-us=174
+[shutdown] joined monotonic_ns=3537013165956609 elapsed_ns=112901836 routing-requires-reopen=1 retained-workspaces=0 workspace-bytes=0 io-errno=0
+[compaction-read-pipeline] capacity=8 peak-kernel-inflight=8 submitted=32 completed=32 active=0
+[compaction-route-pipeline] workers=28 submitted=276 completed=276 active=0 peak-active=28 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=27 queue-wait=0.03s max-queue-wait=0.42ms worker-wall=1.99s worker-cpu=0.02s scratch-live-bytes=0 scratch-peak-bytes=131072 scratch-write-bytes=327680 scratch-read-bytes=327680
+[io-pressure-device] max_transfer_bytes=262144
+[config] optional_compaction_mode=paced
+[config] nofile soft=524288 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=3000 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[config] page_cache_bytes=65536 slots=16 enabled=1
+[memtable-shards] mode=fixed initial=2 maximum=2 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=8388608 compaction_workspace_budget_bytes=0 minimum_set_bytes=1671168 preferred_set_bytes=524288 shard_alignment_bytes=8192
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=0
+[config] page_cache_share_pipeline=1 floor_bytes=65536 elastic_slab_bytes=1060864 elastic_control_bytes=9336 idle_tail_policy=drain sample_ms=250 growth_confirmations=4
+[flush-sort] threads=2
+[trl-replay-validation] files=6 validation-lanes=1 workspace-ceiling=138412032 seconds=0.00
+[trl-replay] derived-layout distinct=8222 query-pop-upper=8469 unified-k=18 levels=[12+6 12+6 14+4 12+6 12+6 15+3]
+[trl-replay-budget] pipeline-loan=8388608 route-allowance=1086 workspace-ceiling=138412032 batch-records=4089997 record-bytes=8 record-encoding=slot workers=4
+[trl-replay-timing] input-seconds=0.00 sort-seconds=0.00 merge-seconds=0.00 trim-seconds=0.00
+[trl-replay-input] input-lanes=1 parallel-files=6 parallel-records=8684 boundary-files=0
+[trl-replay-build] chunk-merges=48 batches=1 batch-records=4089997 workspace-ceiling=138412032 record-bytes=8 reused-chunks=0 entry-allocations=48 grown-chunks=0 presized-chunks=12 trimmed-chunks=12 trimmed-bytes=208 workers=4 scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0
+[trl-replay] files=6 hashes=8684 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=2 range-workers=4 per-job-partitions=2 scheduling=required-first-least-active optional-range-limit=3
+
+=== Bucket Metadata Summary ===
+Total buckets: 3
+
+Bucket: 5
+  Bucket number: 5
+  Prefix length: 2 bytes
+  Total pages: 84
+  Valid pages: 84 / 84
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 83
+    Inter-chunk separators: 0
+    Compressed chunk data: 1437 bytes (1.40332 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 11 bytes (0.0107422 KB)
+    Chunks: 1477 bytes (1.44238 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 1496 bytes (1.46094 KB, 0.0014267 MB)
+
+Bucket: 4
+  Bucket number: 4
+  Prefix length: 2 bytes
+  Total pages: 12
+  Valid pages: 12 / 12
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 11
+    Inter-chunk separators: 0
+    Compressed chunk data: 250 bytes (0.244141 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 2 bytes (0.00195312 KB)
+    Chunks: 290 bytes (0.283203 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 300 bytes (0.292969 KB, 0.000286102 MB)
+
+Bucket: 11
+  Bucket number: 11
+  Prefix length: 2 bytes
+  Total pages: 49206
+  Valid pages: 228 / 49206
+  SSTables: 4
+    SSTable IDs: 0, 30, 60, 90
+  Chunks: 4
+    Total separators (across all chunks): 224
+    Inter-chunk separators: 3
+    Compressed chunk data: 3120 bytes (3.04688 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 6151 bytes (6.00684 KB)
+    Chunks: 3280 bytes (3.20312 KB)
+    Chunk separators: 126 bytes (0.123047 KB)
+    SSTable IDs: 32 bytes (0.03125 KB)
+    Total: 9589 bytes (9.36426 KB, 0.00914478 MB)
+
+[tiering] alloc-out bucket-9
+[tiering] cooperative-plan out=bucket-9 tasks=4 workers=4 weighted-boundaries=3 active-ranges=4 input-work-bytes=0 reader-prefetch=uring-shared async-depth=8
+[tiering] route-epoch pipeline out=bucket-9 scope=upper source-routes=2377 exact-journal-bytes=21393 involved-entries=2377 transient-bits-per-entry=1 population-budget=298 inline-journal-limit=0 data-ranges=4 route-cohorts=1 hash-domains=16 scheduler-domains=16 source-retirement-domains=16 mutation-domains-per-source-domain=1 physical-scratch-files=1 projected-route-lanes=16 destination-bits-per-entry=6 destination-chunks-per-domain=1 route-workers=28 producer-write-task-limit=28 memory-admission=pre-submit-domain route-parallelism=memory-adaptive producer-buffer-per-cohort=6291456 producer-stage-records=128 producer-stage-bytes-per-partition=18464 producer-block-records=43688 producer-direct-block-bytes=393216 consumer-direct-read-bytes=393216 extent-index-bytes=4096 scheduler-metadata-bytes=204800 extent-capacity=16 scratch-io=direct producer-reserved=6574208 producer-budget=8388608 consumer-admission-bytes=8179712 memory-limit-source=8MiB-fixed-floor memory-limit=8388608
+[tiering] fragment-commit out=bucket-9 sealed-ssts=1 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=18: open=0.00s loop=0.02s keys=541 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.01 refill=0.00 routeio=0.00 sum=0.01 (59% of loop)
+[tiering] fragment-commit out=bucket-9 sealed-ssts=2 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=0: open=0.00s loop=0.03s keys=477 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.01 refill=0.00 routeio=0.00 sum=0.02 (49% of loop)
+[tiering] fragment-commit out=bucket-9 sealed-ssts=3 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=36: open=0.00s loop=0.01s keys=533 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.01 (44% of loop)
+[tiering] fragment-commit out=bucket-9 sealed-ssts=4 source-view-updates=0 source-file-updates=0
+[tiering] partition bucket-9 base=54: open=0.00s loop=0.03s keys=707 tombstones-dropped=0 range-keys-dropped=0 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.01 sum=0.02 (66% of loop)
+[tiering] range-queue out=bucket-9 tasks=4 active-cap=4 first-start-us=286 last-start-us=51133
+[tiering] route-epoch profile bucket-9 scope=upper producer-partitions=4 route-cohorts=1 work-items=16 slices=16 whole-slices=16 peak-active-tasks=16 peak-active-retirements=2 peak-admitted-domains=16 partial-slices=0 adaptive-slices=0 target-tasks-peak=9 batches=16 output-routes=2258 source-routes=2377 inserted-routes=2258 reused-routes=0 refreshed-routes=0 fused-routes=0 removed-routes=0 deferred-routes=2377 retired-routes=2377 retired-domains=16 retirement=0.00s retirement-wall=0.00s retirement-reclaim=0.00s omitted-routes=0 involved-entries=2377 transient-bits-per-entry=1 population-budget-bytes=298 memory-peak-bytes=7405243 map-debt-peak-bytes=2521 map-transient-reserve-peak-bytes=0 destination-bits-per-entry=6 scratch-peak-bytes=65536 memory-limit-bytes=8388608 memory-deferrals=0 memory-admission-wait=0.00s read=0.01s sort=0.00s insert=0.00s fused=0.00s remove=0.00s
+[tiering] route-epoch bottleneck bucket-9 activity=0.0885344s target-lanes=16 average-lanes=0.448769 zero-active=0.0842485s below-target=0.087629s inner-parallel-domains=0 inner-tasks=0 inner-peak-lanes=1 inner-partition=0s producer-create-ops=1 producer-create-open=2.5139e-05s producer-write-ops=16 producer-physical-bytes=65536 producer-payload-bytes=20322 producer-padding-bytes=44958 scratch-peak-bytes=65536 producer-write=0.0874766s producer-write-tasks=16 producer-write-task-limit=28 producer-write-tasks-peak=16 producer-write-queue-wait=9.75e-07s producer-write-reuse-wait=0s producer-write-final-drain=0.0106377s producer-close=0s producer-stage-flushes=64 producer-stage-records=2258 producer-stage-deferred-flushes=0 producer-stage-deferred-records=0 producer-stage-backpressure-flushes=0 producer-lock-acquisitions=64 producer-lock-contended=0 producer-lock-wait=0s consumer-open-ops=0 consumer-open=0s consumer-read-ops=16 consumer-read-bytes=65536 consumer-read-syscall=0.0148825s consumer-copy=4.213e-06s consumer-alloc=0.0164659s consumer-close=2.487e-06s insert-chunk-rebuilds=16 insert-lock-contended=0 insert-lock-wait=0s insert-lock-hold=0.000292854s insert-resident-read=0 insert-result-written=2258 insert-rebuild-amp=1 insert-allocated-bytes=1840 insert-inplace-chunks=0 insert-inplace-newcomers=0 insert-inplace-bytes-avoided=0 insert-stream-chunks=16 fused-chunk-rebuilds=0 fused-lock-contended=0 fused-lock-wait=0s fused-lock-hold=0s fused-resident-read=0 fused-result-written=0 fused-rebuild-amp=0 fused-allocated-bytes=0
+[tiering] source-domain-retirement committed level=2 retired=2377 destination=2258 domains=16
+[tiering] route-flip sweep: bucket-9 keys=0 remove-values=[ 5 4 ] inputs=2 insert=0.00s total=0.00s (inline)
+[tiering] free-inputs bucket-5 bucket-4 (out=bucket-9)
+[tiering] merge bucket-9 phases: prep=0.02 body=0.09 endw=0.01 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.00 total=0.12 P=4
+[tiering] fragment-metadata bucket-9 image-writes=4 image-bytes=2487 manifest-writes=4 manifest-bytes=136 actual-bytes=2623 former-flat-bytes=18061 avoided-bytes=15438
+[merge-pace] source-tier=0 first-source-tier=0 out-tier=1 optional=0 runway=0 seconds=0.119273 work-bytes=786432 admitted-bytes=1314816 ingested-bytes=0 first-slack-bytes=3342336 upstream-run-bytes=0 peak-running=2 serial-admits=2 schedule-admits=0 share-admits=1 close-admits=0 ready-admits=0 required-staging-admits=0 rate-samples=1 unlimited-samples=1 mean-idle-share=1 removed-runs=1 max-relief-runs=1 mean-relief-bps=0 min-rate=0 max-rate=0 rate-waits=0 wait-ns=0
+[gb-ratio] tier=1 gained=2258 inputs=2377 r=0.95
+[merge-smoothing] elapsed_ms=1000 ingest_Bps=0 flush_Bps=0 cmp_rd_Bps=0 cmp_wr_Bps=0 amp_cum=0 floor_Bps=0 calls_ps=1462 callers_active=1 caller_timing=1 callers_inside=0.729597 callers_outside_cpu=0.0256148 callers_idle=0.220478 tiers=3 hold_settled=-1 needs_mass=-1 reference_pages=0 cohort_pages=0 can_grow=-1
+[merge-smoothing] elapsed_ms=2000 ingest_Bps=0 flush_Bps=0 cmp_rd_Bps=0 cmp_wr_Bps=0 amp_cum=0 floor_Bps=0 calls_ps=1634 callers_active=1 caller_timing=1 callers_inside=0.726932 callers_outside_cpu=0.0278048 callers_idle=0.245504 tiers=3 hold_settled=-1 needs_mass=-1 reference_pages=0 cohort_pages=0 can_grow=-1
+[shutdown] stop-request monotonic_ns=3537015732961484 compactions=0 active-work=0 io-errno=0
+[axiom-wal-drain] rotations=0 retired=0 rotate_ns=0 barrier_publish_ns=0 retire_ns=0 retire_max_depth=0
+[shutdown] joined monotonic_ns=3537015751981905 elapsed_ns=19487691 routing-requires-reopen=0 retained-workspaces=0 workspace-bytes=0 io-errno=0
+[compaction-read-pipeline] capacity=8 peak-kernel-inflight=4 submitted=8 completed=8 active=0
+[compaction-route-pipeline] workers=28 submitted=48 completed=48 active=0 peak-active=16 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=15 queue-wait=0.01s max-queue-wait=0.21ms worker-wall=0.12s worker-cpu=0.00s scratch-live-bytes=0 scratch-peak-bytes=65536 scratch-write-bytes=65536 scratch-read-bytes=65536
+[SlabStats] class | block_sz | base | frontier | gap

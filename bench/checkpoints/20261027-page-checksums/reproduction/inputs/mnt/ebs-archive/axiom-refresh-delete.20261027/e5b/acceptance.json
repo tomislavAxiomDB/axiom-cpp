@@ -1,0 +1,10 @@
+{
+  "state": "REJECTED_PERFORMANCE",
+  "utc": "2026-10-27T09:15:53.487649+00:00",
+  "correctness": "PASS",
+  "reason": "E workload throughput declined 9.26% and scan p99.9 increased 42.15% against retained exact-v37 E control. Cause remains unresolved; do not waive the regression or integrate the candidate.",
+  "comparison": "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b/comparison.json",
+  "parent_objective_complete": false,
+  "next_step": "/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/proposal.json",
+  "fresh_control_authorization": "REQUIRED_NOT_RECEIVED"
+}

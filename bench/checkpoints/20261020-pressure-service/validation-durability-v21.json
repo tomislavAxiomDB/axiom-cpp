@@ -1,0 +1,10 @@
+{
+  "state": "PASS",
+  "release": "19/19 PASS",
+  "asan_ubsan": "10/10 PASS",
+  "previous_engine_dependency_reproduced": true,
+  "final_axiom_sync_driver": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-coalesce-v21/driver-check/result.json",
+  "binary_sha256": "69a8eb95a29e3f1a91939a6dd8fdb86b0a1ea655ddba670bc05fc4afbf90fa8c",
+  "source_manifest_sha256": "10ca40c37454423b120c4336cfb7be8f88bf7b49e3edc542460161838ae4801d",
+  "scope": "Correctness qualification; performance remains to be measured."
+}

@@ -1,0 +1,40 @@
+[io-pressure-device] max_transfer_bytes=131072
+[config] optional_compaction_mode=paced
+[config] nofile soft=4096 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=3000 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[config] page_cache_bytes=65536 slots=16 enabled=1
+[memtable-shards] mode=fixed initial=2 maximum=2 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=8388608 compaction_workspace_budget_bytes=0 minimum_set_bytes=1671168 preferred_set_bytes=524288 shard_alignment_bytes=8192
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=0
+[config] page_cache_share_pipeline=1 floor_bytes=65536 elastic_slab_bytes=1060864 elastic_control_bytes=9336 idle_tail_policy=drain sample_ms=250 growth_confirmations=4
+[flush-sort] threads=2
+[trl-replay-validation] files=0 validation-lanes=1 workspace-ceiling=138412032 seconds=0.000224897
+[trl-replay-budget] pipeline-loan=8388608 route-allowance=0 workspace-ceiling=138412032 batch-records=4089997 record-bytes=8 record-encoding=slot workers=4
+[trl-replay-timing] input-seconds=0 sort-seconds=0 merge-seconds=0 trim-seconds=0.000124169
+[trl-replay-input] input-lanes=0 parallel-files=0 parallel-records=0 boundary-files=0
+[trl-replay-build] chunk-merges=0 batches=0 batch-records=4089997 workspace-ceiling=138412032 record-bytes=8 reused-chunks=0 entry-allocations=0 grown-chunks=0 presized-chunks=0 trimmed-chunks=0 trimmed-bytes=0 workers=4 scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[trl-validate] structural validation disabled (set AXIOM_TRLMAP_VALIDATE=1)
+[shutdown] stop-request monotonic_ns=3536848464439900 compactions=0 active-work=0 io-errno=0
+[shutdown] joined monotonic_ns=3536848510596939 elapsed_ns=46341718 routing-requires-reopen=0 retained-workspaces=0 workspace-bytes=0 io-errno=0
+[io-pressure-device] max_transfer_bytes=131072
+[config] optional_compaction_mode=paced
+[config] nofile soft=524288 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=3000 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[config] page_cache_bytes=65536 slots=16 enabled=1
+[memtable-shards] mode=fixed initial=2 maximum=2 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=8388608 compaction_workspace_budget_bytes=0 minimum_set_bytes=1671168 preferred_set_bytes=524288 shard_alignment_bytes=8192
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=0
+[config] page_cache_share_pipeline=1 floor_bytes=65536 elastic_slab_bytes=1060864 elastic_control_bytes=9336 idle_tail_policy=drain sample_ms=250 growth_confirmations=4
+[flush-sort] threads=2
+[trl-replay-validation] files=1 validation-lanes=1 workspace-ceiling=138412032 seconds=2.1556e-05
+[trl-replay] derived-layout distinct=1 query-pop-upper=2 unified-k=11 levels=[10+1]
+[trl-replay-budget] pipeline-loan=8388608 route-allowance=1 workspace-ceiling=138412032 batch-records=4089997 record-bytes=8 record-encoding=slot workers=4
+[trl-replay-timing] input-seconds=1.4136e-05 sort-seconds=1.28e-07 merge-seconds=0.00022963 trim-seconds=1.7262e-05
+[trl-replay-input] input-lanes=1 parallel-files=1 parallel-records=1 boundary-files=0
+[trl-replay-build] chunk-merges=1 batches=1 batch-records=4089997 workspace-ceiling=138412032 record-bytes=8 reused-chunks=0 entry-allocations=1 grown-chunks=0 presized-chunks=0 trimmed-chunks=0 trimmed-bytes=0 workers=4 scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0
+[trl-replay] files=1 hashes=1 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[shutdown] stop-request monotonic_ns=3536848562555949 compactions=0 active-work=0 io-errno=0
+[shutdown] joined monotonic_ns=3536848612974335 elapsed_ns=50597929 routing-requires-reopen=0 retained-workspaces=0 workspace-bytes=0 io-errno=0
+FAIL Get did not reject damage evidence=/mnt/nvme1/axiom-page-checksums.20261027/compatibility-final/axiom-page-corruption-4070368
+[SlabStats] class | block_sz | base | frontier | gap

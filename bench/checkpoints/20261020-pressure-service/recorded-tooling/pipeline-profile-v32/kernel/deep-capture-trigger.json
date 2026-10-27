@@ -1,0 +1,104 @@
+{
+  "selected": {
+    "out": "bucket-65",
+    "plan_line": 248738,
+    "plan": "[tiering] cooperative-plan out=bucket-65 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=389308751872 reader-prefetch=uring-shared async-depth=64",
+    "tasks": 128,
+    "workers": 8,
+    "active_ranges": 8,
+    "input_bytes": 389308751872,
+    "destination_tier": 5,
+    "bottom_birth": {
+      "source_tier": 4,
+      "destination_tier": 5,
+      "source_runs_at_birth": 2,
+      "birth_line": 248618,
+      "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=4 new-tier=5 source-runs=2 concurrent-merges=1 existing-levels-unchanged=1 whole-tree-rewrite=0"
+    },
+    "complete_source_runs_at_plan": [
+      {
+        "out": "bucket-56",
+        "plan_line": 109926,
+        "completion_line": 112988,
+        "output_records": 1367793072,
+        "prior_merge_input_bytes": 207500460032
+      },
+      {
+        "out": "bucket-57",
+        "plan_line": 170052,
+        "completion_line": 177548,
+        "output_records": 1198447824,
+        "prior_merge_input_bytes": 181810008064
+      }
+    ],
+    "source_run_count_at_plan": 2,
+    "streaming_plan": "[tiering] streaming-route-plan out=bucket-65 producers=128 domains=64 active-producers=8 extra-control-per-producer=8221 records-per-buffer=7744284 fixed-bytes=10755712 projected-buffers=3 projected-inner-lanes=4 projected-map-headroom=69907889 memory-limit=320780112 scratch-io=direct mode=hash-spool frontier=per-producer",
+    "domains": 64,
+    "producers": 128,
+    "active_producers": 8,
+    "producer_begin_ns": 3138211877374000,
+    "producer_begin_line": 248741,
+    "body_age_seconds": 21.217370469
+  },
+  "active": [
+    {
+      "out": "bucket-65",
+      "plan_line": 248738,
+      "plan": "[tiering] cooperative-plan out=bucket-65 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=389308751872 reader-prefetch=uring-shared async-depth=64",
+      "tasks": 128,
+      "workers": 8,
+      "active_ranges": 8,
+      "input_bytes": 389308751872,
+      "destination_tier": 5,
+      "bottom_birth": {
+        "source_tier": 4,
+        "destination_tier": 5,
+        "source_runs_at_birth": 2,
+        "birth_line": 248618,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=4 new-tier=5 source-runs=2 concurrent-merges=1 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      },
+      "complete_source_runs_at_plan": [
+        {
+          "out": "bucket-56",
+          "plan_line": 109926,
+          "completion_line": 112988,
+          "output_records": 1367793072,
+          "prior_merge_input_bytes": 207500460032
+        },
+        {
+          "out": "bucket-57",
+          "plan_line": 170052,
+          "completion_line": 177548,
+          "output_records": 1198447824,
+          "prior_merge_input_bytes": 181810008064
+        }
+      ],
+      "source_run_count_at_plan": 2,
+      "streaming_plan": "[tiering] streaming-route-plan out=bucket-65 producers=128 domains=64 active-producers=8 extra-control-per-producer=8221 records-per-buffer=7744284 fixed-bytes=10755712 projected-buffers=3 projected-inner-lanes=4 projected-map-headroom=69907889 memory-limit=320780112 scratch-io=direct mode=hash-spool frontier=per-producer",
+      "domains": 64,
+      "producers": 128,
+      "active_producers": 8,
+      "producer_begin_ns": 3138211877374000,
+      "producer_begin_line": 248741
+    },
+    {
+      "out": "bucket-37",
+      "plan_line": 249936,
+      "plan": "[tiering] cooperative-plan out=bucket-37 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=696692736 reader-prefetch=uring-shared async-depth=64",
+      "tasks": 8,
+      "workers": 8,
+      "active_ranges": 8,
+      "input_bytes": 696692736,
+      "destination_tier": 1,
+      "streaming_plan": "[tiering] streaming-route-plan out=bucket-37 producers=8 domains=16 active-producers=8 extra-control-per-producer=8219 records-per-buffer=123607 fixed-bytes=2789592 projected-buffers=3 projected-inner-lanes=4 projected-map-headroom=452909 memory-limit=8388608 scratch-io=direct mode=hash-spool frontier=per-producer",
+      "domains": 16,
+      "producers": 8,
+      "active_producers": 8,
+      "producer_begin_ns": 3138229097174000,
+      "producer_begin_line": 249939
+    }
+  ],
+  "log_offset": 62638217,
+  "progress": "2026-10-23 03:57:06 1060 sec: 3811881879 operations; [INSERT: Count=3811881879 Max=220856.32 Min=0.17 Avg=3.24 90=1.07 99=5.61 99.9=223.87 99.99=480.00]",
+  "monotonic_ns": 3138233094769185
+}

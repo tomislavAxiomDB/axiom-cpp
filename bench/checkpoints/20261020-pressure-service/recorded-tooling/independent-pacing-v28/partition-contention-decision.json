@@ -1,0 +1,17 @@
+{
+  "utc": "2026-10-22T21:13:09.288838+00:00",
+  "state": "CONFIRMED_SHARED_LINES_PENDING_REPRESENTATIVE_FIX",
+  "observed": "v27: 603 partition samples immediately after keys_flipped store and 469 around keys_consumed access. v28 early:483 immediately after keys_flipped store,402 at point_max_seq load immediately after flags update. Separate plain per-worker fields; no atomic or mutex at these instructions.",
+  "representation": "PartitionOutput size5440 (85 cache lines), alignment8. std::vector provides only type alignment. Nonzero base offset modulo64 can put final flags/max-sequence and next worker keys_flipped on the same line. Different hot end fields across profiles are consistent with different allocation offsets, but this is not established until addresses are captured.",
+  "ownership": "parts resized before dispatch; each merge_task owns parts[ordinal]. MergePartition mutates only its own output. Coordinator assembles results after executor Run/RunGated waits all tasks. Progressive publication copies metadata into separately synchronized publication state. No inter-worker visibility requirement for these output counters.",
+  "next_check": "Qualify alignment change after v28 completion, then representative load/A with unchanged settings; E and original synchronous TX follow recovered load/A. No additional diagnostic or tuning sweep required before implementation.",
+  "implementation": "Next candidate: align independent PartitionOutput objects to the measured 64-byte cache line. sizeof currently5440 is already a multiple of64, so object size/count and worker/workspace budgets do not change. No new lock, atomic, shared counter or publication dependency. Apply only after current immutable A5B completes.",
+  "address_evidence": "partition-addresses-attempt3.json",
+  "active_workers": 8,
+  "adjacent_shared_lines": 7,
+  "base_offset_mod_64": [
+    16
+  ],
+  "hardware": "cycles389636856758, instructions641320787762, L1-hit154541720719. LLC-miss and forwarded-hit events both returned0; these counters do not quantify the observed shared-line cost. No bandwidth or transfer-rate claim follows.",
+  "capture_limits": "First address script missed GDB function names without arguments; second found optimized-out references. Third used two agreeing argument locations proven from this exact binary disassembly. All captures preserved; total debugger perturbation included in benchmark elapsed."
+}

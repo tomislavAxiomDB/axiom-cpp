@@ -1,0 +1,7 @@
+{
+  "utc": "2026-10-22T20:56:12.407436+00:00",
+  "release_tests": "19/19 PASS in13.57s",
+  "native_operations": "Compiled release test emits lock cmpxchg16b for atomic clock+generation mutation and mov loads for reads. No undefined __atomic_load_16/__atomic_compare_exchange_16/library atomics. pthread mutex references include per-writer/admin locks and test futures; their presence is not claimed absent.",
+  "tests": "Original exact accounting and deadline/rate assertions unchanged. Observation helper now sums credits only in the current atomic idle generation. Extra held-admin and paused-refill tests pass.",
+  "remaining": "Full sanitizer suite, frozen benchmark and representative performance. Compaction counter cache sharing remains a hypothesis awaiting actual addresses/events."
+}

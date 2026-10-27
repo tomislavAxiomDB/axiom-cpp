@@ -1,0 +1,24 @@
+{
+  "started_utc": "2026-10-21T19:48:24.927041+00:00",
+  "stop_authorization": null,
+  "order": [
+    "E",
+    "F"
+  ],
+  "original_controller_state": "FAILED",
+  "d_corrected_recovery": "PASS",
+  "units": {
+    "axiom-ycsb-eval-waloff-v17-20261021.service": {
+      "ActiveState": "active",
+      "MainPID": "1028584",
+      "ExecMainStartTimestamp": "Wed 2026-10-21 19:48:24 UTC",
+      "start_ticks": "302250672"
+    },
+    "axiom-ycsb-observe-waloff-v17-20261021.service": {
+      "ActiveState": "active",
+      "MainPID": "1028588",
+      "ExecMainStartTimestamp": "Wed 2026-10-21 19:48:25 UTC",
+      "start_ticks": "302250685"
+    }
+  }
+}

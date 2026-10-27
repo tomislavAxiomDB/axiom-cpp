@@ -1,0 +1,865 @@
+{
+  "assessment": {
+    "continuation": "No further optimization or experiment inserted ahead of the already-authorized unchanged full5B A-F sequence; orchestration prerequisites are handled separately by root.",
+    "performance": "MIXED_RESULT",
+    "summary": "Throughput +0.9826% with lower mean attempt latency and measured CPU, but worse p99/p99.9 in every transaction type and +7.2107% whole-lifecycle RSS HWM. This is not an across-the-board performance win. Independent runs do not establish statistical significance or isolate one patch."
+  },
+  "caveats": [
+    "Latencies are closed-loop per-attempt or committed-attempt distributions, as labeled; p99/p99.9 are histogram upper bounds.",
+    "Conflicts advance to the next transaction ordinal, not a same-transaction retry; extra attempts/commit is an accounting ratio.",
+    "WAL synchronous transaction durability and the established snapshot isolation semantics are unchanged. This is not compliant TPC-C.",
+    "Resource CPU and device rates use sampled windows; pre/post mixed windows combine phases because exact monotonic maintenance boundaries are unavailable.",
+    "Warmup and measurement device time counters decreased in both runs, invalidating request-time/busy/weighted-inflight conclusions for those windows. Count/byte deltas remain valid.",
+    "Process HWM accumulates across all lifecycle phases, whereas sampled RSS is an instantaneous one-second observation. Routing snapshots are only before/after mixed.",
+    "Archive and cleanup status here use existing verified receipts; no extra archive verification, benchmark or deletion was performed by this reviewer."
+  ],
+  "cleanup_receipt": {
+    "archive": {
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v32-completed.tar.gz",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx",
+      "sha256": "25f1844d40ace00c34316580aaf74f8e250039edfd46310e30c4b7c57759579e",
+      "state": "VERIFIED"
+    },
+    "finished_utc": "2026-10-23T06:01:47.816865+00:00",
+    "first_attempt": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/cleanup-first-attempt.json",
+    "namespace": "axiom-durable-tx-v32.20261023",
+    "other_files_unchanged": true,
+    "permission_restore": "PASS",
+    "retained_allocated_bytes": 184707710976,
+    "retained_entries": 5905,
+    "state": "PASS",
+    "verification_recovery": "Independent read-only catalog verification after successful helper; no deletion repeated."
+  },
+  "configuration_checks": {
+    "normalized_plan_equal": true,
+    "profile_hashes_equal": {
+      "relational_mixed_profile.json": true,
+      "snapshot_production_profile.json": true
+    },
+    "runtime_engine_config_equal": true,
+    "runtime_workload_equal": {
+      "isolation": true,
+      "mixed_profile": true,
+      "records": true,
+      "transaction_callers": true
+    }
+  },
+  "correctness": {
+    "completion": {
+      "delivered_orders": 6023309,
+      "event": "complete",
+      "new_orders": 68008295,
+      "payment_cents": 16201924366916,
+      "payments": 64808535,
+      "peak_rss_kib": 5551284,
+      "status": "PASS"
+    },
+    "state": "PASS",
+    "validations": [
+      {
+        "event": "validation",
+        "mode": "sampled",
+        "point_checks": 10000,
+        "scanned_records": 0,
+        "seconds": 0.867371735,
+        "stage": "loaded",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 68008295,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16201924366916,
+        "relation_samples": 10000,
+        "seconds": 23.471403941,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 68008295,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16201924366916,
+        "relation_samples": 10000,
+        "seconds": 22.80170899,
+        "stage": "reopened",
+        "status": "PASS"
+      }
+    ]
+  },
+  "latency_by_type": {
+    "all": {
+      "attempt_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.9725109182700309,
+          "v23": 1.5334638536969312,
+          "v32": 1.5185507502920041
+        },
+        "p999_upper_ms": {
+          "change_percent": 20.689656533185797,
+          "v23": 15.204351,
+          "v32": 18.350079
+        },
+        "p99_upper_ms": {
+          "change_percent": 15.789475797616493,
+          "v23": 7.471103,
+          "v32": 8.650751
+        }
+      },
+      "committed_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.9686504610364244,
+          "v23": 1.5364589409560414,
+          "v32": 1.5215760243408354
+        },
+        "p999_upper_ms": {
+          "change_percent": 20.689656533185797,
+          "v23": 15.204351,
+          "v32": 18.350079
+        },
+        "p99_upper_ms": {
+          "change_percent": 15.789475797616493,
+          "v23": 7.471103,
+          "v32": 8.650751
+        }
+      },
+      "committed_s": {
+        "change_percent": 0.9825779415835845,
+        "v23": 62379.10970320848,
+        "v32": 62992.033075308434
+      },
+      "conflict_attempt_percent": {
+        "change_percent": -1.0156505987024889,
+        "v23": 0.33547227736524265,
+        "v32": 0.3320650511717017
+      },
+      "conflicts": {
+        "change_percent": -0.046303033510164404,
+        "v23": 377945,
+        "v32": 377770
+      }
+    },
+    "delivery": {
+      "attempt_latency_ms": {
+        "mean_ms": {
+          "change_percent": -1.1091326491399212,
+          "v23": 2.6184974429853574,
+          "v32": 2.589454832928313
+        },
+        "p999_upper_ms": {
+          "change_percent": 13.888889624748746,
+          "v23": 18.874367,
+          "v32": 21.495807
+        },
+        "p99_upper_ms": {
+          "change_percent": 29.268295406089905,
+          "v23": 10.747903,
+          "v32": 13.893631
+        }
+      },
+      "committed_latency_ms": {
+        "mean_ms": {
+          "change_percent": -1.118196176403119,
+          "v23": 2.6224032327181273,
+          "v32": 2.5930796200400015
+        },
+        "p999_upper_ms": {
+          "change_percent": 13.888889624748746,
+          "v23": 18.874367,
+          "v32": 21.495807
+        },
+        "p99_upper_ms": {
+          "change_percent": 29.268295406089905,
+          "v23": 10.747903,
+          "v32": 13.893631
+        }
+      },
+      "committed_s": {
+        "change_percent": 0.9794749578277973,
+        "v23": 2487.749270217582,
+        "v32": 2512.1161513329066
+      },
+      "conflict_attempt_percent": {
+        "change_percent": 0.4667905103668213,
+        "v23": 0.562146687531491,
+        "v32": 0.5647707349232294
+      },
+      "conflicts": {
+        "change_percent": 1.4536835868062425,
+        "v23": 25315,
+        "v32": 25683
+      }
+    },
+    "new-order": {
+      "attempt_latency_ms": {
+        "mean_ms": {
+          "change_percent": -1.1320223638613847,
+          "v23": 1.5001404046633486,
+          "v32": 1.483158479793239
+        },
+        "p999_upper_ms": {
+          "change_percent": 20.93023441494204,
+          "v23": 11.272191000000001,
+          "v32": 13.631487
+        },
+        "p99_upper_ms": {
+          "change_percent": 19.230772052291268,
+          "v23": 6.815743,
+          "v32": 8.126463
+        }
+      },
+      "committed_latency_ms": {
+        "mean_ms": {
+          "change_percent": -1.1285485509112791,
+          "v23": 1.501774746861605,
+          "v32": 1.4848264897179468
+        },
+        "p999_upper_ms": {
+          "change_percent": 20.93023441494204,
+          "v23": 11.272191000000001,
+          "v32": 13.631487
+        },
+        "p99_upper_ms": {
+          "change_percent": 19.230772052291268,
+          "v23": 6.815743,
+          "v32": 8.126463
+        }
+      },
+      "committed_s": {
+        "change_percent": 0.9778719492729238,
+        "v23": 28104.45154603525,
+        "v32": 28379.27709420093
+      },
+      "conflict_attempt_percent": {
+        "change_percent": 0.5533980928001503,
+        "v23": 0.2199266976754461,
+        "v32": 0.22114376782594036
+      },
+      "conflicts": {
+        "change_percent": 1.5380890028878325,
+        "v23": 111502,
+        "v32": 113217
+      }
+    },
+    "order-status": {
+      "attempt_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.6984022164748693,
+          "v23": 2.1246271019351934,
+          "v32": 2.1097886591634523
+        },
+        "p999_upper_ms": {
+          "change_percent": 22.222223792056607,
+          "v23": 14.155775,
+          "v32": 17.301503
+        },
+        "p99_upper_ms": {
+          "change_percent": 30.000003814697763,
+          "v23": 7.864319,
+          "v32": 10.223615
+        }
+      },
+      "committed_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.6984022164748693,
+          "v23": 2.1246271019351934,
+          "v32": 2.1097886591634523
+        },
+        "p999_upper_ms": {
+          "change_percent": 22.222223792056607,
+          "v23": 14.155775,
+          "v32": 17.301503
+        },
+        "p99_upper_ms": {
+          "change_percent": 30.000003814697763,
+          "v23": 7.864319,
+          "v32": 10.223615
+        }
+      },
+      "committed_s": {
+        "change_percent": 0.9772784860764494,
+        "v23": 2504.3092357747946,
+        "v32": 2528.7833111608475
+      },
+      "conflict_attempt_percent": {
+        "change_percent": null,
+        "v23": 0.0,
+        "v32": 0.0
+      },
+      "conflicts": {
+        "change_percent": null,
+        "v23": 0,
+        "v32": 0
+      }
+    },
+    "payment": {
+      "attempt_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.880331199787332,
+          "v23": 1.104940504089607,
+          "v32": 1.0952133680930187
+        },
+        "p999_upper_ms": {
+          "change_percent": 26.315792115441596,
+          "v23": 9.961471,
+          "v32": 12.582911
+        },
+        "p99_upper_ms": {
+          "change_percent": 19.565220636321467,
+          "v23": 6.029311,
+          "v32": 7.208959
+        }
+      },
+      "committed_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.8671796963266365,
+          "v23": 1.1081882807366625,
+          "v32": 1.098578296969043
+        },
+        "p999_upper_ms": {
+          "change_percent": 26.315792115441596,
+          "v23": 9.961471,
+          "v32": 12.582911
+        },
+        "p99_upper_ms": {
+          "change_percent": 19.565220636321467,
+          "v23": 6.029311,
+          "v32": 7.208959
+        }
+      },
+      "committed_s": {
+        "change_percent": 0.9880727514421261,
+        "v23": 26779.12485811496,
+        "v32": 27043.722093912656
+      },
+      "conflict_attempt_percent": {
+        "change_percent": -1.8965322001966878,
+        "v23": 0.49774941621351304,
+        "v32": 0.48830943825873274
+      },
+      "conflicts": {
+        "change_percent": -0.9364321024518119,
+        "v23": 241128,
+        "v32": 238870
+      }
+    },
+    "stock-level": {
+      "attempt_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.6939549544556667,
+          "v23": 4.839460705251401,
+          "v32": 4.805877027918374
+        },
+        "p999_upper_ms": {
+          "change_percent": 8.000000305175782,
+          "v23": 26.214399,
+          "v32": 28.311550999999998
+        },
+        "p99_upper_ms": {
+          "change_percent": 23.80952525120843,
+          "v23": 16.515071,
+          "v32": 20.447231
+        }
+      },
+      "committed_latency_ms": {
+        "mean_ms": {
+          "change_percent": -0.6939549544556667,
+          "v23": 4.839460705251401,
+          "v32": 4.805877027918374
+        },
+        "p999_upper_ms": {
+          "change_percent": 8.000000305175782,
+          "v23": 26.214399,
+          "v32": 28.311550999999998
+        },
+        "p99_upper_ms": {
+          "change_percent": 23.80952525120843,
+          "v23": 16.515071,
+          "v32": 20.447231
+        }
+      },
+      "committed_s": {
+        "change_percent": 0.9850161744589414,
+        "v23": 2503.474793065893,
+        "v32": 2528.1344247010948
+      },
+      "conflict_attempt_percent": {
+        "change_percent": null,
+        "v23": 0.0,
+        "v32": 0.0
+      },
+      "conflicts": {
+        "change_percent": null,
+        "v23": 0,
+        "v32": 0
+      }
+    }
+  },
+  "memory_phase_interpretation": "Measurement-end process HWM was 4,734,876 KiB v32 versus 4,770,536 KiB v23 (-0.7475%); sampled measurement RSS peak was 4,725,988 versus 4,753,404 KiB (-0.5768%). The higher whole-run HWM is acquired after mixed measurement in the close/reopen lifecycle. Candidate maximum sampled RSS at 05:58:03Z falls within reopen as inferred from ordered maintenance/validation durations; first sample at the final HWM is 05:58:12Z. Exact per-phase memory peaks are not natively emitted.",
+  "peak_observations": {
+    "v23": {
+      "first_observed_final_hwm": {
+        "monotonic_ns": 3070221980161423,
+        "utc": "2026-10-22T09:03:40Z"
+      },
+      "sampled_rss_peak": {
+        "monotonic_ns": 3070212980217955,
+        "rss_kib": 5130124,
+        "utc": "2026-10-22T09:03:31Z"
+      }
+    },
+    "v32": {
+      "first_observed_final_hwm": {
+        "monotonic_ns": 3145494774456030,
+        "utc": "2026-10-23T05:58:12Z"
+      },
+      "sampled_rss_peak": {
+        "monotonic_ns": 3145485774496796,
+        "rss_kib": 5503608,
+        "utc": "2026-10-23T05:58:03Z"
+      }
+    }
+  },
+  "phase_seconds": {
+    "load": {
+      "change_percent": -10.116731866002526,
+      "v23": 307.584699102,
+      "v32": 276.467179833
+    },
+    "maintenance/close": {
+      "change_percent": 10.109398838107552,
+      "v23": 0.721135264,
+      "v32": 0.794037704
+    },
+    "maintenance/final-close": {
+      "change_percent": 0.5553871070632654,
+      "v23": 0.690379188,
+      "v32": 0.694213465
+    },
+    "maintenance/load-flush": {
+      "change_percent": 9.969726622860374,
+      "v23": 0.204047932,
+      "v32": 0.224390953
+    },
+    "maintenance/open": {
+      "change_percent": 1.2327840949201363,
+      "v23": 0.045980882,
+      "v32": 0.046547727
+    },
+    "maintenance/reopen": {
+      "change_percent": -2.804750802738498,
+      "v23": 72.625747393,
+      "v32": 70.58877616
+    },
+    "mixed-measurement": {
+      "change_percent": 0.00016636598731967212,
+      "v23": 1800.003743789,
+      "v32": 1800.006738383
+    },
+    "mixed-warmup": {
+      "change_percent": 0.0002499338586980926,
+      "v23": 600.005140456,
+      "v32": 600.006640072
+    },
+    "validation/loaded": {
+      "change_percent": -23.715602135064607,
+      "v23": 1.137023768,
+      "v32": 0.867371735
+    },
+    "validation/reopened": {
+      "change_percent": 75.2039778700174,
+      "v23": 13.014378593,
+      "v32": 22.80170899
+    },
+    "validation/updated": {
+      "change_percent": 100.27414425307501,
+      "v23": 11.719637614,
+      "v32": 23.471403941
+    }
+  },
+  "resource_windows": {
+    "measurement": {
+      "device": {
+        "counts_valid": {
+          "v23": true,
+          "v32": true
+        },
+        "read_MB_s": {
+          "change_percent": 0.28098846299811076,
+          "v23": 1923.663739968502,
+          "v32": 1929.0690131446913
+        },
+        "read_requests_s": {
+          "change_percent": -0.16862122577963046,
+          "v23": 255153.20463287475,
+          "v32": 254722.96217160678
+        },
+        "time_counters_valid": {
+          "v23": false,
+          "v32": false
+        },
+        "write_MB_s": {
+          "change_percent": 0.966531715184149,
+          "v23": 1013.4917610459643,
+          "v32": 1023.287480347252
+        },
+        "write_requests_s": {
+          "change_percent": 0.42641941140204587,
+          "v23": 17081.558876638846,
+          "v32": 17154.397959458904
+        }
+      },
+      "hwm_at_last_sample_kib": {
+        "change_percent": -0.7475051021520462,
+        "v23": 4770536,
+        "v32": 4734876
+      },
+      "process_cpu_cores": {
+        "change_percent": -2.688537605668706,
+        "v23": 21.949423628935758,
+        "v32": 21.359305120444287
+      },
+      "sampled_peak_rss_kib": {
+        "change_percent": -0.5767656189122561,
+        "v23": 4753404,
+        "v32": 4725988
+      },
+      "seconds": {
+        "change_percent": 8.101946158411977e-06,
+        "v23": 1798.999858381,
+        "v32": 1799.000004135
+      }
+    },
+    "post_mixed_including_validation_close_reopen": {
+      "device": {
+        "counts_valid": {
+          "v23": true,
+          "v32": true
+        },
+        "read_MB_s": {
+          "change_percent": 87.78417189739865,
+          "v23": 786.4346554460939,
+          "v32": 1476.7998052436076
+        },
+        "read_requests_s": {
+          "change_percent": 73.01796714929927,
+          "v23": 8695.426011836256,
+          "v32": 15044.649320650477
+        },
+        "time_counters_valid": {
+          "v23": true,
+          "v32": true
+        },
+        "write_MB_s": {
+          "change_percent": 159.81578492210264,
+          "v23": 468.71390493623556,
+          "v32": 1217.7927111491185
+        },
+        "write_requests_s": {
+          "change_percent": 152.82354228069525,
+          "v23": 3833.0839427721503,
+          "v32": 9690.938602709088
+        }
+      },
+      "hwm_at_last_sample_kib": {
+        "change_percent": 7.210694641863924,
+        "v23": 5177920,
+        "v32": 5551284
+      },
+      "process_cpu_cores": {
+        "change_percent": -14.879965306372023,
+        "v23": 4.538455347037279,
+        "v32": 3.8631347659529456
+      },
+      "sampled_peak_rss_kib": {
+        "change_percent": 7.280213889566811,
+        "v23": 5130124,
+        "v32": 5503608
+      },
+      "seconds": {
+        "change_percent": 21.649557193427782,
+        "v23": 96.999962837,
+        "v32": 118.000025269
+      }
+    },
+    "pre_mixed_including_load_and_loaded_validation": {
+      "device": {
+        "counts_valid": {
+          "v23": true,
+          "v32": true
+        },
+        "read_MB_s": {
+          "change_percent": 2.9157540396730353,
+          "v23": 1872.5763313710409,
+          "v32": 1927.176051398953
+        },
+        "read_requests_s": {
+          "change_percent": 1.9815245403576043,
+          "v23": 16272.43056903024,
+          "v32": 16594.872774068226
+        },
+        "time_counters_valid": {
+          "v23": true,
+          "v32": true
+        },
+        "write_MB_s": {
+          "change_percent": 6.1223433980365005,
+          "v23": 3065.1619227814426,
+          "v32": 3252.8216613999807
+        },
+        "write_requests_s": {
+          "change_percent": 7.4798211663891,
+          "v23": 34490.589838627886,
+          "v32": 37070.42427779002
+        }
+      },
+      "hwm_at_last_sample_kib": {
+        "change_percent": -2.4234033903316465,
+        "v23": 2597504,
+        "v32": 2534556
+      },
+      "process_cpu_cores": {
+        "change_percent": -7.847550382432944,
+        "v23": 18.752498336411207,
+        "v32": 17.28088658149644
+      },
+      "sampled_peak_rss_kib": {
+        "change_percent": 2.950049376400621,
+        "v23": 2361452,
+        "v32": 2431116
+      },
+      "seconds": {
+        "change_percent": -10.356028318958243,
+        "v23": 309.000427359,
+        "v32": 277.000255596
+      }
+    },
+    "warmup": {
+      "device": {
+        "counts_valid": {
+          "v23": true,
+          "v32": true
+        },
+        "read_MB_s": {
+          "change_percent": 0.6694631289981157,
+          "v23": 1971.1665416072972,
+          "v32": 1984.3627748145054
+        },
+        "read_requests_s": {
+          "change_percent": 0.5109867577044458,
+          "v23": 228710.59484888703,
+          "v32": 229879.2757020319
+        },
+        "time_counters_valid": {
+          "v23": false,
+          "v32": false
+        },
+        "write_MB_s": {
+          "change_percent": 0.5605536572995673,
+          "v23": 1211.9355347186888,
+          "v32": 1218.7290836826676
+        },
+        "write_requests_s": {
+          "change_percent": -0.10719221463754147,
+          "v23": 18475.550151446245,
+          "v32": 18455.74580007244
+        }
+      },
+      "hwm_at_last_sample_kib": {
+        "change_percent": -0.5810945959926928,
+        "v23": 3247664,
+        "v32": 3228792
+      },
+      "process_cpu_cores": {
+        "change_percent": -3.1613330895143177,
+        "v23": 21.655591755698907,
+        "v32": 20.970986367795863
+      },
+      "sampled_peak_rss_kib": {
+        "change_percent": -1.4316688315467396,
+        "v23": 3230356,
+        "v32": 3184108
+      },
+      "seconds": {
+        "change_percent": -1.0791819249345025e-05,
+        "v23": 599.000024859,
+        "v32": 598.999960216
+      }
+    }
+  },
+  "routing": {
+    "definition": "bytes = buffer_cap_bytes + table_bytes + seg_slack_bytes + lock_bytes; BPE = 8 * bytes / (physical_route_entries - duplicate_route_entries). Fences excluded.",
+    "inference": "Different per-level widths, chunk occupancy, capacity and attached table topology can change BPE at the same route count. This mechanism is consistent with the different topology, but the packet has no component/per-level allocation snapshot to quantify or identify the dominant term.",
+    "limits": "Do not attribute all process RSS or the later reopen HWM to this routing snapshot. The routing sum is not total allocator/RSS accounting. No migration flips were observed during the snapshot walk.",
+    "logical_route_denominator": {
+      "change_percent": 0.006779989882299553,
+      "v23": 2061448504,
+      "v32": 2061588270
+    },
+    "metrics": {
+      "duplicate_route_entries": {
+        "change_percent": null,
+        "v23": 0,
+        "v32": 116336
+      },
+      "migration_flips_during_walk": {
+        "change_percent": null,
+        "v23": 0,
+        "v32": 0
+      },
+      "physical_route_entries": {
+        "change_percent": 0.0124234003179291,
+        "v23": 2061448504,
+        "v32": 2061704606
+      },
+      "routing_bpe_without_fences": {
+        "change_percent": 4.484325824041413,
+        "v23": 8.703864684072652,
+        "v32": 9.094174335790143
+      },
+      "routing_bytes_without_fences": {
+        "change_percent": 4.491409850760886,
+        "v23": 2242821104,
+        "v32": 2343555392
+      }
+    },
+    "routing_bytes_difference": 100734288,
+    "run_counts": {
+      "v23": 10,
+      "v32": 17
+    },
+    "runs_per_tier": {
+      "v23": [
+        5,
+        0,
+        0,
+        1,
+        0,
+        2,
+        2
+      ],
+      "v32": [
+        8,
+        0,
+        1,
+        0,
+        2,
+        4,
+        2
+      ]
+    },
+    "snapshot_phase": "after mixed, before updated validation/close/reopen; no post-reopen routing snapshot recorded",
+    "source_references": [
+      "/home/ubuntu/axiom-pressure-service/src/db.cpp:766",
+      "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp:350",
+      "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp:840",
+      "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp:1434",
+      "/home/ubuntu/axiom-pressure-service/include/trl_map.h:1100"
+    ],
+    "supported_observation": "Almost unchanged route count cannot explain 4.4914% more routing bytes. Candidate has a different 17-run topology versus 10 runs, and transient source/replacement coexistence at the snapshot. Duplicate correction itself raises BPE only 0.005643%.",
+    "v32_duplicate_denominator_correction_percent": 0.005643027838919679
+  },
+  "run_status": {
+    "controller_pid": 2553336,
+    "finished_utc": "2026-10-23T05:58:39Z",
+    "native_finished_utc": "2026-10-23T05:58:36Z",
+    "native_pid": 2553351,
+    "native_start_ticks": 314272177,
+    "permission_restore": "PASS",
+    "returncode": 0,
+    "started_utc": "2026-10-23T05:11:55Z",
+    "state": "PASS",
+    "unit": "axiom-ycsb-eval-relational-durable-v32.service"
+  },
+  "sampled_measured_work": {
+    "get_device_ops_per_commit": {
+      "change_percent": -0.2206151479669738,
+      "v23": 0.7391820879428085,
+      "v32": 0.7375513402857481
+    },
+    "get_mean_device_us": {
+      "change_percent": -0.32443631484051494,
+      "v23": 184.54586109763997,
+      "v32": 183.9471273067041
+    },
+    "process_read_bytes_per_commit": {
+      "change_percent": -0.3902273555464131,
+      "v23": 42371.11420220486,
+      "v32": 42205.77052373804
+    },
+    "process_write_bytes_per_commit": {
+      "change_percent": 0.003742180823862462,
+      "v23": 16245.080348203968,
+      "v32": 16245.688268485581
+    },
+    "scan_device_ops_per_commit": {
+      "change_percent": 0.10071695015454463,
+      "v23": 1.5484856374263767,
+      "v32": 1.5500452249339736
+    },
+    "scan_mean_device_us": {
+      "change_percent": -0.5162448652592855,
+      "v23": 205.81117395356497,
+      "v32": 204.74868433589984
+    }
+  },
+  "scope": "Bounded review of existing completed TX artifacts and source definitions only. No benchmark, build, capture, engine/settings, existing script or manifest changes.",
+  "source_comparison": {
+    "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/tx-analysis/completed-comparison.json",
+    "sha256": "d0740b37797749e868efdc0b5dcd8c71545188ef3f339037fb82fdb9cd96f73e"
+  },
+  "state": "REVIEW_COMPLETE",
+  "throughput_and_conflicts": {
+    "attempts": {
+      "change_percent": 0.9792937682122194,
+      "v23": 112660576,
+      "v32": 113763854
+    },
+    "attempts_s": {
+      "change_percent": 0.9791257732926661,
+      "v23": 62589.078710942,
+      "v32": 63201.90451186726
+    },
+    "committed": {
+      "change_percent": 0.9827459422464102,
+      "v23": 112282631,
+      "v32": 113386084
+    },
+    "committed_s": {
+      "change_percent": 0.9825779415835845,
+      "v23": 62379.10970320848,
+      "v32": 62992.033075308434
+    },
+    "conflict_attempt_percent": {
+      "change_percent": -1.0156505987024889,
+      "v23": 0.33547227736524265,
+      "v32": 0.3320650511717017
+    },
+    "conflicts": {
+      "change_percent": -0.046303033510164404,
+      "v23": 377945,
+      "v32": 377770
+    },
+    "conflicts_s": {
+      "change_percent": -0.046469322188336104,
+      "v23": 209.96900773352138,
+      "v32": 209.87143655882204
+    },
+    "extra_attempts_per_commit": {
+      "change_percent": -1.0190344559921294,
+      "v23": 0.0033660148202263596,
+      "v32": 0.0033317139694144515
+    },
+    "seconds": {
+      "change_percent": 0.00016636598731967212,
+      "v23": 1800.003743789,
+      "v32": 1800.006738383
+    }
+  },
+  "utc": "2026-10-23T06:05:50.323862+00:00",
+  "whole_lifecycle_peak_rss_kib": {
+    "change_percent": 7.210694641863924,
+    "v23": 5177920,
+    "v32": 5551284
+  }
+}

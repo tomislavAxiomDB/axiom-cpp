@@ -1,0 +1,45 @@
+{
+  "pid": 2379937,
+  "start_ticks": "313429711",
+  "binary": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb",
+  "offsets": {
+    "mask_bytes_": 32,
+    "producers_": 64,
+    "header_bytes_": 72,
+    "fill_": 112,
+    "sealed_records_": 144,
+    "consumed_": 160,
+    "batch_read_records_": 200
+  },
+  "started_utc": "2026-10-23T03:09:02.384941+00:00",
+  "notes": [
+    "Counts/timings are instrumented Seal invocations, not clean workload latency.",
+    "Unread counter snapshot loads consumed before sealed; consumer busy state is an observational snapshot, not a new synchronization guarantee.",
+    "unread_blocks=floor((sealed-consumed)/block_records) at Seal entry.",
+    "Successful return precedes writing result; incomplete entries and probe failures reported."
+  ],
+  "start_monotonic_ns": 3135344804358017,
+  "end_monotonic_ns": 3135352832951289,
+  "seconds": 8.028593272,
+  "diagnostics": {
+    "0": 10830,
+    "1": 10830,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0
+  },
+  "incomplete_entries": 0,
+  "diagnostic_labels": {
+    "0": "entry",
+    "1": "return",
+    "2": "user_read_failure",
+    "3": "invalid_snapshot",
+    "4": "empty_seal",
+    "5": "pending_map_failure",
+    "6": "unmatched_return_including_boundary_or_empty",
+    "7": "aggregate_map_failure"
+  }
+}

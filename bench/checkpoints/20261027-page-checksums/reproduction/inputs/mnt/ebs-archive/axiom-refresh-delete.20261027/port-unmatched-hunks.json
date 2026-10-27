@@ -1,0 +1,16 @@
+[
+  {
+    "file": "src/trl_map.cpp",
+    "hunk": "-13031,14 +13097,17 @@",
+    "count": 0,
+    "old": "        output_level < kTrlMaxLevels\n            ? &level_writers_[output_level] : nullptr);\n\n    std::vector<uint32_t> value_levels(values.size());\n    std::vector<size_t> source_counts(values.size(), 0);\n    std::vector<size_t> output_inputs;\n    output_inputs.reserve(values.size());\n    uint64_t total_sources = 0;\n    for (size_t vi = 0; vi < values.size(); ++vi) {\n        value_levels[vi] = LevelForValue(lay.levels, values[vi]);\n        if (value_levels[vi] != output_level) continue;\n        output_inputs.push_back(vi);\n        for (size_t hi = 0; hi < n; ++hi) {\n            if (!contributes(hi, vi)) continue;\n",
+    "new": "        output_level < kTrlMaxLevels\n            ? &level_writers_[output_level] : nullptr);\n\n    std::vector<PublishedSourceEncoding> sources(values.size());\n    std::vector<size_t> source_counts(values.size(), 0);\n    std::vector<size_t> output_inputs;\n    output_inputs.reserve(values.size());\n    uint64_t total_sources = 0;\n    for (size_t vi = 0; vi < values.size(); ++vi) {\n        const uint32_t level = LevelForValue(lay.levels, values[vi]);\n        if (level >= kTrlMaxLevels) std::abort();\n        sources[vi].level = static_cast<uint16_t>(level);\n        if (level != output_level) continue;\n        sources[vi].width = PublishedSourceWidth(st, values[vi]);\n        output_inputs.push_back(vi);\n        for (size_t hi = 0; hi < n; ++hi) {\n            if (!contributes(hi, vi)) continue;\n"
+  },
+  {
+    "file": "src/trl_map.cpp",
+    "hunk": "-13631,8 +13703,8 @@",
+    "count": 0,
+    "old": "        if (skip_output_level && li == output_level) continue;\n        level_inputs.clear();\n        uint8_t byte_level_inputs = 0;\n        for (size_t vi = 0; vi < value_levels.size(); ++vi) {\n            if (value_levels[vi] == li) {\n                level_inputs.push_back(vi);\n                if (mask_bytes == 1)\n                    byte_level_inputs |= static_cast<uint8_t>(1u << vi);\n",
+    "new": "        if (skip_output_level && li == output_level) continue;\n        level_inputs.clear();\n        uint8_t byte_level_inputs = 0;\n        for (size_t vi = 0; vi < sources.size(); ++vi) {\n            if (sources[vi].level == li) {\n                level_inputs.push_back(vi);\n                if (mask_bytes == 1)\n                    byte_level_inputs |= static_cast<uint8_t>(1u << vi);\n"
+  }
+]

@@ -1,0 +1,12 @@
+{
+  "state": "WAITING_FOR_LARGE_MULTI_INPUT_PRODUCER_BODY",
+  "utc": "2026-10-23T03:40:25.261536+00:00",
+  "pid": 2465916,
+  "start_ticks": "313716791",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+  "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "build_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+  "minimum_input_bytes": 107374182400,
+  "minimum_body_age_seconds": 20
+}

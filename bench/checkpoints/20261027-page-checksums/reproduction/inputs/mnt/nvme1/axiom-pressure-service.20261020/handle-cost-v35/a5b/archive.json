@@ -1,0 +1,6 @@
+{
+  "state": "VERIFIED",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-handle-cost-v35-completed.tar.gz",
+  "sha256": "cf08016133ec9cf9bdba7dbe99d3540733694d8fc8735194946f6d9953c9b568",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b"
+}

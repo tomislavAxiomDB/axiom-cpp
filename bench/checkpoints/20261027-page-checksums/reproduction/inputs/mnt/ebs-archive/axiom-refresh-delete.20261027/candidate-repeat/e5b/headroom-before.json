@@ -1,0 +1,6 @@
+{
+  "free_bytes": 2014046060544,
+  "basis": "Maximum observed allocation peak scaled by initial records: retained current 1B YCSB arms and measured September 5B A. Admission estimate, not a claimed peak bound.",
+  "evidence": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/headroom-evidence.json",
+  "minimum_free_bytes": 1312707051520
+}

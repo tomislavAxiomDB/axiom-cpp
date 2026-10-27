@@ -1,0 +1,18 @@
+{
+  "request_utc": "2026-10-27T06:56:38.167463+00:00",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-relational-refresh-delete-20261027.service",
+    "--property=WorkingDirectory=/mnt/ebs-archive/axiom-refresh-delete.20261027",
+    "--property=StandardOutput=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/tx/controller.log",
+    "--property=StandardError=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/tx/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/run_tx.py"
+  ],
+  "unit": "axiom-ycsb-eval-relational-refresh-delete-20261027.service",
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-ycsb-eval-relational-refresh-delete-20261027.service; invocation ID: b4955fc434654e809690e86a1e09afd5\n"
+}

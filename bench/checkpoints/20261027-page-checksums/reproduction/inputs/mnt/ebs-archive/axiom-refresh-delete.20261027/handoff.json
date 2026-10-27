@@ -1,0 +1,168 @@
+{
+  "utc": "2026-10-27T13:54:20.723064+00:00",
+  "objective": "Fix refresh-related route deletion without performance regressions",
+  "state": "USER_ACCEPTED_AND_INTEGRATED",
+  "worktree": "/home/ubuntu/axiom-pressure-service",
+  "baseline": "Exact pre-fix v37 dirty source preserved in baseline-source; accepted deletion patch integrated into pressure-service. Main axiom-cpp worktree remains untouched.",
+  "evidence": "/mnt/ebs-archive/axiom-refresh-delete.20261027",
+  "engine_changes": [
+    "include/trl_map.h",
+    "src/trl_map.cpp"
+  ],
+  "baseline_directed_cases": {
+    "passed": 25,
+    "failed": 23,
+    "report": "/mnt/ebs-archive/axiom-refresh-delete.20261027/baseline-reproduction.json"
+  },
+  "candidate_directed_release": "48/48 PASS",
+  "preexisting_test_failures": "Five reproduced unchanged v37 failures; three fixture files updated for existing capacity/WAL contracts. No production configuration change.",
+  "qualification_status": "/mnt/ebs-archive/axiom-refresh-delete.20261027/qualification-status.json",
+  "qualification_pid": 3560890,
+  "active_benchmark": null,
+  "performance_order": [
+    "existing synchronous TX profile: 999561142 entries, 96 callers, 600s warmup, 1800s measurement; retained v32 control caveat",
+    "existing v37 A profile: fresh5B +1B operations, 4x pipeline, recorded A cache floor",
+    "existing v37 E profile: fresh5B +200M operations, 4x pipeline, recorded E cache floor"
+  ],
+  "remaining": [],
+  "rejected_hypotheses": [
+    "Read-compatible fingerprint union is unsafe for deletion provenance",
+    "An active refresh cannot safely change quotient or lookahead using the completed-width registry",
+    "Legacy WAL-retention failure is a stale test fixture; attempted flush validation reorder reverted"
+  ],
+  "constraints": [
+    "No allocator, resource, FPR, storage, cache, worker, compaction or benchmark-harness changes",
+    "No commits/pushes requested",
+    "Never run database_nowal_rotation"
+  ],
+  "qualification": "54/54 registered cases PASS in release and ASan/UBSan, including 48 directed provenance/geometry scenarios",
+  "tx_completed": {
+    "state": "PASS",
+    "comparison": "/mnt/ebs-archive/axiom-refresh-delete.20261027/tx/comparison.json",
+    "performance": "PENDING_FINAL_REVIEW",
+    "cleanup": "PASS"
+  },
+  "a5b_completed": {
+    "state": "PASS",
+    "comparison": "/mnt/ebs-archive/axiom-refresh-delete.20261027/a5b/comparison.json",
+    "transient_bound_review": "/mnt/ebs-archive/axiom-refresh-delete.20261027/a5b/transient-bound-review.json",
+    "cleanup": "PASS"
+  },
+  "objective_complete": true,
+  "completed_runs": [
+    {
+      "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/tx",
+      "started_utc": "2026-10-27T06:56:38Z",
+      "unit": "axiom-ycsb-eval-relational-refresh-delete-20261027.service",
+      "controller_pid": 3633912,
+      "controller_start_ticks": 349459995,
+      "native_pid": 3633929,
+      "native_start_ticks": 349460545,
+      "state": "PASS",
+      "returncode": 0,
+      "native_finished_utc": "2026-10-27T07:43:13Z",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T07:43:15Z"
+    },
+    {
+      "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/a5b",
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-a5b-refresh-delete-20261027.service",
+      "controller_pid": 3659437,
+      "started_utc": "2026-10-27T07:44:55Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T08:14:38Z"
+    },
+    {
+      "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b",
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-20261027.service",
+      "controller_pid": 3675382,
+      "started_utc": "2026-10-27T08:17:26Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T08:59:52Z"
+    },
+    {
+      "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/e5b",
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-control-20261027.service",
+      "controller_pid": 3693250,
+      "started_utc": "2026-10-27T12:26:41Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T13:07:31Z"
+    },
+    {
+      "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/candidate-repeat/e5b",
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-repeat-20261027.service",
+      "controller_pid": 3709377,
+      "started_utc": "2026-10-27T13:08:05Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T13:48:14Z"
+    }
+  ],
+  "final_assessment": "/mnt/ebs-archive/axiom-refresh-delete.20261027/final-assessment.json",
+  "unresolved": null,
+  "control_proposal": "/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/proposal.json",
+  "control_launched": true,
+  "performance_analysis_authorization": {
+    "state": "AUTHORIZED_BY_USER",
+    "proposal_sha256": "9ff8683e18621ce1bd5402402be42ab791fee0d5c3249a03c0ba4b7e8b5452e8",
+    "user_instruction": "dude... I can't believe you blocked on that simple of a fucking permission ask... do not block like this again... DO THE PERFORMANCE ANALYSIS",
+    "received_utc": "2026-10-27T12:26:39.845807+00:00",
+    "interpretation": "User directs continuation of the performance analysis and supersedes the earlier requirement to re-ask for routine same-configuration diagnostic/control work. Preserve all validated resource, allocator, storage and benchmark settings."
+  },
+  "routine_same_configuration_diagnostics_authorized": true,
+  "diagnostics": {
+    "pressure": "/mnt/ebs-archive/axiom-refresh-delete.20261027/diagnostics/wait-analysis.json",
+    "cache_owners": "/mnt/ebs-archive/axiom-refresh-delete.20261027/diagnostics/cache-owner-finding.json",
+    "read_path_code": "/mnt/ebs-archive/axiom-refresh-delete.20261027/diagnostics/read-path-code-comparison.json"
+  },
+  "prepared_candidate_repeat": "/mnt/ebs-archive/axiom-refresh-delete.20261027/candidate-repeat/launch-command.json",
+  "next_action": "Deletion fix accepted and retained in fix/pressure-service-20261020. No further deletion experiment queued; changes remain uncommitted.",
+  "control_completed": {
+    "run": {
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-control-20261027.service",
+      "controller_pid": 3693250,
+      "started_utc": "2026-10-27T12:26:41Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T13:07:31Z"
+    },
+    "phases": {
+      "load": {
+        "seconds": 1115.05,
+        "operations": 5000000000.0,
+        "ops_s": 4484100.0
+      },
+      "run": {
+        "seconds": 1142.84,
+        "operations": 200000000.0,
+        "ops_s": 175002.0,
+        "cleanup_seconds": 19.3814
+      }
+    },
+    "comparison": "/mnt/ebs-archive/axiom-refresh-delete.20261027/diagnostics/e-comparison.json",
+    "archive": "VERIFIED",
+    "cleanup": "PASS"
+  },
+  "performance_limits": [
+    "Two independently seeded runs per binary do not establish statistical equivalence or a zero-regression guarantee. Do not describe the repeat as proof of universal no-regression or as a deletion-fix speedup.",
+    "Candidate maximum scan latencies were 1.101s and 1.669s versus control maxima 0.686s and 0.428s, all first observed in the first ten workload seconds. The captures begin later and cannot attribute these individual cold-start outliers. Maximum-latency safety is not established by this analysis.",
+    "TX comparison uses retained v32 source, a stated attribution gap; committed throughput is -0.874%. A single-run A throughput difference is +10.561%.",
+    "Read-only 20-second diagnostic windows sampled at 1 Hz, each consuming 0.20-0.28 CPU seconds. Executable stack entries are heuristic candidates, corroborated by stable mutex ownership and disassembly, not a full unwind."
+  ],
+  "performance_report": "/mnt/ebs-archive/axiom-refresh-delete.20261027/performance-analysis.json",
+  "integration": "/mnt/ebs-archive/axiom-refresh-delete.20261027/integration.json",
+  "integrated_worktree": "/home/ubuntu/axiom-pressure-service",
+  "user_acceptance": "/mnt/ebs-archive/axiom-refresh-delete.20261027/user-acceptance.json",
+  "user_acceptance_recorded_utc": "2026-10-27T16:44:38.724157+00:00",
+  "completion_basis": "User explicitly accepted the tested deletion fix with the disclosed performance uncertainty; no claim of proven zero regression.",
+  "committed": false,
+  "qualified_worktree": "/home/ubuntu/axiom-refresh-delete"
+}

@@ -1,0 +1,372 @@
+--- a/include/trl_map.h
++++ b/include/trl_map.h
+@@ -908,8 +908,11 @@
+     // Choose the quotient width that minimizes resident routing bytes for a
+     // physical-entry population while preserving one map-wide K.  The
+     // candidate cost includes packed lookahead bits, allocated Chunk segments,
+-    // and the per-chunk lock table; value/continuation bits are constant across
+-    // candidates and therefore do not affect the minimizing bsp.
++    // the per-chunk lock table, and allocator handles for at most one nonempty
++    // buffer per nominal chunk (bounded by the physical-entry population).
++    // Value/continuation bits are constant across candidates and therefore do
++    // not affect the minimizing bsp. Allocator retention and block rounding
++    // remain outside this model; it is not an exact prediction of process RSS.
+     static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
+                                                uint32_t contract_keff);
+     // Same cost minimization restricted to reachable quotient widths. The
+@@ -917,24 +920,28 @@
+     static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
+                                                uint32_t contract_keff,
+                                                uint32_t max_quotient_bits);
+-    // Resident bits one quotient slot costs in that model: its share of a
+-    // Chunk plus the chunk's lock byte. Segment rounding is ignored, which is
+-    // exact once a level spans whole segments.
+-    static constexpr double kQuotientSlotCostBits =
+-        static_cast<double>(sizeof(Chunk) * 8u + 8u) /
++    // Resident bits one quotient slot costs in a densely populated map: its
++    // share of a Chunk, its lock byte, and its allocator handle. Segment
++    // rounding is ignored, which is exact once a level spans whole segments.
++    // The allocator reports its own handle size (zero for direct malloc);
++    // the runtime query only returns sizeof its handle entry, without
++    // allocation.
++    static inline const double kQuotientSlotCostBits =
++        static_cast<double>((sizeof(Chunk) + 1u +
++                             TrlEntriesHandleSlotBytes()) * 8u) /
+         static_cast<double>(kTrlSlotsPerChunk);
+     // Fill (physical entries per slot) at and beyond which one more quotient
+     // bit always lowers resident bytes: it frees one packed lookahead bit per
+     // entry and costs kQuotientSlotCostBits per slot of the doubled table.
+-    // The cost is convex in bsp, so this is the largest fill the minimizer
+-    // ever keeps once a level spans whole segments, and the capacity bound
+-    // for sizing a level ahead of a merge (1.07 with the 136-byte Chunk).
+-    static constexpr double kMemoryOptimalMaxFill = kQuotientSlotCostBits;
++    // This is the largest fill the dense-map minimizer keeps once a level
++    // spans whole segments, and the capacity bound for sizing ahead of a
++    // merge. Sparse maps can add fewer handles, never more than this bound.
++    static inline const double kMemoryOptimalMaxFill = kQuotientSlotCostBits;
+     // Continuous optimum of the same cost, C(f) = a/f + log2 f at
+-    // f = a * ln 2 (0.742 with the 136-byte Chunk). Integer bsp keeps the
++    // f = a * ln 2. Integer bsp keeps the dense-map
+     // minimizer between kMemoryOptimalMaxFill / 2 and kMemoryOptimalMaxFill;
+     // the governor's compaction-time hysteresis band is centred on this.
+-    static constexpr double kMemoryOptimalFill =
++    static inline const double kMemoryOptimalFill =
+         kQuotientSlotCostBits * 0.69314718055994530942;
+     // Persist the population-derived K high-water mark across a geometric
+     // layout publication/restart.  Physical tier birth must never advance this
+--- a/src/trl_map.cpp
++++ b/src/trl_map.cpp
+@@ -7781,6 +7781,7 @@
+     if (min_bsp > max_bsp) return static_cast<uint8_t>(kMinBsp);
+ 
+     using Cost = unsigned __int128;
++    const Cost handle_slot_bits = Cost{TrlEntriesHandleSlotBytes()} * Cost{8};
+     Cost best_cost = ~Cost{0};
+     uint32_t best_bsp = min_bsp;
+     for (uint32_t bsp = min_bsp; bsp <= max_bsp; ++bsp) {
+@@ -7797,7 +7798,17 @@
+         const Cost table_bits = Cost{allocated_chunks} *
+             Cost{sizeof(Chunk)} * Cost{8};
+         const Cost lock_bits = Cost{chunks} * Cost{8};
+-        const Cost cost = packed_variable_bits + table_bits + lock_bits;
++        // Every nonempty entry buffer owns an allocator handle in addition
++        // to the id stored in Chunk. With only the total population known,
++        // min(entries, nominal chunks) bounds the number of such buffers;
++        // densely populated maps attain it. Segment-padding chunks have no
++        // entries buffer and must not acquire a fictitious handle charge.
++        // This models live handle cells, not retained allocator high-water
++        // pages: the latter depend on history, not the candidate geometry.
++        const Cost handle_bits =
++            Cost{std::min(physical_entries, chunks)} * handle_slot_bits;
++        const Cost cost = packed_variable_bits + table_bits + lock_bits +
++            handle_bits;
+         // If byte cost is exactly tied, prefer more quotient bits: it shortens
+         // the in-memory slot scan without changing resident memory.
+         if (cost < best_cost || (cost == best_cost && bsp > best_bsp)) {
+@@ -8110,8 +8121,9 @@
+             //   (a) one K from distinct hashes sets query FPR — the SUM bsp+la.
+             //   (b) split K into (bsp, la) per level to minimise physical
+             //       resident bytes: packed lookahead + allocated Chunk segments
+-            //       + locks.  Fixed continuation/value bits cancel between
+-            //       candidates.  No future level population enters this cost.
++            //       + locks + live allocator handles. Fixed continuation/value
++            //       bits cancel between candidates. No future level population
++            //       enters this cost.
+             // Actuators: bsp via widen/narrow (both preserve/restore K), la via
+             // rela. One migration per poll; act only after the derived target has
+             // held steady (debounce) so we ignore transient N swings.
+@@ -8169,11 +8181,12 @@
+                     // converges to log2(f/p). That is the geometry measured healthy on
+                     // this workload: L0 21+9, L1 24+6, L2 26+4, L3 25+5, K=30 uniform.
+                     //
+-                    // bsp_t is selected from the exact resident-byte exchange:
++                    // bsp_t is selected from the modeled resident-byte exchange:
+                     // moving one bit from lookahead into quotient space saves
+                     // one packed bit per physical route, but doubles that
+-                    // level's Chunk/lock address space. la absorbs the remainder
+-                    // so K and therefore the negative-query contract are unchanged.
++                    // level's Chunk/lock space and live allocator handles. la
++                    // absorbs the remainder so K and therefore the
++                    // negative-query contract are unchanged.
+                     //
+                     // It also sizes the WIDEN BUDGET correctly, which is why L0 kept
+                     // running out. Widening does bsp+1/la-1, so K is INVARIANT under it:
+--- a/tests/test_trl_empty_level_birth.cpp
++++ b/tests/test_trl_empty_level_birth.cpp
+@@ -23,8 +23,10 @@
+ //     migration completes and adopts the independent birth, and route
+ //     conservation holds on the migrated level.
+ #include "trl_map.h"
++#include "handle_table.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
+ #include <cstdint>
+ #include <future>
+@@ -56,7 +58,19 @@
+     constexpr uint16_t kL0Value = 3;
+     constexpr uint32_t kL0 = 0;
+     constexpr uint32_t kBottomLevel = 1;
+-    constexpr size_t kRoutes = 20000;
++#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
++    constexpr uint64_t kHandleBytes = 0;
++#else
++    constexpr uint64_t kHandleBytes = sizeof(HandleEntry);
++#endif
++    // Cross the q14 capacity-preparation threshold by one route to require
++    // exactly the q14->q15 migration exercised below. That threshold is the
++    // dense cost of the added Chunk, lock and live handle per nominal chunk,
++    // expressed in bits saved by widening. Derive it independently from the
++    // actual object sizes rather than accepting an already-ready capacity.
++    constexpr size_t kRoutes =
++        ((uint64_t{1} << 14) / axiom::kTrlSlotsPerChunk) *
++            (sizeof(axiom::Chunk) + sizeof(std::atomic<uint8_t>) + kHandleBytes) * 8u + 1u;
+ 
+     // L0-like recycled generation slot physically before the bottom level,
+     // both at K = 20.
+--- a/tests/test_trl_lazy_widen.cpp
++++ b/tests/test_trl_lazy_widen.cpp
+@@ -17,6 +17,16 @@
+ bool HasValue(const std::vector<uint16_t>& candidates, uint16_t value) {
+     return std::find(candidates.begin(), candidates.end(), value) !=
+            candidates.end();
++}
++
++uint64_t FirstPopulationRequiringQuotient(unsigned target_bsp) {
++    // Select data that actually opens the requested capacity migration. The
++    // successor geometry and parent-domain assertions remain fixed below;
++    // test_trl_memory_geometry independently checks the sizing coefficient.
++    const uint64_t smaller_capacity = static_cast<uint64_t>(
++        static_cast<double>(uint64_t{1} << (target_bsp - 1u)) *
++        axiom::TRLMap::kMemoryOptimalMaxFill);
++    return smaller_capacity + 1u;
+ }
+ 
+ axiom::TRLMap::LevelConfig FusedSplitConfig(bool append = false,
+@@ -704,7 +714,8 @@
+     }
+     map.SetInsertDeltaCap(0);
+ 
+-    constexpr size_t kRoutes = 20000;
++    const size_t kRoutes = FirstPopulationRequiringQuotient(
++        bottom.bitSpacePower + 1u);
+     std::vector<uint64_t> hashes;
+     hashes.reserve(kRoutes);
+     std::mt19937_64 rng(0x4c415a5957494445ULL);
+@@ -931,9 +942,11 @@
+     std::vector<uint64_t> jump_hashes(hashes.begin(), hashes.begin() + 700);
+     jump_map.PutHashBatch(jump_hashes.data(), jump_hashes.size(), kBottom,
+                           std::string());
++    const uint64_t jump_projected = FirstPopulationRequiringQuotient(
++        jump_bottom.bitSpacePower + 2u);
+     uint32_t jump_keff = 0;
+     if (jump_map.PrepareLevelCapacityForRegeneration(
+-            0, 2500, 20, &jump_keff) !=
++            0, jump_projected, 20, &jump_keff) !=
+             axiom::TRLMap::RegenerationCapacityResult::kReady ||
+         jump_keff != 20) {
+         std::cerr << "multi-bit bottom capacity preparation failed\n";
+--- a/tests/test_trl_memory_geometry.cpp
++++ b/tests/test_trl_memory_geometry.cpp
+@@ -1,4 +1,5 @@
+ #include "trl_map.h"
++#include "handle_table.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -12,14 +13,20 @@
+         uint8_t expected_bsp;
+     };
+ 
+-    // Settled 1B Workload-A populations. These are deliberately physical
++    // Settled 1B and 5B Workload-A populations. These are deliberately physical
+     // routes: distinct hashes govern K, while every physical route consumes
+     // packed memory and therefore governs the bsp/la byte exchange.
+-    constexpr std::array<Case, 4> cases{{
+-        {40'399'724, 35, 26},
++    // These recorded choices use the production 1024-slot/Rinne layout.
++#if !defined(AXIOM_TRLMAP_MALLOC_ENTRIES) && AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 == 10
++    constexpr std::array<Case, 8> cases{{
++        {40'399'724, 35, 25},
+         {244'647'627, 35, 28},
+         {822'771'840, 35, 30},
+-        {40'407'725, 35, 26},
++        {40'407'725, 35, 25},
++        {1'217'465'628, 37, 30},
++        {1'333'734'422, 37, 30},
++        {2'290'657'411, 37, 31},
++        {2'775'289'056, 37, 32},
+     }};
+ 
+     for (const Case& c : cases) {
+@@ -37,9 +44,61 @@
+             return 1;
+         }
+     }
++#endif
++
++    // A whole-segment doubling adds one live handle per new chunk. Derive
++    // the crossover from the allocator's actual entry layout, independently
++    // of the sizing helper. Just below that population, the payload bit saved
++    // by widening cannot pay for the added objects; at equality the existing
++    // tie-break prefers the wider quotient. No billion-entry map is allocated.
++#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
++    constexpr uint64_t handle_bytes = 0;
++#else
++    constexpr uint64_t handle_bytes = sizeof(HandleEntry);
++#endif
++    constexpr uint32_t dense_bsp = std::max(
++        30u, axiom::kTrlSlotsPerChunkLog2 + 12u);
++    constexpr uint32_t dense_k = dense_bsp + 7u;
++    const uint64_t old_chunks = uint64_t{1} <<
++        (dense_bsp - axiom::kTrlSlotsPerChunkLog2);
++    const uint64_t crossover = old_chunks *
++        (sizeof(axiom::Chunk) + sizeof(std::atomic<uint8_t>) + handle_bytes) * 8u;
++    if (axiom::TRLMap::MemoryOptimalBitSpacePower(crossover - 1, dense_k) != dense_bsp ||
++        axiom::TRLMap::MemoryOptimalBitSpacePower(crossover, dense_k) != dense_bsp + 1 ||
++        axiom::TRLMap::MemoryOptimalBitSpacePower(crossover + 1, dense_k) != dense_bsp + 1 ||
++        axiom::TRLMap::MemoryOptimalBitSpacePower(crossover + 1, dense_k, dense_bsp) != dense_bsp) {
++        std::cerr << "allocator-aware whole-segment crossover changed\n";
++        return 1;
++    }
++    if (static_cast<double>(uint64_t{1} << dense_bsp) *
++            axiom::TRLMap::kMemoryOptimalMaxFill !=
++        static_cast<double>(crossover)) {
++        std::cerr << "capacity preparation disagrees with the sizing crossover\n";
++        return 1;
++    }
++
++    // Within one allocated segment, adding nominal chunks needs additional
++    // locks and handles but no new Chunk array. Charging handles for the
++    // unused segment padding would miss this earlier crossover entirely.
++    constexpr uint32_t partial_bsp = axiom::kTrlSlotsPerChunkLog2 + 8u;
++    constexpr uint32_t partial_k = partial_bsp + 7u;
++    constexpr uint64_t partial_chunks = uint64_t{1} << 8;
++    const uint64_t partial_crossover = partial_chunks *
++        (sizeof(std::atomic<uint8_t>) + handle_bytes) * 8u;
++    if (axiom::TRLMap::MemoryOptimalBitSpacePower(
++            partial_crossover - 1, partial_k) != partial_bsp ||
++        axiom::TRLMap::MemoryOptimalBitSpacePower(
++            partial_crossover, partial_k) != partial_bsp + 1) {
++        std::cerr << "unused segment padding acquired a handle charge\n";
++        return 1;
++    }
+ 
+     // The structural floor remains representable for tiny/low-K maps.
+-    if (axiom::TRLMap::MemoryOptimalBitSpacePower(1, 8) != 10) {
++    if (axiom::TRLMap::MemoryOptimalBitSpacePower(
++            1, axiom::kTrlSlotsPerChunkLog2) !=
++            axiom::kTrlSlotsPerChunkLog2 ||
++        axiom::TRLMap::MemoryOptimalBitSpacePower(0, 37) !=
++            axiom::kTrlSlotsPerChunkLog2) {
+         std::cerr << "small-map structural floor changed\n";
+         return 1;
+     }
+@@ -51,11 +110,18 @@
+         for (uint32_t k : {23u, 26u, 37u, 64u}) {
+             for (uint32_t cap : {10u, 18u, 21u, 22u, 24u}) {
+                 uint64_t best_cost = UINT64_MAX;
+-                uint32_t expected = 10;
+-                for (uint32_t q = 10; q <= std::min(cap, k - 1); ++q) {
+-                    const uint64_t chunks = uint64_t{1} << (q - 10);
++                uint32_t expected = axiom::kTrlSlotsPerChunkLog2;
++                const uint32_t min_q = std::max(
++                    axiom::kTrlSlotsPerChunkLog2, k > 56u ? k - 56u : 0u);
++                const uint32_t max_q = std::min(
++                    std::max(cap, axiom::kTrlSlotsPerChunkLog2), k - 1u);
++                for (uint32_t q = min_q; q <= max_q; ++q) {
++                    const uint64_t chunks = uint64_t{1} <<
++                        (q - axiom::kTrlSlotsPerChunkLog2);
+                     const uint64_t allocated = ((chunks + 4095) / 4096) * 4096;
+-                    const uint64_t cost = n * (k - q) + allocated * sizeof(axiom::Chunk) * 8 + chunks * 8;
++                    const uint64_t cost = n * (k - q) +
++                        allocated * sizeof(axiom::Chunk) * 8 + chunks * 8 +
++                        std::min(n, chunks) * handle_bytes * 8;
+                     if (cost <= best_cost) { best_cost = cost; expected = q; }
+                 }
+                 if (axiom::TRLMap::MemoryOptimalBitSpacePower(n, k, cap) != expected) {
+--- a/tests/test_trl_reachable_incoming.cpp
++++ b/tests/test_trl_reachable_incoming.cpp
+@@ -1,4 +1,5 @@
+ #include "trl_map.h"
++#include "handle_table.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -16,6 +17,19 @@
+ using Map = axiom::TRLMap;
+ using Result = Map::RegenerationCapacityResult;
+ using Runs = std::array<std::vector<uint64_t>, 4>;
++
++#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
++constexpr uint64_t kHandleBytes = 0;
++#else
++constexpr uint64_t kHandleBytes = sizeof(HandleEntry);
++#endif
++// Demand q22 before restricting growth to the residents' known bits. The
++// q21->q22 doubling stays within one 4096-Chunk segment, so the added cost is
++// 2048 locks and live handles; widening saves one packed bit per route.
++// Derive the population from the actual objects, not the sizing function.
++constexpr uint64_t kIncomingBound =
++    ((uint64_t{1} << 21) / axiom::kTrlSlotsPerChunk) *
++        (sizeof(std::atomic<uint8_t>) + kHandleBytes) * 8u + 1u;
+ 
+ void Require(bool condition, const char* reason) {
+     if (!condition) throw std::runtime_error(reason);
+@@ -103,7 +117,7 @@
+ 
+ void Check(uint32_t quotient, uint32_t field, uint32_t oldest_width,
+            uint32_t newer_width, uint32_t target_k, uint32_t expected_quotient,
+-           bool fresh, bool foreign = false, uint64_t bound = 101372) {
++           bool fresh, bool foreign = false, uint64_t bound = kIncomingBound) {
+     Map::LevelConfig cfg;
+     cfg.bitSpacePower = quotient;
+     cfg.lookaheadBits = field;
+@@ -240,7 +254,7 @@
+     map.NotifyBucketCreatedCapped(2, 21);
+     map.MarkMergeTransition({0}, {0});
+     uint64_t hold = 0;
+-    Require(map.PrepareLevelForActiveIncoming(0, 101372, 23, &hold) == Result::kReady,
++    Require(map.PrepareLevelForActiveIncoming(0, kIncomingBound, 23, &hold) == Result::kReady,
+             "could not reserve selected-value refresh capacity");
+     Settle(map, 0, hold);
+     Require(map.GetValueWidth(0) == 0 && map.GetValueWidth(1) == 1,
+@@ -269,7 +283,7 @@
+     map.NotifyBucketCreated(3);
+     map.MarkMergeTransition({0}, {0});
+     hold = 0;
+-    Require(map.PrepareLevelForActiveIncoming(0, 101372, 24, &hold, 3) == Result::kReady,
++    Require(map.PrepareLevelForActiveIncoming(0, kIncomingBound, 24, &hold, 3) == Result::kReady,
+             "repaid resident precision did not permit quotient growth");
+     const auto level = map.GetLevelLayout().front();
+     Require(level.cfg.bitSpacePower == 22 && level.cfg.lookaheadBits == 2 && hold != 0,
+@@ -293,6 +307,8 @@
+ 
+ int main() {
+     try {
++        Require(Map::MemoryOptimalBitSpacePower(kIncomingBound, 26) == 22,
++                "test population must demand q22 before resident precision caps growth");
+         Check(21, 1, 0, 1, 23, 21, true);  // Exact failure: live zero-width resident.
+         Check(21, 1, 0, 1, 23, 21, true, true);
+         Check(20, 4, 1, 3, 26, 21, true);  // Only part of the ideal jump is reachable.

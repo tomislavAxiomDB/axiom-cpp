@@ -1,0 +1,357 @@
+{
+  "utc": "2026-10-23T15:58:47.752849+00:00",
+  "scope": "Read-only history/source audit; no changes, builds, captures or benchmarks. Current1x and2x use identical v32 binary.",
+  "baseline": "bb5a2cc September22",
+  "unchanged_files": {
+    "lib/rinne/include/handle_table.h": true,
+    "lib/rinne/include/pool_allocator.h": true,
+    "lib/rinne/src/pool_allocator.cpp": true,
+    "lib/rinne/include/decommit_queue.h": true,
+    "lib/rinne/include/pin_table.h": true,
+    "lib/rinne/include/vma_name.h": true,
+    "fence_codec_after_Slice_rename": true
+  },
+  "unchanged_functions": [
+    {
+      "file": "include/trl_map.h",
+      "section": "struct Chunk {",
+      "same_as_september": true,
+      "current_sha256": "7ffe2bdeccba15ebd67c4f4143b564769d46f60d89a6b3d3f95d0c490156987a"
+    },
+    {
+      "file": "src/trl_map.cpp",
+      "section": "static inline size_t RoundUpTo16",
+      "same_as_september": true,
+      "current_sha256": "dc1c439efdbe949bf24e1b2ba009902f83b4471cea63f6ca17e749c25313944f"
+    },
+    {
+      "file": "src/trl_map.cpp",
+      "section": "static bool TrlShrinkEntriesDisabled",
+      "same_as_september": true,
+      "current_sha256": "1570c65ccf34c50fdf0d840d3a2c7c571f4accd97c83613a91d184af49e02255"
+    }
+  ],
+  "findings": [
+    {
+      "finding": "Latest uncommitted v32 src/trl_map.cpp change only projects provenance with one uint64 word for <=64 source positions. Persistent layout, chunk size and allocation sizing unchanged.",
+      "sources": [
+        "src/trl_map.cpp:13661",
+        "src/trl_map.cpp:13810"
+      ]
+    },
+    {
+      "finding": "Global K/FPR formula and Chunk136B/1024-slot representation predate September. Current memory-cost formula adds a reachable quotient cap, preserving older live fingerprint evidence, but otherwise uses same N*lookahead+Chunk/lock cost.",
+      "sources": [
+        "src/trl_map.cpp:7734",
+        "src/trl_map.cpp:7761",
+        "src/trl_map.cpp:5879",
+        "include/trl_map.h:120"
+      ]
+    },
+    {
+      "finding": "Preexisting byte model omits24B per live Rinne HandleEntry,4B reversehandle and1/8B allocator bitmap per allocated block, size-class/payload rounding and slab frontier effects. These are counted by measuredRSS, but not by MemoryOptimalBitSpacePower. Hence its label is not proof of minimum actualRSS.",
+      "sources": [
+        "src/trl_map.cpp:7796",
+        "lib/rinne/include/handle_table.h:42",
+        "lib/rinne/include/pool_allocator.h:136",
+        "lib/rinne/src/pool_allocator.cpp:198"
+      ]
+    },
+    {
+      "finding": "Handle table reuses freedIDs but has no runtime page-discard or shrinking path. Native highwater retained capacity exists in both budgets and September; reopened table is mostly live entries. Narrowing can reduce future/fresh-open footprint but does not automatically decommit already touched handle-table pages.",
+      "sources": [
+        "lib/rinne/include/handle_table.h:380",
+        "lib/rinne/include/handle_table.h:415",
+        "lib/rinne/include/handle_table.h:64"
+      ]
+    },
+    {
+      "finding": "PostSeptember order-index reservation reduces records admitted at same pipeline budget. Current reserve2*records*sizeof(OrderEntry),with12B OrderEntry,pluspiece/state overhead. Exact retained minimum-grant model and observedmedian:652576Sept to573664current records/set. This alters producedrun sizes and subsequent compaction history; alone it does not prove exact whole routing-distribution delta. Reservation provides scan-progress workspace and must not simplybe removed.",
+      "sources": [
+        "include/memtable.h:1119",
+        "include/memtable.h:1163",
+        "src/database.cpp:10279",
+        "bench/checkpoints/20261020-pressure-service/geometric-v24-memtable-reservation-diagnosis.json",
+        "bench/checkpoints/20261020-pressure-service/memtable-capacity-v30-capacity-model.json"
+      ],
+      "commit": "51fba7f initiallyfundedindex;latermergeworkspacereservation included"
+    },
+    {
+      "finding": "PostSeptember typedrecordsequence/typevarint expands SSTrecords, but not TRLMap per-routefields. Exact retaineddiagnosis:146.2975 to151.717bytes/record,+3.7044%;4KiBpageholds28 to27records. Morepages require morefences; encoding algorithm unchangedexcepttypeidentifier rename. Current2x actuallyhas larger fencecost than1x, so fencesdo notcause1xminus2x routingincrease.",
+      "sources": [
+        "include/record_format.h:62",
+        "src/flush.cpp:786",
+        "include/fence_restart.h",
+        "bench/checkpoints/20261020-pressure-service/record-format-size-diagnosis.json"
+      ]
+    },
+    {
+      "finding": "Reopened1x and2x showzero staging/retiring/duplicateentries,zeroemptytable andsegment-slackbytes; rollback-native2x state is notusedtojudgevalidfinalFPR/BPE. Native/reopen distinction preserved.",
+      "sources": [
+        "final-a-comparison.json",
+        "a5b/reopen-memory-samples.tsv"
+      ]
+    },
+    {
+      "finding": "Confirmed preexisting allocator waste: retired slab is madvised then immediately re-touched to write an intrusive free-list pointer. Each current free-list slab therefore retains at least one private page absent swapping, despite no live payload. Slab regions are page-aligned/disjoint; no later free-list discard exists. Out-of-linefree-list storage can remove repeatedfaultsandresidentpages, but mustpreserve discard-beforepublication andpinreclamation invariants.",
+      "sources": [
+        "lib/rinne/src/pool_allocator.cpp:130",
+        "lib/rinne/src/pool_allocator.cpp:245",
+        "lib/rinne/src/pool_allocator.cpp:270",
+        "lib/rinne/src/pool_allocator.cpp:2256",
+        "lib/rinne/src/pool_allocator.cpp:2263",
+        "lib/rinne/src/pool_allocator.cpp:2554"
+      ],
+      "new_since_september": false,
+      "measurement_caveat": "Atleastone4KiBpagepernode afterwritewithoutswapping;THPcanincreaseresidentgranularity;counterandphysicalsamplingare nonatomic. Currenthosthasnoswap."
+    }
+  ],
+  "settled_memory_evidence": {
+    "control": {
+      "memory-samples.tsv": {
+        "rinne_handle_live": 8466432,
+        "rinne_handle_peak_live": 10829840,
+        "rinne_handle_max_issued": 12001665,
+        "rinne_hte_highwater_bytes": 288043008,
+        "rinne_handle_table_rss_kib": 281292,
+        "routing_buffer_used_bytes": 5361012101,
+        "routing_buffer_cap_bytes": 5437407552,
+        "routing_entries": 5150609791,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "routing_empty_table_bytes": 0,
+        "routing_segment_slack_bytes": 0,
+        "handle_table_rss_minus_24_bytes_per_live_handle": 84848640
+      },
+      "reopen-memory-samples.tsv": {
+        "rinne_handle_live": 8462336,
+        "rinne_handle_peak_live": 8466454,
+        "rinne_handle_max_issued": 8468417,
+        "rinne_hte_highwater_bytes": 203243520,
+        "rinne_handle_table_rss_kib": 198480,
+        "routing_buffer_used_bytes": 5360792695,
+        "routing_buffer_cap_bytes": 5437156544,
+        "routing_entries": 5150556353,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "routing_empty_table_bytes": 0,
+        "routing_segment_slack_bytes": 0,
+        "handle_table_rss_minus_24_bytes_per_live_handle": 147456
+      },
+      "reopened_route_record": {
+        "line_number": 434,
+        "bytes": 6906565104,
+        "bytes_without_fences": 6906565104,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 5747191808,
+        "topology_allocation_bytes": 1159373296,
+        "topology_malloc_allocation_bytes": 8495600,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 7360056,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 933709,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 54528,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 8348037,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 1150877696,
+        "chunk_segment_allocation_bytes": 1150877696,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 16560,
+        "chunk_directory_allocation_bytes": 16736,
+        "chunk_directory_allocator_overhead_bytes": 176,
+        "lock_requested_bytes": 8478720,
+        "lock_allocation_bytes": 8478864,
+        "lock_allocator_overhead_bytes": 144,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 6596512960,
+        "logical_fence_bytes": 578082411,
+        "fence_encoded_bytes": 544764382,
+        "fence_overhead_bytes": 33318029,
+        "fence_inter_chunk_bytes": 792983,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 24958462,
+        "fence_sstable_id_bytes": 97544,
+        "fence_chunk_struct_bytes": 7469040,
+        "fence_chunks": 186726,
+        "fence_buckets": 12,
+        "bucket_metadata_requested_bytes": 584715621,
+        "bucket_metadata_usable_bytes": 589440920,
+        "bucket_metadata_allocation_bytes": 592428928,
+        "bucket_metadata_allocations": 373501,
+        "bucket_metadata_fence_image_requested_bytes": 546911144,
+        "bucket_metadata_fence_image_usable_bytes": 547897760,
+        "bucket_metadata_fence_image_allocation_bytes": 549391568,
+        "bucket_metadata_unique_fence_images": 186726,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 7498994032,
+        "physical_routes": 5150556353,
+        "distinct_hashes": 5067126962,
+        "bpe_physical_route": 10.727485935,
+        "bpe_without_fences": 10.727485935,
+        "fence_bpe_physical": 0.92017854,
+        "logical_fence_bits_per_route": 0.897895095,
+        "bpe_with_fences": 11.647664474,
+        "buffer_used_bytes": 5360792695,
+        "buffer_cap_bytes": 5437156544,
+        "table_bytes": 1150877696,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 8478720,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    },
+    "candidate": {
+      "memory-samples.tsv": {
+        "rinne_handle_live": 6397952,
+        "rinne_handle_peak_live": 8982555,
+        "rinne_handle_max_issued": 9760385,
+        "rinne_hte_highwater_bytes": 234250240,
+        "rinne_handle_table_rss_kib": 228760,
+        "routing_buffer_used_bytes": 5201409911,
+        "routing_buffer_cap_bytes": 5272883328,
+        "routing_entries": 5166239128,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "routing_empty_table_bytes": 0,
+        "routing_segment_slack_bytes": 0,
+        "handle_table_rss_minus_24_bytes_per_live_handle": 80699392
+      },
+      "reopen-memory-samples.tsv": {
+        "rinne_handle_live": 6389760,
+        "rinne_handle_peak_live": 6397968,
+        "rinne_handle_max_issued": 6400065,
+        "rinne_hte_highwater_bytes": 153604096,
+        "rinne_handle_table_rss_kib": 150004,
+        "routing_buffer_used_bytes": 5197891852,
+        "routing_buffer_cap_bytes": 5269210400,
+        "routing_entries": 5165254258,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "routing_empty_table_bytes": 0,
+        "routing_segment_slack_bytes": 0,
+        "handle_table_rss_minus_24_bytes_per_live_handle": 249856
+      },
+      "reopened_route_record": {
+        "line_number": 522,
+        "bytes": 6391644672,
+        "bytes_without_fences": 6391644672,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 5516214272,
+        "topology_allocation_bytes": 875430400,
+        "topology_malloc_allocation_bytes": 6423040,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 7213128,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 1141251,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 44800,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 8371899,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 869007360,
+        "chunk_segment_allocation_bytes": 869007360,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 12520,
+        "chunk_directory_allocation_bytes": 12672,
+        "chunk_directory_allocator_overhead_bytes": 152,
+        "lock_requested_bytes": 6410240,
+        "lock_allocation_bytes": 6410368,
+        "lock_allocator_overhead_bytes": 128,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 6144628000,
+        "logical_fence_bytes": 592668238,
+        "fence_encoded_bytes": 559342921,
+        "fence_overhead_bytes": 33325317,
+        "fence_inter_chunk_bytes": 808002,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 24871323,
+        "fence_sstable_id_bytes": 97192,
+        "fence_chunk_struct_bytes": 7548800,
+        "fence_chunks": 188720,
+        "fence_buckets": 12,
+        "bucket_metadata_requested_bytes": 599372149,
+        "bucket_metadata_usable_bytes": 604180744,
+        "bucket_metadata_allocation_bytes": 607200656,
+        "bucket_metadata_allocations": 377489,
+        "bucket_metadata_fence_image_requested_bytes": 561512528,
+        "bucket_metadata_fence_image_usable_bytes": 562497520,
+        "bucket_metadata_fence_image_allocation_bytes": 564007280,
+        "bucket_metadata_unique_fence_images": 188720,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 6998845328,
+        "physical_routes": 5165254258,
+        "distinct_hashes": 5067126962,
+        "bpe_physical_route": 9.899446343,
+        "bpe_without_fences": 9.899446343,
+        "fence_bpe_physical": 0.940438748,
+        "logical_fence_bits_per_route": 0.917930787,
+        "bpe_with_fences": 10.839885091,
+        "buffer_used_bytes": 5197891852,
+        "buffer_cap_bytes": 5269210400,
+        "table_bytes": 869007360,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 6410240,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    }
+  },
+  "remaining_uncertainty": [
+    "Full routepopulation change versusSeptember notcausallyisolatedtoone schedulerrevision; smallergenerationcapacity andchangedmergepolicies bothalterhistory.",
+    "Exactremovablephysicalmemory froma differentquotientmodel needsallocator-aware perchunkvalidation; adding24B alone is a counterfactual,notan observedfix."
+  ],
+  "free_slab_pointer_evidence": {
+    "control": {
+      "memory-samples.tsv": {
+        "free_slab_nodes": 64585,
+        "one_4KiB_page_per_node_bytes": 264540160,
+        "MiB": 252.28515625
+      },
+      "reopen-memory-samples.tsv": {
+        "free_slab_nodes": 6061,
+        "one_4KiB_page_per_node_bytes": 24825856,
+        "MiB": 23.67578125
+      }
+    },
+    "candidate": {
+      "memory-samples.tsv": {
+        "free_slab_nodes": 51968,
+        "one_4KiB_page_per_node_bytes": 212860928,
+        "MiB": 203.0
+      },
+      "reopen-memory-samples.tsv": {
+        "free_slab_nodes": 4390,
+        "one_4KiB_page_per_node_bytes": 17981440,
+        "MiB": 17.1484375
+      }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "utc": "2026-10-23T02:53:56.155158+00:00",
+  "patch": "/mnt/nvme1/axiom-pressure-service.20261020/profiling-v31/emitter-hoist.patch",
+  "change": "Only moves emit_version definition before while(true) and adds explicit size_t winner_idx parameter at all five calls. No mutable winner state moved out of loop.",
+  "lifetime_review": [
+    "All captured objects except winner_idx already have function/partition scope and outlive the key loop: writers, current SST state, chunk fences, seal state, route buffers/callbacks, input_runs/cursors, out, error, output format/base, last_key and history_group_start_page.",
+    "winner_idx is the only enclosing per-key variable referenced inside emit_version. It becomes a value parameter; no min_idx, matched_cursors, range_sequence, discard, winning_value, transformed flag or VersionRetention::Cursor is captured.",
+    "Emit reads key bytes from out.last_key after the loop has updated it. Passing winner_idx preserves the exact selected input for borrowed-record compatibility checks.",
+    "The emit_operand and finish_merge closures continue to be recreated inside each key, and pass the current winner_idx just as the old reference capture read it. Both force borrowed=false, preserving synthesized/accumulated value ownership.",
+    "Neither key nor value borrowed pointers are stored in the emitter. Calls remain synchronous; input Advance happens after emission. AsyncPageWriter still receives only output-owned buffers.",
+    "Output fsync/drain/close, errors, durable seal callbacks, insert-before-remove order and recovery publication remain inside unchanged emitter body.",
+    "The emitter closure has no owning object members; all captures are references. Constructing it earlier or destroying it later adds no data allocation, lock, RAII action or lifetime extension of captured resources."
+  ],
+  "capture_evidence": "Compared identifiers from full552-line body against variables declared in per-key prelude; only winner_idx crosses that boundary. The nested begin_record captures only emitter-local key/continues_group plus partition variables, so its lifetime remains per-emission.",
+  "reference_difference": "September compaction body at src/compaction.cpp:5518 onward emits directly inside merge loop, without emit_version closure. Current snapshot/merge/filter implementation introduced reusable emission lambda constructed within key loop; current copied closure is512+bytes. No claim all CPU delta comes from it.",
+  "tests_to_reuse": [
+    {
+      "test": "compaction_versions",
+      "why": "Multiple retained versions with descending sequences, equal-sequence duplicates, deleted/range-covered keys, large values crossing SSTs, merge resolution/refusal and current added borrowed record regression."
+    },
+    {
+      "test": "compaction_filter and compaction_filter_streaming",
+      "why": "Changed/suppressed output values force borrowed=false; filter refusal/transform semantics and route publication."
+    },
+    {
+      "test": "database_snapshots and database_snapshots_streaming",
+      "why": "Readers preserve selected versions across background merges and route visibility."
+    },
+    {
+      "test": "async_page_writer; io_retry_close",
+      "why": "Emission still copies into writer-owned output before cursor advance, drain-before-close and retry ownership."
+    },
+    {
+      "test": "Existing previous19release+19ASAN/UBSAN gate from v29 qualification",
+      "why": "Reuse exact affected correctness/recovery suite rather than invent reduced benchmark conditions."
+    }
+  ],
+  "acceptance": [
+    "Build/test must confirm lambda scope compiles and all existing semantics pass.",
+    "Candidate disassembly must place pointer initialization outside key iteration.",
+    "Representative load+A with unchanged approved configuration must improve end-to-end and preserve memory, routing, FPR and cleanup; E/originalsyncTX follow only per parent order."
+  ],
+  "status": "STAGED_ONLY_NOT_APPLIED_OR_BUILT"
+}

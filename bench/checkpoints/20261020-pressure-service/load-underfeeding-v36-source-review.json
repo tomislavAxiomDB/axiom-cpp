@@ -1,0 +1,31 @@
+{
+  "state": "SOURCE_REVIEW_PASS_PENDING_QUALIFICATION_AND_MEASUREMENT",
+  "utc": "2026-10-23T19:51:45.252786+00:00",
+  "source_manifest_sha256": "6f8026a285dabe60591c36a3f440066ecf248fefe10ecf59832915a519d242b8",
+  "changed_files": [
+    "include/flush_range_writer.h",
+    "include/flush_sort_executor.h",
+    "include/flush_witness_coordinator.h",
+    "src/flush_range_writer.cpp",
+    "src/flush_sort_executor.cpp",
+    "src/parallel_flush.cpp",
+    "tests/test_flush_executor_coordinator.cpp",
+    "tests/test_flush_range_writer.cpp",
+    "tests/test_flush_witness_coordinator.cpp"
+  ],
+  "reviewers": [
+    "root",
+    "handle_cost_patch"
+  ],
+  "checks": [
+    "Checked close precedes final descriptor acceptance",
+    "Outer immutable hash spans remain alive through Run and all-worker join on success/error/abort",
+    "All finished-but-occupied descriptors must persist before coordinator success",
+    "Routes, hash compaction, metadata publication follow full success",
+    "Intermediate SST and streaming-local hash lifetime unchanged",
+    "No new work queue, buffer, thread or configuration capacity",
+    "Exact per-ordinal enqueue delay written once and read after join",
+    "Existing correctness checks retained; added real bounded-executor progress and failure/lifetime coverage"
+  ],
+  "candidate_patch_sha256": "46e1ca57de155d86364163623830a66a0c37b777822151a19d59bbc9662a5798"
+}

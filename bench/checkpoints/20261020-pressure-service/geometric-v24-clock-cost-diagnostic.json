@@ -1,0 +1,35 @@
+{
+  "kind": "brief clock-cost diagnostic, outside benchmark process",
+  "iterations_per_sample": 100000,
+  "samples_ns_per_call": {
+    "thread_cpu": [
+      377.1309,
+      377.63585,
+      377.46651,
+      376.61917,
+      380.5637,
+      375.22079,
+      379.56725,
+      379.34849,
+      376.62988
+    ],
+    "monotonic": [
+      124.94699,
+      124.91324,
+      126.34752,
+      123.80994,
+      122.50946,
+      125.18823,
+      124.3481,
+      121.00302,
+      123.34194
+    ]
+  },
+  "median_ns_per_call": {
+    "thread_cpu": 377.46651,
+    "monotonic": 124.3481
+  },
+  "limits": "Python loop and binding overhead included in both values. The paired difference cancels shared overhead approximately; this is not a Put stack profile or an isolated engine speedup.",
+  "median_cpu_minus_wall_ns": 253.11841000000004,
+  "five_billion_puts_two_cpu_clocks_increment_seconds": 2531.1841000000004
+}

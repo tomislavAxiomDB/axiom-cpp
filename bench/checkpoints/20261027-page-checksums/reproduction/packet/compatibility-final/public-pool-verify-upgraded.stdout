@@ -1,0 +1,61 @@
+
+=== Bucket Metadata Summary ===
+Total buckets: 3
+
+Bucket: 3
+  Bucket number: 3
+  Prefix length: 2 bytes
+  Total pages: 3
+  Valid pages: 2 / 3
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 1
+    Inter-chunk separators: 0
+    Compressed chunk data: 25 bytes (0.0244141 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 1 bytes (0.000976562 KB)
+    Chunks: 65 bytes (0.0634766 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 74 bytes (0.0722656 KB, 7.05719e-05 MB)
+
+Bucket: 7
+  Bucket number: 7
+  Prefix length: 2 bytes
+  Total pages: 1
+  Valid pages: 1 / 1
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 0
+    Inter-chunk separators: 0
+    Compressed chunk data: 20 bytes (0.0195312 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 1 bytes (0.000976562 KB)
+    Chunks: 60 bytes (0.0585938 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 69 bytes (0.0673828 KB, 6.58035e-05 MB)
+
+Bucket: 19
+  Bucket number: 19
+  Prefix length: 2 bytes
+  Total pages: 16385
+  Valid pages: 2 / 16385
+  SSTables: 2
+    SSTable IDs: 0, d
+  Chunks: 2
+    Total separators (across all chunks): 0
+    Inter-chunk separators: 1
+    Compressed chunk data: 40 bytes (0.0390625 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 2049 bytes (2.00098 KB)
+    Chunks: 120 bytes (0.117188 KB)
+    Chunk separators: 2 bytes (0.00195312 KB)
+    SSTable IDs: 16 bytes (0.015625 KB)
+    Total: 2187 bytes (2.13574 KB, 0.00208569 MB)
+

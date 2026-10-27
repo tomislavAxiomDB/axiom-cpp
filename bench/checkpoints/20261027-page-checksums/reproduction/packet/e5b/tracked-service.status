@@ -1,0 +1,9 @@
+state=RUNNING
+unit=axiom-ycsb-eval-static-e5b-page-checksums-20261027.service
+service_pid=4115218
+started_utc=2026-10-27T20:04:16Z
+result_dir=/mnt/ebs-archive/axiom-page-checksums.20261027/e5b
+service_scope=user
+state=EXITED
+exit=0
+finished_utc=2026-10-27T20:45:04Z

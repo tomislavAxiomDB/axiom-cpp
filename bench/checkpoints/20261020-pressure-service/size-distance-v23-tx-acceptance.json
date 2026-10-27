@@ -1,0 +1,21 @@
+{
+  "state": "ACCEPTED",
+  "utc": "2026-10-22T13:07:19.936849+00:00",
+  "scope": "Synchronous TX performance/correctness check after accepted A and E; full5B A-F still pending.",
+  "committed_s": 62379.10970320848,
+  "peak_rss_kib": 5177920,
+  "basis": [
+    "Completed 1800-second measurement is 0.957% below v22 with peak RSS 2.256% lower.",
+    "Mean commit latency +0.969%, p95 unchanged, p99 +1.786%, p99.9 -1.695%; no substantial transaction regression demonstrated.",
+    "Native/model/reopen validation PASS, native exit0, archive hash verified; only current child retired, retained root unchanged, permissions restored."
+  ],
+  "caveat": "Independent runs; no statistical equivalence claim. TX load307.585s versus275.189s, 32.396s longer; load improvement is not claimed.",
+  "next": "Execute full fresh5B A,B,C,D,E,F serially, preserving recorded September configuration with authorized pressure/FPR differences.",
+  "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23-tx-assessment.json",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v23-completed.tar.gz",
+    "sha256": "3df4497ceb33bb0947859f9d5e4d8c1beb9e1fb0b1dfcc8ba14827426fa494c8",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23"
+  }
+}

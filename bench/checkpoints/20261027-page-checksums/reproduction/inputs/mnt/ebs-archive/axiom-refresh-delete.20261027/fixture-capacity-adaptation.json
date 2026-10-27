@@ -1,0 +1,6 @@
+{
+  "reason": "Retained fixture hardcoded projected counts 20000/40000 from an older slot-cost model; current validated capacity is higher. Initial candidate passed all 46 provenance/membership cases and then correctly rejected fixture precondition.",
+  "change": "Derive projected count as floor(slots * existing kMemoryOptimalMaxFill) + 1",
+  "production_configuration_changes": false,
+  "unchanged_acceptance": "Active epoch defers required capacity growth; exact same request succeeds after Finish; original one-route read/count invariants remain"
+}

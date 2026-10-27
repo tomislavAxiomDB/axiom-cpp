@@ -1,0 +1,7 @@
+{
+  "utc": "2026-10-23T04:51:19.064604+00:00",
+  "state": "REVIEWED_NOT_LAUNCHED",
+  "manifest_sha256": "30fe2fa7ae00d313456a8565154f49cb0a37605be162b157fd984294bd3709d7",
+  "scope": "Tracked full A-F coordinator, exact predecessor and completion checks, identity-bound stop/pause, retained final F, reports and persistent per-arm/final exports reviewed. Benchmark command/property/runner bytes unchanged.",
+  "launch_gate": "Accepted E and original synchronous TX, after the already accepted A. No full campaign or TX launched yet."
+}

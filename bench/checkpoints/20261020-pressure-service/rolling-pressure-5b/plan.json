@@ -1,0 +1,14 @@
+{
+  "order": [
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "records": 5000000000,
+  "wal": "off",
+  "authorization": "/mnt/nvme1/axiom-pressure-service.20261020/rolling-pressure-5b-direction.json",
+  "prerequisite": "Stopped rolling-off B archived and its exact child retired; permissions restored. Completed rolling-off A remains separately labeled."
+}

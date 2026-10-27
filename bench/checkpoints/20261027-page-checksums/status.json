@@ -1,0 +1,32 @@
+{
+  "state": "COMPLETE_USER_ACCEPTED",
+  "utc": "2026-10-27T20:49:43.099299+00:00",
+  "objective": "Implement simple, efficient checksummed SST pages; qualify correctness and benchmark established TX/A5B/E5B profiles without configuration changes.",
+  "user_approved_format": true,
+  "baseline": "/mnt/ebs-archive/axiom-durability-hardening.20261027",
+  "decision": {
+    "work": "One checksum calculation per finalized output page; one verification per storage read before cache admission. Cache hits reuse verified immutable pages.",
+    "choice": "Compare existing XXH3 low32 against existing Abseil CRC32C on 4092 bytes before selecting default.",
+    "constraints": "No resource-setting, allocator, cache-policy, routing, storage or shared harness changes. No per-page state/index.",
+    "acceptance": "Corruption propagation, compatibility and recovery gates, release/sanitizer gates, representative performance and cleanup/resource comparison."
+  },
+  "parent_product_complete": false,
+  "prequalification": "105/107 broad checks passed; corrected two fixtures, focused rerun passed 3/3",
+  "compatibility": "PASS raw/public x directory/pool; baseline corruption regression fails as expected",
+  "source_manifest_sha256": "876add3aa934503ec5506e7a2fe973fbd04e4a15888cbb8e89439710e7b6b499",
+  "source_files": 1012,
+  "changed_files": 28,
+  "qualification": "PASS: 107 release + 107 ASan/UBSan checks and four final-core compatibility cases",
+  "active_unit": null,
+  "active_packet": null,
+  "next_sequence": [],
+  "latest_user_direction": "When TX completes, run fresh 5B A then fresh 5B E. Preserve established settings and finish this sequence before any additional experiment.",
+  "direction_recorded_utc": "2026-10-27T18:51:35.187029+00:00",
+  "tx": "PASS: 62494.75276373151 commits/s; full lifecycle and namespace cleanup passed",
+  "a5b": "PASS lifecycle: 2208880 ops/s; -2.8487% versus accepted pre-checksum run; cause not isolated",
+  "performance_acceptance": "User accepted the observed variation; all deltas and limits remain recorded.",
+  "e5b": "PASS lifecycle: 179365 ops/s; +0.6137% versus accepted pre-checksum repeat; all E controls retained",
+  "checksum_task_complete": true,
+  "report": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261027-page-checksums/README.md",
+  "remaining_parent_work": "Branch consolidation and broader publishable-product roadmap; no commit or unrelated next-stage work performed."
+}

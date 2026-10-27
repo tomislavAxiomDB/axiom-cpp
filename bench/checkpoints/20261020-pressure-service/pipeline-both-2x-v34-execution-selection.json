@@ -1,0 +1,10 @@
+{
+  "state": "READY",
+  "reason": "Root must verify P33 cancellation, archive and namespace retirement before selecting P34.",
+  "predecessor_cancelled_packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-budget-2x-v33",
+  "selected_utc": "2026-10-23T07:01:37.769119+00:00",
+  "current_full_A_verified_and_archived": true,
+  "parent_sequence_paused_or_finished": true,
+  "scope": "User explicitly authorized BOTH aggregate1275068416 and preferred23920640; all remaining settings unchanged",
+  "prior_stop_applies_to_this_run": false
+}

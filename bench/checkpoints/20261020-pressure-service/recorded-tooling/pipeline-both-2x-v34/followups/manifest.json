@@ -1,0 +1,33 @@
+{
+  "state": "SEALED_PREPARED_NOT_SELECTED",
+  "scope": "E then original synchronous TX, both approved capacity changes only; launch and advancement require root selection and acceptance.",
+  "files": {
+    "configuration-diff.json": "6d61d7ac98cfcca060b59c828b67b557d5d49cb085fb8499109b92fa3af128d8",
+    "derivation-inputs.json": "ed1313219d4729668f5e6a64ac489d848cf253f1f31c38521440659e9ecafe72",
+    "e5b/launch-command.json": "6f4c9a0d952279041e5d9e95c924a08420655788aa6e16bb23a9d9df9ffd3823",
+    "e5b/plan.json": "0856ac9ba9dba508600e56ab8ad1d052be5474881c384a32983a0e8d1b852498",
+    "e5b/workload.properties": "ba19cb9c4636e8c0101e8156825c686231106ea0c93e18362b56dca1b41da268",
+    "finish_tx.py": "4accf81168d6662a45e94969bcd60e11c153879e508cb7462aa530fbfe1ccbf0",
+    "followup_guards_v34.py": "b32a9fc26da2b7a0a0d0b71d81e8752bf33b807bef9d8f6793dbdae1a2358200",
+    "frozen.py": "fe6e74f7873419ae55de4b759fee7a6b536732e353447111295824833edb9312",
+    "launch-commands.json": "75eb6a13334a92e44294e132d5f6f86c6aca5b0805ea0a9593185919b81fbfad",
+    "native-build.json": "7d50688892cfe8549b2f0e94effc80b4b2686bbfbccbc93276c1ae9116998426",
+    "plan.json": "e5affced8c3c33d337838ee27cea444d2f39318ed0ce65cde270baaedb3efff6",
+    "preflight-budget-2x.gdb": "9cc0c52ca6e56d6675a3261b3398bd9846335be2f96511b07002209481ce5e21",
+    "run_e.py": "84dc40c1c9991e0a8107994006fa87195a0f818599341507d05effbc8c19850a",
+    "run_tx.py": "712052598f16db19750671259eaa24dc7aa55d50f1af5b6e02e9d28973e79f8e",
+    "staging-review.json": "b8d3c6b40b843f39d0100ba00db1826ba34d14d1917ccaf8fae2eba8ae8fe084",
+    "staging-tests.json": "6ebff3e0750a92d7a74a96b27696bb0b0404b7f4ecc6be2cdccd26e4513b1ca0",
+    "test_followup_guards.py": "440648cb86eeb0adb9b68c85358b788faf18a34d2eef6162afe209319bbafbad",
+    "test_tx_validator.py": "5511a0dc8bf5dabf96c0f80be58670226ccb313976333c4968130139f8aa9217",
+    "tx/launch-command.json": "dd3bf83ae4bfb24033bee3b92cd4c06ba2b44b048b6a3c877a028be60601aeb0",
+    "tx/plan.json": "ba1bc5fa714438101e9ddc013cbc99802a8f617f380976a29ddad2eb881920ad",
+    "tx/relational_mixed_profile.json": "c1853541ed2ab7c47a58d7b276c03b95a6827df8a4695fef60b373ee12a630ca",
+    "tx/snapshot_production_profile.json": "86fb414ef4267ed0dd5da0d8a5fae434c24f1cc7107aaf91b2de111173cd3212",
+    "validate_tx_output.py": "e022f0b73ee9b72c4242e7791d997e4b69a99c0b574a28fef1e83658ecd696e3",
+    "staging-direct-checks.json": "bc36f31e32cb2c26d782d82dfac8fd8cef45c0e511f44f87a22f68a326222d5e"
+  },
+  "ycsb_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "tx_sha256": "a18bcaec80000e3213c5bdfdb8e301de643a78cdeb2d2c2f15e10011ff969405",
+  "qualification": "Existing pipeline-profile-v32 qualification and frozen binaries reused; no rebuild."
+}

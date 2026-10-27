@@ -1,0 +1,125 @@
+{
+  "utc": "2026-10-23T19:29:28.174974+00:00",
+  "state": "A_ACCEPTED_E_RUNNING",
+  "parent_objective": "Fix load underfeeding by removing avoidable work/dependencies while preserving intended KV/TX behavior, handle-cost correction, correctness and validated resource configuration.",
+  "user_priority": "E stopped; focus load before further E/TX or full matrix.",
+  "previous_candidate": "handle-cost-v35",
+  "observations": [
+    "5B load1498.13s/3.33750M/s vs retained1x v32fast1409.37/3.54768M; earlier same-v32A1509.83 andE1460.92 establishvariation, notresolution.",
+    "Candidateflushsort and rangeproductionCPU/record higherthanallretainedv32controls; code bytes unchanged in thosehotpaths.",
+    "Lowdevice1\u20133GB/s intervals121s v46s fastcontrol correlate22logicalCPUequivalents active +4.12queued; flsort3.8CPUs,route2.17.",
+    "Largestdeepmergeroutingtail0.922s v1.859; no newdeep-tailbarrierdemonstrated.",
+    "CPUprofile showsworkloadgeneration/histogram/memtable,sort,range writing prominent; earlierexistingworksetpagesfaults/sharedresourceeffectsnotyetcausallyassigned."
+  ],
+  "decision_question": "Which avoidable work or dependency prevents ready data becoming concurrent device I/O, and what preserves ordering/visibility/lifetimes while removing it?",
+  "next_checks": [
+    "Trace flush/source/caller and compaction pipelines in parallel.",
+    "Use recorded low-device windows and taskCPU/queue/wait evidence to assign actual critical owners.",
+    "Implement an evidence-supported structural fix; collect only missing discriminating measurements, not an open-ended audit."
+  ],
+  "invariants": [
+    "No allocator/worker/memory/cache/FPR/storage/scale/durabilitysettingchanges.",
+    "No false precision, lost routes, publication-before-durability, RCU/lifetimeviolations, or budgetovercommit.",
+    "Keep handle-cost model correction. No testweakening/harnesschanges.",
+    "Preserve interrupted E evidence/own-namespace cleanup; stoprequestdoesnotapplytofuturecandidate."
+  ],
+  "acceptance": "Correctness/recovery/progress+appropriate sanitizers; representative original1x5Bload+1BA againstexistingcontrols includingcleanup,CPU/device/RSS/BPE/FPR. Restoreloadthroughput with identifiedunderfeeding reduced, not merelymove waits orcosttoanotherphase. ThenE/originalsyncTX crosschecks;fullmatrixremainsunfinished.",
+  "updated_utc": "2026-10-23T21:12:57.761146+00:00",
+  "selected_dependency": "A range producer holds a shared flush executor worker while the external coordinator persists its final SST routing witness. The next queued shard sort/range producer needs that same worker; after durable data drain/fsync and checked close, the producer has no remaining required work.",
+  "evidence": {
+    "v35_final_flushes": 9140,
+    "v35_final_sstables": 36560,
+    "lanes_per_parallel_flush": 4,
+    "witness_worker_wait_seconds_approx": 786,
+    "claim_limit": "Overlapping worker-seconds, not critical-path seconds. Must demonstrate representative benefit and lower queue delay."
+  },
+  "change": "Transfer the final descriptor to the existing bounded one-slot-per-lane coordinator and return the producer. Hashes/result ownership remains in the outer FlushSortedRanges until RunCoordinated completes. Keep intermediate and streaming witnesses synchronous. Coordinator success still requires all witnesses durable before routes/metadata.",
+  "replacement_dependency_chain": [
+    "producer emits -> async pages issue/complete -> drain -> data fsync -> checked close -> final descriptor handed to existing slot -> executor worker processes independent queued tasks",
+    "external flush coordinator consumes descriptors serially using existing one-SST witness workspace -> every pending descriptor complete AND producers joined -> route batch -> canonical metadata -> parent publication/retirement"
+  ],
+  "measurement": "Optional per-lane committed-enqueue-to-worker-start nanoseconds, with distinct scalar output per lane and no new queue/allocation/capacity. Existing per-worker CPU/device/producer wait/route/recovery/RSS measurements retained.",
+  "rejected_hypotheses": [
+    "Common user key prefix is inapplicable: actual representative keys use uint64be hashed encoding. No such optimization applied.",
+    "No evidence that v35 deep routing tail causes the load regression: observed largest postproducer tail is shorter.",
+    "Do not add worker threads, buffers or pipeline budget; do not simply exchange sort/producer FIFO priority without dependency proof."
+  ],
+  "deferred_candidate": "Reuse future whole-flush hash storage as cached sort prefixes could reduce CPU passes but is not mixed into this candidate.",
+  "active_run": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-e5b-load-underfeeding-v36.service",
+    "controller_pid": 2874394,
+    "started_utc": "2026-10-23T20:34:17Z",
+    "native_pid": 2874442,
+    "native_start_ticks": 319806345,
+    "controller_start_ticks": 319805888
+  },
+  "qualification": {
+    "release_tests": 27,
+    "sanitizer_tests": 27,
+    "state": "PASS",
+    "source_manifest_sha256": "6f8026a285dabe60591c36a3f440066ecf248fefe10ecf59832915a519d242b8"
+  },
+  "binary_sha256": {
+    "/mnt/ebs-archive/axiom-load-underfeeding-v36-bin/ycsb": "65cc356f7b0366e88b457bd15ec860dd16352f9dd2c637bed8bd3ed085cc34ca"
+  },
+  "live_routing_followup": "User challenged witness persistence before live insertion. Code confirms not a durability requirement: pending bucket hides incomplete routes and source memtables remain searchable. Current hash compaction/sort conflicts only until AppendHashesToSegment copies record-ordered hashes; compression/write/fsync can potentially overlap. Preserve whole batch to avoid repeated routing chunk rebuilds; inspect memory coexistence. Read-only design during active v36; no source mutation.",
+  "load_result": {
+    "seconds": 1410.29,
+    "ops_per_second_reported": 3545380,
+    "v35_ops_per_second_reported": 3337500,
+    "v32_fast_ops_per_second_reported": 3547680,
+    "cpu_seconds": 23438,
+    "low_traffic_1_to_3_GBps_seconds": {
+      "v36": 23,
+      "v35": 120,
+      "v32_fast": 45
+    },
+    "comparison": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/load-comparison.json",
+    "claim_limit": "v35 had additional profiling; do not attribute entire difference to patch. A/E/TX acceptance remains open. Live-route overlap is only a reviewed proposal."
+  },
+  "A_result": {
+    "ops_per_second": 1584830,
+    "seconds": 630.984,
+    "native_HWM_KiB": 8494172,
+    "reopen_seconds": 152.0010822629556,
+    "native_and_reopen_FPR": 0.035683,
+    "native_routing_bpe": 10.996373687,
+    "native_with_fences_bpe": 11.916089175,
+    "acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/a5b/acceptance.json",
+    "retained_limits": [
+      "READp99+3.34%/p99.9+10.22%v35; updatep99.99improved70.5%butmaxhigher",
+      "Wholev35differencecannotbeattributedtopatchbecauseadditionalprofiling",
+      "E/TXstillmustpass"
+    ]
+  },
+  "E_interim": {
+    "load_seconds": 1420.99,
+    "load_ops_s": 3518660,
+    "measured_operations": 124829000,
+    "measured_seconds": 840,
+    "cumulative_ops_s_approx": 148610,
+    "recent_ops_s_approx": 203590,
+    "matched_v32_rate_delta_percent": -2.56,
+    "native_hwm_GiB_approx": 8.074,
+    "state": "RUNNING; do not treat interim measurements as final"
+  },
+  "E_scan_findings": {
+    "report": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/e-early-scan-comparison.json",
+    "sha256": "1a46afcf4f0da75ba67b215fc8c55fb5f172a41d3f08062cb5411972d7ee6a52",
+    "extra_shallow_run": "First measured-phase shallow flush completed at261.806s versus313.280s;575286records versus1150572. Different ending-load memory state; no test quiescing or configuration change.",
+    "matched_30M_to_40M": {
+      "control_and_candidate_runs_per_scan": 4,
+      "candidate_physical_reads_delta_percent": 5.49,
+      "control_device_read_GBps": 3.1524,
+      "candidate_device_read_GBps": 3.1618,
+      "control_cache_reserved_bytes": 254607360,
+      "candidate_cache_reserved_bytes": 127303680,
+      "control_memtable_reserved_bytes": 382730240,
+      "candidate_memtable_reserved_bytes": 510132224,
+      "owner": "Active memtable growth reservations; prepared set allocated bytes same, zero immutable/pool and zero compaction workspace/pending bytes.",
+      "limit": "Exact matched-window cache hits/misses/target/resident unavailable. Reduced charged cache capacity is consistent with extra physical reads; do not manufacture hit counters."
+    },
+    "action": "Continue E to completion, then originally requested syncTX. Record allocation issue; no intervening source/config/test changes."
+  }
+}

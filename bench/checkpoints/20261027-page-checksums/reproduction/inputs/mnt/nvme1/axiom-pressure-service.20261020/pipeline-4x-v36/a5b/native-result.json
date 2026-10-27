@@ -1,0 +1,12 @@
+{
+  "returncode": 0,
+  "elapsed_seconds": 1675.001002621837,
+  "user_seconds": 29379.773371,
+  "system_seconds": 3734.652794,
+  "peak_rss_kib": 9667672,
+  "collector": "os.wait4",
+  "minor_faults": 643206984,
+  "major_faults": 0,
+  "voluntary_context_switches": 408373999,
+  "involuntary_context_switches": 22457138
+}

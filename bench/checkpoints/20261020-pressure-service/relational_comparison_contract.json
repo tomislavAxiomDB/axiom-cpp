@@ -1,0 +1,248 @@
+{
+  "status": "PREPARATION_ONLY_NO_COMPETITOR_RUN_OR_ENGINE_CHANGE",
+  "created_utc": "2026-10-21T20:31:03.602975+00:00",
+  "user_request": "Compare Axiom with PostgreSQL and high-performance relational engines beyond memory, using real-world workloads and the supplied article about MongoDB replacements.",
+  "article": {
+    "url": "https://medium.com/the-tech-notes/mongodb-is-officially-doomed-and-michael-stonebraker-warned-us-3891a4e70139",
+    "access": "Full text supplied by user; public web preview initially incomplete.",
+    "named_alternatives": [
+      "PostgreSQL JSONB",
+      "Supabase",
+      "Neon",
+      "SQLite / Turso"
+    ]
+  },
+  "candidate_engines": [
+    {
+      "name": "PostgreSQL",
+      "role": "First native SQL comparison; normalized tables and JSONB are separate data-model arms of one engine.",
+      "source": "https://www.postgresql.org/docs/current/datatype-json.html"
+    },
+    {
+      "name": "Umbra / CedarDB",
+      "role": "High-performance relational engine designed for data beyond memory. Pin the actual product and version; do not conflate research and commercial binaries.",
+      "source": "https://umbra.db.in.tum.de/",
+      "availability": "Full-scale runtime/license not established. CedarDB Community Edition has a 64 GiB database limit.",
+      "limit_source": "https://cedardb.com/docs/licensing/"
+    },
+    {
+      "name": "MongoDB / WiredTiger",
+      "role": "Direct reference for the article, with schema validation and appropriate transactions configured, and native indexed queries.",
+      "source": "https://www.mongodb.com/docs/manual/core/schema-validation/"
+    },
+    {
+      "name": "SQLite / libSQL / Turso",
+      "role": "Embedded SQL comparison with pinned implementation; libSQL and the newer Turso Rust engine are different codebases. Measure contention and include their concurrency limits.",
+      "source": "https://github.com/tursodatabase/turso"
+    },
+    {
+      "name": "DuckDB",
+      "role": "Joins, grouping, sorting and larger-than-memory analytical queries. Report this workload class separately from short concurrent transaction throughput.",
+      "source": "https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads"
+    },
+    {
+      "name": "Supabase / Neon",
+      "role": "PostgreSQL deployment comparisons, including network, service configuration and storage. A local Postgres result does not measure these services.",
+      "sources": [
+        "https://supabase.com/docs/guides/database/overview",
+        "https://neon.com/docs/introduction/architecture-overview"
+      ],
+      "status": "No hosted account, paid resource or remote workload created."
+    }
+  ],
+  "existing_relational_reference": {
+    "summary": "/mnt/nvme1/axiom-pressure-service.20261020/relational-v16-summary.json",
+    "sha256": "5f41e08079738fc47ad7231bdff92fbafa1f95cf7a94f729a601fd474aa2f997",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-v16/ready-selection",
+    "initial_entries": 999561142,
+    "warehouses": 1922,
+    "districts_per_warehouse": 10,
+    "customers_per_district": 3000,
+    "items": 100000,
+    "initial_orders_per_district": 3000,
+    "lines_per_order": 10,
+    "stock_window": 20,
+    "stock_threshold": 20,
+    "nonempty_value_bytes": 128,
+    "mixed_profile": {
+      "measurement_seconds": 1800,
+      "profile": "relational-mixed-v1",
+      "sample_seconds": 1,
+      "seed": 20261007,
+      "transaction_callers": 96,
+      "warmup_seconds": 600,
+      "weights": {
+        "delivery": 4,
+        "new-order": 45,
+        "order-status": 4,
+        "payment": 43,
+        "stock-level": 4
+      }
+    },
+    "effective_configuration": {
+      "adaptive_memtable_bytes": 0,
+      "adaptive_memtable_shards": true,
+      "align_small_records": true,
+      "allocator": "glibc",
+      "cache_bytes": 65536,
+      "cache_idle_tail_policy": 0,
+      "cache_share_pipeline": true,
+      "coalesced_l0_flush": false,
+      "compaction_threads": 4,
+      "compression": "none",
+      "delayed_write_bps": 33554432,
+      "direct_flush_compaction": true,
+      "direct_reads": true,
+      "engine": "axiom",
+      "engine_timing_instrumentation": false,
+      "expected_entry_bytes": 128,
+      "flush_slowdown_sets": 2,
+      "flush_sort_threads": 0,
+      "flush_stop_sets": 4,
+      "flush_threads": 8,
+      "fold_idle_ms": 3000,
+      "fold_l0_min_runs": 1,
+      "fold_min_runs": 2,
+      "fused_l0_promotion": false,
+      "k_general": 8,
+      "k_l0": 8,
+      "l0_full_speed_generations": 2,
+      "l0_max_generations": 4,
+      "malloc_trim_interval_ms": 1000,
+      "max_immutable_sets": 4,
+      "memtable_bytes": 637534208,
+      "memtable_shards": 32,
+      "merge_partitions": 2,
+      "resident_pipeline_bytes": 0,
+      "rolling_bottom": true,
+      "routing_fill_target": 0.785,
+      "routing_fpr_target": 0.05,
+      "routing_initial_bits": 24,
+      "routing_lookahead_bits": 8,
+      "routing_poll_ms": 100,
+      "size_tiered": true,
+      "storage_backend": "raw",
+      "storage_path": "/dev/nvme2n1",
+      "wal": "off",
+      "wal_max_bytes": 65536,
+      "wal_max_entries": 1000,
+      "write_buffer_bytes": 11960320
+    },
+    "semantics_sources": {
+      "bench/workloads/relational_model.h": "ef21a17cf19ff268ae6d18f6570f0cb90251722ffc6f47c3575253b92809166a",
+      "bench/workloads/relational_operations.h": "1b200ce0c94d91b1f8c0416533b764b9c91db4319aa05daadc1ef3549e9a0f51",
+      "bench/workloads/relational_mixed.cpp": "ebbc406f1cc7765539585d899ed1a9144d3702e977354b355c05259104736c36",
+      "bench/workloads/relational.cpp": "ab70f6cbb0bacfc3eb74b259c7af365f53c75ec089b23d0a3a7e1cb5d30cab15",
+      "include/axiom/transaction.h": "1994ae43e36ee36c823f5e9450c41d3968244d33fd3152323940696d8ac63eef"
+    },
+    "warning": "TPC-C-style workload; one-district Delivery; not a compliant TPC-C measurement. Preserve current resource settings and complete business operations."
+  },
+  "workloads": [
+    {
+      "name": "order_processing",
+      "status": "Existing business-operation definitions available; native SQL adapter not yet implemented.",
+      "operations": {
+        "new_order": "Atomically allocate district order ID, read customer/items, update stock, insert order, order lines, customer-order index and new-order queue.",
+        "payment": "Atomically update warehouse/district/customer amounts and insert one history record with a stable operation ID.",
+        "order_status": "Find the latest order for the customer through its secondary index and return the order and line amounts from one transaction snapshot.",
+        "delivery": "Select oldest queued order in one district, update order/lines/customer, and delete queue entry atomically; protect against competing delivery and insertion.",
+        "stock_level": "Scan the last 20 orders, deduplicate their item IDs, join/read stock and count distinct items below threshold."
+      },
+      "sql_requirements": "Use typed relational tables and the required secondary indexes. Execute native SQL joins/range scans where appropriate; do not implement Postgres as a byte-key/value table and call that a relational comparison.",
+      "validation": "Reuse exact committed-order/payment totals and sampled relation checks; add small exhaustive reference-model and concurrent transaction histories for cross-engine semantics."
+    },
+    {
+      "name": "content_catalog_documents",
+      "status": "Semantic design; new representative size, payload distribution and mix require a recorded profile.",
+      "operations": [
+        "Fetch content/product by primary key",
+        "Filter by tenant, state, date and tags with ordered pagination",
+        "Update selected fields in a document and maintain indexes",
+        "Join content to authors/permissions or products to inventory/orders",
+        "Reject malformed types, duplicate identifiers and invalid references"
+      ],
+      "requirements": "Same logical documents, selectivity, returned fields, constraints and results. Include application query/validation work where the engine lacks a native feature. Measure parsing/encoding and both full-document and partial updates."
+    },
+    {
+      "name": "operational_analytics",
+      "status": "Queries to implement over shared operational data; no SQL executor is assumed to exist in Axiom.",
+      "queries": [
+        "Revenue grouped by period and product",
+        "Customer-order-order-line joins with selective and broad filters",
+        "Top customers/products with aggregation and ordering"
+      ],
+      "requirements": "Measure alone and during transactional updates; charge join/hash/sort memory and spill I/O. Require identical result semantics, snapshot definition and returned output."
+    }
+  ],
+  "capability_and_claim_gaps": [
+    {
+      "fact": "Axiom atomic batch path rejects WAL-enabled operation and sync acknowledgement.",
+      "source": "src/database_write_batch.cpp:237",
+      "code_messages": [
+        "atomic batch WAL framing is not implemented",
+        "synchronous write acknowledgement is not implemented"
+      ],
+      "consequence": "Current relational throughput is a WAL-off result. Matching crash-durable acknowledged commits requires transaction WAL framing/replay and crash verification first."
+    },
+    {
+      "fact": "Existing benchmark uses optimistic transactions with serializable=false.",
+      "source": "bench/workloads/semantic_engine.h:257 and include/axiom/transaction.h:12",
+      "consequence": "Specify snapshot/conflict/predicate semantics explicitly. Do not compare different default isolation levels as though they were identical."
+    },
+    {
+      "fact": "Public Axiom API and current workload expose typed key encoding and transactional operations, not a general SQL parser/optimizer or automatic SQL foreign-key enforcement.",
+      "source": "include/axiom/ and bench/workloads/relational_operations.h",
+      "consequence": "Count any query execution and consistency logic needed in the Axiom application path. Report missing generic features honestly."
+    }
+  ],
+  "article_claim_tests": [
+    {
+      "claim": "PostgreSQL JSONB is faster and smaller than MongoDB.",
+      "test": "Run indexed document fetch/filter/update/join workloads; measure end-to-end latency, throughput, index/data bytes, total memory and I/O across selectivities. No universal winner inferred."
+    },
+    {
+      "claim": "MongoDB cannot enforce schema or provide ACID transactions.",
+      "finding": "Categorical statement is inaccurate: both features exist. Test configured behavior and costs.",
+      "sources": [
+        "https://www.mongodb.com/docs/manual/core/schema-validation/",
+        "https://www.mongodb.com/docs/manual/core/transactions/"
+      ]
+    },
+    {
+      "claim": "Repeated field names necessarily imply large disk/RAM overhead.",
+      "finding": "WiredTiger uses collection compression and index prefix compression. Measure actual compressed disk and resident representations.",
+      "source": "https://www.mongodb.com/docs/manual/core/wiredtiger/"
+    },
+    {
+      "claim": "Guardian migration demonstrates current industry-wide abandonment.",
+      "finding": "Guardian documented its migration in November 2018. That case alone does not establish a 2026 industry trend.",
+      "source": "https://www.theguardian.com/info/2018/nov/30/bye-bye-mongo-hello-postgres"
+    },
+    {
+      "claim": "SQL eliminates application consistency work.",
+      "test": "Attempt malformed writes and orphan relationships; verify the chosen schema/constraints and include required application checks. Do not infer enforcement from a database category."
+    }
+  ],
+  "resource_and_measurement_contract": {
+    "configuration": "Preserve established Axiom allocator, workers, memory/cache/routing/FPR/compaction/storage settings. Record and reject drift before execution.",
+    "total_memory": "Common allowance must include server/client processes, database caches, query workspaces and OS page cache. New limit not selected or applied; obtain explicit approval for deviation from the existing unlimited service profile.",
+    "shared_memory": "Do not sum per-backend Postgres RSS as total memory; shared mappings would be counted repeatedly. Use process-group/cgroup accounting and resident ownership evidence.",
+    "storage": "About 5 GiB free on current NVMe filesystem at preparation time; raw NVMe retains completed F data. Prepare explicit scratch allocation before representative SQL load. No data deletion or reformat performed.",
+    "durability": "Separate volatile/nondurable, asynchronous acknowledgement and crash-durable acknowledgement. Name the actual guarantee; no silent weakening of a competitor.",
+    "client_path": "Report complete application operation latency including network/driver/encoding, retries and validation. Embedded versus server execution must be disclosed; measure client CPU and request round trips.",
+    "metrics": [
+      "committed business operations per second",
+      "per-operation mean/p50/p95/p99/p99.9 latency",
+      "conflicts and retries",
+      "whole-group memory including page cache",
+      "routing and secondary-index memory",
+      "CPU and device utilization / outstanding I/O",
+      "read/write bytes per committed operation",
+      "load/index-build and maintenance cost",
+      "shutdown and reopen time",
+      "semantic validation and crash outcomes"
+    ],
+    "execution": "Only launch after semantic checks, executable version/configuration capture, resource profile approval where required, storage readiness and predecessor evidence preservation."
+  },
+  "next_decision": "Whether the next implementation milestone is crash-durable transaction WAL/recovery before production SQL comparison, or a first comparison explicitly limited to the existing nondurable transaction mode. Recommend durability first for the article's production/ACID claims."
+}

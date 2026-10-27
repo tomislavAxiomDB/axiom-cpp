@@ -1,0 +1,33 @@
+{
+  "utc": "2026-10-22T18:15:38.735271+00:00",
+  "state": "ACCEPTED",
+  "scope": "v24 E only; v24 TX was superseded by explicit v25 optimization, not validated.",
+  "basis": [
+    "Native/reopen exit0; read errors0; memory and sharing validators PASS.",
+    "Load +3.45%, workload -2.60%, whole phase time -0.73%, deviceI/O -1.15%, RSS +1.81% versus v23 E. Retained as modest workload difference, not an E speedup.",
+    "Routing bytes +73.6MB with equal queryFPR0.035763 and mean false candidates0.036413; scan pages5.74 versus5.81.",
+    "Verified result archive, isolated child removal and retained catalog/permissions checks PASS."
+  ],
+  "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-v24-e5b-assessment.json",
+  "metrics": {
+    "load_ops_s": 3220490.0,
+    "workload_ops_s": 164587.0,
+    "peak_rss_kib": 8591144,
+    "load_workload_cleanup_seconds": 2774.0174100000004
+  },
+  "change_percent": {
+    "v23_gate": {
+      "load_ops_s": 3.445960921364133,
+      "workload_ops_s": -2.595680966781677,
+      "peak_rss_kib": 1.8147393889748509,
+      "load_workload_cleanup_seconds": -0.7326158932546956,
+      "device_total_bytes": -1.1481526383376406
+    }
+  },
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-geometric-size-v24-completed.tar.gz",
+    "sha256": "db1fb7eb2cef6b8bd5ad2ec032ef8c71fe5a30418291a87e14ac3d1a7ee6aef1",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b"
+  }
+}

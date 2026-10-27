@@ -1,0 +1,17 @@
+{
+  "state": "REVIEWED_DESIGN_PENDING_FULL_TRANSIENT_BOUND",
+  "utc": "2026-10-23T20:00:52.373658+00:00",
+  "question": "Must live TRLMap insertion wait for routing-witness durability?",
+  "answer": "No. Pending flush-bucket fencing and retained searchable memtables hide speculative routes; persistence gates final metadata/publication/input retirement, not insertion itself. Existing serial flush already inserts before page drain.",
+  "current_dependency": "Parallel witness encoding borrows record-ordered hash spans. Whole-batch hash compaction/sort mutates that storage. AppendHashesToSegment synchronously copies source hashes into its existing encoded output; later compression/write/fsync does not borrow source hashes.",
+  "candidate_design": [
+    "Recognize last descriptor only after each lane submitted final or completed empty; never wait for all producers from an intermediate callback.",
+    "After final source hashes copied, wait for ProducerFinished on every lane, establishing result completion and no remaining snapshot-array access.",
+    "Transfer/release snapshot pointer-array ownership; arena-backed first/last keys remain valid in retained memtables.",
+    "Dispatch one whole-flush route batch on existing executor while external flush caller finishes compression/write/fsync of last witness. No per-lane route batches.",
+    "Join route insertion, all producers and last persistence before metadata commit. Preserve error/abort propagation and source/WAL authority."
+  ],
+  "memory": "Snapshot arrays charged8N; routing sort temporary8E where E<=N. Releasing snapshots can fund sort workspace while witness remains live; confirm remaining route rebuild scratch also fits before implement. Current const borrowed snapshot API needs deliberate ownership change.",
+  "rejected_shortcut": "Four per-lane route inserts repeat routing chunk rebuilds and can fall below current route-parallel threshold; not work-equivalent.",
+  "live_run": "v36 original1x load+A continues unchanged; no additional source edits/builds/profiling."
+}

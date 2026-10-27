@@ -1,0 +1,59 @@
+{
+  "state": "DURABILITY_STEP_COMPLETE_AWAITING_FORMAT_REVIEW",
+  "utc": "2026-10-27T17:43:11.080343+00:00",
+  "worktree": "/home/ubuntu/axiom-pressure-service",
+  "branch": "fix/pressure-service-20261020",
+  "current_step_complete": true,
+  "parent_objective_complete": false,
+  "implemented": [
+    "Newest numeric WAL tail validation and durable repair; older/interior corruption refuses Open before log mutation",
+    "WAL-enabled column-family drop and pending-drop recovery, with synchronous tombstone acknowledgement",
+    "16 additional WAL-on feature cases, existing replay-order regression, 30 tail-recovery cases and six family-drop crash/error cases on each routing path",
+    "Corrected durable-feature documentation and carried forward the author-approved relational/graph product scope"
+  ],
+  "baseline": {
+    "tail_cases": {
+      "passed": 14,
+      "failed": 12,
+      "total": 26
+    },
+    "column_families_wal": "FAILED with old NotSupported guard",
+    "wal_replay_order": "PASS",
+    "evidence": "/mnt/ebs-archive/axiom-durability-hardening.20261027/baseline-regressions.log"
+  },
+  "validation": {
+    "release": {
+      "registered_tests": 90,
+      "result": "PASS",
+      "test_seconds": 81.50549015775323,
+      "record": "/mnt/ebs-archive/axiom-durability-hardening.20261027/qualification-release.json"
+    },
+    "sanitizer": {
+      "registered_tests": 90,
+      "result": "PASS",
+      "test_seconds": 420.09588701371104,
+      "record": "/mnt/ebs-archive/axiom-durability-hardening.20261027/qualification-sanitizer.json"
+    }
+  },
+  "configuration": "Validated benchmark/engine resource configuration and shared YCSB harness unchanged. New WAL modes are explicitly separate correctness fixtures.",
+  "performance": "No new throughput claim or representative benchmark. Changes affect startup recovery and explicit family deletion; ordinary read/write/routing algorithms and the WAL pipeline remain unchanged.",
+  "performance_preservation_record": "/mnt/ebs-archive/axiom-durability-hardening.20261027/configuration-and-path-preservation.json",
+  "limits": [
+    "Process-crash and injected-I/O checks do not establish power-loss certification.",
+    "No skip-corrupted-records recovery mode; ambiguous interior damage remains a hard Corruption error.",
+    "Newest-tail checksum failure is handled as a torn append under DUR-4; a checksum alone cannot identify whether arbitrary final-frame corruption happened after sync.",
+    "SST page checksums are a reviewed proposal only; no new page format has been implemented.",
+    "The complete product, compatibility program, CI/packaging, operability, C API, relational/graph libraries and deployment are unfinished."
+  ],
+  "next_step": {
+    "action": "Review page-checksum layout and compatibility proposal before implementing it",
+    "spec": "/home/ubuntu/axiom-pressure-service/docs/format_v2.md",
+    "requirement_source": "/home/ubuntu/axiom-pressure-service/docs/production_readiness_plan.md",
+    "requirement_quote": "Each decision gets its own short spec in `docs/` that the author reviews before the corresponding implementation starts."
+  },
+  "active_benchmark": null,
+  "active_build_or_test": null,
+  "followup_runs_queued": false,
+  "committed": false,
+  "pushed": false
+}

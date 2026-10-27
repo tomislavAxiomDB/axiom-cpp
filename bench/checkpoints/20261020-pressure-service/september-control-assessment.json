@@ -1,0 +1,119 @@
+{
+  "utc": "2026-10-22T16:37:08.415916+00:00",
+  "state": "MEASURED_PASS_REOPEN_SKIPPED",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+  "fresh_september": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+    "records": 5000000000,
+    "operations": 1000000000.0,
+    "load_ops_s": 3467860.0,
+    "workload_ops_s": 1618400.0,
+    "peak_rss_kib": 9132520,
+    "reopen": "STOPPED_AT_USER_REQUEST",
+    "device": {
+      "read_bytes": 4623288791040,
+      "write_bytes": 4320858902528,
+      "total_bytes": 8944147693568,
+      "first_sample_utc": "2026-10-22T15:52:15Z",
+      "last_sample_utc": "2026-10-22T16:26:42Z",
+      "samples": 2068,
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b/resources.jsonl",
+      "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+      "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+    },
+    "merge_inputs": {
+      "planned_input_bytes": 3174805098496,
+      "parsed_plans": 1036,
+      "completion_lines": 1037,
+      "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+    }
+  },
+  "original_september": {
+    "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A",
+    "records": 5000000000,
+    "operations": 1000000000,
+    "load_ops_s": 3474080.0,
+    "workload_ops_s": 1621390.0,
+    "device": {
+      "read_bytes": 4568812341248,
+      "write_bytes": 4266060083200,
+      "total_bytes": 8834872424448,
+      "source": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/comparison-vs-original-sharing.json",
+      "scope": "Native process sampled interval including load and cleanup; excludes separate reopen.",
+      "boundary_caveat": "Archived analysis uses wholly enclosed 250ms samples and second-resolution phase boundaries."
+    },
+    "merge_inputs": {
+      "planned_input_bytes": 3124663255040,
+      "parsed_plans": 1037,
+      "completion_lines": 1038,
+      "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+    }
+  },
+  "current_v23": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b",
+    "records": 5000000000,
+    "operations": 1000000000.0,
+    "load_ops_s": 3123920.0,
+    "workload_ops_s": 1578440.0,
+    "peak_rss_kib": 8628504,
+    "reopen": "PASS",
+    "device": {
+      "read_bytes": 4841219457024,
+      "write_bytes": 4542960230400,
+      "total_bytes": 9384179687424,
+      "first_sample_utc": "2026-10-22T13:07:36Z",
+      "last_sample_utc": "2026-10-22T13:44:55Z",
+      "samples": 2240,
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b/resources.jsonl",
+      "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+      "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+    },
+    "merge_inputs": {
+      "planned_input_bytes": 3356465778688,
+      "parsed_plans": 1171,
+      "completion_lines": 1174,
+      "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+    }
+  },
+  "fresh_vs_original_percent": {
+    "load_ops_s": -0.1790402063280072,
+    "workload_ops_s": -0.18440967318165136
+  },
+  "current_vs_fresh_percent": {
+    "load_ops_s": -9.917932096451409,
+    "workload_ops_s": -2.469105289174489,
+    "peak_rss_kib": -5.518914823071841
+  },
+  "fresh_device_io_vs_original_percent": 1.2368630113731127,
+  "current_device_io_vs_fresh_percent": 4.919775577637653,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-september-control-reopen-skipped.tar.gz",
+    "sha256": "ea3998a69dbbb7acc5075db4ccc8a0e1500e3e7a5f7fc9fa771385d36cc21f4a",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b"
+  },
+  "cleanup": {
+    "state": "PASS",
+    "namespace": "axiom-september-control-a5b.20261022",
+    "started_utc": "2026-10-22T16:35:10Z",
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-september-control-reopen-skipped.tar.gz",
+      "sha256": "ea3998a69dbbb7acc5075db4ccc8a0e1500e3e7a5f7fc9fa771385d36cc21f4a",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b"
+    },
+    "removed_entries": 23347,
+    "retained_entries": 5905,
+    "retained_allocated_bytes": 184707710976,
+    "other_files_unchanged": true,
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-22T16:35:15Z"
+  },
+  "validation": "Native exit0; complete5B load/1B A operation counts, read counters, historical validator and coherent memory/cache checks PASS. Historical reopen stopped at explicit user request; no reopen success claimed.",
+  "comparability": [
+    "Archived September source restored with benchmark namespace isolation only; original schedulerOFF/FPR2.5%.",
+    "Current v23 uses approved pressureON/FPR5%; same remaining workload and resource profile. This comparison does not isolate only merge selection.",
+    "Device counters cover native load/workload/cleanup and exclude separate reopening.",
+    "One independent run per comparison; percentages do not establish statistical significance."
+  ]
+}

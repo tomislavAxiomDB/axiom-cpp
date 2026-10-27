@@ -1,0 +1,37 @@
+{
+  "state": "REVIEW_ONLY_NOT_EXECUTED",
+  "automatic_advancement": false,
+  "validate_plans": [
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/followup_guards.py"
+  ],
+  "E_after_accepted_A": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-e5b-pipeline-profile-v32.service",
+    "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups",
+    "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_e.py.controller.log",
+    "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_e.py.controller.log",
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_e.py",
+    "e5b"
+  ],
+  "TX_build_after_accepted_E": [
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/build_tx.py"
+  ],
+  "TX_after_successful_build_and_accepted_E": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-relational-durable-v32.service",
+    "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups",
+    "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_tx.py.controller.log",
+    "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_tx.py.controller.log",
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_tx.py"
+  ],
+  "TX_archive_and_retire_after_completed_native_and_inactive_unit": [
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/finish_tx.py"
+  ]
+}

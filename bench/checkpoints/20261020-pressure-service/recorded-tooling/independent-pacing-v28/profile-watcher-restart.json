@@ -1,0 +1,7 @@
+{
+  "utc": "2026-10-22T21:06:01.280773+00:00",
+  "reason": "Early CPU capture succeeded; companion perf stat returned129 because this perf requires -e before -G. Original failure preserved. Fixed command for deep capture; early CPU capture not repeated.",
+  "old_watcher_pid": 2229867,
+  "new_watcher_pid": 2238076,
+  "benchmark_native_unchanged": 2229728
+}

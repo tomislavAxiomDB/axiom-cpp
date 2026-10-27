@@ -1,0 +1,15 @@
+{
+  "profile": "relational-mixed-v1",
+  "warmup_seconds": 600,
+  "measurement_seconds": 1800,
+  "sample_seconds": 1,
+  "seed": 20261007,
+  "weights": {
+    "new-order": 45,
+    "payment": 43,
+    "order-status": 4,
+    "delivery": 4,
+    "stock-level": 4
+  },
+  "transaction_callers": 96
+}

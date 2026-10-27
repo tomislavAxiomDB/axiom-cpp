@@ -1,0 +1,11 @@
+{
+  "request_utc": "2026-10-21T23:09:00Z",
+  "user_instruction": "ok I think we can kill this one unless you think it will produce any more useful info",
+  "status_path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v19/tracked-service.status",
+  "unit": "axiom-ycsb-eval-relational-durable-v19.service",
+  "controller_pid": 1132215,
+  "native_pid": 1132230,
+  "native_start_ticks": 303229170,
+  "scope": "This v19 run only; does not authorize stopping any successor.",
+  "decision": "Stop: repeated depth growth and approximately 60k tx/s already establish the next bottom-growth fix; preserve incomplete measurement and data."
+}

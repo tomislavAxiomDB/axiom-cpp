@@ -1,0 +1,29 @@
+{
+  "utc": "2026-10-23T03:16:54.454763+00:00",
+  "state": "QUALIFICATION_QUEUED",
+  "parent_objective": "Recover load/A without sacrificing E or original synchronous TX; then full5B A-F.",
+  "evidence": "profiling-v31/{cpu-review,kernel-findings,merge-review,stream-journal-overlap-review}.json",
+  "changes": [
+    "Hoist invariant emitter capture construction out of per-key loop",
+    "Project multi-byte routing provenance using a bounded machine word",
+    "Allow independent appends during eligible synchronous journal writes within existing128KiB/domain"
+  ],
+  "configuration": "Exact v29/31 608MiB profile; pressure on, FPR5%, sharing on, rolling on, WAL off; other settings unchanged. v30 capacity was isolated.",
+  "predecessor": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-profiling-v31/a5b",
+    "controller": 2379891,
+    "native": 2379937,
+    "started_utc": "2026-10-23T02:51:31Z"
+  },
+  "acceptance": [
+    "All correctness, recovery and sanitizer gates pass",
+    "Disassembly confirms hoist; deterministic concurrency establishes overlap and publication/lifetime/memory safety",
+    "Representative A/load improvement against existing valid baselines with cleanup, memory and routing bounds",
+    "E and original synchronous TX remain healthy before full5B A-F"
+  ],
+  "execution": "Wait exact v31 PASS, reopen/archive/retirement and inactive identities; run old-protocol negative concurrency control, apply seven reviewed files, release/recovery/sanitizer gates, build frozen YCSB. Stop at ready-for-benchmark review; root continues to A after generated-code check.",
+  "continuation": {
+    "unit": "axiom-pipeline-profile-v32-after-v31.service",
+    "pid": 2425274
+  }
+}

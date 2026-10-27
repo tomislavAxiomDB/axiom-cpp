@@ -1,0 +1,20 @@
+{
+  "state": "ACCEPTED",
+  "utc": "2026-10-22T17:23:47.501497+00:00",
+  "scope": "A only. E and synchronous TX still unverified.",
+  "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-v24-a5b-assessment.json",
+  "workload_ops_s": 1583960,
+  "load_ops_s": 3204970,
+  "peak_rss_kib": 8742352,
+  "basis": [
+    "Workload throughput is within -0.08% to +0.35% of the two accepted v23 runs; 2.13% below the fresh September control.",
+    "Load throughput improves 2.59% versus v23 full, with total load/workload/cleanup time 1.87% lower and device I/O 3.09% lower.",
+    "Native and reopen exit0; read errors zero; memory/sharing checks PASS; evidence archived and only the child database removed."
+  ],
+  "limitations": [
+    "Peak RSS +1.32% versus v23 full; settled routing memory +116MB, mainly chunk/topology allocation. Main route buffers slightly smaller.",
+    "Load remains 7.58% below September. Geometric policy reduces unnecessary work but does not close the full gap.",
+    "No E/TX or full-matrix performance claim."
+  ],
+  "next": "E5B, then synchronous TX; full5B A-F only after all three succeed."
+}

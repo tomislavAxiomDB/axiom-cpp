@@ -1,0 +1,18 @@
+{
+  "state": "PASS",
+  "utc": "2026-10-23T07:44:36.360997+00:00",
+  "command": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "-v",
+    "test_followup_guards",
+    "test_tx_validator"
+  ],
+  "tests": 16,
+  "errors": 0,
+  "failures": 0,
+  "elapsed_seconds": 0.065,
+  "scope": "Fake-only plans, adapter bindings, frozen validator pins, native output/model/reopen and durability validation. No native/device access, builds or launches. Existing v32 qualification and P34 constructor/memory checks reused."
+}

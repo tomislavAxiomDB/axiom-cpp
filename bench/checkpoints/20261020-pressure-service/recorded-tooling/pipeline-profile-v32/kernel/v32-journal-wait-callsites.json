@@ -1,0 +1,36 @@
+{
+  "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+  "pie_base": "0x5bb9cc9da000",
+  "sites": [
+    {
+      "relative_return_minus_one": "0x3513e2",
+      "symbol": "axiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)+0x363 [ycsb]",
+      "source": "void std::condition_variable::wait<axiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)::{lambda()#1})\n/usr/include/c++/15/condition_variable:107\naxiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:222\n"
+    },
+    {
+      "relative_return_minus_one": "0x31136e",
+      "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0xbaf [ycsb]",
+      "source": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1268\nVisitStreamingDomainsReadyFirst<axiom::(anonymous namespace)::ScatterStreamingProducerBlock(InlineRouteTransfer&, size_t, uint8_t*, size_t)::<lambda(size_t, bool)> >\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:786\nScatterStreamingProducerBlock\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1255\n"
+    },
+    {
+      "relative_return_minus_one": "0x3518ff",
+      "symbol": "axiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)+0x880 [ycsb]",
+      "source": "axiom::detail::StreamingRouteJournal::Transfer(unsigned char*, unsigned long, bool, unsigned long) const\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:703 (discriminator 1)\naxiom::detail::StreamingRouteJournal::SealAvailable(std::unique_lock<std::mutex>&)\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:546 (discriminator 1)\naxiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:225 (discriminator 1)\n"
+    },
+    {
+      "relative_return_minus_one": "0x311149",
+      "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x98a [ycsb]",
+      "source": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1268\nVisitStreamingDomainsReadyFirst<axiom::(anonymous namespace)::ScatterStreamingProducerBlock(InlineRouteTransfer&, size_t, uint8_t*, size_t)::<lambda(size_t, bool)> >\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:781\nScatterStreamingProducerBlock\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1255\n"
+    },
+    {
+      "relative_return_minus_one": "0x3112d4",
+      "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0xb15 [ycsb]",
+      "source": "__gthread_mutex_lock(pthread_mutex_t*)\n/usr/include/x86_64-linux-gnu/c++/15/bits/gthr-default.h:795\nstd::mutex::lock()\n/usr/include/c++/15/bits/std_mutex.h:115\nstd::unique_lock<std::mutex>::lock()\n/usr/include/c++/15/bits/unique_lock.h:144\noperator()\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1261\nVisitStreamingDomainsReadyFirst<axiom::(anonymous namespace)::ScatterStreamingProducerBlock(InlineRouteTransfer&, size_t, uint8_t*, size_t)::<lambda(size_t, bool)> >\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:786\nScatterStreamingProducerBlock\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1255\n"
+    },
+    {
+      "relative_return_minus_one": "0x311498",
+      "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0xcd9 [ycsb]",
+      "source": "__gthread_mutex_lock(pthread_mutex_t*)\n/usr/include/x86_64-linux-gnu/c++/15/bits/gthr-default.h:795\nstd::mutex::lock()\n/usr/include/c++/15/bits/std_mutex.h:115\nstd::lock_guard<std::mutex>::lock_guard(std::mutex&)\n/usr/include/c++/15/bits/std_mutex.h:252\noperator()\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1282\nVisitStreamingDomainsReadyFirst<axiom::(anonymous namespace)::ScatterStreamingProducerBlock(InlineRouteTransfer&, size_t, uint8_t*, size_t)::<lambda(size_t, bool)> >\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:781\nScatterStreamingProducerBlock\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1255\n"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "state": "PASS",
+  "utc": "2026-10-22T04:37:23Z",
+  "original_controller_permission_restore": "FAILED",
+  "before": {
+    "uid": 1000,
+    "gid": 6,
+    "mode": "0o660"
+  },
+  "after": {
+    "uid": 0,
+    "gid": 6,
+    "mode": "0o660"
+  }
+}

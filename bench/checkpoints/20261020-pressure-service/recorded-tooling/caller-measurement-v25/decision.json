@@ -1,0 +1,42 @@
+{
+  "utc": "2026-10-22T18:07:14.899381+00:00",
+  "state": "PREPARING",
+  "authorization": "User: Ok give that a shot. In response to measured per-operation caller clock overhead.",
+  "objective": "Remove unused caller timing overhead in pressure mode without changing the pressure feedback, durability, memory bounds or established benchmark configuration. Then A, E, original synchronous TX, followed by full5B A-F.",
+  "evidence": {
+    "load_extra_cpu_seconds": 4754.46,
+    "partition_worker_extra_cpu_seconds": 2346.65,
+    "unnamed_workers_extra_cpu_seconds": 2445.72,
+    "paired_clock_cost_ns": 253.11841,
+    "clock_reads_per_outermost_call": 4,
+    "pressure_consumer": "Only active gauge. Range admission and OptionalCompactionIo ready path bypass idle-based feedback; RequiredMergeRunwayRuns consumes ingest_bps only."
+  },
+  "change": "CallerSlack retains exact active/call accounting in pressure mode and skips wall/CPU clocks. Legacy modes retain timing. Diagnostics explicitly distinguish unavailable timing from a measured zero.",
+  "invariants": [
+    "No change to ready-request priority, scan pressure, foreground byte counters, workspaces or compaction geometry.",
+    "No sampling or estimated caller idle signal. Timing still exact where the older scheduler consumes it.",
+    "Constructor captures the immutable scheduler mode; no runtime mode transition.",
+    "Call count and live gauge remain exact across nesting, scope moves, exceptions and concurrent callers."
+  ],
+  "validation": [
+    "Focused deterministic clock-read interception in test_caller_slack, enabled/disabled paths and active-count lifecycle.",
+    "Existing pressure-ready I/O and scan-pressure tests, write stalls, transaction and WAL/recovery checks.",
+    "Reuse same build and sanitizer profiles; no fresh baseline. Compare v24 representative A/E and accepted v23/v22 synchronous TX."
+  ],
+  "active_predecessor": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b",
+    "unit": "axiom-ycsb-eval-static-e5b-geometric-size-v24.service",
+    "native_pid": 1957749,
+    "native_start_ticks": 310023326,
+    "instruction": "Finish unchanged; do not edit engine or build until native and reopen finish."
+  },
+  "source_base": "/mnt/nvme1/axiom-pressure-service.20261020/source-v24-manifest.json",
+  "before_sha256": {
+    "include/caller_slack.h": "6396bce3144ebdc21d1034e4229513c759bd41fcf90b47a6443cd77bf265a74b",
+    "include/database.h": "cc2894b614405c84c8ac34fee4e55ad7e569caf03cb4843de3f0f7683ed60a09",
+    "src/database.cpp": "87b3154e4c2931792ddc282ed6517db567db82c7d3d0a398192d8a2f1be9044d",
+    "tests/test_caller_slack.cpp": "2323c5aaa4c9b0a3e57ed030dae079773761f1a41bccb5e619c48a716fd78a96",
+    "CMakeLists.txt": "fe4221a440a48d4e8c75aea74dce12b284ba4338c728fdc7f3270f0f1ab15054"
+  },
+  "next": "Prepare separate candidate files; after v24 E finishes and is preserved, apply guarded diff, qualify, build v25 YCSB, run A then E and original synchronous TX. v24 TX build/launch is superseded by this explicit optimization."
+}

@@ -1,0 +1,60 @@
+{
+  "state": "PASS_A_LIFECYCLE_COMPLETE",
+  "utc": "2026-10-23T19:20:46.580729+00:00",
+  "unit": "axiom-ycsb-eval-static-a5b-handle-cost-v35.service",
+  "systemd": {
+    "ActiveState": "inactive",
+    "SubState": "dead",
+    "MainPID": "0"
+  },
+  "controller_pid": 2745593,
+  "controller_start_ticks": 319120177,
+  "native_identity": {
+    "native_pid": 2745649,
+    "native_start_ticks": 319120720
+  },
+  "reopen_identity": {
+    "native_pid": 2789743,
+    "native_start_ticks": 319336373
+  },
+  "all_recorded_process_identities": "GONE",
+  "run_status": {
+    "state": "PASS",
+    "unit": "axiom-ycsb-eval-static-a5b-handle-cost-v35.service",
+    "controller_pid": 2745593,
+    "started_utc": "2026-10-23T18:40:00Z",
+    "native_and_reopen": "PASS",
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-23T19:19:01Z"
+  },
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-handle-cost-v35-completed.tar.gz",
+    "sha256": "cf08016133ec9cf9bdba7dbe99d3540733694d8fc8735194946f6d9953c9b568",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b"
+  },
+  "retirement": {
+    "state": "PASS",
+    "namespace": "axiom-ycsb-a5b-handle-cost-v35.20261023",
+    "removed_entries": 24420,
+    "other_files_unchanged": true,
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-handle-cost-v35-completed.tar.gz",
+      "sha256": "cf08016133ec9cf9bdba7dbe99d3540733694d8fc8735194946f6d9953c9b568",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b"
+    }
+  },
+  "fresh_catalog_review": {
+    "path": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-catalog-review.json",
+    "sha256": "225986631e278e790dc564e396bbe63829edf2d2247647c739f765e559a98526"
+  },
+  "comparison": {
+    "path": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-a-comparison.json",
+    "sha256": "cbe67ade2bac0935db819076d3d45d7ce83515587e42bb0c9ea3a580cf557c71"
+  },
+  "parent_objective": "UNFINISHED; root owns CPU-regression investigation and subsequent E/TX decisions. No successor benchmark launched.",
+  "performance_acceptance": "NOT_ASSIGNED",
+  "failed_startup_evidence": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/startup-attempt1",
+  "profiling_intervals_recorded": true
+}

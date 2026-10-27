@@ -1,0 +1,7 @@
+{
+  "state": "USER_ACCEPTED",
+  "utc_recorded": "2026-10-27T20:49:43.099299+00:00",
+  "user_statement": "Ok this all seems within noise - nice",
+  "scope": "Acceptance of the implemented checksum step and completed TX/A5B/E5B results; no commit or configuration change requested.",
+  "evidence_limit": "User acceptance does not establish statistical equivalence or prove that every measured delta is machine noise."
+}

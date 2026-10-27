@@ -1,0 +1,28 @@
+{
+  "launched_utc": "2026-10-27T13:08:05.332298+00:00",
+  "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-repeat-20261027.service",
+  "controller_pid": 3709377,
+  "controller_start_ticks": 351688712,
+  "systemd": {
+    "ActiveState": "active",
+    "InvocationID": "b6867c282d7041aa80a977325afe81ef",
+    "MainPID": "3709377",
+    "Result": "success"
+  },
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-e5b-refresh-delete-repeat-20261027.service",
+    "--property=WorkingDirectory=/mnt/ebs-archive/axiom-refresh-delete.20261027/candidate-repeat",
+    "--property=StandardOutput=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/candidate-repeat/e5b/controller.log",
+    "--property=StandardError=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/candidate-repeat/e5b/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/candidate-repeat/run_arm.py",
+    "e5b"
+  ],
+  "stdout": "",
+  "stderr": "Running as unit: axiom-ycsb-eval-static-e5b-refresh-delete-repeat-20261027.service; invocation ID: b6867c282d7041aa80a977325afe81ef\n",
+  "authorization": "/mnt/ebs-archive/axiom-refresh-delete.20261027/performance-analysis-authorization.json",
+  "stop_request": null
+}

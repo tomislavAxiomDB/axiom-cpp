@@ -1,0 +1,44 @@
+{
+  "state": "PREPARED_NOT_LAUNCHED",
+  "authorization": "User explicitly confirmed both aggregate budget and preferred per-shard size must double, as in September.",
+  "parameter_diff": {
+    "axiom.memtable_pipeline_budget_bytes": [
+      637534208,
+      1275068416
+    ],
+    "axiom.memtable_bytes": [
+      11960320,
+      23920640
+    ]
+  },
+  "preferred_set_bytes": [
+    382730240,
+    765460480
+  ],
+  "scale": "Fresh5B load plus1B A operations only; no automatic advancement or later arms staged.",
+  "control": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "unchanged": "All other argv/environment/property semantics, workers, allocator, cache/sharing, rolling, pressure,5%FPR,WALoff,storage,headroom and qualification. Byte-identical inherited properties retain defaults; explicitCLI overrides supply only both authorized capacities.",
+  "reuse": "P33 minimal adapter pattern, qualified full5B runner/catalog guard and inherited lifecycle; original files remain unchanged.",
+  "strict_preflight": "Exact plan/config line plus first-instruction constructor stop; total1275068416 and preferred23920640 required; resident config0,cachefloor65536,sharingtrue preserved. Actual native preflight deferred to launch.",
+  "memory_validation": "Terminal and sampled validators require actual1275068416 total with original joint bounds, slab accounting, monotonicity and drain; no weakened bounds.",
+  "predecessor": "P33/cancellation-final.json mustPASS with verified archive hash, verified exactnamespace retirement, permissionsPASS and native/controller gone. Independently require priorunitinactive-or-failed/MainPID0 and existing native/reopen identities gone. User-stopped incomplete run is never treated as benchmarkPASS.",
+  "execution_selection": "NOT_SELECTED; root owns launch. No P33 stop request applies to P34.",
+  "tests": {
+    "focused_methods": 12,
+    "inherited_cache_methods": 2,
+    "state": "PASS",
+    "new_coverage": "both-capacity positive constructor fixture; oldpreferred/oldtotal and unrelated drift rejection; cancellation receipt and live-process refusal"
+  },
+  "lifecycle": "A main+reopen correctness, archive verification, own namespace retirement, permission restoration and final tracked status inherited. Failure retainsFAILED evidence; no benchmark/deletion retry.",
+  "not_executed": [
+    "build",
+    "benchmark",
+    "native test",
+    "GDB inferior",
+    "device access",
+    "launch",
+    "stop",
+    "pause"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "state": "RESUMED_B_THROUGH_F",
+  "utc": "2026-10-21T16:04:23.093000+00:00",
+  "controller_unit": "axiom-ycsb-eval-sharing-v16-path-repaired-20261021.service",
+  "main_pid": 931154,
+  "main_start_ticks": "300906479",
+  "preflight_pass": [
+    "B",
+    "C",
+    "D",
+    "E",
+    "F"
+  ],
+  "engine_changed": false,
+  "completed_a_rerun": false,
+  "stop_authorization": null
+}

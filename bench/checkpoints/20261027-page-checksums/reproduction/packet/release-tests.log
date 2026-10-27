@@ -1,0 +1,219 @@
+Test project /mnt/nvme1/axiom-page-checksums.20261027/build-release
+        Start  60: database_io_close_compaction_active_routes
+        Start  63: database_close_compaction_active_routes
+        Start 150: trl_reachable_database
+        Start  62: database_close_compaction_fragment
+  1/107 Test  #62: database_close_compaction_fragment ...........   Passed   17.62 sec
+        Start  59: database_io_close_compaction_fragment
+  2/107 Test #150: trl_reachable_database .......................   Passed   25.75 sec
+        Start  61: database_close_compaction_stream
+  3/107 Test  #59: database_io_close_compaction_fragment ........   Passed   11.60 sec
+        Start  76: flush_version_groups
+  4/107 Test  #61: database_close_compaction_stream .............   Passed    7.94 sec
+        Start  83: database_delete
+  5/107 Test  #76: flush_version_groups .........................   Passed   11.73 sec
+        Start  57: database_io_close_compaction_data
+  6/107 Test  #83: database_delete ..............................   Passed   10.54 sec
+        Start  58: database_io_close_compaction_journal
+  7/107 Test  #57: database_io_close_compaction_data ............   Passed    8.34 sec
+        Start  84: database_range_reclamation
+  8/107 Test  #60: database_io_close_compaction_active_routes ...   Passed   51.82 sec
+        Start  54: wal_durability
+  9/107 Test  #63: database_close_compaction_active_routes ......   Passed   52.24 sec
+        Start 221: streaming_route_crash_recovery
+ 10/107 Test  #58: database_io_close_compaction_journal .........   Passed    8.14 sec
+        Start  34: wal_tail_recovery
+ 11/107 Test  #84: database_range_reclamation ...................   Passed    9.26 sec
+        Start 220: bottom_epoch_crash_recovery
+ 12/107 Test  #34: wal_tail_recovery ............................   Passed    6.20 sec
+        Start 223: rolling_streaming_crash_recovery
+ 13/107 Test #221: streaming_route_crash_recovery ...............   Passed    6.38 sec
+        Start 222: streaming_route_finish_crash_recovery
+ 14/107 Test  #54: wal_durability ...............................   Passed    8.70 sec
+        Start 224: rolling_finish_crash_recovery
+ 15/107 Test #223: rolling_streaming_crash_recovery .............   Passed    4.88 sec
+        Start   9: ingest
+ 16/107 Test #222: streaming_route_finish_crash_recovery ........   Passed    4.87 sec
+        Start  10: ingest_streaming
+ 17/107 Test #220: bottom_epoch_crash_recovery ..................   Passed    5.05 sec
+        Start 132: database_page_corruption_streaming
+ 18/107 Test #224: rolling_finish_crash_recovery ................   Passed    3.75 sec
+        Start  50: manual_compaction_wal
+ 19/107 Test   #9: ingest .......................................   Passed    3.17 sec
+        Start  18: manual_compaction
+ 20/107 Test  #10: ingest_streaming .............................   Passed    3.20 sec
+        Start  51: manual_compaction_wal_streaming
+ 21/107 Test  #50: manual_compaction_wal ........................   Passed    2.77 sec
+        Start  19: manual_compaction_streaming
+ 22/107 Test #132: database_page_corruption_streaming ...........   Passed    3.66 sec
+        Start  36: column_family_drop_wal
+ 23/107 Test  #51: manual_compaction_wal_streaming ..............   Passed    2.57 sec
+        Start  37: column_family_drop_wal_streaming
+ 24/107 Test  #36: column_family_drop_wal .......................   Passed    2.08 sec
+        Start   7: checkpoint
+ 25/107 Test  #18: manual_compaction ............................   Passed    2.84 sec
+        Start   8: checkpoint_streaming
+ 26/107 Test  #19: manual_compaction_streaming ..................   Passed    2.45 sec
+        Start 131: database_page_corruption
+ 27/107 Test  #37: column_family_drop_wal_streaming .............   Passed    2.08 sec
+        Start  53: backup_wal_streaming
+ 28/107 Test   #7: checkpoint ...................................   Passed    2.07 sec
+        Start  52: backup_wal
+ 29/107 Test   #8: checkpoint_streaming .........................   Passed    2.07 sec
+        Start   4: backup
+ 30/107 Test #131: database_page_corruption .....................   Passed    3.48 sec
+        Start   5: backup_streaming
+ 31/107 Test  #53: backup_wal_streaming .........................   Passed    1.66 sec
+        Start   3: options_file
+ 32/107 Test  #52: backup_wal ...................................   Passed    1.66 sec
+        Start  87: database_range_delete_fused
+ 33/107 Test   #4: backup .......................................   Passed    1.66 sec
+        Start  85: database_range_delete
+ 34/107 Test  #87: database_range_delete_fused ..................   Passed    1.24 sec
+        Start  86: database_range_delete_coalesced
+ 35/107 Test   #3: options_file .................................   Passed    1.34 sec
+        Start  35: wal_replay_order
+ 36/107 Test  #85: database_range_delete ........................   Passed    1.24 sec
+        Start  49: compaction_filter_wal_streaming
+ 37/107 Test   #5: backup_streaming .............................   Passed    1.66 sec
+        Start  48: compaction_filter_wal
+ 38/107 Test  #49: compaction_filter_wal_streaming ..............   Passed    0.87 sec
+        Start  47: ttl_wal_streaming
+ 39/107 Test  #35: wal_replay_order .............................   Passed    1.05 sec
+        Start 147: trl_lazy_widen
+ 40/107 Test  #48: compaction_filter_wal ........................   Passed    0.87 sec
+        Start  21: compaction_filter_streaming
+ 41/107 Test  #86: database_range_delete_coalesced ..............   Passed    1.25 sec
+        Start  20: compaction_filter
+ 42/107 Test  #47: ttl_wal_streaming ............................   Passed    0.83 sec
+        Start  45: database_merge_wal_streaming
+ 43/107 Test  #21: compaction_filter_streaming ..................   Passed    0.88 sec
+        Start  42: transaction_multiget_wal
+ 44/107 Test  #20: compaction_filter ............................   Passed    0.86 sec
+        Start  43: transaction_multiget_wal_streaming
+ 45/107 Test #147: trl_lazy_widen ...............................   Passed    1.04 sec
+        Start  46: ttl_wal
+ 46/107 Test  #45: database_merge_wal_streaming .................   Passed    0.73 sec
+        Start  40: transactions_wal
+ 47/107 Test  #42: transaction_multiget_wal .....................   Passed    0.74 sec
+        Start  14: transaction_multiget
+ 48/107 Test  #43: transaction_multiget_wal_streaming ...........   Passed    0.74 sec
+        Start  41: transactions_wal_streaming
+ 49/107 Test  #46: ttl_wal ......................................   Passed    0.83 sec
+        Start  15: transaction_multiget_streaming
+ 50/107 Test  #40: transactions_wal .............................   Passed    0.73 sec
+        Start  44: database_merge_wal
+ 51/107 Test  #14: transaction_multiget .........................   Passed    0.74 sec
+        Start  16: ttl
+ 52/107 Test  #41: transactions_wal_streaming ...................   Passed    0.73 sec
+        Start  17: ttl_streaming
+ 53/107 Test  #15: transaction_multiget_streaming ...............   Passed    0.74 sec
+        Start  64: compaction_versions
+ 54/107 Test  #44: database_merge_wal ...........................   Passed    0.73 sec
+        Start 146: trl_widen_batch_routes
+ 55/107 Test  #64: compaction_versions ..........................   Passed    0.57 sec
+        Start  12: column_families
+ 56/107 Test  #16: ttl ..........................................   Passed    0.73 sec
+        Start  24: transactions
+ 57/107 Test  #17: ttl_streaming ................................   Passed    0.73 sec
+        Start  25: transactions_streaming
+ 58/107 Test #146: trl_widen_batch_routes .......................   Passed    0.69 sec
+        Start  13: column_families_streaming
+ 59/107 Test  #12: column_families ..............................   Passed    0.52 sec
+        Start  38: column_families_wal
+ 60/107 Test  #24: transactions .................................   Passed    0.63 sec
+        Start  22: database_merge
+ 61/107 Test  #25: transactions_streaming .......................   Passed    0.63 sec
+        Start  23: database_merge_streaming
+ 62/107 Test  #13: column_families_streaming ....................   Passed    0.52 sec
+        Start  39: column_families_wal_streaming
+ 63/107 Test  #38: column_families_wal ..........................   Passed    0.52 sec
+        Start   1: pool_database_namespaces
+ 64/107 Test  #22: database_merge ...............................   Passed    0.53 sec
+        Start   2: pool_database_namespaces_streaming
+ 65/107 Test  #23: database_merge_streaming .....................   Passed    0.53 sec
+        Start  88: database_range_empty_cohorts
+ 66/107 Test  #39: column_families_wal_streaming ................   Passed    0.52 sec
+        Start 121: typed_parallel_flush_metadata_commit
+ 67/107 Test   #1: pool_database_namespaces .....................   Passed    0.51 sec
+        Start 119: parallel_flush_metadata_commit
+ 68/107 Test  #88: database_range_empty_cohorts .................   Passed    0.41 sec
+        Start  32: scan_session
+ 69/107 Test   #2: pool_database_namespaces_streaming ...........   Passed    0.50 sec
+        Start 135: sorted_run_reader_view
+ 70/107 Test #121: typed_parallel_flush_metadata_commit .........   Passed    0.29 sec
+        Start 133: page_aligned_format
+ 71/107 Test #119: parallel_flush_metadata_commit ...............   Passed    0.29 sec
+        Start 139: replay_batch
+ 72/107 Test  #32: scan_session .................................   Passed    0.31 sec
+        Start  55: wal_flush_coverage
+ 73/107 Test #133: page_aligned_format ..........................   Passed    0.27 sec
+        Start  33: database_governor_shutdown
+ 74/107 Test #135: sorted_run_reader_view .......................   Passed    0.39 sec
+        Start 158: trl_flush_lazy_batch
+ 75/107 Test #139: replay_batch .................................   Passed    0.27 sec
+        Start 168: trl_governor_freeze
+ 76/107 Test  #55: wal_flush_coverage ...........................   Passed    0.21 sec
+        Start 234: trl_packed_retire
+ 77/107 Test #158: trl_flush_lazy_batch .........................   Passed    0.20 sec
+        Start 169: trl_lazy_narrow
+ 78/107 Test #168: trl_governor_freeze ..........................   Passed    0.16 sec
+        Start 126: flush_range_writer
+ 79/107 Test  #33: database_governor_shutdown ...................   Passed    0.21 sec
+        Start 233: trl_inplace_insert
+ 80/107 Test #234: trl_packed_retire ............................   Passed    0.15 sec
+        Start 194: file_number_allocator
+ 81/107 Test #194: file_number_allocator ........................   Passed    0.06 sec
+        Start 137: trl_frontier_multiplicity
+ 82/107 Test #233: trl_inplace_insert ...........................   Passed    0.08 sec
+        Start 120: typed_flush_metadata_commit
+ 83/107 Test #169: trl_lazy_narrow ..............................   Passed    0.12 sec
+        Start 151: trl_empty_level_birth
+ 84/107 Test #137: trl_frontier_multiplicity ....................   Passed    0.07 sec
+        Start 149: trl_reachable_incoming
+ 85/107 Test #120: typed_flush_metadata_commit ..................   Passed    0.06 sec
+        Start 118: flush_metadata_commit
+ 86/107 Test #126: flush_range_writer ...........................   Passed    0.16 sec
+        Start 148: trl_fresh_incoming
+ 87/107 Test #151: trl_empty_level_birth ........................   Passed    0.05 sec
+        Start 157: trl_flush_packed
+ 88/107 Test #149: trl_reachable_incoming .......................   Passed    0.05 sec
+        Start 167: trl_route_projection
+ 89/107 Test #157: trl_flush_packed .............................   Passed    0.03 sec
+        Start 166: trl_min_known_bits
+ 90/107 Test #148: trl_fresh_incoming ...........................   Passed    0.03 sec
+        Start  79: range_tombstone_metadata
+ 91/107 Test #118: flush_metadata_commit ........................   Passed    0.05 sec
+        Start 154: trl_migration_concurrency
+ 92/107 Test #167: trl_route_projection .........................   Passed    0.02 sec
+        Start 153: trl_staging_independence
+ 93/107 Test #166: trl_min_known_bits ...........................   Passed    0.02 sec
+        Start 138: stable_refresh_mutation_provenance
+ 94/107 Test #154: trl_migration_concurrency ....................   Passed    0.02 sec
+        Start 130: page_checksums
+ 95/107 Test  #79: range_tombstone_metadata .....................   Passed    0.02 sec
+        Start 235: trl_packed_retire_no_shrink
+ 96/107 Test #235: trl_packed_retire_no_shrink ..................   Passed    0.01 sec
+        Start 136: trl_wide_retirement
+ 97/107 Test #153: trl_staging_independence .....................   Passed    0.02 sec
+        Start 156: trl_value_visibility
+ 98/107 Test #138: stable_refresh_mutation_provenance ...........   Passed    0.01 sec
+        Start 134: sorted_run_reader_seek
+ 99/107 Test #136: trl_wide_retirement ..........................   Passed    0.01 sec
+        Start 155: trl_writer_admission
+100/107 Test #156: trl_value_visibility .........................   Passed    0.01 sec
+101/107 Test #134: sorted_run_reader_seek .......................   Passed    0.01 sec
+        Start 165: trl_memory_accounting
+        Start 106: bucket_metadata_read_extent
+102/107 Test #155: trl_writer_admission .........................   Passed    0.00 sec
+        Start 170: trl_memory_geometry
+103/107 Test #106: bucket_metadata_read_extent ..................   Passed    0.00 sec
+        Start 110: bucket_metadata_heap_accounting
+104/107 Test #165: trl_memory_accounting ........................   Passed    0.00 sec
+105/107 Test #170: trl_memory_geometry ..........................   Passed    0.00 sec
+106/107 Test #110: bucket_metadata_heap_accounting ..............   Passed    0.00 sec
+107/107 Test #130: page_checksums ...............................   Passed    0.03 sec
+
+100% tests passed, 0 tests failed out of 107
+
+Total Test time (real) =  81.10 sec

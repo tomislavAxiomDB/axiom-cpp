@@ -1,0 +1,195 @@
+{
+  "candidate_artifact": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/tx-analysis/warmup-early.json",
+  "relative_warmup_endpoint_seconds": 183.057498688,
+  "baseline_sampled_cumulative": {
+    "seconds": 183.065112042,
+    "committed": 8361849,
+    "committed_s": 45676.91192891832
+  },
+  "candidate_recent_sampled_work": {
+    "begin_monotonic_ns": 3143123577397823,
+    "end_monotonic_ns": 3143182594130511,
+    "seconds": 59.016732688,
+    "committed": 1029878,
+    "attempts": 1034314,
+    "committed_s": 17450.610243786123,
+    "conflicts": 4436,
+    "excluded_begin_seconds": 0.983267312,
+    "excluded_end_seconds": 0.0,
+    "process_read_bytes": 338355724288,
+    "process_read_bytes_per_commit": 328539.6175935402,
+    "process_write_bytes": 177184108544,
+    "process_write_bytes_per_commit": 172043.78435504012,
+    "get_device_ops_per_commit": 0.7431501595334593,
+    "get_mean_device_us": 499.27565031736947,
+    "scan_device_ops_per_commit": 1.4006115287441814,
+    "scan_mean_device_us": 521.8528646471061,
+    "wal_counter_delta": {
+      "requests": 71082,
+      "completions": 71081,
+      "submitted_blocks": 126333,
+      "completed_blocks": 126332,
+      "errors": 0,
+      "pipeline_errors": 0
+    },
+    "wal_block_bytes": 4096
+  },
+  "baseline_matched_relative_resource_window": {
+    "state": "SAMPLED",
+    "samples": 60,
+    "seconds": 58.999928565,
+    "begin_monotonic_ns": 3067858980271449,
+    "end_monotonic_ns": 3067917980200014,
+    "requested_begin_monotonic_ns": 3067858345921661,
+    "requested_end_monotonic_ns": 3067918345921661,
+    "excluded_begin_seconds": 0.634349788,
+    "excluded_end_seconds": 0.365721647,
+    "sample_gaps_over_2_5s": [],
+    "process_cpu_seconds": 970.95,
+    "process_cpu_cores": 16.456799586296246,
+    "sampled_peak_rss_kib": 3088368,
+    "hwm_at_last_sample_kib": 3139232,
+    "process_io_delta": {
+      "read_bytes": 329238122496,
+      "write_bytes": 169859706880,
+      "cancelled_write_bytes": 0
+    },
+    "device": {
+      "counts_valid": true,
+      "time_counters_valid": true,
+      "counter_issues": [],
+      "inflight_sample_mean": 62.483333333333334,
+      "inflight_sample_max": 107,
+      "read_bytes": 181626384384,
+      "write_bytes": 169856704512,
+      "read_MB_s": 3078.41702187661,
+      "write_MB_s": 2878.9306808205624,
+      "read_completed_requests": 6565440,
+      "write_completed_requests": 1635633,
+      "read_merged_requests": 243707,
+      "write_merged_requests": 0,
+      "read_requests_s": 111278.77879999261,
+      "write_requests_s": 27722.626785861772,
+      "read_request_mean_ms": 0.4225275076765609,
+      "write_request_mean_ms": 0.47998848152366697,
+      "weighted_inflight_mean": 60.324869649272266,
+      "io_busy_fraction": 0.9983571409769892
+    },
+    "thread_cpu_and_runqueue_seconds": {
+      "axiom-cache": {
+        "cpu_seconds": 0.01,
+        "runnable_wait_seconds": 0.011125919
+      },
+      "axiom-cmp-io": {
+        "cpu_seconds": 6.310000000000002,
+        "runnable_wait_seconds": 3.4105324640000005
+      },
+      "axiom-cmpct": {
+        "cpu_seconds": 0.27000000000000013,
+        "runnable_wait_seconds": 0.15126712
+      },
+      "axiom-flsort": {
+        "cpu_seconds": 9.699999999999969,
+        "runnable_wait_seconds": 0.17002950999999994
+      },
+      "axiom-flush": {
+        "cpu_seconds": 2.3199999999999994,
+        "runnable_wait_seconds": 1.6370341949999998
+      },
+      "axiom-lvload": {
+        "cpu_seconds": 0.05,
+        "runnable_wait_seconds": 0.029434550000000004
+      },
+      "axiom-mtprep": {
+        "cpu_seconds": 0.32000000000000006,
+        "runnable_wait_seconds": 0.006670303
+      },
+      "axiom-part": {
+        "cpu_seconds": 300.5600000000004,
+        "runnable_wait_seconds": 16.078564061000016
+      },
+      "axiom-pgwr": {
+        "cpu_seconds": 1.1400000000000008,
+        "runnable_wait_seconds": 2.9315735240000005
+      },
+      "axiom-relationa": {
+        "cpu_seconds": 427.8800000000081,
+        "runnable_wait_seconds": 285.78933945600033
+      },
+      "axiom-route": {
+        "cpu_seconds": 187.18000000000035,
+        "runnable_wait_seconds": 12.086608744000003
+      },
+      "axiom-smooth": {
+        "cpu_seconds": 0.02,
+        "runnable_wait_seconds": 0.0026569849999999997
+      },
+      "axiom-wal": {
+        "cpu_seconds": 9.430000000000005,
+        "runnable_wait_seconds": 5.796255858000001
+      },
+      "axiom-walret": {
+        "cpu_seconds": 0.0,
+        "runnable_wait_seconds": 0.002010613
+      },
+      "axiom-walsync": {
+        "cpu_seconds": 8.680000000000003,
+        "runnable_wait_seconds": 3.6713747530000007
+      },
+      "axiom-walwrite": {
+        "cpu_seconds": 2.509999999999993,
+        "runnable_wait_seconds": 4.759095839999999
+      },
+      "iou-wrk-1654609": {
+        "cpu_seconds": 7.209999999999994,
+        "runnable_wait_seconds": 2.008936621
+      },
+      "iou-wrk-1663307": {
+        "cpu_seconds": 0.0,
+        "runnable_wait_seconds": 0.00120599
+      },
+      "iou-wrk-1663371": {
+        "cpu_seconds": 0.0,
+        "runnable_wait_seconds": 0.00027600599999999997
+      },
+      "iou-wrk-1663378": {
+        "cpu_seconds": 0.0,
+        "runnable_wait_seconds": 0.0005492139999999999
+      },
+      "iou-wrk-1663384": {
+        "cpu_seconds": 0.0,
+        "runnable_wait_seconds": 0.000775379
+      }
+    },
+    "thread_coverage": "Adjacent samples with the same TID and comm; creation/exit tails are missed. Process CPU is authoritative."
+  },
+  "comparison_caveat": "Same relative warmup times, different compaction phases, tree history and committed counts; no causal attribution.",
+  "baseline_recent_sampled_work": {
+    "begin_monotonic_ns": 3067860154055410,
+    "end_monotonic_ns": 3067918172908108,
+    "seconds": 58.018852698,
+    "committed": 1443827,
+    "attempts": 1450773,
+    "committed_s": 24885.480026904614,
+    "conflicts": 6946,
+    "excluded_begin_seconds": 0.005228258,
+    "excluded_end_seconds": 0.992651732,
+    "process_read_bytes": 328829022208,
+    "process_read_bytes_per_commit": 227748.21513103717,
+    "process_write_bytes": 170000252928,
+    "process_write_bytes_per_commit": 117742.81332043244,
+    "get_device_ops_per_commit": 0.7438758244581934,
+    "get_mean_device_us": 396.6297809423963,
+    "scan_device_ops_per_commit": 1.4066996946310049,
+    "scan_mean_device_us": 427.54218125474205,
+    "wal_counter_delta": {
+      "requests": 59440,
+      "completions": 59440,
+      "submitted_blocks": 132106,
+      "completed_blocks": 132105,
+      "errors": 0,
+      "pipeline_errors": 0
+    },
+    "wal_block_bytes": 4096
+  }
+}

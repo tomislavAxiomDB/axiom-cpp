@@ -1,0 +1,82 @@
+{
+  "utc": "2026-10-22T21:42:57.245963+00:00",
+  "state": "COMPLETE_CORRECTNESS_PASS_LOAD_RECOVERY_CONTINUES",
+  "phases": {
+    "load": {
+      "seconds": 1576.21,
+      "operations": 5000000000.0,
+      "ops_s": 3172160.0
+    },
+    "run": {
+      "seconds": 648.861,
+      "operations": 1000000000.0,
+      "ops_s": 1541160.0,
+      "cleanup_seconds": 6.50828
+    }
+  },
+  "peak_rss_kib": 8768124,
+  "latency": "[READ: Count=500001462 Max=150339.58 Min=0.42 Avg=119.94 90=222.34 99=476.42 99.9=1553.41 99.99=3547.14] [UPDATE: Count=499998538 Max=49905.66 Min=0.20 Avg=2.97 90=2.05 99=23.31 99.9=280.83 99.99=2951.17]",
+  "routing_bytes_without_fences": "7271309856",
+  "routing_bpe_without_fences": "11.297394079",
+  "routing_fpr": {
+    "negative_probes": "1000000",
+    "queries_with_candidate": "35683",
+    "false_candidates": "37441",
+    "query_fpr": "0.035683000",
+    "mean_false_candidates": "0.037441000"
+  },
+  "errors": [],
+  "native": {
+    "returncode": 0,
+    "elapsed_seconds": 2232.00119964825,
+    "user_seconds": 36656.206079,
+    "system_seconds": 5078.362154,
+    "peak_rss_kib": 8768124,
+    "collector": "os.wait4",
+    "minor_faults": 755503863,
+    "major_faults": 0,
+    "voluntary_context_switches": 482354350,
+    "involuntary_context_switches": 15136757
+  },
+  "reopen": {
+    "returncode": 0,
+    "elapsed_seconds": 179.00119099207222,
+    "user_seconds": 605.655485,
+    "system_seconds": 13.315991,
+    "peak_rss_kib": 8336260,
+    "collector": "os.wait4",
+    "minor_faults": 6595623,
+    "major_faults": 0,
+    "voluntary_context_switches": 153284,
+    "involuntary_context_switches": 1757
+  },
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-independent-pacing-v28-completed.tar.gz",
+    "sha256": "5ba1ebb6548f122ea98f4351dbdc0c3a694f9205ee117e59d93a4d9b20fb84e6",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-independent-pacing-v28/a5b"
+  },
+  "namespace_deletion": {
+    "state": "PASS",
+    "namespace": "axiom-ycsb-a5b-pacing-v28.20261022",
+    "removed_entries": 24356,
+    "other_files_unchanged": true,
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-independent-pacing-v28-completed.tar.gz",
+      "sha256": "5ba1ebb6548f122ea98f4351dbdc0c3a694f9205ee117e59d93a4d9b20fb84e6",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-independent-pacing-v28/a5b"
+    }
+  },
+  "comparisons": {
+    "v27": {
+      "load": 2.721729472071921,
+      "run": -0.07326767339476126
+    },
+    "v24": {
+      "load": -1.0237225309441267,
+      "run": -2.7020884365766773
+    }
+  },
+  "scope": "Pacer dependency and CPU improvement established. Full A effectively unchanged fromv27. Load remains below earlier baseline. Prepared result-object alignment is the next evidenced repair. E/original synchronous TX performance unverified on v28; no parent completion."
+}

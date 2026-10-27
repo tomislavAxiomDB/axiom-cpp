@@ -1,0 +1,236 @@
+{
+  "state": "FULL_TX_COMPLETE_ASSESSED",
+  "recorded_utc": "2026-10-20T20:28:19.386781+00:00",
+  "configuration_and_mixed_profile_equal": true,
+  "comparison": {
+    "measurement_commits": {
+      "baseline": 131979624,
+      "candidate": 150024038,
+      "change_pct": 13.672121084388
+    },
+    "measurement_commits_s": {
+      "baseline": 73321.80012042269,
+      "candidate": 83346.36718718028,
+      "change_pct": 13.672014394482112
+    },
+    "full_mixed_commits": {
+      "baseline": 177166186,
+      "candidate": 199354303,
+      "change_pct": 12.523900582247682
+    },
+    "full_mixed_seconds": {
+      "baseline": 2400.009795343,
+      "candidate": 2400.024798602,
+      "change_pct": 0.0006251332402618104
+    },
+    "full_mixed_commits_s": {
+      "baseline": 73818.94288255608,
+      "candidate": 83063.43464289315,
+      "change_pct": 12.523197162339228
+    },
+    "warmup_measurement_and_close_commits_s": {
+      "baseline": 73788.52476652653,
+      "candidate": 83007.66623202687,
+      "change_pct": 12.494004311199491
+    },
+    "mean_us": {
+      "baseline": 1302.279997276178,
+      "candidate": 1145.4422216799417,
+      "change_pct": -12.04332216760412
+    },
+    "p99_us": {
+      "baseline": 8257.535,
+      "candidate": 7340.031,
+      "change_pct": -11.111112456683504
+    },
+    "p999_us": {
+      "baseline": 15990.783,
+      "candidate": 15204.351,
+      "change_pct": -4.918033094439456
+    },
+    "max_us": {
+      "baseline": 329101.315,
+      "candidate": 145075.197,
+      "change_pct": -55.91777048961352
+    },
+    "peak_rss_kib": {
+      "baseline": 5665712,
+      "candidate": 6199488,
+      "change_pct": 9.421163659571818
+    },
+    "routing_bytes": {
+      "baseline": 2699119664,
+      "candidate": 3053784032,
+      "change_pct": 13.140001635733324
+    },
+    "routing_bpe_excluding_fences": {
+      "baseline": 9.51544156332803,
+      "candidate": 9.772437213291642,
+      "change_pct": 2.70082736836994
+    },
+    "false_probes": {
+      "baseline": 1990587,
+      "candidate": 2584891,
+      "change_pct": 29.855715927010486
+    },
+    "scan_pages_per_scan": {
+      "baseline": 12.72586540572651,
+      "candidate": 12.646306026595202,
+      "change_pct": -0.6251785367422547
+    },
+    "close_seconds": {
+      "baseline": 0.9893649,
+      "candidate": 1.612448285,
+      "change_pct": 62.97811707288179
+    },
+    "reopen_seconds": {
+      "baseline": 73.839144447,
+      "candidate": 81.274831251,
+      "change_pct": 10.070115058466268
+    },
+    "final_close_seconds": {
+      "baseline": 0.993768172,
+      "candidate": 1.618269656,
+      "change_pct": 62.84176748618992
+    },
+    "final_process_read_bytes": {
+      "baseline": 6656169828352,
+      "candidate": 6893063835648,
+      "change_pct": 3.5590138684104433
+    },
+    "final_process_write_bytes": {
+      "baseline": 1866527088640,
+      "candidate": 1756541648896,
+      "change_pct": -5.892517735927328
+    },
+    "completed_nonzero_merge_jobs": {
+      "baseline": 454,
+      "candidate": 471,
+      "change_pct": 3.7444933920704804
+    },
+    "merge_admitted_payload_bytes": {
+      "baseline": 2927387803648,
+      "candidate": 2505446764544,
+      "change_pct": -14.413568252835962
+    },
+    "routing_profiles_within_logged_transient_bound": {
+      "baseline": 454,
+      "candidate": 469,
+      "change_pct": 3.3039647577092435
+    },
+    "max_logged_routing_transient_bytes": {
+      "baseline": 188045223,
+      "candidate": 155203321,
+      "change_pct": -17.464895665017764
+    }
+  },
+  "candidate_final_runs_per_tier": [
+    2,
+    7,
+    2,
+    3,
+    1
+  ],
+  "baseline_final_runs_per_tier": [
+    7,
+    1,
+    1,
+    0,
+    2,
+    1
+  ],
+  "per_type_latency": {
+    "delivery": {
+      "mean_us": {
+        "baseline": 3367.1273514337986,
+        "candidate": 3134.5420200277786,
+        "change_pct": -6.907529984186079
+      },
+      "p99_upper_us": {
+        "baseline": 10223.615,
+        "candidate": 11796.479,
+        "change_pct": 15.384616889427072
+      },
+      "p999_upper_us": {
+        "baseline": 18874.367,
+        "candidate": 19922.943,
+        "change_pct": 5.555555849899507
+      }
+    },
+    "new-order": {
+      "mean_us": {
+        "baseline": 1245.7963503700155,
+        "candidate": 1109.1324973564067,
+        "change_pct": -10.969999468453896
+      },
+      "p99_upper_us": {
+        "baseline": 5373.951,
+        "candidate": 4718.591,
+        "change_pct": -12.195124220522292
+      },
+      "p999_upper_us": {
+        "baseline": 8126.463,
+        "candidate": 7208.959,
+        "change_pct": -11.290323969973159
+      }
+    },
+    "order-status": {
+      "mean_us": {
+        "baseline": 2547.0569570116504,
+        "candidate": 2183.5354086513207,
+        "change_pct": -14.27221905500038
+      },
+      "p99_upper_us": {
+        "baseline": 6946.815,
+        "candidate": 7208.959,
+        "change_pct": 3.773585448871186
+      },
+      "p999_upper_us": {
+        "baseline": 11796.479,
+        "candidate": 12058.623,
+        "change_pct": 2.222222410602348
+      }
+    },
+    "payment": {
+      "mean_us": {
+        "baseline": 533.1195011737641,
+        "candidate": 435.03628280810403,
+        "change_pct": -18.3979798431142
+      },
+      "p99_upper_us": {
+        "baseline": 3670.015,
+        "candidate": 2686.975,
+        "change_pct": -26.785721584244204
+      },
+      "p999_upper_us": {
+        "baseline": 6422.527,
+        "candidate": 6029.311,
+        "change_pct": -6.122449932869111
+      }
+    },
+    "stock-level": {
+      "mean_us": {
+        "baseline": 6850.114178279079,
+        "candidate": 6125.106576483384,
+        "change_pct": -10.58387616508073
+      },
+      "p99_upper_us": {
+        "baseline": 17301.503,
+        "candidate": 17825.791,
+        "change_pct": 3.030303205449836
+      },
+      "p999_upper_us": {
+        "baseline": 30408.703,
+        "candidate": 28311.551,
+        "change_pct": -6.896551950933261
+      }
+    }
+  },
+  "lifecycle": "Normal exit0; loaded, updated and reopened models PASS; full600+1800; no benchmark stop.",
+  "limitations": [
+    "One candidate against retained v12; same series28 image and effective settings, independent concurrent requests.",
+    "TX has no negative-key FPR probe; transaction false probes are not measured FPR.",
+    "Ready selection orders permission to submit, not kernel execution or device bandwidth shares.",
+    "Completed merge payload and summed I/O scope time are distinct from physical device traffic and critical-path duration."
+  ]
+}

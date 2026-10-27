@@ -1,0 +1,52 @@
+{
+  "geometric": {
+    "largest_full_memory_sample": {
+      "elapsed_ms": "2193574",
+      "label": "settled",
+      "physical_rss_kib": "8011480",
+      "vmhwm_kib": "8742352",
+      "rinne_total_rss_kib": "5961032",
+      "axiom_trl_topology_rss_kib": "1123904",
+      "axiom_route_scratch_rss_kib": "0",
+      "axiom_reader_buffers_rss_kib": "0",
+      "axiom_compaction_write_buffers_rss_kib": "0",
+      "axiom_flush_write_buffers_rss_kib": "0",
+      "axiom_compaction_work_rss_kib": "0",
+      "glibc_arena_total_rss_kib": "893204"
+    },
+    "final_routing": {
+      "bytes": "7263465968",
+      "physical_routes": "5146350729",
+      "bpe_physical_route": "11.291054731",
+      "route_scratch_reserved_peak_bytes": "279268792",
+      "route_gate_reserved_peak_bytes": "338882252",
+      "buffer_used_bytes": "5350376068",
+      "buffer_cap_bytes": "5426621104"
+    }
+  },
+  "linear": {
+    "largest_full_memory_sample": {
+      "elapsed_ms": "2235588",
+      "label": "settled",
+      "physical_rss_kib": "7908220",
+      "vmhwm_kib": "8628504",
+      "rinne_total_rss_kib": "5987376",
+      "axiom_trl_topology_rss_kib": "985184",
+      "axiom_route_scratch_rss_kib": "0",
+      "axiom_reader_buffers_rss_kib": "0",
+      "axiom_compaction_write_buffers_rss_kib": "0",
+      "axiom_flush_write_buffers_rss_kib": "0",
+      "axiom_compaction_work_rss_kib": "0",
+      "glibc_arena_total_rss_kib": "902128"
+    },
+    "final_routing": {
+      "bytes": "7147346416",
+      "physical_routes": "5150705620",
+      "bpe_physical_route": "11.101153035",
+      "route_scratch_reserved_peak_bytes": "274800152",
+      "route_gate_reserved_peak_bytes": "356836336",
+      "buffer_used_bytes": "5378776737",
+      "buffer_cap_bytes": "5452983040"
+    }
+  }
+}

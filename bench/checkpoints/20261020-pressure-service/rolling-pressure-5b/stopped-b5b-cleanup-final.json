@@ -1,0 +1,17 @@
+{
+  "state": "PASS",
+  "started_utc": "2026-10-22T05:20:47Z",
+  "namespace": "axiom-ycsb-b5b-waloff.20261022",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-b5b-rolling-off-user-stopped-config-correction.tar.gz",
+    "sha256": "50423c6aac88c7b5d4045006d23f8d587f51c23d78216ef99e06884496738e61",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/b5b"
+  },
+  "removed_entries": 1840,
+  "retained_entries": 5905,
+  "retained_allocated_bytes": 184707710976,
+  "other_files_unchanged": true,
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-22T05:20:54Z"
+}

@@ -1,0 +1,227 @@
+{
+  "state": "FULL_TX_VALIDATED_COMPARED_TO_V15",
+  "recorded_utc": "2026-10-20T22:47:04.780986+00:00",
+  "configuration_and_profile_equal": true,
+  "comparison": {
+    "measurement_commits": {
+      "v15": 150024038,
+      "v16": 147352727,
+      "change_percent": -1.7805886547327843
+    },
+    "measurement_commits_s": {
+      "v15": 83346.36718718028,
+      "v16": 81862.30500585589,
+      "change_percent": -1.7805961212340127
+    },
+    "full_mixed_commits": {
+      "v15": 199354303,
+      "v16": 192158793,
+      "change_percent": -3.609407919326424
+    },
+    "full_mixed_seconds": {
+      "v15": 2400.024798602,
+      "v16": 2400.012703614,
+      "change_percent": -0.0005039526261074734
+    },
+    "full_mixed_commits_s": {
+      "v15": 83063.43464289315,
+      "v16": 80065.73994822711,
+      "change_percent": -3.6089221539582828
+    },
+    "warmup_measurement_and_close_commits_s": {
+      "v15": 83007.66623202687,
+      "v16": 80022.94964046848,
+      "change_percent": -3.595711971006832
+    },
+    "mean_us": {
+      "v15": 1145.4422216799417,
+      "v16": 1166.0613040639078,
+      "change_percent": 1.8000979878082024
+    },
+    "p99_us": {
+      "v15": 7340.031,
+      "v16": 7340.031,
+      "change_percent": 0.0
+    },
+    "p999_us": {
+      "v15": 15204.351,
+      "v16": 19398.655,
+      "change_percent": 27.586208710914374
+    },
+    "max_us": {
+      "v15": 145075.197,
+      "v16": 252048.75,
+      "change_percent": 73.73662432455635
+    },
+    "peak_rss_kib": {
+      "v15": 6199488,
+      "v16": 5682084,
+      "change_percent": -8.345915017498218
+    },
+    "false_probes": {
+      "v15": 2584891,
+      "v16": 2300024,
+      "change_percent": -11.02046469270851
+    },
+    "scan_pages_per_scan": {
+      "v15": 12.646306026595202,
+      "v16": 11.805037885150172,
+      "change_percent": -6.652283597090259
+    },
+    "close_seconds": {
+      "v15": 1.612448285,
+      "v16": 1.283347873,
+      "change_percent": -20.40998245100306
+    },
+    "reopen_seconds": {
+      "v15": 81.274831251,
+      "v16": 83.693588074,
+      "change_percent": 2.9760219563301105
+    },
+    "final_close_seconds": {
+      "v15": 1.618269656,
+      "v16": 0.856823077,
+      "change_percent": -47.053133337624665
+    },
+    "final_process_read_bytes": {
+      "v15": 6893063835648,
+      "v16": 6751030980608,
+      "change_percent": -2.060518492596375
+    },
+    "final_process_write_bytes": {
+      "v15": 1756541648896,
+      "v16": 1812347375616,
+      "change_percent": 3.177022688592346
+    },
+    "completed_nonzero_merge_jobs": {
+      "v15": 471,
+      "v16": 458,
+      "change_percent": -2.7600849256900206
+    },
+    "merge_admitted_payload_bytes": {
+      "v15": 2505446764544,
+      "v16": 2671807574016,
+      "change_percent": 6.639965846661222
+    },
+    "routing_profiles_within_logged_transient_bound": {
+      "v15": 469,
+      "v16": 458,
+      "change_percent": -2.3454157782516027
+    },
+    "max_logged_routing_transient_bytes": {
+      "v15": 155203321,
+      "v16": 254314474,
+      "change_percent": 63.8589125293266
+    }
+  },
+  "per_type_latency": {
+    "delivery": {
+      "mean_us": {
+        "v15": 3134.5420200277786,
+        "v16": 3305.8794112767887,
+        "change_percent": 5.466106058054754
+      },
+      "p99_upper_us": {
+        "v15": 11796.479,
+        "v16": 13631.487,
+        "change_percent": 15.555556874216458
+      },
+      "p999_upper_us": {
+        "v15": 19922.943,
+        "v16": 22020.095,
+        "change_percent": 10.526316317825145
+      }
+    },
+    "new-order": {
+      "mean_us": {
+        "v15": 1109.1324973564067,
+        "v16": 1107.8890259461025,
+        "change_percent": -0.11211207076413654
+      },
+      "p99_upper_us": {
+        "v15": 4718.591,
+        "v16": 4456.447,
+        "change_percent": -5.55555673293151
+      },
+      "p999_upper_us": {
+        "v15": 7208.959,
+        "v16": 7602.175,
+        "change_percent": 5.454546211179734
+      }
+    },
+    "order-status": {
+      "mean_us": {
+        "v15": 2183.5354086513207,
+        "v16": 2148.9658755127653,
+        "change_percent": -1.583190865675388
+      },
+      "p99_upper_us": {
+        "v15": 7208.959,
+        "v16": 7208.959,
+        "change_percent": 0.0
+      },
+      "p999_upper_us": {
+        "v15": 12058.623,
+        "v16": 12582.911,
+        "change_percent": 4.347826447513947
+      }
+    },
+    "payment": {
+      "mean_us": {
+        "v15": 435.03628280810403,
+        "v16": 451.79592875329905,
+        "change_percent": 3.8524708415154763
+      },
+      "p99_upper_us": {
+        "v15": 2686.975,
+        "v16": 2883.583,
+        "change_percent": 7.317075893895564
+      },
+      "p999_upper_us": {
+        "v15": 6029.311,
+        "v16": 6160.383,
+        "change_percent": 2.173913404035721
+      }
+    },
+    "stock-level": {
+      "mean_us": {
+        "v15": 6125.106576483384,
+        "v16": 6338.514484787593,
+        "change_percent": 3.4841501227678817
+      },
+      "p99_upper_us": {
+        "v15": 17825.791,
+        "v16": 23592.959,
+        "change_percent": 32.3529429914218
+      },
+      "p999_upper_us": {
+        "v15": 28311.551,
+        "v16": 34603.007,
+        "change_percent": 22.222223007139384
+      }
+    }
+  },
+  "final_runs_per_tier": {
+    "v15": [
+      2,
+      7,
+      2,
+      3,
+      1
+    ],
+    "v16": [
+      9,
+      4,
+      6,
+      1,
+      2
+    ]
+  },
+  "caveats": [
+    "Retained v15 and candidate v16 use the same original series28 image and effective settings, with independent concurrent requests.",
+    "Both full warmup-plus-measurement and measurement-only results are included.",
+    "End-of-run memory and routing reflect different committed work at a fixed duration.",
+    "TX false probes are workload counts, not a negative-query false-positive-rate measurement.",
+    "A and E results, including recorded routing-quality, latency, load and RSS costs, remain part of the joint decision."
+  ]
+}

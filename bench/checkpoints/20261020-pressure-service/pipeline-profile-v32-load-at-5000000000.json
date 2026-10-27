@@ -1,0 +1,1066 @@
+{
+  "utc": "2026-10-23T04:04:48.690106+00:00",
+  "target_records": 5000000000,
+  "runs": {
+    "pipeline_profile_v32": {
+      "state": "REACHED",
+      "seconds_approx": 1509.0,
+      "ops_s_approx": 3313452.617627568,
+      "read_bytes_sampled": 3422466650112,
+      "write_bytes_sampled": 4218448388096,
+      "total_bytes_sampled": 7640915038208,
+      "cpu_seconds_sampled": 29481.17,
+      "bracketing_progress": [
+        [
+          1500,
+          4970492768,
+          1792728266.0
+        ],
+        [
+          1509,
+          5000000000,
+          1792728275.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-23T04:04:35Z",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+      "identity": {
+        "native_pid": 2465916,
+        "native_start_ticks": 313716791
+      },
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 11032.639868314,
+        "axiom-flsort": 2747.250625992,
+        "axiom-cmp-io": 194.524573571,
+        "axiom-route": 7046.135604259,
+        "axiom-part": 6657.532813154016,
+        "axiom-lvload": 5.399132355,
+        "axiom-flush": 639.8432180890002,
+        "axiom-cmpct": 31.381437885,
+        "axiom-mtprep": 41.727543294,
+        "axiom-cache": 0.16653994,
+        "axiom-smooth": 0.116323954,
+        "axiom-pgwr": 392.88076196699984,
+        "iou-wrk-2465945": 177.83525867700007
+      },
+      "sampled_thread_cpu_seconds": 28967.433701451017,
+      "cpu_ns_per_inserted_record": 5896.234,
+      "device_bytes_per_inserted_record": 1528.1830076416,
+      "average_device_GB_s": 5.063561968263946,
+      "average_logical_cpu_equivalents": 19.536891909602243,
+      "progress_bracket": [
+        {
+          "line": 325548,
+          "seconds": 1500,
+          "records": 4970492768,
+          "utc": "2026-10-23T04:04:26Z"
+        },
+        {
+          "line": 327268,
+          "seconds": 1509,
+          "records": 5000000000,
+          "utc": "2026-10-23T04:04:35Z"
+        }
+      ],
+      "sample_coverage": {
+        "resources_rows": 1510,
+        "malformed_rows": 0,
+        "first_utc": "2026-10-23T03:39:26Z",
+        "last_utc": "2026-10-23T04:04:35Z",
+        "sample_elapsed_seconds": 1509.000005549,
+        "max_resource_gap_seconds": 1.006132302,
+        "resource_time_error_from_interpolated_target_seconds": 0.0,
+        "unique_sampled_tids": 7306,
+        "sampled_thread_cpu_fraction_of_process_cpu": 0.9825740871699128,
+        "rss_peak_kib": 8654124,
+        "progress_bracket_width_seconds": 9
+      },
+      "merge_work": {
+        "cutoff": "upper progress-report line; completed-record lower bound supplied at lower report too",
+        "upper_report_seconds": 1509,
+        "lower_report_seconds": 1500,
+        "corrected_plans_by_phase_and_destination": {
+          "load/L1": {
+            "parsed_plans": 944,
+            "input_bytes": 675729059840,
+            "completed_jobs": 942
+          },
+          "load/L2": {
+            "parsed_plans": 121,
+            "input_bytes": 683001405440,
+            "completed_jobs": 121
+          },
+          "load/L3": {
+            "parsed_plans": 19,
+            "input_bytes": 763041095680,
+            "completed_jobs": 18
+          },
+          "load/L4": {
+            "parsed_plans": 4,
+            "input_bytes": 620858896384,
+            "completed_jobs": 4
+          },
+          "load/L5": {
+            "parsed_plans": 1,
+            "input_bytes": 389308751872,
+            "completed_jobs": 1
+          }
+        },
+        "completed_records_by_level_at_lower_report": {
+          "L1": {
+            "jobs": 924,
+            "input_page_bytes": 660914995200,
+            "records": 4356232640,
+            "elapsed_job_seconds_sum": 772.3300000000011
+          },
+          "L2": {
+            "jobs": 121,
+            "input_page_bytes": 683001405440,
+            "records": 4502072016,
+            "elapsed_job_seconds_sum": 367.69999999999993
+          },
+          "L3": {
+            "jobs": 18,
+            "input_page_bytes": 717127577600,
+            "records": 4727117120,
+            "elapsed_job_seconds_sum": 267.87
+          },
+          "L4": {
+            "jobs": 4,
+            "input_page_bytes": 620858896384,
+            "records": 4092551680,
+            "elapsed_job_seconds_sum": 249.13
+          },
+          "L5": {
+            "jobs": 1,
+            "input_page_bytes": 389308751872,
+            "records": 2566240896,
+            "elapsed_job_seconds_sum": 149.64
+          }
+        },
+        "completed_records_by_level_at_upper_report": {
+          "L1": {
+            "jobs": 930,
+            "input_page_bytes": 665796018176,
+            "records": 4388404920,
+            "elapsed_job_seconds_sum": 775.9300000000011
+          },
+          "L2": {
+            "jobs": 121,
+            "input_page_bytes": 683001405440,
+            "records": 4502072016,
+            "elapsed_job_seconds_sum": 367.69999999999993
+          },
+          "L3": {
+            "jobs": 18,
+            "input_page_bytes": 717127577600,
+            "records": 4727117120,
+            "elapsed_job_seconds_sum": 267.87
+          },
+          "L4": {
+            "jobs": 4,
+            "input_page_bytes": 620858896384,
+            "records": 4092551680,
+            "elapsed_job_seconds_sum": 249.13
+          },
+          "L5": {
+            "jobs": 1,
+            "input_page_bytes": 389308751872,
+            "records": 2566240896,
+            "elapsed_job_seconds_sum": 149.64
+          }
+        },
+        "deep_completed_jobs_at_upper_report": [
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 31410,
+            "input_bytes": 48341442560,
+            "records": 318654304,
+            "inputs": [
+              {
+                "out": 48,
+                "prior_load_job": 46
+              },
+              {
+                "out": 49,
+                "prior_load_job": 78
+              }
+            ],
+            "completion_line": 34246,
+            "elapsed_seconds": 19.54,
+            "input_bytes_per_record": 151.70497292263155,
+            "index": 111
+          },
+          {
+            "out": 56,
+            "level": 4,
+            "plan_line": 109926,
+            "input_bytes": 207500460032,
+            "records": 1367793072,
+            "inputs": [
+              {
+                "out": 57,
+                "prior_load_job": 111
+              },
+              {
+                "out": 49,
+                "prior_load_job": 112
+              },
+              {
+                "out": 48,
+                "prior_load_job": 168
+              },
+              {
+                "out": 51,
+                "prior_load_job": 231
+              },
+              {
+                "out": 50,
+                "prior_load_job": 295
+              }
+            ],
+            "completion_line": 112988,
+            "elapsed_seconds": 76.62,
+            "input_bytes_per_record": 151.7045701427562,
+            "index": 367
+          },
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 170052,
+            "input_bytes": 181810008064,
+            "records": 1198447824,
+            "inputs": [
+              {
+                "out": 50,
+                "prior_load_job": 368
+              },
+              {
+                "out": 51,
+                "prior_load_job": 425
+              },
+              {
+                "out": 48,
+                "prior_load_job": 488
+              },
+              {
+                "out": 49,
+                "prior_load_job": 553
+              }
+            ],
+            "completion_line": 177548,
+            "elapsed_seconds": 79.05,
+            "input_bytes_per_record": 151.70456687649676,
+            "index": 579
+          },
+          {
+            "out": 65,
+            "level": 5,
+            "plan_line": 248738,
+            "input_bytes": 389308751872,
+            "records": 2566240896,
+            "inputs": [
+              {
+                "out": 56,
+                "prior_load_job": 367
+              },
+              {
+                "out": 57,
+                "prior_load_job": 579
+              }
+            ],
+            "completion_line": 257235,
+            "elapsed_seconds": 149.64,
+            "input_bytes_per_record": 151.70389984775613,
+            "index": 842
+          },
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 257738,
+            "input_bytes": 183206985728,
+            "records": 1207656480,
+            "inputs": [
+              {
+                "out": 49,
+                "prior_load_job": 619
+              },
+              {
+                "out": 48,
+                "prior_load_job": 682
+              },
+              {
+                "out": 51,
+                "prior_load_job": 755
+              },
+              {
+                "out": 50,
+                "prior_load_job": 813
+              }
+            ],
+            "completion_line": 263579,
+            "elapsed_seconds": 73.92,
+            "input_bytes_per_record": 151.70455238065713,
+            "index": 861
+          }
+        ],
+        "active_planned_jobs_at_upper_report": [
+          {
+            "out": 49,
+            "level": 3,
+            "plan_line": 326992,
+            "input_bytes": 45913518080
+          }
+        ],
+        "coverage": {
+          "completion_reports": 1086,
+          "completed_jobs_with_plan_and_record_count": 1074,
+          "completion_reports_without_complete_record_join": 12,
+          "unmatched_job_records": 16,
+          "unmatched_reasons": {
+            "completion without complete plan and record count": 7,
+            "reused output before parsed completion": 9
+          },
+          "repaired_split_records": [],
+          "unresolved_split_records": [
+            {
+              "out": 37,
+              "line": 42672,
+              "phase": "load"
+            }
+          ]
+        }
+      },
+      "comparison_settings": {
+        "AXIOM_IO_SCHED_MODE": "pressure"
+      },
+      "config_note": "September scheduler OFF/FPR2.5%; current arms scheduler ON/FPR5%. Same validated v29 capacity/budget for v32; v30 increased-capacity trial excluded."
+    },
+    "v29": {
+      "state": "REACHED",
+      "seconds_approx": 1559.0,
+      "ops_s_approx": 3207184.0923669017,
+      "read_bytes_sampled": 3424635174912,
+      "write_bytes_sampled": 4221029097472,
+      "total_bytes_sampled": 7645664272384,
+      "cpu_seconds_sampled": 30802.19,
+      "bracketing_progress": [
+        [
+          1550,
+          4978366034,
+          1792707157.0
+        ],
+        [
+          1559,
+          5000000000,
+          1792707166.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T22:12:46Z",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-partition-result-alignment-v29/a5b",
+      "identity": {
+        "native_pid": 2295566,
+        "native_start_ticks": 311600906
+      },
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 12127.758685415998,
+        "axiom-flsort": 2720.8007776720005,
+        "axiom-cmp-io": 197.47183508,
+        "axiom-route": 7043.891953732,
+        "axiom-part": 6907.259580566971,
+        "axiom-lvload": 5.725366785,
+        "axiom-flush": 643.1321681479999,
+        "axiom-cmpct": 31.364769611,
+        "axiom-mtprep": 41.12774538,
+        "axiom-cache": 0.172119274,
+        "axiom-smooth": 0.117082218,
+        "axiom-pgwr": 396.066139596,
+        "iou-wrk-2295595": 177.51545239
+      },
+      "sampled_thread_cpu_seconds": 30292.40367586897,
+      "cpu_ns_per_inserted_record": 6160.438,
+      "device_bytes_per_inserted_record": 1529.1328544768,
+      "average_device_GB_s": 4.904210580640156,
+      "average_logical_cpu_equivalents": 19.75765881461941,
+      "progress_bracket": [
+        {
+          "line": 326185,
+          "seconds": 1550,
+          "records": 4978366034,
+          "utc": "2026-10-22T22:12:37Z"
+        },
+        {
+          "line": 327446,
+          "seconds": 1559,
+          "records": 5000000000,
+          "utc": "2026-10-22T22:12:46Z"
+        }
+      ],
+      "sample_coverage": {
+        "resources_rows": 1560,
+        "malformed_rows": 0,
+        "first_utc": "2026-10-22T21:46:47Z",
+        "last_utc": "2026-10-22T22:12:46Z",
+        "sample_elapsed_seconds": 1558.999995344,
+        "max_resource_gap_seconds": 1.006609697,
+        "resource_time_error_from_interpolated_target_seconds": 0.0,
+        "unique_sampled_tids": 7524,
+        "sampled_thread_cpu_fraction_of_process_cpu": 0.9834496727625202,
+        "rss_peak_kib": 8547764,
+        "progress_bracket_width_seconds": 9
+      },
+      "merge_work": {
+        "cutoff": "upper progress-report line; completed-record lower bound supplied at lower report too",
+        "upper_report_seconds": 1559,
+        "lower_report_seconds": 1550,
+        "corrected_plans_by_phase_and_destination": {
+          "load/L1": {
+            "parsed_plans": 945,
+            "input_bytes": 676604850176,
+            "completed_jobs": 944
+          },
+          "load/L2": {
+            "parsed_plans": 121,
+            "input_bytes": 683531104256,
+            "completed_jobs": 121
+          },
+          "load/L3": {
+            "parsed_plans": 19,
+            "input_bytes": 763310637056,
+            "completed_jobs": 18
+          },
+          "load/L4": {
+            "parsed_plans": 4,
+            "input_bytes": 620083036160,
+            "completed_jobs": 4
+          },
+          "load/L5": {
+            "parsed_plans": 1,
+            "input_bytes": 389315473408,
+            "completed_jobs": 1
+          }
+        },
+        "completed_records_by_level_at_lower_report": {
+          "L1": {
+            "jobs": 918,
+            "input_page_bytes": 657173536768,
+            "records": 4331574584,
+            "elapsed_job_seconds_sum": 770.0000000000007
+          },
+          "L2": {
+            "jobs": 121,
+            "input_page_bytes": 683531104256,
+            "records": 4505562480,
+            "elapsed_job_seconds_sum": 394.5799999999999
+          },
+          "L3": {
+            "jobs": 18,
+            "input_page_bytes": 717484068864,
+            "records": 4729466704,
+            "elapsed_job_seconds_sum": 283.35
+          },
+          "L4": {
+            "jobs": 4,
+            "input_page_bytes": 620083036160,
+            "records": 4087438064,
+            "elapsed_job_seconds_sum": 267.75
+          },
+          "L5": {
+            "jobs": 1,
+            "input_page_bytes": 389315473408,
+            "records": 2566285200,
+            "elapsed_job_seconds_sum": 159.94
+          }
+        },
+        "completed_records_by_level_at_upper_report": {
+          "L1": {
+            "jobs": 922,
+            "input_page_bytes": 660311580672,
+            "records": 4352258320,
+            "elapsed_job_seconds_sum": 772.9100000000008
+          },
+          "L2": {
+            "jobs": 121,
+            "input_page_bytes": 683531104256,
+            "records": 4505562480,
+            "elapsed_job_seconds_sum": 394.5799999999999
+          },
+          "L3": {
+            "jobs": 18,
+            "input_page_bytes": 717484068864,
+            "records": 4729466704,
+            "elapsed_job_seconds_sum": 283.35
+          },
+          "L4": {
+            "jobs": 4,
+            "input_page_bytes": 620083036160,
+            "records": 4087438064,
+            "elapsed_job_seconds_sum": 267.75
+          },
+          "L5": {
+            "jobs": 1,
+            "input_page_bytes": 389315473408,
+            "records": 2566285200,
+            "elapsed_job_seconds_sum": 159.94
+          }
+        },
+        "deep_completed_jobs_at_upper_report": [
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 31367,
+            "input_bytes": 48342528000,
+            "records": 318661680,
+            "inputs": [
+              {
+                "out": 48,
+                "prior_load_job": 43
+              },
+              {
+                "out": 49,
+                "prior_load_job": 76
+              }
+            ],
+            "completion_line": 34180,
+            "elapsed_seconds": 20.56,
+            "input_bytes_per_record": 151.70486768286668,
+            "index": 110
+          },
+          {
+            "out": 56,
+            "level": 4,
+            "plan_line": 109778,
+            "input_bytes": 207592071168,
+            "records": 1368397200,
+            "inputs": [
+              {
+                "out": 57,
+                "prior_load_job": 110
+              },
+              {
+                "out": 49,
+                "prior_load_job": 111
+              },
+              {
+                "out": 48,
+                "prior_load_job": 169
+              },
+              {
+                "out": 51,
+                "prior_load_job": 234
+              },
+              {
+                "out": 50,
+                "prior_load_job": 296
+              }
+            ],
+            "completion_line": 112862,
+            "elapsed_seconds": 79.07,
+            "input_bytes_per_record": 151.70454248810213,
+            "index": 367
+          },
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 169921,
+            "input_bytes": 181725102080,
+            "records": 1197888000,
+            "inputs": [
+              {
+                "out": 50,
+                "prior_load_job": 368
+              },
+              {
+                "out": 51,
+                "prior_load_job": 424
+              },
+              {
+                "out": 48,
+                "prior_load_job": 488
+              },
+              {
+                "out": 49,
+                "prior_load_job": 551
+              }
+            ],
+            "completion_line": 176067,
+            "elapsed_seconds": 79.98,
+            "input_bytes_per_record": 151.70458513650692,
+            "index": 573
+          },
+          {
+            "out": 65,
+            "level": 5,
+            "plan_line": 248508,
+            "input_bytes": 389315473408,
+            "records": 2566285200,
+            "inputs": [
+              {
+                "out": 56,
+                "prior_load_job": 367
+              },
+              {
+                "out": 57,
+                "prior_load_job": 573
+              }
+            ],
+            "completion_line": 259048,
+            "elapsed_seconds": 159.94,
+            "input_bytes_per_record": 151.70390002171231,
+            "index": 842
+          },
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 259428,
+            "input_bytes": 182423334912,
+            "records": 1202491184,
+            "inputs": [
+              {
+                "out": 49,
+                "prior_load_job": 616
+              },
+              {
+                "out": 48,
+                "prior_load_job": 680
+              },
+              {
+                "out": 51,
+                "prior_load_job": 744
+              },
+              {
+                "out": 50,
+                "prior_load_job": 806
+              }
+            ],
+            "completion_line": 268984,
+            "elapsed_seconds": 88.14,
+            "input_bytes_per_record": 151.70450922158278,
+            "index": 871
+          }
+        ],
+        "active_planned_jobs_at_upper_report": [
+          {
+            "out": 49,
+            "level": 3,
+            "plan_line": 327169,
+            "input_bytes": 45826568192
+          }
+        ],
+        "coverage": {
+          "completion_reports": 1088,
+          "completed_jobs_with_plan_and_record_count": 1066,
+          "completion_reports_without_complete_record_join": 22,
+          "unmatched_job_records": 23,
+          "unmatched_reasons": {
+            "reused output before parsed completion": 15,
+            "completion without complete plan and record count": 8
+          },
+          "repaired_split_records": [
+            {
+              "out": 57,
+              "line": 259428,
+              "phase": "load",
+              "continuation_line": 259429,
+              "input_bytes": 182423334912
+            }
+          ],
+          "unresolved_split_records": []
+        }
+      },
+      "comparison_settings": {
+        "AXIOM_IO_SCHED_MODE": "pressure"
+      },
+      "config_note": "September scheduler OFF/FPR2.5%; current arms scheduler ON/FPR5%. Same validated v29 capacity/budget for v32; v30 increased-capacity trial excluded."
+    },
+    "september": {
+      "state": "REACHED",
+      "seconds_approx": 1441.0,
+      "ops_s_approx": 3469812.630117974,
+      "read_bytes_sampled": 3383100325888,
+      "write_bytes_sampled": 4170479259648,
+      "total_bytes_sampled": 7553579585536,
+      "cpu_seconds_sampled": 25785.76,
+      "bracketing_progress": [
+        [
+          1440,
+          4997235818,
+          1792685775.0
+        ],
+        [
+          1441,
+          5000000000,
+          1792685777.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T16:16:17Z",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+      "identity": {
+        "native_pid": 1849309,
+        "native_start_ticks": 309473743
+      },
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 10465.644158599998,
+        "axiom-flsort": 2226.918367076,
+        "axiom-cmp-io": 162.888717383,
+        "axiom-route": 6336.080070529999,
+        "axiom-part": 5196.502571552968,
+        "axiom-lvload": 4.95817081,
+        "axiom-flush": 388.93033879,
+        "axiom-cmpct": 23.442197608,
+        "axiom-mtprep": 30.936302291,
+        "axiom-cache": 0.119671327,
+        "axiom-pgwr": 322.52686889700004,
+        "iou-wrk-1849335": 152.13770278
+      },
+      "sampled_thread_cpu_seconds": 25311.085137644965,
+      "cpu_ns_per_inserted_record": 5157.152,
+      "device_bytes_per_inserted_record": 1510.7159171072,
+      "average_device_GB_s": 5.2382660513693775,
+      "average_logical_cpu_equivalents": 17.88194189088877,
+      "progress_bracket": [
+        {
+          "line": 280399,
+          "seconds": 1440,
+          "records": 4997235818,
+          "utc": "2026-10-22T16:16:15Z"
+        },
+        {
+          "line": 280549,
+          "seconds": 1441,
+          "records": 5000000000,
+          "utc": "2026-10-22T16:16:17Z"
+        }
+      ],
+      "sample_coverage": {
+        "resources_rows": 1443,
+        "malformed_rows": 0,
+        "first_utc": "2026-10-22T15:52:15Z",
+        "last_utc": "2026-10-22T16:16:17Z",
+        "sample_elapsed_seconds": 1441.999988443,
+        "max_resource_gap_seconds": 1.00761137,
+        "resource_time_error_from_interpolated_target_seconds": 0.0,
+        "unique_sampled_tids": 6888,
+        "sampled_thread_cpu_fraction_of_process_cpu": 0.981591589219979,
+        "rss_peak_kib": 8906152,
+        "progress_bracket_width_seconds": 1
+      },
+      "merge_work": {
+        "cutoff": "upper progress-report line; completed-record lower bound supplied at lower report too",
+        "upper_report_seconds": 1441,
+        "lower_report_seconds": 1440,
+        "corrected_plans_by_phase_and_destination": {
+          "load/L1": {
+            "parsed_plans": 832,
+            "input_bytes": 653152235520,
+            "completed_jobs": 834
+          },
+          "load/L2": {
+            "parsed_plans": 109,
+            "input_bytes": 674421964800,
+            "completed_jobs": 108
+          },
+          "load/L3": {
+            "parsed_plans": 16,
+            "input_bytes": 703746437120,
+            "completed_jobs": 16
+          },
+          "load/L4": {
+            "parsed_plans": 4,
+            "input_bytes": 629679464448,
+            "completed_jobs": 4
+          },
+          "load/L5": {
+            "parsed_plans": 1,
+            "input_bytes": 401312968704,
+            "completed_jobs": 1
+          }
+        },
+        "completed_records_by_level_at_lower_report": {
+          "L1": {
+            "jobs": 822,
+            "input_page_bytes": 645411811328,
+            "records": 4411639016,
+            "elapsed_job_seconds_sum": 634.5000000000002
+          },
+          "L2": {
+            "jobs": 108,
+            "input_page_bytes": 666973487104,
+            "records": 4559265536,
+            "elapsed_job_seconds_sum": 308.28
+          },
+          "L3": {
+            "jobs": 16,
+            "input_page_bytes": 703746437120,
+            "records": 4810725264,
+            "elapsed_job_seconds_sum": 248.03
+          },
+          "L4": {
+            "jobs": 4,
+            "input_page_bytes": 629679464448,
+            "records": 4304426864,
+            "elapsed_job_seconds_sum": 224.49
+          },
+          "L5": {
+            "jobs": 1,
+            "input_page_bytes": 401312968704,
+            "records": 2743346928,
+            "elapsed_job_seconds_sum": 157.02
+          }
+        },
+        "completed_records_by_level_at_upper_report": {
+          "L1": {
+            "jobs": 822,
+            "input_page_bytes": 645411811328,
+            "records": 4411639016,
+            "elapsed_job_seconds_sum": 634.5000000000002
+          },
+          "L2": {
+            "jobs": 108,
+            "input_page_bytes": 666973487104,
+            "records": 4559265536,
+            "elapsed_job_seconds_sum": 308.28
+          },
+          "L3": {
+            "jobs": 16,
+            "input_page_bytes": 703746437120,
+            "records": 4810725264,
+            "elapsed_job_seconds_sum": 248.03
+          },
+          "L4": {
+            "jobs": 4,
+            "input_page_bytes": 629679464448,
+            "records": 4304426864,
+            "elapsed_job_seconds_sum": 224.49
+          },
+          "L5": {
+            "jobs": 1,
+            "input_page_bytes": 401312968704,
+            "records": 2743346928,
+            "elapsed_job_seconds_sum": 157.02
+          }
+        },
+        "deep_completed_jobs_at_upper_report": [
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 21115,
+            "input_bytes": 28180021248,
+            "records": 192635552,
+            "inputs": [
+              {
+                "out": 49,
+                "prior_load_job": 12
+              },
+              {
+                "out": 48,
+                "prior_load_job": 46
+              }
+            ],
+            "completion_line": 23817,
+            "elapsed_seconds": 13.0,
+            "input_bytes_per_record": 146.28671060677314,
+            "index": 80
+          },
+          {
+            "out": 56,
+            "level": 4,
+            "plan_line": 98011,
+            "input_bytes": 202278424576,
+            "records": 1382754912,
+            "inputs": [
+              {
+                "out": 57,
+                "prior_load_job": 80
+              },
+              {
+                "out": 48,
+                "prior_load_job": 81
+              },
+              {
+                "out": 49,
+                "prior_load_job": 148
+              },
+              {
+                "out": 51,
+                "prior_load_job": 204
+              },
+              {
+                "out": 50,
+                "prior_load_job": 270
+              }
+            ],
+            "completion_line": 98688,
+            "elapsed_seconds": 71.76,
+            "input_bytes_per_record": 146.28653481579533,
+            "index": 336
+          },
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 174920,
+            "input_bytes": 199036178432,
+            "records": 1360592016,
+            "inputs": [
+              {
+                "out": 50,
+                "prior_load_job": 344
+              },
+              {
+                "out": 51,
+                "prior_load_job": 401
+              },
+              {
+                "out": 49,
+                "prior_load_job": 466
+              },
+              {
+                "out": 48,
+                "prior_load_job": 529
+              }
+            ],
+            "completion_line": 175331,
+            "elapsed_seconds": 68.11,
+            "input_bytes_per_record": 146.28645184700247,
+            "index": 593
+          },
+          {
+            "out": 65,
+            "level": 5,
+            "plan_line": 233260,
+            "input_bytes": 401312968704,
+            "records": 2743346928,
+            "inputs": [
+              {
+                "out": 56,
+                "prior_load_job": 336
+              },
+              {
+                "out": 57,
+                "prior_load_job": 593
+              }
+            ],
+            "completion_line": 241482,
+            "elapsed_seconds": 157.02,
+            "input_bytes_per_record": 146.28589793292088,
+            "index": 818
+          },
+          {
+            "out": 57,
+            "level": 4,
+            "plan_line": 252100,
+            "input_bytes": 200184840192,
+            "records": 1368444384,
+            "inputs": [
+              {
+                "out": 48,
+                "prior_load_job": 602
+              },
+              {
+                "out": 49,
+                "prior_load_job": 658
+              },
+              {
+                "out": 51,
+                "prior_load_job": 724
+              },
+              {
+                "out": 50,
+                "prior_load_job": 788
+              }
+            ],
+            "completion_line": 254769,
+            "elapsed_seconds": 71.62,
+            "input_bytes_per_record": 146.28642751768567,
+            "index": 862
+          }
+        ],
+        "active_planned_jobs_at_upper_report": [
+          {
+            "out": 41,
+            "level": 2,
+            "plan_line": 280311,
+            "input_bytes": 7448477696
+          }
+        ],
+        "coverage": {
+          "completion_reports": 963,
+          "completed_jobs_with_plan_and_record_count": 951,
+          "completion_reports_without_complete_record_join": 12,
+          "unmatched_job_records": 12,
+          "unmatched_reasons": {
+            "reused output before parsed completion": 8,
+            "completion without complete plan and record count": 4
+          },
+          "repaired_split_records": [],
+          "unresolved_split_records": [
+            {
+              "out": 33,
+              "line": 55313,
+              "phase": "load"
+            },
+            {
+              "out": 32,
+              "line": 266922,
+              "phase": "load"
+            }
+          ]
+        }
+      },
+      "comparison_settings": {
+        "AXIOM_IO_SCHED_MODE": "off"
+      },
+      "config_note": "September scheduler OFF/FPR2.5%; current arms scheduler ON/FPR5%. Same validated v29 capacity/budget for v32; v30 increased-capacity trial excluded."
+    }
+  },
+  "change_percent": {
+    "v29": {
+      "seconds_approx": -3.2071840923668993,
+      "ops_s_approx": 3.313452617627588,
+      "cpu_seconds_sampled": -4.288721029251496,
+      "read_bytes_sampled": -0.06332133758031322,
+      "write_bytes_sampled": -0.061139341056559715,
+      "total_bytes_sampled": -0.06211669786697627,
+      "sampled_worker_cpu_percent": {
+        "ycsb": -9.029853293658563,
+        "axiom-part": -3.615424677473267,
+        "axiom-route": 0.03185242677965494,
+        "axiom-flsort": 0.9721346942068498
+      }
+    },
+    "september": {
+      "seconds_approx": 4.718945176960454,
+      "ops_s_approx": -4.506295559973495,
+      "cpu_seconds_sampled": 14.33120450977594,
+      "read_bytes_sampled": 1.1636168139254721,
+      "write_bytes_sampled": 1.1502066180290482,
+      "total_bytes_sampled": 1.1562127820726742,
+      "sampled_worker_cpu_percent": {
+        "ycsb": 5.4176857259959466,
+        "axiom-part": 28.115645503556852,
+        "axiom-route": 11.20654293861545,
+        "axiom-flsort": 23.36557399718291
+      }
+    }
+  },
+  "hardware": {
+    "physical_cores": 16,
+    "logical_cpus": 32,
+    "smt_example": "CPU0 siblings0,16"
+  },
+  "parser_sources": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/compare_geometric_load.py": "9afca27f55d6f9a2706cc4b871da57e65d171108dcf28f44bbc62f12d200d535",
+    "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/merge_totals.py": "a804593ca0787f8faa2ef3046fd7ef775a5e116eba49a023e6d8dd1f6ea31326",
+    "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/trace_load_record_work.py": "8eab0c0e99740dbd33b123221d4d559c0a95334ad035242f95b6842d6e38ae57"
+  },
+  "limits": [
+    "Equal inserted-record thresholds are descriptive snapshots, not causally matched execution phases. Compaction topology and in-flight work can differ; report both complete jobs and active plans.",
+    "Progress interpolates ten-second reports; process CPU/device counters use nearest one-second resource sample. Merge boundaries use the upper progress-report line; lower-report completed totals bracket timing uncertainty.",
+    "Per-worker CPU is greatest observed lifetime schedstat CPU per TID. Sampling misses short-lived threads and exit tails; process CPU is authoritative total. ycsb includes clients and unnamed engine/observer threads.",
+    "Completed records count only immutable completed jobs with a parsed plan and route-flip count. Missing/interleaved records are explicit coverage gaps; planned bytes are not actual device work.",
+    "Job and partition elapsed times overlap across workers; they are not additive critical-path time or CPU. Candidate pending-buffer CV waits remain in scatter work counter, so mutex-wait-counter reduction is not used.",
+    "Device counters cover the physical device, not only this process. Sixteen physical cores with SMT do not imply CPU headroom whenever aggregate use is below32 logical CPUs.",
+    "Partial load does not establish final load, A, E, TX or cleanup acceptance. September differs in scheduler/FPR as explicitly recorded; no new control run or settings changes."
+  ]
+}

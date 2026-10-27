@@ -1,0 +1,36 @@
+{
+  "utc": "2026-10-23T03:40:25.121350+00:00",
+  "unit": "axiom-profile-deep-v32.service",
+  "scope": "user",
+  "identity": {
+    "native_pid": 2465916,
+    "native_start_ticks": 313716791
+  },
+  "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "command": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-profile-deep-v32.service",
+    "--property=Type=exec",
+    "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel",
+    "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/watcher.log",
+    "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/watcher.log",
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/watch_deep_merge.py",
+    "--packet",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+    "--build-manifest",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+    "--binary",
+    "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+    "--pid",
+    "2465916",
+    "--start-ticks",
+    "313716791"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-profile-deep-v32.service; invocation ID: 40a9352934f24750ab660f0897f39354\n",
+  "preflight": "PASS markers confirmed before launch"
+}

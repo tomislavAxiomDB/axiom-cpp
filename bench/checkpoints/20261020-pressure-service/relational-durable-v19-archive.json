@@ -1,0 +1,9 @@
+{
+  "state": "VERIFIED",
+  "run_state": "STOPPED_INCOMPLETE",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v19-stopped.tar.gz",
+  "bytes": 32609795,
+  "sha256": "206aa0ad02b369219bd414b1d0697e3c57e312eb55cddbc99c1a5db2a44038c5",
+  "files": 24,
+  "utc": "2026-10-21T23:12:15.838111+00:00"
+}

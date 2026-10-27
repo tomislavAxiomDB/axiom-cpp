@@ -1,0 +1,18 @@
+{
+  "utc": "2026-10-27T19:33:24.504282+00:00",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-a5b-page-checksums-20261027.service",
+    "--property=WorkingDirectory=/mnt/ebs-archive/axiom-page-checksums.20261027",
+    "--property=StandardOutput=append:/mnt/ebs-archive/axiom-page-checksums.20261027/a5b/controller.log",
+    "--property=StandardError=append:/mnt/ebs-archive/axiom-page-checksums.20261027/a5b/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/ebs-archive/axiom-page-checksums.20261027/run_arm.py",
+    "a5b"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-ycsb-eval-static-a5b-page-checksums-20261027.service; invocation ID: d3b28cffa2bb4dd08811facfa9135acf\n"
+}

@@ -1,0 +1,9 @@
+{
+  "utc": "2026-10-22T21:10:12.028177+00:00",
+  "workers": [],
+  "errors": [],
+  "cache_line_bytes": 64,
+  "shared_lines": [],
+  "state": "NO_LIVE_PARTITION_FRAMES",
+  "python_capture_seconds": 0.8883882192894816
+}

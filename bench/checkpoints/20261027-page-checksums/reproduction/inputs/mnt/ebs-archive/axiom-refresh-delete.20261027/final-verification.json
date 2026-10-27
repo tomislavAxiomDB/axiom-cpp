@@ -1,0 +1,19 @@
+{
+  "state": "PASS",
+  "existing_files_checked": 3282,
+  "existing_files_changed": [
+    "AGENTS.md",
+    "CMakeLists.txt",
+    "include/trl_map.h",
+    "src/trl_map.cpp",
+    "tests/test_database_delete.cpp",
+    "tests/test_database_range_delete.cpp",
+    "tests/test_trl_widen_batch_routes.cpp"
+  ],
+  "unrelated_baseline_files_changed": [],
+  "new_test": "/home/ubuntu/axiom-pressure-service/tests/test_stable_refresh_mutation_provenance.cpp",
+  "new_checkpoint": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261027-refresh-delete/status.json",
+  "engine_files_equal_to_qualified_source": true,
+  "report": "/mnt/ebs-archive/axiom-refresh-delete.20261027/performance-analysis.json",
+  "committed": false
+}

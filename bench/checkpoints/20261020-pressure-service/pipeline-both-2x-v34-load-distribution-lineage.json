@@ -1,0 +1,1131 @@
+{
+  "utc": "2026-10-23T16:51:53.916756+00:00",
+  "scope": "Read-only retained load/merge history; no benchmark/source/configuration changes.",
+  "runs": {
+    "September1x": {
+      "source": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x/run.log",
+      "sha256": "18caa341465f6805b6bb32916ee40a5f92dd6711241df3677b626ed4517fbdac",
+      "load_end_log_line": 273204,
+      "load_flush_records_modes": [
+        {
+          "records": 653504,
+          "count": 5699
+        },
+        {
+          "records": 655360,
+          "count": 1541
+        },
+        {
+          "records": 1310256,
+          "count": 105
+        },
+        {
+          "records": 1307024,
+          "count": 55
+        },
+        {
+          "records": 653512,
+          "count": 43
+        },
+        {
+          "records": 1310488,
+          "count": 8
+        },
+        {
+          "records": 1310604,
+          "count": 7
+        },
+        {
+          "records": 653542,
+          "count": 6
+        }
+      ],
+      "parse_limit": "Only complete noninterleaved [axiom-flush-ranges] records and route-flip records counted. Complete deep output parent sums verified exactly. Missing/interleaved shallow events not used as full-work totals.",
+      "deep_outputs": [
+        {
+          "bucket": 57,
+          "keys": 192852208,
+          "line": 23174,
+          "inputs": [
+            49,
+            48
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 49,
+              "keys": 43757680,
+              "line": 4454,
+              "input_count": 2
+            },
+            {
+              "bucket": 48,
+              "keys": 149094528,
+              "line": 13802,
+              "input_count": 4
+            }
+          ]
+        },
+        {
+          "bucket": 56,
+          "keys": 1385617104,
+          "line": 95776,
+          "inputs": [
+            57,
+            48,
+            49,
+            51,
+            50
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 57,
+              "keys": 192852208,
+              "line": 23174,
+              "input_count": 2
+            },
+            {
+              "bucket": 48,
+              "keys": 170021024,
+              "line": 23307,
+              "input_count": 4
+            },
+            {
+              "bucket": 49,
+              "keys": 342663072,
+              "line": 39763,
+              "input_count": 15
+            },
+            {
+              "bucket": 51,
+              "keys": 340039712,
+              "line": 58455,
+              "input_count": 15
+            },
+            {
+              "bucket": 50,
+              "keys": 340041088,
+              "line": 77157,
+              "input_count": 15
+            }
+          ]
+        },
+        {
+          "bucket": 57,
+          "keys": 1360815728,
+          "line": 170630,
+          "inputs": [
+            50,
+            51,
+            49,
+            48
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 50,
+              "keys": 340037440,
+              "line": 98199,
+              "input_count": 8
+            },
+            {
+              "bucket": 51,
+              "keys": 340695088,
+              "line": 114656,
+              "input_count": 15
+            },
+            {
+              "bucket": 49,
+              "keys": 340040192,
+              "line": 133342,
+              "input_count": 15
+            },
+            {
+              "bucket": 48,
+              "keys": 340043008,
+              "line": 152036,
+              "input_count": 15
+            }
+          ]
+        },
+        {
+          "bucket": 65,
+          "keys": 2746432832,
+          "line": 237528,
+          "inputs": [
+            56,
+            57
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 56,
+              "keys": 1385617104,
+              "line": 95776,
+              "input_count": 5
+            },
+            {
+              "bucket": 57,
+              "keys": 1360815728,
+              "line": 170630,
+              "input_count": 4
+            }
+          ]
+        },
+        {
+          "bucket": 57,
+          "keys": 1361467264,
+          "line": 247928,
+          "inputs": [
+            48,
+            49,
+            51,
+            50
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 48,
+              "keys": 340039712,
+              "line": 173050,
+              "input_count": 8
+            },
+            {
+              "bucket": 49,
+              "keys": 341346272,
+              "line": 189508,
+              "input_count": 15
+            },
+            {
+              "bucket": 51,
+              "keys": 340041568,
+              "line": 208208,
+              "input_count": 15
+            },
+            {
+              "bucket": 50,
+              "keys": 340039712,
+              "line": 226902,
+              "input_count": 15
+            }
+          ]
+        }
+      ],
+      "matched_representative_tier3_output": [
+        {
+          "bucket": 50,
+          "keys": 340041088,
+          "line": 77157,
+          "inputs": [
+            40,
+            41,
+            43,
+            42,
+            47,
+            46,
+            45,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37,
+            36
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 40,
+              "keys": 42505136,
+              "line": 60538,
+              "input_count": 15
+            },
+            {
+              "bucket": 41,
+              "keys": 42505136,
+              "line": 62841,
+              "input_count": 15
+            },
+            {
+              "bucket": 43,
+              "keys": 42503280,
+              "line": 65144,
+              "input_count": 15
+            },
+            {
+              "bucket": 42,
+              "keys": 42506992,
+              "line": 67446,
+              "input_count": 15
+            },
+            {
+              "bucket": 47,
+              "keys": 42505136,
+              "line": 69749,
+              "input_count": 15
+            },
+            {
+              "bucket": 46,
+              "keys": 42505136,
+              "line": 72049,
+              "input_count": 15
+            },
+            {
+              "bucket": 45,
+              "keys": 42505136,
+              "line": 74352,
+              "input_count": 15
+            },
+            {
+              "bucket": 32,
+              "keys": 5231744,
+              "line": 74474,
+              "input_count": 8
+            },
+            {
+              "bucket": 33,
+              "keys": 5229888,
+              "line": 74748,
+              "input_count": 8
+            },
+            {
+              "bucket": 34,
+              "keys": 5231744,
+              "line": 74971,
+              "input_count": 8
+            },
+            {
+              "bucket": 35,
+              "keys": 5886640,
+              "line": 75248,
+              "input_count": 8
+            },
+            {
+              "bucket": 39,
+              "keys": 5229888,
+              "line": 75508,
+              "input_count": 8
+            },
+            {
+              "bucket": 38,
+              "keys": 5231744,
+              "line": 75780,
+              "input_count": 8
+            },
+            {
+              "bucket": 37,
+              "keys": 5231744,
+              "line": 76123,
+              "input_count": 8
+            },
+            {
+              "bucket": 36,
+              "keys": 5231744,
+              "line": 76362,
+              "input_count": 8
+            }
+          ]
+        }
+      ],
+      "tier3_outputs_completing_before_load_end": [
+        {
+          "bucket": 49,
+          "keys": 43757680,
+          "line": 4454
+        },
+        {
+          "bucket": 48,
+          "keys": 149094528,
+          "line": 13802
+        },
+        {
+          "bucket": 48,
+          "keys": 170021024,
+          "line": 23307
+        },
+        {
+          "bucket": 49,
+          "keys": 342663072,
+          "line": 39763
+        },
+        {
+          "bucket": 51,
+          "keys": 340039712,
+          "line": 58455
+        },
+        {
+          "bucket": 50,
+          "keys": 340041088,
+          "line": 77157
+        },
+        {
+          "bucket": 50,
+          "keys": 340037440,
+          "line": 98199
+        },
+        {
+          "bucket": 51,
+          "keys": 340695088,
+          "line": 114656
+        },
+        {
+          "bucket": 49,
+          "keys": 340040192,
+          "line": 133342
+        },
+        {
+          "bucket": 48,
+          "keys": 340043008,
+          "line": 152036
+        },
+        {
+          "bucket": 48,
+          "keys": 340039712,
+          "line": 173050
+        },
+        {
+          "bucket": 49,
+          "keys": 341346272,
+          "line": 189508
+        },
+        {
+          "bucket": 51,
+          "keys": 340041568,
+          "line": 208208
+        },
+        {
+          "bucket": 50,
+          "keys": 340039712,
+          "line": 226902
+        },
+        {
+          "bucket": 50,
+          "keys": 353132256,
+          "line": 248097
+        },
+        {
+          "bucket": 51,
+          "keys": 344620816,
+          "line": 264547
+        }
+      ]
+    },
+    "current_gate1x": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b/run.log",
+      "sha256": "4ffacbbcbd996e0014a271ef0c23b4633be343a4ec5eb85f2eb65ba436b4eb36",
+      "load_end_log_line": 327269,
+      "load_flush_records_modes": [
+        {
+          "records": 573664,
+          "count": 6573
+        },
+        {
+          "records": 576432,
+          "count": 1684
+        },
+        {
+          "records": 1150560,
+          "count": 124
+        },
+        {
+          "records": 1147328,
+          "count": 79
+        },
+        {
+          "records": 573784,
+          "count": 16
+        },
+        {
+          "records": 1150568,
+          "count": 4
+        },
+        {
+          "records": 576784,
+          "count": 4
+        },
+        {
+          "records": 1153584,
+          "count": 3
+        }
+      ],
+      "parse_limit": "Only complete noninterleaved [axiom-flush-ranges] records and route-flip records counted. Complete deep output parent sums verified exactly. Missing/interleaved shallow events not used as full-work totals.",
+      "deep_outputs": [
+        {
+          "bucket": 57,
+          "keys": 318654304,
+          "line": 34243,
+          "inputs": [
+            48,
+            49
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 48,
+              "keys": 169353568,
+              "line": 14470,
+              "input_count": 5
+            },
+            {
+              "bucket": 49,
+              "keys": 149300736,
+              "line": 24318,
+              "input_count": 4
+            }
+          ]
+        },
+        {
+          "bucket": 56,
+          "keys": 1367793072,
+          "line": 112985,
+          "inputs": [
+            57,
+            49,
+            48,
+            51,
+            50
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 57,
+              "keys": 318654304,
+              "line": 34243,
+              "input_count": 2
+            },
+            {
+              "bucket": 49,
+              "keys": 152175056,
+              "line": 34404,
+              "input_count": 4
+            },
+            {
+              "bucket": 48,
+              "keys": 299753408,
+              "line": 51634,
+              "input_count": 15
+            },
+            {
+              "bucket": 51,
+              "keys": 298602848,
+              "line": 71231,
+              "input_count": 15
+            },
+            {
+              "bucket": 50,
+              "keys": 298607456,
+              "line": 90785,
+              "input_count": 15
+            }
+          ]
+        },
+        {
+          "bucket": 57,
+          "keys": 1198447824,
+          "line": 177543,
+          "inputs": [
+            50,
+            51,
+            48,
+            49
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 50,
+              "keys": 299174672,
+              "line": 113223,
+              "input_count": 8
+            },
+            {
+              "bucket": 51,
+              "keys": 302058688,
+              "line": 130465,
+              "input_count": 15
+            },
+            {
+              "bucket": 48,
+              "keys": 298605616,
+              "line": 150054,
+              "input_count": 15
+            },
+            {
+              "bucket": 49,
+              "keys": 298608848,
+              "line": 169662,
+              "input_count": 15
+            }
+          ]
+        },
+        {
+          "bucket": 65,
+          "keys": 2566240896,
+          "line": 257220,
+          "inputs": [
+            56,
+            57
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 56,
+              "keys": 1367793072,
+              "line": 112985,
+              "input_count": 5
+            },
+            {
+              "bucket": 57,
+              "keys": 1198447824,
+              "line": 177543,
+              "input_count": 4
+            }
+          ]
+        },
+        {
+          "bucket": 57,
+          "keys": 1207656480,
+          "line": 263576,
+          "inputs": [
+            49,
+            48,
+            51,
+            50
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 49,
+              "keys": 308380560,
+              "line": 189794,
+              "input_count": 15
+            },
+            {
+              "bucket": 48,
+              "keys": 298608848,
+              "line": 209393,
+              "input_count": 15
+            },
+            {
+              "bucket": 51,
+              "keys": 298611152,
+              "line": 231318,
+              "input_count": 8
+            },
+            {
+              "bucket": 50,
+              "keys": 302055920,
+              "line": 248610,
+              "input_count": 15
+            }
+          ]
+        }
+      ],
+      "matched_representative_tier3_output": [],
+      "tier3_outputs_completing_before_load_end": [
+        {
+          "bucket": 49,
+          "keys": 38426688,
+          "line": 4665
+        },
+        {
+          "bucket": 48,
+          "keys": 169353568,
+          "line": 14470
+        },
+        {
+          "bucket": 49,
+          "keys": 149300736,
+          "line": 24318
+        },
+        {
+          "bucket": 49,
+          "keys": 152175056,
+          "line": 34404
+        },
+        {
+          "bucket": 48,
+          "keys": 299753408,
+          "line": 51634
+        },
+        {
+          "bucket": 51,
+          "keys": 298602848,
+          "line": 71231
+        },
+        {
+          "bucket": 50,
+          "keys": 298607456,
+          "line": 90785
+        },
+        {
+          "bucket": 50,
+          "keys": 299174672,
+          "line": 113223
+        },
+        {
+          "bucket": 51,
+          "keys": 302058688,
+          "line": 130465
+        },
+        {
+          "bucket": 48,
+          "keys": 298605616,
+          "line": 150054
+        },
+        {
+          "bucket": 49,
+          "keys": 298608848,
+          "line": 169662
+        },
+        {
+          "bucket": 49,
+          "keys": 308380560,
+          "line": 189794
+        },
+        {
+          "bucket": 48,
+          "keys": 298608848,
+          "line": 209393
+        },
+        {
+          "bucket": 51,
+          "keys": 298611152,
+          "line": 231318
+        },
+        {
+          "bucket": 50,
+          "keys": 302055920,
+          "line": 248610
+        },
+        {
+          "bucket": 50,
+          "keys": 316435872,
+          "line": 269339
+        },
+        {
+          "bucket": 51,
+          "keys": 298603312,
+          "line": 288957
+        },
+        {
+          "bucket": 48,
+          "keys": 299753872,
+          "line": 308573
+        }
+      ]
+    },
+    "current_repeat1x": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/run.log",
+      "sha256": "ce768bd173c5e7d69cf80e32541548338a379075f2feedbc879c8af14e505466",
+      "load_end_log_line": 327058,
+      "load_flush_records_modes": [
+        {
+          "records": 573664,
+          "count": 6558
+        },
+        {
+          "records": 576432,
+          "count": 1691
+        },
+        {
+          "records": 1150560,
+          "count": 114
+        },
+        {
+          "records": 1147328,
+          "count": 81
+        },
+        {
+          "records": 573784,
+          "count": 14
+        },
+        {
+          "records": 576664,
+          "count": 10
+        },
+        {
+          "records": 575286,
+          "count": 6
+        },
+        {
+          "records": 1150572,
+          "count": 5
+        }
+      ],
+      "parse_limit": "Only complete noninterleaved [axiom-flush-ranges] records and route-flip records counted. Complete deep output parent sums verified exactly. Missing/interleaved shallow events not used as full-work totals.",
+      "deep_outputs": [
+        {
+          "bucket": 57,
+          "keys": 318658912,
+          "line": 34146,
+          "inputs": [
+            48,
+            49
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 48,
+              "keys": 169355872,
+              "line": 14450,
+              "input_count": 5
+            },
+            {
+              "bucket": 49,
+              "keys": 149303040,
+              "line": 24243,
+              "input_count": 4
+            }
+          ]
+        },
+        {
+          "bucket": 56,
+          "keys": 1367218496,
+          "line": 112795,
+          "inputs": [
+            57,
+            49,
+            48,
+            51,
+            50
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 57,
+              "keys": 318658912,
+              "line": 34146,
+              "input_count": 2
+            },
+            {
+              "bucket": 49,
+              "keys": 151601392,
+              "line": 34306,
+              "input_count": 4
+            },
+            {
+              "bucket": 48,
+              "keys": 299755248,
+              "line": 51512,
+              "input_count": 15
+            },
+            {
+              "bucket": 51,
+              "keys": 298601472,
+              "line": 71055,
+              "input_count": 15
+            },
+            {
+              "bucket": 50,
+              "keys": 298601472,
+              "line": 90591,
+              "input_count": 15
+            }
+          ]
+        },
+        {
+          "bucket": 57,
+          "keys": 1197866320,
+          "line": 176824,
+          "inputs": [
+            50,
+            51,
+            48,
+            49
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 50,
+              "keys": 298600544,
+              "line": 113027,
+              "input_count": 8
+            },
+            {
+              "bucket": 51,
+              "keys": 302055920,
+              "line": 130263,
+              "input_count": 15
+            },
+            {
+              "bucket": 48,
+              "keys": 298605152,
+              "line": 149833,
+              "input_count": 15
+            },
+            {
+              "bucket": 49,
+              "keys": 298604704,
+              "line": 169395,
+              "input_count": 15
+            }
+          ]
+        },
+        {
+          "bucket": 65,
+          "keys": 2565084816,
+          "line": 258296,
+          "inputs": [
+            56,
+            57
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 56,
+              "keys": 1367218496,
+              "line": 112795,
+              "input_count": 5
+            },
+            {
+              "bucket": 57,
+              "keys": 1197866320,
+              "line": 176824,
+              "input_count": 4
+            }
+          ]
+        },
+        {
+          "bucket": 57,
+          "keys": 1205365952,
+          "line": 264111,
+          "inputs": [
+            49,
+            48,
+            51,
+            50
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 49,
+              "keys": 307239680,
+              "line": 189481,
+              "input_count": 15
+            },
+            {
+              "bucket": 48,
+              "keys": 298608848,
+              "line": 209061,
+              "input_count": 15
+            },
+            {
+              "bucket": 51,
+              "keys": 299762176,
+              "line": 228677,
+              "input_count": 15
+            },
+            {
+              "bucket": 50,
+              "keys": 299755248,
+              "line": 248293,
+              "input_count": 15
+            }
+          ]
+        }
+      ],
+      "matched_representative_tier3_output": [
+        {
+          "bucket": 50,
+          "keys": 298601472,
+          "line": 90591,
+          "inputs": [
+            42,
+            43,
+            41,
+            40,
+            47,
+            46,
+            45,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37
+          ],
+          "parent_summaries": [
+            {
+              "bucket": 42,
+              "keys": 37327376,
+              "line": 73218,
+              "input_count": 15
+            },
+            {
+              "bucket": 43,
+              "keys": 37324144,
+              "line": 75621,
+              "input_count": 15
+            },
+            {
+              "bucket": 41,
+              "keys": 37324608,
+              "line": 78021,
+              "input_count": 15
+            },
+            {
+              "bucket": 40,
+              "keys": 37324608,
+              "line": 80418,
+              "input_count": 15
+            },
+            {
+              "bucket": 47,
+              "keys": 37324608,
+              "line": 82819,
+              "input_count": 15
+            },
+            {
+              "bucket": 46,
+              "keys": 37326912,
+              "line": 85220,
+              "input_count": 15
+            },
+            {
+              "bucket": 45,
+              "keys": 37324608,
+              "line": 87616,
+              "input_count": 15
+            },
+            {
+              "bucket": 36,
+              "keys": 4594848,
+              "line": 87726,
+              "input_count": 8
+            },
+            {
+              "bucket": 32,
+              "keys": 4592080,
+              "line": 87931,
+              "input_count": 8
+            },
+            {
+              "bucket": 33,
+              "keys": 4594848,
+              "line": 88205,
+              "input_count": 8
+            },
+            {
+              "bucket": 34,
+              "keys": 5168976,
+              "line": 88502,
+              "input_count": 8
+            },
+            {
+              "bucket": 35,
+              "keys": 4592080,
+              "line": 88796,
+              "input_count": 8
+            },
+            {
+              "bucket": 39,
+              "keys": 4594848,
+              "line": 89051,
+              "input_count": 8
+            },
+            {
+              "bucket": 38,
+              "keys": 4592080,
+              "line": 89286,
+              "input_count": 8
+            },
+            {
+              "bucket": 37,
+              "keys": 4594848,
+              "line": 89658,
+              "input_count": 8
+            }
+          ]
+        }
+      ],
+      "tier3_outputs_completing_before_load_end": [
+        {
+          "bucket": 49,
+          "keys": 38426688,
+          "line": 4652
+        },
+        {
+          "bucket": 48,
+          "keys": 169355872,
+          "line": 14450
+        },
+        {
+          "bucket": 49,
+          "keys": 149303040,
+          "line": 24243
+        },
+        {
+          "bucket": 49,
+          "keys": 151601392,
+          "line": 34306
+        },
+        {
+          "bucket": 48,
+          "keys": 299755248,
+          "line": 51512
+        },
+        {
+          "bucket": 51,
+          "keys": 298601472,
+          "line": 71055
+        },
+        {
+          "bucket": 50,
+          "keys": 298601472,
+          "line": 90591
+        },
+        {
+          "bucket": 50,
+          "keys": 298600544,
+          "line": 113027
+        },
+        {
+          "bucket": 51,
+          "keys": 302055920,
+          "line": 130263
+        },
+        {
+          "bucket": 48,
+          "keys": 298605152,
+          "line": 149833
+        },
+        {
+          "bucket": 49,
+          "keys": 298604704,
+          "line": 169395
+        },
+        {
+          "bucket": 49,
+          "keys": 307239680,
+          "line": 189481
+        },
+        {
+          "bucket": 48,
+          "keys": 298608848,
+          "line": 209061
+        },
+        {
+          "bucket": 51,
+          "keys": 299762176,
+          "line": 228677
+        },
+        {
+          "bucket": 50,
+          "keys": 299755248,
+          "line": 248293
+        },
+        {
+          "bucket": 50,
+          "keys": 315864048,
+          "line": 269097
+        },
+        {
+          "bucket": 51,
+          "keys": 298607920,
+          "line": 288692
+        },
+        {
+          "bucket": 48,
+          "keys": 299185280,
+          "line": 308277
+        }
+      ]
+    }
+  },
+  "findings": [
+    "Actual closestSeptemberload mode653504records/set versuscurrent573664, a12.217%decrease. Earlier652576wasdifferentexistingcapacitymodel/control, notmodalvalueofthisexactSeptemberlog.",
+    "MatchednormalT3output uses7T2+8T1 inputs inbothruns, with exactparentkeysum340041088September versus298601472current. T2parents42.505M\u219237.325M;T1parents5.232M\u21924.595M. This shows smallerincominggenerationpropagatingthroughthesamefanins.",
+    "Deepoutputtree inbothruns: firstT4output is oldresident+4T3inputs; secondT4output is4T3inputs;bottom65 thenmergesbothT4outputs;thirdT4output is4T3inputs. Allselectedparentkeysumsexact.",
+    "Septemberbottom2746432832 plusremainingT4 1361467264 versuscurrent2565084816 plus1205365952. Currenthas337449328fewer routes inthosetwodeepoutputs;bothformed duringload andunchangedduringA.",
+    "Currentgate deepoutputs2566240896+1207656480 closelyrepeatcurrentfull. MoreT3routesare redistributionabove smallerdeepoutputs, notextraentriesoverall.",
+    "Knownneworderedindexreservationsreduceeffectiveflushcapacityatfixedbytebudget. This isolatedsourcecapacityeffectwaspreviouslymodeled; exactpairedrunsalsoincludechangedfoldpolicies/recordencoding/timing. Thefullhistoricaldistributioncannotbeassigned100%toonechangefromtheseobservations."
+  ]
+}

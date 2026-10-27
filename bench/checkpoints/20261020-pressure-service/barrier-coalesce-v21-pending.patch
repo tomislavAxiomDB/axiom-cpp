@@ -1,0 +1,278 @@
+--- a/src/database.cpp
++++ b/src/database.cpp
+@@ -2270,6 +2270,9 @@
+ }
+ 
+ uint32_t Database::L0RoutingLevel(uint64_t generation_seq) const {
++    // Legacy runs all share one routing level; only tiered layouts reserve
++    // separate levels for independently live L0 generations.
++    if (!config_.size_tiered) return 0;
+     return static_cast<uint32_t>(
+         generation_seq % std::max<uint32_t>(1, config_.l0_max_generations));
+ }
+@@ -3826,7 +3829,7 @@
+                     }
+                 }
+             }
+-            if (!config_.rolling_bottom && physical == bottom_route_value_) {
++            if (config_.size_tiered && !config_.rolling_bottom && physical == bottom_route_value_) {
+                 bool covered = false;
+                 if (bottom_transition_.active) {
+                     covered = bottom_transition_.output_complete;
+@@ -4862,7 +4865,7 @@
+     // and the published partition frontiers to exactly one physical run.
+     auto bottom_it = std::find(candidates.begin(), candidates.end(),
+                                bottom_route_value_);
+-    if (!config_.rolling_bottom && bottom_it != candidates.end()) {
++    if (config_.size_tiered && !config_.rolling_bottom && bottom_it != candidates.end()) {
+         std::optional<uint16_t> selected;
+         bool selected_new = false;
+         {
+@@ -10523,7 +10526,7 @@
+         for (const auto& [bid, md] : bucket_metadata_) {
+             const uint32_t id = bid;   // map is keyed by bucket number
+             uint16_t value = static_cast<uint16_t>(bucket_id_allocator_->RouteValue(id));
+-            if (!config_.rolling_bottom && id >= bottom_route_value_ &&
++            if (config_.size_tiered && !config_.rolling_bottom && id >= bottom_route_value_ &&
+                 id <= static_cast<uint32_t>(bottom_route_value_) + 2u)
+                 value = bottom_route_value_;
+             for (const auto& [route, transition] : young_transitions_)
+@@ -11357,17 +11360,11 @@
+ }
+ 
+ bool Database::TryScheduleWalSync() {
+-    // The drainer is the sole producer. An executing barrier does not own
+-    // this pending slot: the next group's data writes can complete while the
+-    // worker persists the preceding group's catalog. At most one active and
+-    // one prepared barrier exist; the existing WAL buffers remain the bound.
+-    {
+-        std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+-        if (wal_sync_pending_) {
+-            wal_sync_busy_skips_.fetch_add(1, std::memory_order_relaxed);
+-            return false;
+-        }
+-    }
++    // The drainer is the sole producer. Keep submitting complete-frame data
++    // while a barrier executes, including when the next barrier is pending.
++    // The worker claims an immutable dependency snapshot under wal_sync_mutex_;
++    // until then, newer prefixes may replace that pending snapshot. They include
++    // all earlier writes and retired files without adding a queue or buffer.
+ 
+     int sync_fd = -1;
+     std::error_code flush_error;
+@@ -11401,11 +11398,22 @@
+         return false;
+     }
+ 
++    int replaced_fd = -1;
+     {
+         std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+-        // Only this drainer fills the slot. The worker takes an immutable
+-        // local copy before clearing it, including the durable ring prefix.
+-        if (wal_sync_pending_ || wal_sync_fd_ >= 0) std::abort();
++        // A pending prefix is a subset of this complete-frame prefix. The
++        // pipeline's marks span rotations, and retirement is FIFO, so waiting
++        // for the latest retired file also covers every superseded descriptor.
++        // If the worker already claimed the slot, its local copy stays intact
++        // and this becomes a new pending barrier instead.
++        if (wal_sync_pending_) {
++            if (wal_sync_fd_ < 0 || wal_sync_before_ > wal_drained_before_)
++                std::abort();
++            replaced_fd = wal_sync_fd_;
++        } else {
++            if (wal_sync_fd_ >= 0) std::abort();
++            wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
++        }
+         wal_sync_fd_ = sync_fd;
+         wal_sync_mark_ = mark;
+         wal_sync_pipeline_ = pipeline;
+@@ -11413,7 +11421,13 @@
+         wal_sync_retired_path_ = wal_last_retired_path_;
+         wal_sync_pending_ = true;
+         wal_sync_busy_.store(true, std::memory_order_release);
+-        wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
++    }
++    // Only the superseded pending duplicate is released. An executing barrier
++    // and each retiring WAL retain their own descriptors until their I/O ends.
++    if (replaced_fd >= 0 && storage::close(replaced_fd) != 0) {
++        const int failure = errno ? errno : EIO;
++        wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
++        RememberWalError(failure);
+     }
+     wal_sync_cv_.notify_one();
+     return true;
+@@ -11584,10 +11598,10 @@
+                     wal_durable_before_.load(std::memory_order_acquire) ||
+                     wal_error_.load(std::memory_order_acquire) || !dirty_since_fsync)
+                     return false;
+-                // A ready ring cell or a free pending slot is work, even while
+-                // an older barrier executes. Do not defer it to the idle poll.
+-                std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+-                return !wal_sync_pending_;
++                // An unsubmitted complete-frame prefix can extend pending
++                // work while the older barrier executes; no free sync slot is
++                // required. The bounded data pipeline supplies backpressure.
++                return !frame_open;
+             });
+             continue;
+         }
+--- a/tests/test_wal_durability.cpp
++++ b/tests/test_wal_durability.cpp
+@@ -38,6 +38,11 @@
+         std::lock_guard<std::mutex> lock(db.wal_mutex_);
+         return db.wal_->GetSequenceNumberRange().second;
+     }
++    static bool PendingCoversEnqueued(Database& db) {
++        std::lock_guard<std::mutex> lock(db.wal_sync_mutex_);
++        return db.wal_sync_pending_ && db.wal_sync_before_ ==
++            db.wal_ring_enq_.position.load(std::memory_order_acquire);
++    }
+ };
+ }
+ 
+@@ -109,10 +114,11 @@
+     Store(path, bytes);
+     std::cout << "PASS frame checksums, bounded decoding and every truncated suffix\n";
+ }
+-axiom::DatabaseConfig Config(const std::string& path) {
++axiom::DatabaseConfig Config(const std::string& path, bool tiered = false) {
+     // Small correctness settings; independent of representative benchmark settings.
+     axiom::DatabaseConfig config;
+     config.data_directory = path; config.record_format_version = axiom::kTypedRecordFormat;
++    config.size_tiered = config.rolling_bottom = tiered;
+     config.num_memtables = 2; config.adaptive_memtable_shards = false;
+     config.max_memtable_size = config.max_adaptive_memtable_size = 256u << 10;
+     config.memtable_pipeline_budget_bytes = 8u << 20;
+@@ -121,8 +127,9 @@
+     config.trlmap_bit_space_power = 12; config.malloc_trim_interval_ms = 0;
+     return config;
+ }
+-void Group(const fs::path& path, bool pool) {
+-    auto config = Config(path.string());
++void Group(const fs::path& path, bool pool, bool rotate = false, bool crash = false,
++           bool tiered = false) {
++    auto config = Config(path.string(), tiered);
+     if (pool) {
+         fs::create_directories(path);
+         const auto backing = (path / "pool").string();
+@@ -171,11 +178,54 @@
+           "active barrier prevented the next partial WAL block from being submitted");
+     Check(!pool || axiom::WAL::GetWritePipelineTotals().completed_blocks > completed,
+           "next WAL data write did not complete independently of the active barrier");
+-    for (unsigned i = 2; i != 8; ++i) start(i);
++    const auto completed_after_second = axiom::WAL::GetWritePipelineTotals().completed_blocks;
++    if (rotate) db.ForceFlush();
++    for (unsigned i = 2; i != 8; ++i) {
++        start(i);
++        if (rotate && i == 4) {
++            const auto rotation_deadline = std::chrono::steady_clock::now() + 5s;
++            while (axiom::WalDurabilityTestPeer::LoggedLast(db) < i &&
++                   std::chrono::steady_clock::now() < rotation_deadline)
++                std::this_thread::yield();
++            Check(axiom::WalDurabilityTestPeer::LoggedLast(db) == i,
++                  "later writes did not reach the second WAL file");
++            db.ForceFlush();
++        }
++    }
+     const auto deadline = std::chrono::steady_clock::now() + 5s;
+     while (axiom::WalDurabilityTestPeer::LoggedLast(db) < 7 && std::chrono::steady_clock::now() < deadline)
+         std::this_thread::yield();
+     Check(axiom::WalDurabilityTestPeer::LoggedLast(db) == 7, "blocked sync serialized later WAL appends");
++    // Sequence allocation and publication can finish in different orders.
++    // Wait for every writer to publish before freezing the enqueued prefix;
++    // observing the largest sequence alone does not establish that fact.
++    const auto visible = [&] {
++        for (unsigned i = 0; i != commits.size(); ++i) {
++            const auto key = "key-" + std::to_string(i);
++            std::vector<uint8_t> got; std::error_code error;
++            const bool found = db.Get(reinterpret_cast<const uint8_t*>(key.data()), key.size(), got, error);
++            Check(!error, "live read failed while sync was held");
++            if (!found) return false;
++            Check(std::string(got.begin(), got.end()) == "value", "published group value changed");
++        }
++        return true;
++    };
++    const auto visible_deadline = std::chrono::steady_clock::now() + 5s;
++    while (!visible() && std::chrono::steady_clock::now() < visible_deadline)
++        std::this_thread::yield();
++    Check(visible(), "blocked sync serialized a writer's publication");
++    const auto extended_deadline = std::chrono::steady_clock::now() + 5s;
++    const auto all_published = [&] {
++        if (!axiom::WalDurabilityTestPeer::PendingCoversEnqueued(db)) return false;
++        const auto totals = axiom::WAL::GetWritePipelineTotals();
++        return !pool || (totals.completed_blocks > completed_after_second &&
++                         totals.completed_blocks == totals.submitted_blocks);
++    };
++    while (!all_published() && std::chrono::steady_clock::now() < extended_deadline)
++        std::this_thread::yield();
++    Check(all_published(), "pending barrier excluded later WAL data from submission or completion");
++    Check(db.GetWalSyncTotals().requests == 2,
++          "later writes created an extra barrier instead of extending pending work");
+     for (unsigned i = 0; i != commits.size(); ++i) {
+         const auto key = "key-" + std::to_string(i);
+         std::vector<uint8_t> got; std::error_code error;
+@@ -200,9 +250,35 @@
+     next_release.set_value(); release_guard.second_done = true;
+     for (auto& commit : commits) Ok(commit.get());
+     const auto totals = db.GetWalSyncTotals();
+-    Check(totals.errors == 0 && totals.requests < commits.size(), "concurrent commits were not grouped");
++    Check(totals.errors == 0 && totals.requests == 2,
++          "coalesced writes needed a third barrier or failed");
++    if (rotate) Check(db.GetWalDrainTotals().rotations >= 2, "rotation coverage case did not rotate WAL files");
++    if (crash) ::_exit(0); // verify acknowledged data through replay, without shutdown
+     db.Shutdown();
+-    std::cout << "PASS independent WAL data completion, ordered barriers and grouped acknowledgement pool=" << pool << '\n';
++    std::cout << "PASS pending WAL coalescing, independent data completion and ordered acknowledgement pool=" << pool << '\n';
++}
++void CoalescedCrash(const fs::path& path, bool pool, bool tiered = false) {
++    std::cout.flush();
++    const pid_t child = ::fork();
++    Check(child >= 0, "fork coalesced rotation crash");
++    if (child == 0) {
++        try { Group(path, pool, true, true, tiered); ::_exit(3); }
++        catch (const std::exception& error) { std::cerr << error.what() << std::endl; ::_exit(2); }
++    }
++    int status;
++    Check(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
++          "coalesced rotation child did not acknowledge successfully");
++    auto config = Config(pool ? (path / "logical").string() : path.string(), tiered);
++    if (pool) config.storage = {axiom::storage::Backend::PrewrittenFile, (path / "pool").string()};
++    axiom::Database db(config);
++    for (unsigned i = 0; i != 8; ++i) {
++        std::vector<uint8_t> got;
++        Ok(db.Get({}, "key-" + std::to_string(i), &got));
++        Check(std::string(got.begin(), got.end()) == "value", "coalesced acknowledgement lost data after rotation/crash");
++    }
++    db.Shutdown();
++    std::cout << "PASS coalesced WAL prefixes survive two rotations and abrupt exit pool="
++              << pool << " tiered=" << tiered << '\n';
+ }
+ axiom::Options Options() {
+     axiom::Options options;
+@@ -413,6 +489,10 @@
+         Codec(root / "codec.wal");
+         Group(root / "group-directory", false);
+         Group(root / "group-pool", true);
++        CoalescedCrash(root / "coalesced-crash-directory", false);
++        CoalescedCrash(root / "coalesced-crash-pool", true);
++        CoalescedCrash(root / "coalesced-crash-tiered-directory", false, true);
++        CoalescedCrash(root / "coalesced-crash-tiered-pool", true, true);
+         TransactionGroup(root / "transaction-group");
+         SyncFailure(root / "sync-failure", false);
+         SyncFailure(root / "sync-failure-pool", true);
+--- a/docs/wal_design.md
++++ b/docs/wal_design.md
+@@ -27,6 +27,13 @@
+ persists its metadata. The worker copies the descriptor, data-completion mark,
+ retired-file dependency and acknowledgement position before releasing that
+ pending slot; finishing an older barrier cannot acknowledge the successor.
++Until that claim, the drainer keeps submitting later complete-frame data and
++extends the pending request to cover it. Its latest pipeline completion mark
++includes earlier writes. Its latest retired-file dependency covers all earlier
++files because retirement is FIFO. Replacing that pending descriptor does not
++change the executing worker's descriptor or acknowledgement boundary. Thus a
++queued sync does not force later arrivals to wait for a third sync merely
++because they arrived after the first successor was prepared.
+ The existing four write jobs and packing stage remain the data-buffer bound.
+ Clients waiting for durability count as active engine callers for pressure
+ accounting. A ready ring cell wakes the drainer without waiting for its idle poll.

@@ -1,0 +1,776 @@
+{
+  "created_utc": "2026-10-23T05:31:02.575451+00:00",
+  "scope": "Completed current v32 A/E and historical completed RocksDB/SplinterDB static5B A/E. Read-only reuse; no benchmark or source/configuration changes. Throughput is measured foreground phase; cleanup is reported separately.",
+  "rows": [
+    {
+      "id": "axiom_v32_A",
+      "engine": "axiom",
+      "variant": "v32_wal_off",
+      "workload": "A",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "load_ops_s": 3311630.0,
+      "ops_s": 1543510.0,
+      "load_seconds": 1509.83,
+      "workload_seconds": 647.874,
+      "cleanup_seconds": 6.69627,
+      "peak_rss_kib": 8796192,
+      "load_clients": 16,
+      "workload_clients": 96,
+      "wal_enabled": false,
+      "synchronous_acknowledgement": false,
+      "validation": "PASS",
+      "reopen": "PASS",
+      "native_exit": 0,
+      "storage": {
+        "kind": "raw direct I/O",
+        "path": "/dev/nvme2n1"
+      },
+      "sources": [
+        {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b/summary.json",
+          "sha256": "4ef4c606f07faabde380d97add4a29d34db505f7ffc08a602a2cb49b9876e864"
+        },
+        {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/completed-a-comparison.json",
+          "sha256": "e71acbd5e760bc8422dd2498ad348cbc04a95acb71ce6feaf196ec1d403cacbb"
+        }
+      ],
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap"
+    },
+    {
+      "id": "axiom_v32_E",
+      "engine": "axiom",
+      "variant": "v32_wal_off",
+      "workload": "E",
+      "records": 5000000000,
+      "operations": 200000000,
+      "load_ops_s": 3422500.0,
+      "ops_s": 158851.0,
+      "load_seconds": 1460.92,
+      "workload_seconds": 1259.04,
+      "cleanup_seconds": 5.4477,
+      "peak_rss_kib": 8539288,
+      "load_clients": 16,
+      "workload_clients": 96,
+      "wal_enabled": false,
+      "synchronous_acknowledgement": false,
+      "validation": "PASS",
+      "reopen": "PASS",
+      "native_exit": 0,
+      "storage": {
+        "kind": "raw direct I/O",
+        "path": "/dev/nvme2n1"
+      },
+      "sources": [
+        {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/summary.json",
+          "sha256": "a4f8e270b3cafa47c727781498447587ff4d906e7d3859835d6f28e399cd78c0"
+        },
+        {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/completed-e-comparison.json",
+          "sha256": "1bf9772c83c51f1554db80bbedc5e283c2d19ca598ace1d2646c86c639db4b7d"
+        }
+      ],
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap"
+    },
+    {
+      "workload": "A",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "load_ops_s": 962066.0,
+      "ops_s": 751356.0,
+      "load_seconds": 5197.15,
+      "workload_seconds": 1330.93,
+      "cleanup_seconds": 15.3258,
+      "peak_rss_kib": 10786408,
+      "load_clients": 16,
+      "workload_clients": 96,
+      "validation": "PASS",
+      "native_exit": 0,
+      "packet": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW",
+      "binary_sha256_recorded": "b2e2072d287e516c606ab5edc377692ac22ef89805590d8fd30e0e3bf2e02c25",
+      "id": "rocks_wal_on_async_A",
+      "engine": "rocksdb",
+      "variant": "wal_on_async",
+      "wal_enabled": true,
+      "synchronous_acknowledgement": false,
+      "storage": {
+        "kind": "filesystem, direct reads and direct flush/compaction",
+        "path": "/mnt/nvme1/axiom-5b-af64-data.rocks-A.g9bTpSAW/db",
+        "device": "/dev/nvme1n1",
+        "device_serial": "AWS22D22BE5C29CCA82A",
+        "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/devices.before.txt"
+      },
+      "sources": [
+        {
+          "path": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/summary.json",
+          "sha256": "bc015e7d225a8cb79e220e0038fc206b1945f20ff58c6e2c34c8f9d9cfd64dac"
+        },
+        {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/rocks-references.json",
+          "sha256": "b1810fb34213926240e05533bab1a2685992422dc6ff84a5c04cf658bb6ebb15"
+        }
+      ],
+      "configuration": {
+        "initial_records": 5000000000,
+        "logical_operations": {
+          "A": 1000000000,
+          "B": 1000000000,
+          "C": 500000000,
+          "D": 1000000000,
+          "E": 200000000,
+          "F": 1000000000
+        },
+        "load_clients": 16,
+        "workload_clients": 96,
+        "preset": "meta_direct_microcache",
+        "cache_capacity_bytes": 65536,
+        "block_size": 4096,
+        "block_align": true,
+        "bloom_bits": 10,
+        "write_buffer_bytes": 134217728,
+        "max_write_buffers": 8,
+        "min_write_buffers_to_merge": 1,
+        "max_background_jobs": 16,
+        "max_subcompactions": 4,
+        "target_file_size_bytes": 134217728,
+        "max_bytes_for_level_base": 1073741824,
+        "l0_triggers": "4/20/30",
+        "levels": 8,
+        "level_multiplier": 8,
+        "pipelined_write": true,
+        "max_open_files": -1,
+        "metadata": "index/filter preloaded in table readers, outside 64KiB data cache",
+        "direct_reads": true,
+        "direct_flush_compaction": true,
+        "wait_for_compact_on_cleanup": true
+      }
+    },
+    {
+      "workload": "E",
+      "records": 5000000000,
+      "operations": 200000000,
+      "load_ops_s": 942645.0,
+      "ops_s": 63677.2,
+      "load_seconds": 5304.23,
+      "workload_seconds": 3140.84,
+      "cleanup_seconds": 0.202001,
+      "peak_rss_kib": 10672608,
+      "load_clients": 16,
+      "workload_clients": 96,
+      "validation": "PASS",
+      "native_exit": 0,
+      "packet": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV",
+      "binary_sha256_recorded": "b2e2072d287e516c606ab5edc377692ac22ef89805590d8fd30e0e3bf2e02c25",
+      "id": "rocks_wal_on_async_E",
+      "engine": "rocksdb",
+      "variant": "wal_on_async",
+      "wal_enabled": true,
+      "synchronous_acknowledgement": false,
+      "storage": {
+        "kind": "filesystem, direct reads and direct flush/compaction",
+        "path": "/mnt/nvme1/axiom-5b-af64-data.rocks-E.PLBYHBHV/db",
+        "device": "/dev/nvme1n1",
+        "device_serial": "AWS22D22BE5C29CCA82A",
+        "source": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV/devices.before.txt"
+      },
+      "sources": [
+        {
+          "path": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV/summary.json",
+          "sha256": "59f4cc122f904679c466eaea77a36740ed1317f9b94e8e5438cca515f530b285"
+        },
+        {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/rocks-references.json",
+          "sha256": "b1810fb34213926240e05533bab1a2685992422dc6ff84a5c04cf658bb6ebb15"
+        }
+      ],
+      "configuration": {
+        "initial_records": 5000000000,
+        "logical_operations": {
+          "A": 1000000000,
+          "B": 1000000000,
+          "C": 500000000,
+          "D": 1000000000,
+          "E": 200000000,
+          "F": 1000000000
+        },
+        "load_clients": 16,
+        "workload_clients": 96,
+        "preset": "meta_direct_microcache",
+        "cache_capacity_bytes": 65536,
+        "block_size": 4096,
+        "block_align": true,
+        "bloom_bits": 10,
+        "write_buffer_bytes": 134217728,
+        "max_write_buffers": 8,
+        "min_write_buffers_to_merge": 1,
+        "max_background_jobs": 16,
+        "max_subcompactions": 4,
+        "target_file_size_bytes": 134217728,
+        "max_bytes_for_level_base": 1073741824,
+        "l0_triggers": "4/20/30",
+        "levels": 8,
+        "level_multiplier": 8,
+        "pipelined_write": true,
+        "max_open_files": -1,
+        "metadata": "index/filter preloaded in table readers, outside 64KiB data cache",
+        "direct_reads": true,
+        "direct_flush_compaction": true,
+        "wait_for_compact_on_cleanup": true
+      }
+    },
+    {
+      "workload": "A",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "load_ops_s": 1100040.0,
+      "ops_s": 731550.0,
+      "load_seconds": 4545.29,
+      "workload_seconds": 1366.96,
+      "cleanup_seconds": 15.9759,
+      "peak_rss_kib": 10888732,
+      "load_clients": 16,
+      "workload_clients": 96,
+      "validation": "PASS",
+      "native_exit": 0,
+      "packet": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/runs/rocks-A.Y8E3XO74",
+      "binary_sha256_recorded": "d474b371c4184ccbcb5624cb856555506aee170f33cf1bf89d91dcad41dc4656",
+      "id": "rocks_wal_off_A",
+      "engine": "rocksdb",
+      "variant": "wal_off",
+      "wal_enabled": false,
+      "synchronous_acknowledgement": false,
+      "storage": {
+        "kind": "filesystem, direct reads and direct flush/compaction",
+        "path": "/mnt/nvme1/axiom-5b-af64-data.rocks-A.Y8E3XO74/db",
+        "device": "/dev/nvme1n1",
+        "device_serial": "AWS22D22BE5C29CCA82A",
+        "source": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/runs/rocks-A.Y8E3XO74/devices.before.txt"
+      },
+      "sources": [
+        {
+          "path": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/runs/rocks-A.Y8E3XO74/summary.json",
+          "sha256": "7a71616c15fb77a2b2367f91df2b5c6bf4d12c7e2d11101dc6fd1fa413e0922a"
+        },
+        {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/rocks-references.json",
+          "sha256": "b1810fb34213926240e05533bab1a2685992422dc6ff84a5c04cf658bb6ebb15"
+        }
+      ],
+      "configuration": {
+        "initial_records": 5000000000,
+        "logical_operations": {
+          "A": 1000000000,
+          "B": 1000000000,
+          "C": 500000000,
+          "D": 1000000000,
+          "E": 200000000,
+          "F": 1000000000
+        },
+        "load_clients": 16,
+        "workload_clients": 96,
+        "preset": "meta_direct_microcache",
+        "cache_capacity_bytes": 65536,
+        "block_size": 4096,
+        "block_align": true,
+        "bloom_bits": 10,
+        "write_buffer_bytes": 134217728,
+        "max_write_buffers": 8,
+        "min_write_buffers_to_merge": 1,
+        "max_background_jobs": 16,
+        "max_subcompactions": 4,
+        "target_file_size_bytes": 134217728,
+        "max_bytes_for_level_base": 1073741824,
+        "l0_triggers": "4/20/30",
+        "levels": 8,
+        "level_multiplier": 8,
+        "pipelined_write": true,
+        "max_open_files": -1,
+        "metadata": "index/filter preloaded in table readers, outside 64KiB data cache",
+        "direct_reads": true,
+        "direct_flush_compaction": true,
+        "wait_for_compact_on_cleanup": true
+      }
+    },
+    {
+      "id": "splinter_6g_wal_on_A",
+      "engine": "splinterdb",
+      "variant": "6GiB_cache_192MiB_memtable",
+      "workload": "A",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "load_ops_s": 3490520.0,
+      "ops_s": 838335.0,
+      "load_seconds": 1432.45,
+      "workload_seconds": 1192.84,
+      "cleanup_seconds": 0.916451,
+      "peak_rss_kib": 9226748,
+      "load_clients": 20,
+      "workload_clients": 96,
+      "wal_enabled": true,
+      "synchronous_acknowledgement": false,
+      "validation": "PASS",
+      "native_exit": 0,
+      "storage": {
+        "kind": "raw direct I/O",
+        "path": "/dev/nvme2n1",
+        "io_flags": 16450
+      },
+      "packet": "/home/ubuntu/axiom-splinter-96-tight-5b.20260920.1gqnJn4A/runs/A",
+      "sources": [
+        {
+          "path": "/home/ubuntu/axiom-splinter-96-tight-5b.20260920.1gqnJn4A/runs/A/summary.json",
+          "sha256": "2adcf615a88d9b63513173d5c8d84a7564fac2f2923df04e06c704397e8bdaf3"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-96-tight-5b.20260920.1gqnJn4A/runs/A/time.log",
+          "sha256": "88884c8ce6bab07fdc240e7574a3fb0fa461c907f77dfa8b6f9fc215ea3b4235"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-96-tight-5b.20260920.1gqnJn4A/runs/A/manifest.sha256",
+          "sha256": "226aff8aac65926eaa04452e1e69765a66f939d1323390c64c4761468594ba09"
+        }
+      ],
+      "binary_manifest_sha256": {
+        "ycsb": "382e176cd5192a27bcaa2a44db7c095da3b234d3951d81051818be44b335095f",
+        "libsplinterdb.so": "f78eafea0a8fa8925b62d577f750e2d2a20217f494d72f74673ee3272d7c0cfe"
+      },
+      "engine_profiles": [
+        {
+          "phase": "load",
+          "clients": "20",
+          "thread_capacity": "128",
+          "normal_bg": "32",
+          "memtable_bg": "2",
+          "cache_bytes": "6442450944",
+          "memtable_bytes": "201326592",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "1",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        },
+        {
+          "phase": "run",
+          "clients": "96",
+          "thread_capacity": "128",
+          "normal_bg": "16",
+          "memtable_bg": "2",
+          "cache_bytes": "6442450944",
+          "memtable_bytes": "201326592",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "1",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        }
+      ]
+    },
+    {
+      "id": "splinter_6g_wal_on_E",
+      "engine": "splinterdb",
+      "variant": "6GiB_cache_192MiB_memtable",
+      "workload": "E",
+      "records": 5000000000,
+      "operations": 200000000,
+      "load_ops_s": 3477520.0,
+      "ops_s": 67305.2,
+      "load_seconds": 1437.81,
+      "workload_seconds": 2971.54,
+      "cleanup_seconds": 1.22101,
+      "peak_rss_kib": 8959584,
+      "load_clients": 20,
+      "workload_clients": 96,
+      "wal_enabled": true,
+      "synchronous_acknowledgement": false,
+      "validation": "PASS",
+      "native_exit": 0,
+      "storage": {
+        "kind": "raw direct I/O",
+        "path": "/dev/nvme2n1",
+        "io_flags": 16450
+      },
+      "packet": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E",
+      "sources": [
+        {
+          "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/summary.json",
+          "sha256": "16e0ef90c5ca2b232794b4ed4ed39101d758999138eebf87cd5a099ade627860"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/time.log",
+          "sha256": "f1fd7716d287e5368b780de002d7b3ed5f33578f4d5508fc73f0719fafb11a3d"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/manifest.sha256",
+          "sha256": "800342783057eabeb02a31388413f78d4c5bf3076762e491afe011d7a51f58ab"
+        }
+      ],
+      "binary_manifest_sha256": {
+        "ycsb": "382e176cd5192a27bcaa2a44db7c095da3b234d3951d81051818be44b335095f",
+        "libsplinterdb.so": "f78eafea0a8fa8925b62d577f750e2d2a20217f494d72f74673ee3272d7c0cfe"
+      },
+      "engine_profiles": [
+        {
+          "phase": "load",
+          "clients": "20",
+          "thread_capacity": "128",
+          "normal_bg": "32",
+          "memtable_bg": "2",
+          "cache_bytes": "6442450944",
+          "memtable_bytes": "201326592",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "1",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        },
+        {
+          "phase": "run",
+          "clients": "96",
+          "thread_capacity": "128",
+          "normal_bg": "16",
+          "memtable_bg": "2",
+          "cache_bytes": "6442450944",
+          "memtable_bytes": "201326592",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "1",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        }
+      ],
+      "scan_lock_repair": "This completed September20 static E uses the pre-September24 scan-lock-repair library. No replacement static5B E was verified in the bounded historical inventory."
+    },
+    {
+      "id": "splinter_6g_wal_off_A",
+      "engine": "splinterdb",
+      "variant": "6GiB_cache_192MiB_memtable",
+      "workload": "A",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "load_ops_s": 4424720.0,
+      "ops_s": 841046.0,
+      "load_seconds": 1130.02,
+      "workload_seconds": 1189.0,
+      "cleanup_seconds": 1.29726,
+      "peak_rss_kib": 8771740,
+      "load_clients": 20,
+      "workload_clients": 96,
+      "wal_enabled": false,
+      "synchronous_acknowledgement": false,
+      "validation": "PASS",
+      "native_exit": 0,
+      "storage": {
+        "kind": "raw direct I/O",
+        "path": "/dev/nvme2n1",
+        "io_flags": 16450
+      },
+      "packet": "/home/ubuntu/axiom-splinter-wal-off-A-5b.20260921.0jmn41s8",
+      "sources": [
+        {
+          "path": "/home/ubuntu/axiom-splinter-wal-off-A-5b.20260921.0jmn41s8/summary.json",
+          "sha256": "0d4254e578db0ac932ab7fa921a70daf213db50103264d55f507526b321d6d82"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-wal-off-A-5b.20260921.0jmn41s8/time.log",
+          "sha256": "1587529ebcd432cb4cb60da1e38a637d298d2ebf044fae35d1fb131e1183487b"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-wal-off-A-5b.20260921.0jmn41s8/manifest.sha256",
+          "sha256": "084399a922bc6dd7da633d1320a6444a79619c7f1f3c70323f46bb0d52d82847"
+        }
+      ],
+      "binary_manifest_sha256": {
+        "ycsb": "382e176cd5192a27bcaa2a44db7c095da3b234d3951d81051818be44b335095f",
+        "libsplinterdb.so": "f78eafea0a8fa8925b62d577f750e2d2a20217f494d72f74673ee3272d7c0cfe"
+      },
+      "engine_profiles": [
+        {
+          "phase": "load",
+          "clients": "20",
+          "thread_capacity": "128",
+          "normal_bg": "32",
+          "memtable_bg": "2",
+          "cache_bytes": "6442450944",
+          "memtable_bytes": "201326592",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "0",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        },
+        {
+          "phase": "run",
+          "clients": "96",
+          "thread_capacity": "128",
+          "normal_bg": "16",
+          "memtable_bg": "2",
+          "cache_bytes": "6442450944",
+          "memtable_bytes": "201326592",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "0",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        }
+      ]
+    },
+    {
+      "id": "splinter_9472m_wal_off_A",
+      "engine": "splinterdb",
+      "variant": "9472MiB_cache_512MiB_memtable",
+      "workload": "A",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "load_ops_s": 3747630.0,
+      "ops_s": 1015190.0,
+      "load_seconds": 1334.18,
+      "workload_seconds": 985.04,
+      "cleanup_seconds": 2.43819,
+      "peak_rss_kib": 14034040,
+      "load_clients": 20,
+      "workload_clients": 96,
+      "wal_enabled": false,
+      "synchronous_acknowledgement": false,
+      "validation": "PASS",
+      "native_exit": 0,
+      "storage": {
+        "kind": "raw direct I/O",
+        "path": "/dev/nvme2n1",
+        "io_flags": 16450
+      },
+      "packet": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk",
+      "sources": [
+        {
+          "path": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/summary.json",
+          "sha256": "63b527aa1b019adf3c75e7a284e20db3a37146231d4d74d86354ff96e1810793"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/time.log",
+          "sha256": "0c40b489ecb4c7d8b527d26078181073669c88a3f195d3c63a4a2bebad3e2ae3"
+        },
+        {
+          "path": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/manifest.sha256",
+          "sha256": "4c6f010a748ae1481c8a9c70061a4604b4fdfc0a0b5288206268d9356b60bc96"
+        }
+      ],
+      "binary_manifest_sha256": {
+        "ycsb": "382e176cd5192a27bcaa2a44db7c095da3b234d3951d81051818be44b335095f",
+        "libsplinterdb.so": "f78eafea0a8fa8925b62d577f750e2d2a20217f494d72f74673ee3272d7c0cfe"
+      },
+      "engine_profiles": [
+        {
+          "phase": "load",
+          "clients": "20",
+          "thread_capacity": "128",
+          "normal_bg": "32",
+          "memtable_bg": "2",
+          "cache_bytes": "9932111872",
+          "memtable_bytes": "536870912",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "0",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        },
+        {
+          "phase": "run",
+          "clients": "96",
+          "thread_capacity": "128",
+          "normal_bg": "16",
+          "memtable_bg": "2",
+          "cache_bytes": "9932111872",
+          "memtable_bytes": "536870912",
+          "checkpoint_bytes": "4563402752",
+          "disk_bytes": "1211180777472",
+          "page_bytes": "4096",
+          "extent_bytes": "131072",
+          "io_flags": "16450",
+          "io_qd": "256",
+          "fanout": "8",
+          "filter_hash_bits": "26",
+          "use_log": "0",
+          "queue_scale": "100",
+          "prefetch_bytes": "0",
+          "disable_scan_prefetch": "1",
+          "path": "/dev/nvme2n1"
+        }
+      ],
+      "memory_comparison_caveat": "Larger cache and memtable changed together; peak RSS is 13.3839 GiB. This is a distinct larger-memory variant, not matched to current Axiom memory."
+    }
+  ],
+  "ratios": [
+    {
+      "numerator": "axiom_v32_A",
+      "denominator": "rocks_wal_on_async_A",
+      "load_throughput_ratio": 3.4422066677338146,
+      "workload_throughput_ratio": 2.0542991604512375,
+      "peak_rss_ratio": 0.8154885296384116,
+      "workload_throughput_difference_percent": 105.42991604512375,
+      "peak_rss_difference_percent": -18.451147036158844
+    },
+    {
+      "numerator": "axiom_v32_E",
+      "denominator": "rocks_wal_on_async_E",
+      "load_throughput_ratio": 3.630741159185059,
+      "workload_throughput_ratio": 2.4946291608299362,
+      "peak_rss_ratio": 0.8001125872888801,
+      "workload_throughput_difference_percent": 149.46291608299362,
+      "peak_rss_difference_percent": -19.988741271111987
+    },
+    {
+      "numerator": "axiom_v32_A",
+      "denominator": "rocks_wal_off_A",
+      "load_throughput_ratio": 3.0104632558816045,
+      "workload_throughput_ratio": 2.109917298885927,
+      "peak_rss_ratio": 0.8078251902976398,
+      "workload_throughput_difference_percent": 110.99172988859269,
+      "peak_rss_difference_percent": -19.21748097023602
+    },
+    {
+      "numerator": "axiom_v32_A",
+      "denominator": "splinter_6g_wal_on_A",
+      "load_throughput_ratio": 0.9487497564832748,
+      "workload_throughput_ratio": 1.8411613495798218,
+      "peak_rss_ratio": 0.9533361049852017,
+      "workload_throughput_difference_percent": 84.11613495798218,
+      "peak_rss_difference_percent": -4.666389501479829
+    },
+    {
+      "numerator": "axiom_v32_E",
+      "denominator": "splinter_6g_wal_on_E",
+      "load_throughput_ratio": 0.984178379994939,
+      "workload_throughput_ratio": 2.360159393330679,
+      "peak_rss_ratio": 0.9530897863115073,
+      "workload_throughput_difference_percent": 136.0159393330679,
+      "peak_rss_difference_percent": -4.691021368849269
+    },
+    {
+      "numerator": "axiom_v32_A",
+      "denominator": "splinter_6g_wal_off_A",
+      "load_throughput_ratio": 0.7484383192608798,
+      "workload_throughput_ratio": 1.8352266106729003,
+      "peak_rss_ratio": 1.0027875883234114,
+      "workload_throughput_difference_percent": 83.52266106729003,
+      "peak_rss_difference_percent": 0.2787588323411416
+    },
+    {
+      "numerator": "axiom_v32_A",
+      "denominator": "splinter_9472m_wal_off_A",
+      "load_throughput_ratio": 0.8836598063309344,
+      "workload_throughput_ratio": 1.520414897703878,
+      "peak_rss_ratio": 0.6267754687887451,
+      "workload_throughput_difference_percent": 52.041489770387805,
+      "peak_rss_difference_percent": -37.322453121125484
+    }
+  ],
+  "comparison_caveats": [
+    "Every row loads5B records. Workload A measures1B operations; E measures200M. All workload phases use96 callers. Splinter load uses20 callers; Axiom/Rocks use16.",
+    "Current Axiom A/E use WALoff. Rocks historical primary A/E use WALon sync=false; a separate WALoff A is retained. Splinter primary A/E use logging without synchronous acknowledgement; WALoff A controls are separate. This table does not establish equal synchronous durability.",
+    "Axiom/Splinter use raw /dev/nvme2n1; historical Rocks uses direct-I/O files on /mnt/nvme1 (/dev/nvme1n1). Device paths, storage layers, cache roles and memory configurations differ.",
+    "Splinter6GiB cache includes data, metadata and working pages; Rocks64KiB data microcache excludes preloaded index/filter metadata. Compare whole-process peakRSS as reported, without treating cache capacity as total memory.",
+    "Single completed runs across dates; ratios are descriptive, not repeated-trial causal estimates.",
+    "Bounded existing-summary inventory found no completed enlarged-cache static E or post-September24-repair replacement static5B A/E. Later mixed/phased/offered-load results are not substitutes."
+  ],
+  "splinter_durability_source_evidence": {
+    "archive": {
+      "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/provenance/frozen-source.tar.gz",
+      "sha256": "81afa865e4197d51d8e00a5ecebb9e3b3a063509e50820bd87c6356b0fb0f9f9"
+    },
+    "members": {
+      "source/src/shard_log.c": {
+        "sha256": "246e281025bea1fc3c2ee1a6e61471e2a8f9b931b10054692f359d6ca3b96287",
+        "relevant_lines": "239\u2013281"
+      },
+      "source/src/core.c": {
+        "sha256": "1e763f66c53813c099c41f8ea4a8c9029266f22e5abd2ff285e72f20ad017b56",
+        "relevant_lines": "879\u2013908"
+      },
+      "source/src/log.h": {
+        "sha256": "2c4023979aab62fb8365b2a0df24e53d21d78ead4246cd689fa7a9769fd00d78",
+        "relevant_lines": "43\u201346"
+      },
+      "ycsb-source/splinterdb/splinterdb_db.cc": {
+        "sha256": "5200b367ad46bec9b4dc0ac3ff40872885151576bac2cb40b5bbfd58db366377",
+        "relevant_lines": "150\u2013151"
+      }
+    },
+    "behavior": "For these small inline records, shard_log_write appends to a cached log page and returns; full pages trigger cache_page_writeback. log_seal explicitly issues no writeback or durable barrier. Driver Insert returns splinterdb_insert status with no per-operation checkpoint/sync. Logged writes therefore do not wait for a durable barrier on every acknowledgement.",
+    "manifest": {
+      "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/manifest.sha256",
+      "sha256": "800342783057eabeb02a31388413f78d4c5bf3076762e491afe011d7a51f58ab"
+    },
+    "library_sha256": "f78eafea0a8fa8925b62d577f750e2d2a20217f494d72f74673ee3272d7c0cfe"
+  },
+  "splinter_scan_repair_evidence": {
+    "report": {
+      "path": "/home/ubuntu/splinter-scan-lock-fix.20260924.LbfQbnMf/RESULTS.md",
+      "sha256": "6cfca83f11ab7494ccad96045091700f83c75c902eb62920ab7f91376280a202"
+    },
+    "repaired_library_sha256": "67134a4cdb90431bc5a703d5cf752948ed095ed508c7483d54b9b350fb0b8a1e",
+    "historical_static_E_predates_repair": true
+  },
+  "rocks_durability_evidence": {
+    "wal_on": "All A-F commands specify rocksdb.sync=false and wal_bytes_per_sync=0; the historical adapter used the enabled-WAL default. These are asynchronous WAL acknowledgments, not synchronous durability.",
+    "wal_off": "Separate A command specifies rocksdb.disable_wal=true and runtime prints ROCKS_WAL enabled=0 sync=0.",
+    "default_policy_receipt": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/provenance/build-summary.json",
+    "adapter_policy_patch": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/provenance/wal-option-only.patch"
+  }
+}

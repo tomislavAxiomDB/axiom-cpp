@@ -1,0 +1,28 @@
+{
+  "utc": "2026-10-23T07:02:45.364382+00:00",
+  "state": "COMPLETE_PASS",
+  "controller": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-pipeline-both-2x-v34.service",
+    "controller_pid": 2631021,
+    "started_utc": "2026-10-23T07:01:38Z",
+    "start_ticks": 314929959
+  },
+  "native": {
+    "native_pid": 2631069,
+    "native_start_ticks": 314930184
+  },
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "manifest_sha256": "53acbca6c28b852a9000b78ce6d7a5d996293049c44fe279984be78bfe2125ef",
+  "authorized_changes": {
+    "total_pipeline_bytes": 1275068416,
+    "preferred_per_shard_bytes": 23920640
+  },
+  "actual_constructor_check": "PASS",
+  "stop_request_applies": false,
+  "control": "pipeline-profile-v32/full5b/a5b",
+  "parent_matrix": "PAUSED afterA;B-Fpending",
+  "next": "Prepared E then originalsyncTX cross-workload checks; B-Fparent stillpaused",
+  "finished_utc": "2026-10-23T07:35:21Z",
+  "acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/acceptance.json"
+}

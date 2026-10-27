@@ -1,0 +1,1384 @@
+{
+  "utc": "2026-10-22T23:14:04.357884+00:00",
+  "state": "MEASURED_COMPLETE",
+  "candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-memtable-capacity-v30/a5b",
+    "records": 5000000000,
+    "operations": 1000000000.0,
+    "load_ops_s": 3097960.0,
+    "workload_ops_s": 1571370.0,
+    "peak_rss_kib": 8686628,
+    "reopen": "PASS",
+    "device": {
+      "read_bytes": 4839684321280,
+      "write_bytes": 4589592023040,
+      "total_bytes": 9429276344320,
+      "first_sample_utc": "2026-10-22T22:28:53Z",
+      "last_sample_utc": "2026-10-22T23:06:29Z",
+      "samples": 2257,
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-memtable-capacity-v30/a5b/resources.jsonl",
+      "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+      "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+    },
+    "merge_inputs": {
+      "planned_input_bytes": 3401081585664,
+      "parsed_plans": 1017,
+      "completion_lines": 1018,
+      "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+    },
+    "load_seconds": 1613.97,
+    "workload_seconds": 636.389,
+    "cleanup_seconds": 6.58673,
+    "load_workload_cleanup_seconds": 2256.94573,
+    "native_wait4": {
+      "returncode": 0,
+      "elapsed_seconds": 2258.0011096340604,
+      "user_seconds": 36915.651077,
+      "system_seconds": 5093.804425,
+      "peak_rss_kib": 8686628,
+      "collector": "os.wait4",
+      "minor_faults": 758669960,
+      "major_faults": 0,
+      "voluntary_context_switches": 475471104,
+      "involuntary_context_switches": 15472953
+    },
+    "latency": "[READ: Count=500013706 Max=153354.24 Min=0.42 Avg=117.83 90=221.31 99=444.42 99.9=1534.97 99.99=3475.45] [UPDATE: Count=499986294 Max=40108.03 Min=0.22 Avg=2.55 90=2.00 99=18.66 99.9=193.92 99.99=2666.49]",
+    "routing_memory": {
+      "bytes": "7127861936",
+      "bytes_without_fences": "7127861936",
+      "physical_accounting_valid": "1",
+      "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+      "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+      "rinne_rss_bytes": "6099243008",
+      "topology_allocation_bytes": "1028618928",
+      "topology_malloc_allocation_bytes": "7535280",
+      "route_scratch_reserved_bytes": "0",
+      "route_scratch_reserved_peak_bytes": "327929394",
+      "route_map_debt_reserved_bytes": "0",
+      "route_map_debt_reserved_peak_bytes": "114430291",
+      "route_map_transient_reserved_bytes": "0",
+      "route_map_transient_reserved_peak_bytes": "1675592",
+      "route_gate_reserved_bytes": "0",
+      "route_gate_reserved_peak_bytes": "402450974",
+      "map_reservations_in_numerator": "0",
+      "chunk_segment_requested_bytes": "1021083648",
+      "chunk_segment_allocation_bytes": "1021083648",
+      "chunk_segment_allocator_overhead_bytes": "0",
+      "chunk_directory_requested_bytes": "14688",
+      "chunk_directory_allocation_bytes": "14864",
+      "chunk_directory_allocator_overhead_bytes": "176",
+      "lock_requested_bytes": "7520256",
+      "lock_allocation_bytes": "7520416",
+      "lock_allocator_overhead_bytes": "160",
+      "migration_authority_requested_bytes": "0",
+      "migration_authority_allocation_bytes": "0",
+      "migration_authority_allocator_overhead_bytes": "0",
+      "migration_retirement_requested_bytes": "0",
+      "migration_retirement_allocation_bytes": "0",
+      "migration_retirement_allocator_overhead_bytes": "0",
+      "migration_old_segments_detached": "0",
+      "migration_old_segment_bytes_detached": "0",
+      "logical_route_allocation_bytes": "6451892048",
+      "logical_fence_bytes": "573233911",
+      "fence_encoded_bytes": "539776816",
+      "fence_overhead_bytes": "33457095",
+      "fence_inter_chunk_bytes": "810279",
+      "fence_pointer_bytes": "0",
+      "fence_bitmap_bytes": "25021944",
+      "fence_sstable_id_bytes": "97832",
+      "fence_chunk_struct_bytes": "7527040",
+      "fence_chunks": "188176",
+      "fence_buckets": "20",
+      "bucket_metadata_requested_bytes": "579923071",
+      "bucket_metadata_usable_bytes": "584443112",
+      "bucket_metadata_allocation_bytes": "587454576",
+      "bucket_metadata_allocations": "376433",
+      "bucket_metadata_fence_image_requested_bytes": "541941112",
+      "bucket_metadata_fence_image_usable_bytes": "542720960",
+      "bucket_metadata_fence_image_allocation_bytes": "544226368",
+      "bucket_metadata_unique_fence_images": "188176",
+      "run_metadata_io_allocation_bytes": "0",
+      "bytes_with_fences": "7715316512",
+      "physical_routes": "5189647650",
+      "distinct_hashes": "5067126962",
+      "bpe_physical_route": "10.987816386",
+      "bpe_without_fences": "10.987816386",
+      "fence_bpe_physical": "0.905579131",
+      "logical_fence_bits_per_route": "0.883657542",
+      "bpe_with_fences": "11.893395517",
+      "buffer_used_bytes": "5355746101",
+      "buffer_cap_bytes": "5423288144",
+      "table_bytes": "1021083648",
+      "segment_slack_bytes": "0",
+      "lock_bytes": "7520256",
+      "duplicate_entries": "0",
+      "fences_included": "0",
+      "paired_fence_accounting": "1",
+      "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+      "migrating": "0",
+      "migration_walk_flips": "0"
+    },
+    "routing_fpr": {
+      "negative_probes": "1000000",
+      "queries_with_candidate": "35683",
+      "false_candidates": "37663",
+      "query_fpr": "0.035683000",
+      "mean_false_candidates": "0.037663000"
+    },
+    "scans": {
+      "phase": "foreground",
+      "scans": "0",
+      "items": "0",
+      "adapter_scans": "0",
+      "adapter_items": "0",
+      "items_per_scan": "0.00",
+      "pages_per_scan": "0.00",
+      "pages_decoded_per_scan": "0.00",
+      "waves_per_scan": "0.00",
+      "bytes_per_scan": "0.00",
+      "runs_per_scan": "0.00",
+      "deferred_runs": "0",
+      "resumed_runs": "0",
+      "memtable_items_per_scan": "0.00",
+      "disk_items_per_scan": "0.00",
+      "memtable_cursors_per_scan": "0.00",
+      "tail_records_per_scan": "0.00",
+      "index_builds": "0",
+      "scan_errors": "0",
+      "db_errors": "0",
+      "decode_errors": "0",
+      "admission_rate": "0",
+      "admission_requests": "0",
+      "admission_wait_ns": "0",
+      "admission_up": "0",
+      "admission_down": "0",
+      "cache_pages_per_scan": "0.00"
+    },
+    "tiers": {
+      "phase": "foreground",
+      "runs_per_tier": "3,6,6,2,1,1",
+      "total": "19",
+      "idle_folds": "0",
+      "idle_l0_closes": "0"
+    },
+    "read_failures": {
+      "not_found": "0",
+      "get_error": "0",
+      "decode_error": "0"
+    },
+    "sharing_state": "PASS",
+    "load_flushes": {
+      "completed_flush_batches": 7319,
+      "completed_flush_records": 4999180616,
+      "median_flush_records": 652576,
+      "common_flush_sizes": [
+        [
+          652576,
+          6756
+        ],
+        [
+          655360,
+          211
+        ],
+        [
+          1305168,
+          180
+        ],
+        [
+          1300560,
+          153
+        ],
+        [
+          652584,
+          6
+        ],
+        [
+          1305216,
+          3
+        ],
+        [
+          652608,
+          2
+        ],
+        [
+          655684,
+          2
+        ]
+      ],
+      "producer_cpu_seconds": 1658.592037068,
+      "producer_ns_per_record": 331.7727772746669,
+      "scope": "Completed flush reports before load throughput line; a few final load records may flush during A."
+    },
+    "merge_work": {
+      "by_phase_and_destination": {
+        "load/L1": {
+          "parsed_plans": 818,
+          "input_bytes": 679353491456,
+          "completed_jobs": 819
+        },
+        "load/L2": {
+          "parsed_plans": 105,
+          "input_bytes": 687237943296,
+          "completed_jobs": 105
+        },
+        "load/L3": {
+          "parsed_plans": 16,
+          "input_bytes": 727411187712,
+          "completed_jobs": 16
+        },
+        "load/L4": {
+          "parsed_plans": 4,
+          "input_bytes": 729079775232,
+          "completed_jobs": 4
+        },
+        "load/L5": {
+          "parsed_plans": 1,
+          "input_bytes": 455861927936,
+          "completed_jobs": 1
+        },
+        "workload/L1": {
+          "parsed_plans": 64,
+          "input_bytes": 39221764096,
+          "completed_jobs": 64
+        },
+        "workload/L2": {
+          "parsed_plans": 8,
+          "input_bytes": 36237402112,
+          "completed_jobs": 8
+        },
+        "workload/L3": {
+          "parsed_plans": 1,
+          "input_bytes": 46678093824,
+          "completed_jobs": 1
+        }
+      },
+      "repaired_split_records": [],
+      "unresolved_split_records": [],
+      "scope": "Input SST page bytes counted once per planned merge. Completed-job lines independently check coverage; jobs may complete in a later phase. Interleaved logs can leave unresolved records."
+    }
+  },
+  "controls": {
+    "same_binary_v29": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-partition-result-alignment-v29/a5b",
+      "records": 5000000000,
+      "operations": 1000000000.0,
+      "load_ops_s": 3206670.0,
+      "workload_ops_s": 1545340.0,
+      "peak_rss_kib": 8741964,
+      "reopen": "PASS",
+      "device": {
+        "read_bytes": 4702356332544,
+        "write_bytes": 4396890329088,
+        "total_bytes": 9099246661632,
+        "first_sample_utc": "2026-10-22T21:46:47Z",
+        "last_sample_utc": "2026-10-22T22:23:39Z",
+        "samples": 2213,
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-partition-result-alignment-v29/a5b/resources.jsonl",
+        "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+        "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+      },
+      "merge_inputs": {
+        "planned_input_bytes": 3049816539136,
+        "parsed_plans": 1171,
+        "completion_lines": 1171,
+        "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+      },
+      "load_seconds": 1559.25,
+      "workload_seconds": 647.105,
+      "cleanup_seconds": 6.23933,
+      "load_workload_cleanup_seconds": 2212.59433,
+      "native_wait4": {
+        "returncode": 0,
+        "elapsed_seconds": 2213.0013937768526,
+        "user_seconds": 37636.321067,
+        "system_seconds": 4897.577979,
+        "peak_rss_kib": 8741964,
+        "collector": "os.wait4",
+        "minor_faults": 756081397,
+        "major_faults": 0,
+        "voluntary_context_switches": 462443619,
+        "involuntary_context_switches": 17241626
+      },
+      "latency": "[READ: Count=499989689 Max=225312.77 Min=0.43 Avg=119.01 90=220.93 99=455.17 99.9=1546.24 99.99=3563.52] [UPDATE: Count=500010311 Max=53968.89 Min=0.20 Avg=3.40 90=2.10 99=27.42 99.9=310.27 99.99=2924.54]",
+      "routing_memory": {
+        "bytes": "7289696768",
+        "bytes_without_fences": "7289696768",
+        "physical_accounting_valid": "1",
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": "6130327552",
+        "topology_allocation_bytes": "1159369216",
+        "topology_malloc_allocation_bytes": "8491520",
+        "route_scratch_reserved_bytes": "0",
+        "route_scratch_reserved_peak_bytes": "260241587",
+        "route_map_debt_reserved_bytes": "0",
+        "route_map_debt_reserved_peak_bytes": "80633732",
+        "route_map_transient_reserved_bytes": "0",
+        "route_map_transient_reserved_peak_bytes": "1269992",
+        "route_gate_reserved_bytes": "0",
+        "route_gate_reserved_peak_bytes": "340440624",
+        "map_reservations_in_numerator": "0",
+        "chunk_segment_requested_bytes": "1150877696",
+        "chunk_segment_allocation_bytes": "1150877696",
+        "chunk_segment_allocator_overhead_bytes": "0",
+        "chunk_directory_requested_bytes": "16552",
+        "chunk_directory_allocation_bytes": "16736",
+        "chunk_directory_allocator_overhead_bytes": "184",
+        "lock_requested_bytes": "8474624",
+        "lock_allocation_bytes": "8474784",
+        "lock_allocator_overhead_bytes": "160",
+        "migration_authority_requested_bytes": "0",
+        "migration_authority_allocation_bytes": "0",
+        "migration_authority_allocator_overhead_bytes": "0",
+        "migration_retirement_requested_bytes": "0",
+        "migration_retirement_allocation_bytes": "0",
+        "migration_retirement_allocator_overhead_bytes": "0",
+        "migration_old_segments_detached": "0",
+        "migration_old_segment_bytes_detached": "0",
+        "logical_route_allocation_bytes": "6601062512",
+        "logical_fence_bytes": "578760321",
+        "fence_encoded_bytes": "545455502",
+        "fence_overhead_bytes": "33304819",
+        "fence_inter_chunk_bytes": "793503",
+        "fence_pointer_bytes": "0",
+        "fence_bitmap_bytes": "24935764",
+        "fence_sstable_id_bytes": "97472",
+        "fence_chunk_struct_bytes": "7478080",
+        "fence_chunks": "186952",
+        "fence_buckets": "14",
+        "bucket_metadata_requested_bytes": "585403427",
+        "bucket_metadata_usable_bytes": "589922360",
+        "bucket_metadata_allocation_bytes": "592914048",
+        "bucket_metadata_allocations": "373961",
+        "bucket_metadata_fence_image_requested_bytes": "547605232",
+        "bucket_metadata_fence_image_usable_bytes": "548394864",
+        "bucket_metadata_fence_image_allocation_bytes": "549890480",
+        "bucket_metadata_unique_fence_images": "186952",
+        "run_metadata_io_allocation_bytes": "0",
+        "bytes_with_fences": "7882610816",
+        "physical_routes": "5155974861",
+        "distinct_hashes": "5067126962",
+        "bpe_physical_route": "11.310678527",
+        "bpe_without_fences": "11.310678527",
+        "fence_bpe_physical": "0.919964219",
+        "logical_fence_bits_per_route": "0.898003325",
+        "bpe_with_fences": "12.230642745",
+        "buffer_used_bytes": "5365514958",
+        "buffer_cap_bytes": "5441710192",
+        "table_bytes": "1150877696",
+        "segment_slack_bytes": "0",
+        "lock_bytes": "8474624",
+        "duplicate_entries": "0",
+        "fences_included": "0",
+        "paired_fence_accounting": "1",
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": "0",
+        "migration_walk_flips": "0"
+      },
+      "routing_fpr": {
+        "negative_probes": "1000000",
+        "queries_with_candidate": "35683",
+        "false_candidates": "37426",
+        "query_fpr": "0.035683000",
+        "mean_false_candidates": "0.037426000"
+      },
+      "scans": {
+        "phase": "foreground",
+        "scans": "0",
+        "items": "0",
+        "adapter_scans": "0",
+        "adapter_items": "0",
+        "items_per_scan": "0.00",
+        "pages_per_scan": "0.00",
+        "pages_decoded_per_scan": "0.00",
+        "waves_per_scan": "0.00",
+        "bytes_per_scan": "0.00",
+        "runs_per_scan": "0.00",
+        "deferred_runs": "0",
+        "resumed_runs": "0",
+        "memtable_items_per_scan": "0.00",
+        "disk_items_per_scan": "0.00",
+        "memtable_cursors_per_scan": "0.00",
+        "tail_records_per_scan": "0.00",
+        "index_builds": "0",
+        "scan_errors": "0",
+        "db_errors": "0",
+        "decode_errors": "0",
+        "admission_rate": "0",
+        "admission_requests": "0",
+        "admission_wait_ns": "0",
+        "admission_up": "0",
+        "admission_down": "0",
+        "cache_pages_per_scan": "0.00"
+      },
+      "tiers": {
+        "phase": "foreground",
+        "runs_per_tier": "3,1,2,5,1,1",
+        "total": "13",
+        "idle_folds": "0",
+        "idle_l0_closes": "0"
+      },
+      "read_failures": {
+        "not_found": "0",
+        "get_error": "0",
+        "decode_error": "0"
+      },
+      "sharing_state": "PASS",
+      "load_flushes": {
+        "completed_flush_batches": 8488,
+        "completed_flush_records": 4999411608,
+        "median_flush_records": 573664.0,
+        "common_flush_sizes": [
+          [
+            573664,
+            6563
+          ],
+          [
+            576432,
+            1688
+          ],
+          [
+            1150560,
+            138
+          ],
+          [
+            1147328,
+            71
+          ],
+          [
+            573784,
+            8
+          ],
+          [
+            576664,
+            7
+          ],
+          [
+            575286,
+            5
+          ],
+          [
+            1147568,
+            2
+          ]
+        ],
+        "producer_cpu_seconds": 1562.240709414,
+        "producer_ns_per_record": 312.48491460757515,
+        "scope": "Completed flush reports before load throughput line; a few final load records may flush during A."
+      },
+      "merge_work": {
+        "by_phase_and_destination": {
+          "load/L1": {
+            "parsed_plans": 945,
+            "input_bytes": 676604850176,
+            "completed_jobs": 944
+          },
+          "load/L2": {
+            "parsed_plans": 121,
+            "input_bytes": 683531104256,
+            "completed_jobs": 121
+          },
+          "load/L3": {
+            "parsed_plans": 19,
+            "input_bytes": 763310637056,
+            "completed_jobs": 18
+          },
+          "load/L4": {
+            "parsed_plans": 4,
+            "input_bytes": 620083036160,
+            "completed_jobs": 4
+          },
+          "load/L5": {
+            "parsed_plans": 1,
+            "input_bytes": 389315473408,
+            "completed_jobs": 1
+          },
+          "workload/L3": {
+            "parsed_plans": 1,
+            "input_bytes": 25182908416,
+            "completed_jobs": 2
+          },
+          "workload/L1": {
+            "parsed_plans": 72,
+            "input_bytes": 39627456512,
+            "completed_jobs": 72
+          },
+          "workload/L2": {
+            "parsed_plans": 9,
+            "input_bytes": 34584408064,
+            "completed_jobs": 9
+          }
+        },
+        "repaired_split_records": [
+          {
+            "out": 57,
+            "line": 259428,
+            "phase": "load",
+            "continuation_line": 259429,
+            "input_bytes": 182423334912
+          }
+        ],
+        "unresolved_split_records": [],
+        "scope": "Input SST page bytes counted once per planned merge. Completed-job lines independently check coverage; jobs may complete in a later phase. Interleaved logs can leave unresolved records."
+      }
+    },
+    "september": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+      "records": 5000000000,
+      "operations": 1000000000.0,
+      "load_ops_s": 3467860.0,
+      "workload_ops_s": 1618400.0,
+      "peak_rss_kib": 9132520,
+      "reopen": "STOPPED_AT_USER_REQUEST",
+      "device": {
+        "read_bytes": 4623288791040,
+        "write_bytes": 4320858902528,
+        "total_bytes": 8944147693568,
+        "first_sample_utc": "2026-10-22T15:52:15Z",
+        "last_sample_utc": "2026-10-22T16:26:42Z",
+        "samples": 2068,
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b/resources.jsonl",
+        "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+        "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+      },
+      "merge_inputs": {
+        "planned_input_bytes": 3174805098496,
+        "parsed_plans": 1036,
+        "completion_lines": 1037,
+        "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+      },
+      "load_seconds": 1441.81,
+      "workload_seconds": 617.894,
+      "cleanup_seconds": 8.0344,
+      "load_workload_cleanup_seconds": 2067.7383999999997,
+      "native_wait4": {
+        "returncode": 0,
+        "elapsed_seconds": 2068.000975187868,
+        "user_seconds": 30369.93166,
+        "system_seconds": 5426.58773,
+        "peak_rss_kib": 9132520,
+        "collector": "os.wait4"
+      },
+      "latency": "[READ: Count=500021941 Max=166854.65 Min=0.24 Avg=115.54 90=215.42 99=391.42 99.9=1568.77 99.99=3463.17] [UPDATE: Count=499978059 Max=41549.82 Min=0.14 Avg=1.54 90=1.31 99=10.97 99.9=74.17 99.99=676.35]",
+      "routing_memory": {
+        "bytes": "7832898224",
+        "bytes_without_fences": "7832898224",
+        "physical_accounting_valid": "1",
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": "6808735744",
+        "topology_allocation_bytes": "1024162480",
+        "topology_malloc_allocation_bytes": "7535280",
+        "route_scratch_reserved_bytes": "0",
+        "route_scratch_reserved_peak_bytes": "280108256",
+        "route_map_debt_reserved_bytes": "0",
+        "route_map_debt_reserved_peak_bytes": "100692439",
+        "route_map_transient_reserved_bytes": "0",
+        "route_map_transient_reserved_peak_bytes": "983632",
+        "route_gate_reserved_bytes": "0",
+        "route_gate_reserved_peak_bytes": "342818828",
+        "map_reservations_in_numerator": "0",
+        "chunk_segment_requested_bytes": "1016627200",
+        "chunk_segment_allocation_bytes": "1016627200",
+        "chunk_segment_allocator_overhead_bytes": "0",
+        "chunk_directory_requested_bytes": "14688",
+        "chunk_directory_allocation_bytes": "14864",
+        "chunk_directory_allocator_overhead_bytes": "176",
+        "lock_requested_bytes": "7520256",
+        "lock_allocation_bytes": "7520416",
+        "lock_allocator_overhead_bytes": "160",
+        "migration_authority_requested_bytes": "0",
+        "migration_authority_allocation_bytes": "0",
+        "migration_authority_allocator_overhead_bytes": "0",
+        "migration_retirement_requested_bytes": "0",
+        "migration_retirement_allocation_bytes": "0",
+        "migration_retirement_allocator_overhead_bytes": "0",
+        "migration_old_segments_detached": "0",
+        "migration_old_segment_bytes_detached": "0",
+        "logical_route_allocation_bytes": "7185626208",
+        "logical_fence_bytes": "555481167",
+        "fence_encoded_bytes": "523548294",
+        "fence_overhead_bytes": "31932873",
+        "fence_inter_chunk_bytes": "774025",
+        "fence_pointer_bytes": "0",
+        "fence_bitmap_bytes": "23830600",
+        "fence_sstable_id_bytes": "93128",
+        "fence_chunk_struct_bytes": "7235120",
+        "fence_chunks": "180878",
+        "fence_buckets": "12",
+        "bucket_metadata_requested_bytes": "561906969",
+        "bucket_metadata_usable_bytes": "566272456",
+        "bucket_metadata_allocation_bytes": "569166896",
+        "bucket_metadata_allocations": "361805",
+        "bucket_metadata_fence_image_requested_bytes": "525628544",
+        "bucket_metadata_fence_image_usable_bytes": "526387120",
+        "bucket_metadata_fence_image_allocation_bytes": "527834144",
+        "bucket_metadata_unique_fence_images": "180878",
+        "run_metadata_io_allocation_bytes": "0",
+        "bytes_with_fences": "8402065120",
+        "physical_routes": "5175154070",
+        "distinct_hashes": "5067126962",
+        "bpe_physical_route": "12.108467679",
+        "bpe_without_fences": "12.108467679",
+        "fence_bpe_physical": "0.879845335",
+        "logical_fence_bits_per_route": "0.858689283",
+        "bpe_with_fences": "12.988313015",
+        "buffer_used_bytes": "6091127859",
+        "buffer_cap_bytes": "6161478752",
+        "table_bytes": "1016627200",
+        "segment_slack_bytes": "0",
+        "lock_bytes": "7520256",
+        "duplicate_entries": "0",
+        "fences_included": "0",
+        "paired_fence_accounting": "1",
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": "0",
+        "migration_walk_flips": "0"
+      },
+      "routing_fpr": {
+        "negative_probes": "1000000",
+        "queries_with_candidate": "17988",
+        "false_candidates": "18819",
+        "query_fpr": "0.017988000",
+        "mean_false_candidates": "0.018819000"
+      },
+      "scans": {
+        "phase": "foreground",
+        "scans": "0",
+        "items": "0",
+        "adapter_scans": "0",
+        "adapter_items": "0",
+        "items_per_scan": "0.00",
+        "pages_per_scan": "0.00",
+        "pages_decoded_per_scan": "0.00",
+        "waves_per_scan": "0.00",
+        "bytes_per_scan": "0.00",
+        "runs_per_scan": "0.00",
+        "deferred_runs": "0",
+        "resumed_runs": "0",
+        "memtable_items_per_scan": "0.00",
+        "disk_items_per_scan": "0.00",
+        "memtable_cursors_per_scan": "0.00",
+        "tail_records_per_scan": "0.00",
+        "index_builds": "0",
+        "scan_errors": "0",
+        "db_errors": "0",
+        "decode_errors": "0",
+        "admission_rate": "100000",
+        "admission_requests": "0",
+        "admission_wait_ns": "0",
+        "admission_up": "0",
+        "admission_down": "0",
+        "cache_pages_per_scan": "0.00"
+      },
+      "tiers": {
+        "phase": "foreground",
+        "runs_per_tier": "1,0,5,3,1,1",
+        "total": "11",
+        "idle_folds": "0",
+        "idle_l0_closes": "0"
+      },
+      "read_failures": {
+        "not_found": "0",
+        "get_error": "0",
+        "decode_error": "0"
+      },
+      "sharing_state": "PASS",
+      "load_flushes": {
+        "completed_flush_batches": 7463,
+        "completed_flush_records": 4998823392,
+        "median_flush_records": 652576,
+        "common_flush_sizes": [
+          [
+            652576,
+            5664
+          ],
+          [
+            655360,
+            1550
+          ],
+          [
+            1308864,
+            107
+          ],
+          [
+            1305168,
+            65
+          ],
+          [
+            652584,
+            51
+          ],
+          [
+            1308872,
+            10
+          ],
+          [
+            652704,
+            10
+          ],
+          [
+            1305408,
+            4
+          ]
+        ],
+        "producer_cpu_seconds": 1166.22577257,
+        "producer_ns_per_record": 233.30005505623592,
+        "scope": "Completed flush reports before load throughput line; a few final load records may flush during A."
+      },
+      "merge_work": {
+        "by_phase_and_destination": {
+          "load/L1": {
+            "parsed_plans": 832,
+            "input_bytes": 653152235520,
+            "completed_jobs": 834
+          },
+          "load/L2": {
+            "parsed_plans": 109,
+            "input_bytes": 674421964800,
+            "completed_jobs": 108
+          },
+          "load/L3": {
+            "parsed_plans": 16,
+            "input_bytes": 703746437120,
+            "completed_jobs": 16
+          },
+          "load/L4": {
+            "parsed_plans": 4,
+            "input_bytes": 629679464448,
+            "completed_jobs": 4
+          },
+          "load/L5": {
+            "parsed_plans": 1,
+            "input_bytes": 401312968704,
+            "completed_jobs": 1
+          },
+          "workload/L2": {
+            "parsed_plans": 8,
+            "input_bytes": 33044504576,
+            "completed_jobs": 9
+          },
+          "workload/L1": {
+            "parsed_plans": 64,
+            "input_bytes": 37854199808,
+            "completed_jobs": 64
+          },
+          "workload/L3": {
+            "parsed_plans": 1,
+            "input_bytes": 40829157376,
+            "completed_jobs": 1
+          }
+        },
+        "repaired_split_records": [],
+        "unresolved_split_records": [
+          {
+            "out": 33,
+            "line": 55313,
+            "phase": "load"
+          },
+          {
+            "out": 32,
+            "line": 266922,
+            "phase": "load"
+          }
+        ],
+        "scope": "Input SST page bytes counted once per planned merge. Completed-job lines independently check coverage; jobs may complete in a later phase. Interleaved logs can leave unresolved records."
+      }
+    }
+  },
+  "change_percent": {
+    "same_binary_v29": {
+      "load_ops_s": -3.390121216090214,
+      "workload_ops_s": 1.6844189628172357,
+      "peak_rss_kib": -0.6329927691306025,
+      "load_workload_cleanup_seconds": 2.004497589036136,
+      "cleanup_seconds": 5.56790552831794,
+      "whole_native_device_bytes": 3.6270000689134774,
+      "completed_flush_batches": -13.772384542884076,
+      "median_flush_records": 13.75578735984828,
+      "producer_cpu_seconds": 6.167508443058156,
+      "producer_ns_per_record": 6.172414015989802
+    },
+    "september": {
+      "load_ops_s": -10.666520563113846,
+      "workload_ops_s": -2.9059565002471532,
+      "peak_rss_kib": -4.882463985843999,
+      "load_workload_cleanup_seconds": 9.150448141795886,
+      "cleanup_seconds": -18.01839589764014,
+      "whole_native_device_bytes": 5.423978531804319,
+      "completed_flush_batches": -1.9295189602036689,
+      "median_flush_records": 0.0,
+      "producer_cpu_seconds": 42.21877753678669,
+      "producer_ns_per_record": 42.20861507927831
+    }
+  },
+  "load_time_gap_recovered_fraction": -0.4659400544959128,
+  "capacity_model": {
+    "minimum": {
+      "september": {
+        "grant_bytes": 127401984,
+        "shards": 16,
+        "logical_bytes_per_shard": 7962624,
+        "resident_limit_per_shard": 7954944,
+        "slots_per_shard": 131072,
+        "record_directory_entries": 61,
+        "records_per_shard": 40786,
+        "records_per_set": 652576,
+        "charged_bytes": 7953528,
+        "next_record_charge": 7957632,
+        "flush_workspace_bytes": 122880
+      },
+      "current": {
+        "grant_bytes": 127401984,
+        "shards": 16,
+        "logical_bytes_per_shard": 7962624,
+        "resident_limit_per_shard": 7954944,
+        "slots_per_shard": 131072,
+        "record_directory_entries": 61,
+        "records_per_shard": 35854,
+        "records_per_set": 573664,
+        "charged_bytes": 7953816,
+        "next_record_charge": 7957944,
+        "flush_workspace_bytes": 122880
+      },
+      "restored": {
+        "grant_bytes": 143261696,
+        "shards": 16,
+        "logical_bytes_per_shard": 8953856,
+        "resident_limit_per_shard": 8945152,
+        "slots_per_shard": 131072,
+        "record_directory_entries": 69,
+        "records_per_shard": 40786,
+        "records_per_set": 652576,
+        "charged_bytes": 8944488,
+        "next_record_charge": 8948616,
+        "flush_workspace_bytes": 139264
+      }
+    },
+    "initial": {
+      "september": {
+        "grant_bytes": 382730240,
+        "shards": 32,
+        "logical_bytes_per_shard": 11960320,
+        "resident_limit_per_shard": 11948672,
+        "slots_per_shard": 262144,
+        "record_directory_entries": 92,
+        "records_per_shard": 59536,
+        "records_per_set": 1905152,
+        "charged_bytes": 11945824,
+        "next_record_charge": 11949928,
+        "flush_workspace_bytes": 372736
+      },
+      "current": {
+        "grant_bytes": 382730240,
+        "shards": 32,
+        "logical_bytes_per_shard": 11960320,
+        "resident_limit_per_shard": 11948672,
+        "slots_per_shard": 262144,
+        "record_directory_entries": 92,
+        "records_per_shard": 52757,
+        "records_per_set": 1688224,
+        "charged_bytes": 11948544,
+        "next_record_charge": 11952672,
+        "flush_workspace_bytes": 372736
+      },
+      "restored": {
+        "grant_bytes": 428998656,
+        "shards": 32,
+        "logical_bytes_per_shard": 13406208,
+        "resident_limit_per_shard": 13393152,
+        "slots_per_shard": 262144,
+        "record_directory_entries": 103,
+        "records_per_shard": 59536,
+        "records_per_set": 1905152,
+        "charged_bytes": 13392136,
+        "next_record_charge": 13396264,
+        "flush_workspace_bytes": 417792
+      }
+    },
+    "old_pipeline_bytes": 637534208,
+    "pipeline_bytes": 716308480,
+    "old_preferred_per_shard": 11960320,
+    "preferred_per_shard": 13406208,
+    "pipeline_increase_bytes": 78774272,
+    "pipeline_mib": 683.125,
+    "pipeline_increase_percent": 12.356085526315796,
+    "assumptions": [
+      "8-byte key and 134-byte encoded value, unique insert load.",
+      "16 steady load shards; 32 initial shards; five minimum generations.",
+      "Same fixed slots, record blocks, page-rounded arena and snapshot/index accounting as frozen v29.",
+      "Exact common minimum and initial preferred capacities; intermediate dynamic grants depend on run timing."
+    ]
+  },
+  "load_samples": {
+    "target_records": 5000000000,
+    "runs": {
+      "memtable_capacity_v30": {
+        "state": "REACHED",
+        "seconds_approx": 1613.0,
+        "ops_s_approx": 3099814.0111593306,
+        "read_bytes_sampled": 3591985520640,
+        "write_bytes_sampled": 4424716222464,
+        "total_bytes_sampled": 8016701743104,
+        "cpu_seconds_sampled": 30044.48,
+        "plans_input_bytes_by_destination": {
+          "1": 679353491456,
+          "2": 687237943296,
+          "3": 727411187712,
+          "4": 729079775232,
+          "5": 455861927936
+        },
+        "plan_counts_by_destination": {
+          "1": 818,
+          "2": 105,
+          "3": 16,
+          "4": 4,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "3": 7713173504,
+          "4": 64823504896
+        },
+        "bracketing_progress": [
+          [
+            1610,
+            4993015594,
+            1792709743.0
+          ],
+          [
+            1613,
+            5000000000,
+            1792709747.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T22:55:47Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 10308.718492254002,
+          "axiom-flsort": 2874.9665673320005,
+          "axiom-cmp-io": 202.868885308,
+          "axiom-route": 7630.275481716,
+          "axiom-part": 7249.964709849001,
+          "axiom-lvload": 5.883772749,
+          "axiom-flush": 641.287302718,
+          "axiom-cmpct": 31.596511034000002,
+          "axiom-mtprep": 36.655631266,
+          "axiom-cache": 0.168690723,
+          "axiom-smooth": 0.120591105,
+          "axiom-pgwr": 381.28028062100003,
+          "iou-wrk-2338876": 183.73796272999996
+        },
+        "sampled_thread_cpu_seconds": 29547.524879405002
+      },
+      "partition_result_alignment_v29": {
+        "state": "REACHED",
+        "seconds_approx": 1559.0,
+        "ops_s_approx": 3207184.0923669017,
+        "read_bytes_sampled": 3424635174912,
+        "write_bytes_sampled": 4221029097472,
+        "total_bytes_sampled": 7645664272384,
+        "cpu_seconds_sampled": 30802.19,
+        "plans_input_bytes_by_destination": {
+          "1": 676604850176,
+          "2": 683531104256,
+          "3": 763310637056,
+          "4": 437659701248,
+          "5": 389315473408
+        },
+        "plan_counts_by_destination": {
+          "1": 945,
+          "2": 121,
+          "3": 19,
+          "4": 3,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "3": 5829509120,
+          "4": 48342388736
+        },
+        "bracketing_progress": [
+          [
+            1550,
+            4978366034,
+            1792707157.0
+          ],
+          [
+            1559,
+            5000000000,
+            1792707166.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T22:12:46Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 12127.758685415998,
+          "axiom-flsort": 2720.8007776720005,
+          "axiom-cmp-io": 197.47183508,
+          "axiom-route": 7043.891953732,
+          "axiom-part": 6907.259580566971,
+          "axiom-lvload": 5.725366785,
+          "axiom-flush": 643.1321681479999,
+          "axiom-cmpct": 31.364769611,
+          "axiom-mtprep": 41.12774538,
+          "axiom-cache": 0.172119274,
+          "axiom-smooth": 0.117082218,
+          "axiom-pgwr": 396.066139596,
+          "iou-wrk-2295595": 177.51545239
+        },
+        "sampled_thread_cpu_seconds": 30292.40367586897
+      },
+      "independent_pacing_v28": {
+        "state": "REACHED",
+        "seconds_approx": 1576.0,
+        "ops_s_approx": 3172588.83248731,
+        "read_bytes_sampled": 3418646937600,
+        "write_bytes_sampled": 4214035038208,
+        "total_bytes_sampled": 7632681975808,
+        "cpu_seconds_sampled": 29692.1,
+        "plans_input_bytes_by_destination": {
+          "1": 675623927808,
+          "2": 683870179328,
+          "3": 717996564480,
+          "4": 621118996480,
+          "5": 389656625152
+        },
+        "plan_counts_by_destination": {
+          "1": 943,
+          "2": 121,
+          "3": 18,
+          "4": 4,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "3": 5916610560,
+          "4": 48429080576
+        },
+        "bracketing_progress": [
+          [
+            1570,
+            4989818673,
+            1792704484.0
+          ],
+          [
+            1576,
+            5000000000,
+            1792704490.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T21:28:10Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 10312.998141297,
+          "axiom-flsort": 2726.138387017,
+          "axiom-cmp-io": 196.786922683,
+          "axiom-route": 7102.191234742,
+          "axiom-part": 7561.848071139992,
+          "axiom-lvload": 5.358418979,
+          "axiom-flush": 641.3955538730003,
+          "axiom-cmpct": 31.090957573999997,
+          "axiom-mtprep": 41.621593378,
+          "axiom-cache": 0.162442,
+          "axiom-smooth": 0.119362199,
+          "axiom-pgwr": 389.95279092900006,
+          "iou-wrk-2229757": 177.06958086899996
+        },
+        "sampled_thread_cpu_seconds": 29186.73345667999
+      },
+      "buffer_reuse_v27": {
+        "state": "REACHED",
+        "seconds_approx": 1619.0,
+        "ops_s_approx": 3088326.1272390364,
+        "read_bytes_sampled": 3421599338496,
+        "write_bytes_sampled": 4217805504512,
+        "total_bytes_sampled": 7639404843008,
+        "cpu_seconds_sampled": 32638.52,
+        "plans_input_bytes_by_destination": {
+          "1": 676398149632,
+          "2": 677754470400,
+          "3": 763552641024,
+          "4": 620316721152,
+          "5": 389527887872
+        },
+        "plan_counts_by_destination": {
+          "1": 944,
+          "2": 120,
+          "3": 19,
+          "4": 4,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "3": 5830352896,
+          "4": 48262025216
+        },
+        "bracketing_progress": [
+          [
+            1610,
+            4975204530,
+            1792701118.0
+          ],
+          [
+            1619,
+            5000000000,
+            1792701127.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T20:32:07Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 12895.818005709001,
+          "axiom-flsort": 2713.535695597,
+          "axiom-cmp-io": 203.99577363,
+          "axiom-route": 7038.261982346001,
+          "axiom-part": 7878.278813026008,
+          "axiom-lvload": 12.292629264,
+          "axiom-flush": 640.2556698739987,
+          "axiom-cmpct": 31.219526596,
+          "axiom-mtprep": 41.480885249,
+          "axiom-cache": 0.166291538,
+          "axiom-smooth": 0.119389223,
+          "axiom-pgwr": 396.7999032370001,
+          "iou-wrk-2161366": 178.84249299899997,
+          "axiom-rela": 4.545116543999999
+        },
+        "sampled_thread_cpu_seconds": 32035.612174832007
+      },
+      "slices_pacing_v26": {
+        "state": "REACHED",
+        "seconds_approx": 1657.0,
+        "ops_s_approx": 3017501.5087507544,
+        "read_bytes_sampled": 3420240678912,
+        "write_bytes_sampled": 4216345587712,
+        "total_bytes_sampled": 7636586266624,
+        "cpu_seconds_sampled": 32364.11,
+        "plans_input_bytes_by_destination": {
+          "1": 675134386176,
+          "2": 677280198656,
+          "3": 763239956480,
+          "4": 620364308480,
+          "5": 389416849408
+        },
+        "plan_counts_by_destination": {
+          "1": 943,
+          "2": 120,
+          "3": 19,
+          "4": 4,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "3": 5829935104,
+          "4": 48344989696
+        },
+        "bracketing_progress": [
+          [
+            1650,
+            4985123778,
+            1792698727.0
+          ],
+          [
+            1657,
+            5000000000,
+            1792698735.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T19:52:15Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 11502.035066712002,
+          "axiom-flsort": 2761.9789659489998,
+          "axiom-cmp-io": 210.289540503,
+          "axiom-route": 7055.824712321001,
+          "axiom-part": 8929.879715091982,
+          "axiom-lvload": 6.125845209,
+          "axiom-flush": 653.3495086630004,
+          "axiom-cmpct": 31.555533338,
+          "axiom-mtprep": 41.576118023,
+          "axiom-cache": 0.174943765,
+          "axiom-smooth": 0.128117655,
+          "axiom-pgwr": 395.39698471200006,
+          "iou-wrk-2094637": 179.25982299200004,
+          "axiom-rela": 0.15538042100000002
+        },
+        "sampled_thread_cpu_seconds": 31767.730255354985
+      },
+      "caller_v25": {
+        "state": "REACHED",
+        "seconds_approx": 1686.0,
+        "ops_s_approx": 2965599.0510083036,
+        "read_bytes_sampled": 3418008621056,
+        "write_bytes_sampled": 4213349224448,
+        "total_bytes_sampled": 7631357845504,
+        "cpu_seconds_sampled": 32879.37,
+        "plans_input_bytes_by_destination": {
+          "1": 676862898176,
+          "2": 677865840640,
+          "3": 763738443776,
+          "4": 621210918912,
+          "5": 389572227072
+        },
+        "plan_counts_by_destination": {
+          "1": 945,
+          "2": 120,
+          "3": 19,
+          "4": 4,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "3": 5917028352,
+          "4": 48429436928
+        },
+        "bracketing_progress": [
+          [
+            1680,
+            4988579336,
+            1792694673.0
+          ],
+          [
+            1686,
+            5000000000,
+            1792694679.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T18:44:39Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 11693.690543265,
+          "axiom-flsort": 2781.5438546,
+          "axiom-cmp-io": 207.859152538,
+          "axiom-route": 7315.699847061002,
+          "axiom-part": 9007.539341024927,
+          "axiom-lvload": 5.508710216,
+          "axiom-flush": 652.7772308380006,
+          "axiom-cmpct": 31.833614665,
+          "axiom-mtprep": 41.548216101,
+          "axiom-cache": 0.179779342,
+          "axiom-smooth": 0.132796783,
+          "axiom-pgwr": 385.7738169490001,
+          "iou-wrk-2009413": 175.96077078200003
+        },
+        "sampled_thread_cpu_seconds": 32300.04767416493
+      },
+      "geometric_v24": {
+        "state": "REACHED",
+        "seconds_approx": 1560.0,
+        "ops_s_approx": 3205128.205128205,
+        "read_bytes_sampled": 3425153912832,
+        "write_bytes_sampled": 4221268852736,
+        "total_bytes_sampled": 7646422765568,
+        "cpu_seconds_sampled": 30540.22,
+        "plans_input_bytes_by_destination": {
+          "1": 674801090560,
+          "2": 677219233792,
+          "3": 763610488832,
+          "4": 620829073408,
+          "5": 389781889024
+        },
+        "plan_counts_by_destination": {
+          "1": 942,
+          "2": 120,
+          "3": 19,
+          "4": 4,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "3": 5830356992,
+          "4": 48434880512
+        },
+        "bracketing_progress": [
+          [
+            1550,
+            4990666992,
+            1792688945.0
+          ],
+          [
+            1560,
+            5000000000,
+            1792688955.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T17:09:15Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 12911.363680063,
+          "axiom-flsort": 2325.1975774700004,
+          "axiom-cmp-io": 171.798413686,
+          "axiom-route": 5957.549381378999,
+          "axiom-part": 7543.146707239947,
+          "axiom-lvload": 7.113494848,
+          "axiom-flush": 545.3500778300005,
+          "axiom-cmpct": 26.459006432000002,
+          "axiom-mtprep": 35.960046555,
+          "axiom-cache": 0.140836387,
+          "axiom-smooth": 0.106085201,
+          "axiom-pgwr": 335.771286521,
+          "iou-wrk-1913950": 151.59427974699992,
+          "axiom-rela": 0.665500588
+        },
+        "sampled_thread_cpu_seconds": 30012.216373946947
+      },
+      "september": {
+        "state": "REACHED",
+        "seconds_approx": 1441.0,
+        "ops_s_approx": 3469812.630117974,
+        "read_bytes_sampled": 3383100325888,
+        "write_bytes_sampled": 4170479259648,
+        "total_bytes_sampled": 7553579585536,
+        "cpu_seconds_sampled": 25785.76,
+        "plans_input_bytes_by_destination": {
+          "1": 653916401664,
+          "2": 674421964800,
+          "3": 703746437120,
+          "4": 629679464448,
+          "5": 401312968704
+        },
+        "plan_counts_by_destination": {
+          "1": 833,
+          "2": 109,
+          "3": 16,
+          "4": 4,
+          "5": 1
+        },
+        "resident_fold_input_bytes_by_destination": {
+          "4": 28180049920
+        },
+        "bracketing_progress": [
+          [
+            1440,
+            4997235818,
+            1792685775.0
+          ],
+          [
+            1441,
+            5000000000,
+            1792685777.0
+          ]
+        ],
+        "resource_sample_utc": "2026-10-22T16:16:17Z",
+        "sampled_cpu_seconds_by_worker": {
+          "ycsb": 10465.644158599998,
+          "axiom-flsort": 2226.918367076,
+          "axiom-cmp-io": 162.888717383,
+          "axiom-route": 6336.080070529999,
+          "axiom-part": 5196.502571552968,
+          "axiom-lvload": 4.95817081,
+          "axiom-flush": 388.93033879,
+          "axiom-cmpct": 23.442197608,
+          "axiom-mtprep": 30.936302291,
+          "axiom-cache": 0.119671327,
+          "axiom-pgwr": 322.52686889700004,
+          "iou-wrk-1849335": 152.13770278
+        },
+        "sampled_thread_cpu_seconds": 25311.085137644965
+      }
+    },
+    "limits": [
+      "Load cutoff is interpolated from ten-second progress reports and uses nearest resource sample.",
+      "Thread CPU is the greatest sampled lifetime CPU per tid before cutoff; one-second sampling misses short threads and final CPU tails.",
+      "The ycsb worker group includes client and unnamed engine/observer threads.",
+      "Partial-load measurements do not establish full A/E/TX acceptance."
+    ]
+  },
+  "limitations": [
+    "Candidate and v29 use exactly the same binary; only two authorized memtable size/budget settings differ.",
+    "608 MiB versus 683.125 MiB pipeline: explicitly more memory, not an equal-memory improvement.",
+    "Sharing remains enabled; the added idle pipeline budget can also benefit the cache.",
+    "Independent workload random streams and merge timing; single-run changes do not establish statistical significance.",
+    "September has pressure scheduler OFF and 2.5% FPR; both current runs have scheduler ON and 5% FPR.",
+    "September reopen was omitted at user request; both current runs require successful reopen.",
+    "Corrected merge_work is authoritative for parsed plan totals. The earlier load_samples plan counts missed an interleaved v29 L4 log record; both runs completed four load L4 merges. Sampled CPU, device bytes and elapsed time are unaffected.",
+    "Merge plans and completions may straddle phase boundaries, and malformed log records leave explicitly reported coverage gaps. Earlier per-job timing joins keyed only by reused bucket IDs are not reliable.",
+    "The load-time gap fraction is descriptive arithmetic, not an isolated causal share of all engine changes."
+  ]
+}

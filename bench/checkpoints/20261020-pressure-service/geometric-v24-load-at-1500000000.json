@@ -1,0 +1,135 @@
+{
+  "utc": "2026-10-22T16:50:49.840916+00:00",
+  "target_records": 1500000000,
+  "runs": {
+    "geometric_v24": {
+      "state": "REACHED",
+      "seconds_approx": 364.5343186111993,
+      "ops_s_approx": 4114838.9147959817,
+      "read_bytes_sampled": 754763665408,
+      "write_bytes_sampled": 982106607616,
+      "total_bytes_sampled": 1736870273024,
+      "cpu_seconds_sampled": 7911.6,
+      "plans_input_bytes_by_destination": {
+        "1": 204923420672,
+        "2": 213712805888,
+        "3": 213876953088,
+        "4": 48435011584
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 5830356992
+      },
+      "bracketing_progress": [
+        [
+          360,
+          1474273135,
+          1792687755.0
+        ],
+        [
+          370,
+          1531011241,
+          1792687765.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T16:49:20Z"
+    },
+    "linear_v23": {
+      "state": "REACHED",
+      "seconds_approx": 374.54321740878623,
+      "ops_s_approx": 4004878.289820587,
+      "read_bytes_sampled": 792840990720,
+      "write_bytes_sampled": 1022206984192,
+      "total_bytes_sampled": 1815047974912,
+      "cpu_seconds_sampled": 7961.33,
+      "plans_input_bytes_by_destination": {
+        "1": 206664704000,
+        "2": 221204369408,
+        "3": 235915849728,
+        "4": 53313658880
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "2": 2875281408,
+        "3": 28917673984
+      },
+      "bracketing_progress": [
+        [
+          370,
+          1476330447,
+          1792674826.0
+        ],
+        [
+          380,
+          1528429105,
+          1792674836.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T13:13:51Z"
+    },
+    "before_v23": {
+      "state": "REACHED",
+      "seconds_approx": 407.6062323033369,
+      "ops_s_approx": 3680022.2399045983,
+      "read_bytes_sampled": 895698251776,
+      "write_bytes_sampled": 1130466979840,
+      "total_bytes_sampled": 2026165231616,
+      "cpu_seconds_sampled": 8497.43,
+      "plans_input_bytes_by_destination": {
+        "1": 203181932544,
+        "2": 209444020224,
+        "3": 185219379200,
+        "4": 211000090624
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "4": 25781248000
+      },
+      "bracketing_progress": [
+        [
+          400,
+          1460460550,
+          1792647011.0
+        ],
+        [
+          410,
+          1512443514,
+          1792647021.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T05:30:19Z"
+    },
+    "september_rerun": {
+      "state": "REACHED",
+      "seconds_approx": 318.03947509715493,
+      "ops_s_approx": 4716395.659821093,
+      "read_bytes_sampled": 705353605120,
+      "write_bytes_sampled": 928265269248,
+      "total_bytes_sampled": 1633618874368,
+      "cpu_seconds_sampled": 6565.08,
+      "plans_input_bytes_by_destination": {
+        "1": 197993558016,
+        "2": 202378895360,
+        "3": 202278977536,
+        "4": 28180021248
+      },
+      "resident_fold_input_bytes_by_destination": {},
+      "bracketing_progress": [
+        [
+          310,
+          1448289531,
+          1792684645.0
+        ],
+        [
+          320,
+          1512610234,
+          1792684655.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T15:57:33Z"
+    }
+  },
+  "caveats": [
+    "Progress is interpolated between ten-second reports; I/O uses the nearest one-second resource sample.",
+    "Scheduled merge inputs count payload once, not actual read-plus-write device traffic; cutoff can differ by ten seconds and interleaved logs can omit plans.",
+    "September uses scheduler OFF/FPR2.5%; current versions use scheduler ON/FPR5%.",
+    "Partial-load comparison is not a final performance or whole-run I/O result."
+  ]
+}

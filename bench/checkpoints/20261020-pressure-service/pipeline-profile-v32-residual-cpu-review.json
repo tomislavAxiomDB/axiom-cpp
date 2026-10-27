@@ -1,0 +1,109 @@
+{
+  "utc": "2026-10-23T03:58:09.851552+00:00",
+  "scope": "Read-only retained profiles, source and generated code; no new capture/build/run/source change.",
+  "cpu_gap_to_september_at_2_5b": {
+    "total_cpu_seconds": 1672.460000000001,
+    "observed_worker_excess_seconds": {
+      "axiom-part": 710.8428118909906,
+      "axiom-flsort": 259.6029666679999,
+      "axiom-route": 245.2174564639995,
+      "ycsb": 252.7343835949996
+    },
+    "cpu_percent": 14.205315675569175,
+    "actual_device_bytes_percent": 3.390521391657053,
+    "load_elapsed_percent": 8.675423237350488
+  },
+  "ranked_residual_explanation": [
+    {
+      "rank": 1,
+      "status": "Measured concentration; source-level causes partly unresolved",
+      "explanation": "Partition CPU is the largest remaining excess: +711 CPU-s versus September at 2.5B. The removed closure construction was about 4.5% of old partition executing samples; current disassembly proves its stores moved outside the key loop, not that all partition cost disappeared. Retained profiles still contain record reading/emission, copying and header reconstruction. Current typed sequence headers often require re-encoding because input/output bases differ. No isolated measurement assigns the residual to that header work.",
+      "sources": [
+        "profiling-v31/cpu-review.json",
+        "profiling-v31/shallow-cpu-review.json",
+        "pipeline-profile-v32/emitter-disassembly-review.json",
+        "src/compaction.cpp:MergePartition",
+        "src/sorted_run_reader.cpp:NextView"
+      ]
+    },
+    {
+      "rank": 2,
+      "status": "Measured per-worker cost and shallow CPU contention; hardware mechanism not isolated",
+      "explanation": "Flush-sort and route CPU add approximately 260 and 245 CPU-s. The old shallow capture measured about 21.85 executing logical CPUs and 4.66 runnable equivalents on 16 physical cores; less than 32 executing CPUs is not evidence of unconstrained physical execution. Sort source is unchanged between v24/v29 despite different CPU totals. Runtime overlap, shared caches, SMT and memory access costs can change CPU time for unchanged instructions. Zero virtual-PMU cache misses is unvalidated and cannot reject those explanations.",
+      "sources": [
+        "profiling-v31/shallow-cpu-review.json",
+        "profiling-v31/kernel-phase-comparison.json",
+        "profiling-v31/cpu-review.json:unchanged_code_comparison"
+      ]
+    },
+    {
+      "rank": 3,
+      "status": "Measured format/geometry difference; not a complete explanation",
+      "explanation": "Current typed records occupy roughly 151.72 bytes per record versus 146.30 in September (+3.70%), and current fixed-memory batches contain fewer records. At 2.5B current has 462 observed completed L1 jobs versus 418 September, while completed L1 records are lower; batch cost and scheduling shape differ. Actual cumulative device work is only 3.39% higher versus 14.2% CPU, so byte inflation alone does not account for the CPU gap. Existing full-load v29 completed deep records are below September in L4 and L5, rejecting a blanket explanation of more deep records rewritten at every level.",
+      "limits": "Record/job joins have exposed shallow log gaps and upper-report timing uncertainty. September also has pressure OFF/FPR2.5%, versus current pressure ON/FPR5%; equal inserted records are not identical compaction phases."
+    }
+  ],
+  "caller_cpu_drop": {
+    "measured_group_cpu_seconds": {
+      "v32": 5366.806053042999,
+      "v29": 5913.163771520001,
+      "v31_same_binary_profiled": 5764.083805966
+    },
+    "v32_change_vs_v29_percent": -9.239685210622174,
+    "v31_change_vs_v29_percent": -2.5211540101768515,
+    "v32_change_vs_v31_percent": -6.892296612894599,
+    "tid_group_check": {
+      "v32": {
+        "ycsb_tid_count": 20,
+        "top16_cpu_seconds": 5110.584919833,
+        "remaining_ycsb_cpu_seconds": 256.22113321,
+        "top16_cpu_range_seconds": [
+          317.267835889,
+          320.606904442
+        ],
+        "resource_sample_utc": "2026-10-23T03:50:25Z"
+      },
+      "v29": {
+        "ycsb_tid_count": 20,
+        "top16_cpu_seconds": 5645.179881805,
+        "remaining_ycsb_cpu_seconds": 267.983889715,
+        "top16_cpu_range_seconds": [
+          350.804827097,
+          353.749510414
+        ],
+        "resource_sample_utc": "2026-10-22T21:58:06Z"
+      },
+      "v31": {
+        "ycsb_tid_count": 20,
+        "top16_cpu_seconds": 5494.853573225,
+        "remaining_ycsb_cpu_seconds": 269.230232741,
+        "top16_cpu_range_seconds": [
+          341.876301177,
+          345.539089932
+        ],
+        "resource_sample_utc": "2026-10-23T03:02:58Z"
+      }
+    },
+    "unchanged_direct_path": "Candidate changed compaction emitter, compaction route provenance projection and journal overlap. The changed TRLMap method is called by published-route relocation; foreground Put/WriteRecordImpl and memtable/harness were unchanged.",
+    "ranked_possible_causes": [
+      "Changed overlap can reduce shared physical-core/cache/coherence pressure while the same caller instructions execute. Source/old physical contention support plausibility, not candidate causal attribution.",
+      "Faster downstream progress can change the number of calls entering the expensive pressure path and associated clocks, atomics and sleep/wakeup system work; ApplyWriteBackpressure returns after two relaxed loads below pressure100. The old shallow profile assigned 617/7713 caller-group samples to this path. No candidate caller profile/counter isolates the decrease.",
+      "Hardware frequency/runtime variability and historical measurement variation remain alternatives. The unchanged-binary v31 group was already 2.52% below v29, so assigning the complete 9.24% change to the candidate is unsupported. v31 was actively profiled and is not a clean new control."
+    ],
+    "what_the_measurement_does_not_mean": [
+      "Blocked sleep is excluded from schedstat executing CPU; merely spending less time blocked cannot directly explain fewer CPU-seconds.",
+      "CPU-seconds are not retired instructions: less cache/SMT stall while scheduled, faster clock frequency or less executed work can each reduce CPU time.",
+      "No candidate caller CPU/instruction capture isolates these alternatives. The 16 dominant TIDs account for most of the reduction, so the ycsb unnamed-thread grouping does not explain it away."
+    ],
+    "next_action": "Retain these as bounded explanations; finish A then E then original synchronous TX before another optimization."
+  },
+  "evidence_sha256": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/load-at-2500000000.json": "038671667a601d784dbcaf9939dba87974e4843cf4049ba65812c31a27c1ec92",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/emitter-disassembly-review.json": "efb4eb0ffb3134f5fc6d415c534dab2f1de0501eca9f24270536daf787131586",
+    "/mnt/nvme1/axiom-pressure-service.20261020/profiling-v31/shallow-cpu-review.json": "a5adb1bd49380a2f2a7b34a66848e234070f7c7dbd360c9f0a3475b28c37406b",
+    "/mnt/nvme1/axiom-pressure-service.20261020/profiling-v31/cpu-review.json": "339b89a3daf8cad831b76e568aa6aa1c3a968dc7c19eab753a7aef243203cdee",
+    "/home/ubuntu/axiom-pressure-service/src/database.cpp": "a829700cef81394cc5f0b99c7a54e29d4abe8cc8ccca604db18c65ffc0272946",
+    "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp": "a3d422537ee420bba58ee41fd1b13dcc8c2c4040580cb370842f2d4d235a7ee4",
+    "/home/ubuntu/axiom-pressure-service/src/compaction.cpp": "75de48312ce9c47f80f6cdd41e3c1b936e1b49a618a7679c4c4d2ae9e6f73208"
+  }
+}

@@ -1,0 +1,358 @@
+{
+  "state": "COMPLETED",
+  "cases": [
+    {
+      "name": "byte-discard-control",
+      "returncode": 0,
+      "seconds": 0.0036057177931070328
+    },
+    {
+      "name": "byte-discard-full-suffix",
+      "returncode": 1,
+      "seconds": 0.0034877280704677105
+    },
+    {
+      "name": "byte-discard-low-remainder",
+      "returncode": 1,
+      "seconds": 0.0034988559782505035
+    },
+    {
+      "name": "byte-discard-multiplicity",
+      "returncode": 0,
+      "seconds": 0.0034634917974472046
+    },
+    {
+      "name": "byte-discard-zero-width",
+      "returncode": 0,
+      "seconds": 0.0036811940371990204
+    },
+    {
+      "name": "byte-discard-no-epoch",
+      "returncode": 0,
+      "seconds": 0.003680980298668146
+    },
+    {
+      "name": "byte-mixed-control",
+      "returncode": 0,
+      "seconds": 0.003369369078427553
+    },
+    {
+      "name": "byte-mixed-full-suffix",
+      "returncode": 1,
+      "seconds": 0.003542538732290268
+    },
+    {
+      "name": "byte-mixed-low-remainder",
+      "returncode": 1,
+      "seconds": 0.0037680817767977715
+    },
+    {
+      "name": "byte-mixed-multiplicity",
+      "returncode": 0,
+      "seconds": 0.003491506911814213
+    },
+    {
+      "name": "byte-mixed-zero-width",
+      "returncode": 0,
+      "seconds": 0.0034466469660401344
+    },
+    {
+      "name": "byte-mixed-no-epoch",
+      "returncode": 0,
+      "seconds": 0.003628138918429613
+    },
+    {
+      "name": "wide-values-discard-control",
+      "returncode": 0,
+      "seconds": 0.0035164030268788338
+    },
+    {
+      "name": "wide-values-discard-full-suffix",
+      "returncode": 1,
+      "seconds": 0.003450533840805292
+    },
+    {
+      "name": "wide-values-discard-low-remainder",
+      "returncode": 1,
+      "seconds": 0.003612637985497713
+    },
+    {
+      "name": "wide-values-discard-multiplicity",
+      "returncode": 0,
+      "seconds": 0.0034853219985961914
+    },
+    {
+      "name": "wide-values-discard-zero-width",
+      "returncode": 0,
+      "seconds": 0.003475294914096594
+    },
+    {
+      "name": "wide-values-discard-no-epoch",
+      "returncode": 0,
+      "seconds": 0.0033883191645145416
+    },
+    {
+      "name": "wide-values-mixed-control",
+      "returncode": 0,
+      "seconds": 0.003597965929657221
+    },
+    {
+      "name": "wide-values-mixed-full-suffix",
+      "returncode": 1,
+      "seconds": 0.0034615006297826767
+    },
+    {
+      "name": "wide-values-mixed-low-remainder",
+      "returncode": 1,
+      "seconds": 0.0035487539134919643
+    },
+    {
+      "name": "wide-values-mixed-multiplicity",
+      "returncode": 0,
+      "seconds": 0.0034713498316705227
+    },
+    {
+      "name": "wide-values-mixed-zero-width",
+      "returncode": 0,
+      "seconds": 0.0035810372792184353
+    },
+    {
+      "name": "wide-values-mixed-no-epoch",
+      "returncode": 0,
+      "seconds": 0.003509395755827427
+    },
+    {
+      "name": "wide-mask-discard-control",
+      "returncode": 0,
+      "seconds": 0.0034622610546648502
+    },
+    {
+      "name": "wide-mask-discard-full-suffix",
+      "returncode": 1,
+      "seconds": 0.003662041388452053
+    },
+    {
+      "name": "wide-mask-discard-low-remainder",
+      "returncode": 1,
+      "seconds": 0.0036303759552538395
+    },
+    {
+      "name": "wide-mask-discard-multiplicity",
+      "returncode": 0,
+      "seconds": 0.003848524298518896
+    },
+    {
+      "name": "wide-mask-discard-zero-width",
+      "returncode": 0,
+      "seconds": 0.0033742478117346764
+    },
+    {
+      "name": "wide-mask-discard-no-epoch",
+      "returncode": 0,
+      "seconds": 0.0034517808817327023
+    },
+    {
+      "name": "wide-mask-mixed-control",
+      "returncode": 0,
+      "seconds": 0.0037399507127702236
+    },
+    {
+      "name": "wide-mask-mixed-full-suffix",
+      "returncode": 1,
+      "seconds": 0.0033615529537200928
+    },
+    {
+      "name": "wide-mask-mixed-low-remainder",
+      "returncode": 1,
+      "seconds": 0.003453867044299841
+    },
+    {
+      "name": "wide-mask-mixed-multiplicity",
+      "returncode": 0,
+      "seconds": 0.0035071829333901405
+    },
+    {
+      "name": "wide-mask-mixed-zero-width",
+      "returncode": 0,
+      "seconds": 0.00345026096329093
+    },
+    {
+      "name": "wide-mask-mixed-no-epoch",
+      "returncode": 0,
+      "seconds": 0.003602453041821718
+    },
+    {
+      "name": "uninvolved-full-byte",
+      "returncode": 1,
+      "seconds": 0.0037257582880556583
+    },
+    {
+      "name": "uninvolved-full-general",
+      "returncode": 1,
+      "seconds": 0.0034847580827772617
+    },
+    {
+      "name": "uninvolved-full-fused",
+      "returncode": 1,
+      "seconds": 0.003474470227956772
+    },
+    {
+      "name": "group-member-byte",
+      "returncode": 1,
+      "seconds": 0.0035637030377984047
+    },
+    {
+      "name": "group-member-general",
+      "returncode": 1,
+      "seconds": 0.0035030851140618324
+    },
+    {
+      "name": "group-member-fused",
+      "returncode": 1,
+      "seconds": 0.003467132803052664
+    },
+    {
+      "name": "mixed-width-reject-zero-first",
+      "returncode": 1,
+      "seconds": 0.0035977191291749477
+    },
+    {
+      "name": "mixed-width-reject-zero-last",
+      "returncode": 0,
+      "seconds": 0.003482087980955839
+    },
+    {
+      "name": "group-membership-layout-copy",
+      "returncode": 1,
+      "seconds": 0.003619949799031019
+    },
+    {
+      "name": "singleton-refresh-relabel",
+      "returncode": 1,
+      "seconds": 0.003461260814219713
+    },
+    {
+      "name": "active-refresh-immutable-geometry",
+      "returncode": 1,
+      "seconds": 0.003490869887173176
+    },
+    {
+      "name": "settled-refresh-prepared-contract",
+      "returncode": 1,
+      "seconds": 0.0034494008868932724
+    }
+  ],
+  "steps": [
+    {
+      "name": "baseline-compile",
+      "argv": [
+        "/usr/bin/c++",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-I/home/ubuntu/axiom-pressure-service/include",
+        "-I/home/ubuntu/axiom-pressure-service/src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+        "-I/home/ubuntu/axiom-pressure-service/lib/rinne/include",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "-std=gnu++17",
+        "-c",
+        "/mnt/ebs-archive/axiom-refresh-delete.20261027/regression-test.cpp",
+        "-o",
+        "/mnt/ebs-archive/axiom-refresh-delete.20261027/baseline-regression.o"
+      ],
+      "returncode": 0,
+      "seconds": 2.6187088009901345
+    },
+    {
+      "name": "baseline-link",
+      "argv": [
+        "/usr/bin/c++",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "/mnt/ebs-archive/axiom-refresh-delete.20261027/baseline-regression.o",
+        "-o",
+        "/mnt/ebs-archive/axiom-refresh-delete.20261027/baseline-regression",
+        "libaxiom_core.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+        "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+        "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+        "_deps/abseil-build/absl/hash/libabsl_hash.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_city.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+        "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+        "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+        "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+        "_deps/abseil-build/absl/time/libabsl_time.a",
+        "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+        "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+        "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+        "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+        "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+        "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+        "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_base.a",
+        "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+        "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+        "-lrt",
+        "_deps/zstd-build/lib/libzstd.a",
+        "lib/rinne/librinne_rt.a",
+        "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+        "/usr/lib/x86_64-linux-gnu/liburing.so"
+      ],
+      "returncode": 0,
+      "seconds": 1.1660219165496528
+    }
+  ],
+  "utc": "2026-10-27T06:24:51.437384+00:00",
+  "library_sha256": "1bfd533fd5b00b08912f216ad9b6d4077fa76136239bc968aaedff292d672a70",
+  "test_sha256": "6cf6d90dc6d6b4f4d2a785cceb1a082d18d11905078b10fd43ef9dbb2a69853c",
+  "passed": 25,
+  "failed": 23
+}

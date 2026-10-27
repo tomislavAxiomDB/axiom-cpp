@@ -1,0 +1,4 @@
+[io-pressure-device] max_transfer_bytes=131072
+[config] optional_compaction_mode=paced
+REFUSED /mnt/nvme1/axiom-page-checksums.20261027/compatibility-final/raw-pool/file-numbers.meta: Invalid or incomplete multibyte or wide character
+[SlabStats] class | block_sz | base | frontier | gap

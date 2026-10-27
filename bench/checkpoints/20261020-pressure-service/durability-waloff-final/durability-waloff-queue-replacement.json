@@ -1,0 +1,23 @@
+{
+  "state": "QUEUE_REPLACED_ACTIVE_RUN_UNTOUCHED",
+  "request_utc": "2026-10-22T04:22:00.170176+00:00",
+  "authorization": "/mnt/nvme1/axiom-pressure-service.20261020/durability-5b-waloff-direction.json",
+  "unit": "axiom-ycsb-durability-final-sequence.service",
+  "pid": 1337762,
+  "start_ticks": 305066725,
+  "cgroup_pids": [
+    1337762
+  ],
+  "scope": "Stop only the isolated queue coordinator; do not signal the separately supervised active WAL-on A controller or native process.",
+  "active_run": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-durability-final.service",
+    "controller_pid": 1357460,
+    "started_utc": "2026-10-22T04:01:52Z"
+  },
+  "active_native": {
+    "native_pid": 1357510,
+    "native_start_ticks": 305211673
+  },
+  "finished_utc": "2026-10-22T04:22:00.184554+00:00"
+}

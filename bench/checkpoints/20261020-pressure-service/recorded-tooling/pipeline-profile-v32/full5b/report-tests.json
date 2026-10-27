@@ -1,0 +1,15 @@
+{
+  "state": "PASS",
+  "checks": [
+    "unrun campaign remains pending; no A/E gate substitution",
+    "unaccepted v32 synchronous TX remains pending; no old candidate substitution",
+    "Rocks synchronous TX unknown native exit preserved",
+    "asynchronous WAL-on Rocks A-F separated from WAL-off Axiom",
+    "only verified WAL-off Rocks A included",
+    "completion refusal: full A-F campaign is incomplete",
+    "completion refusal: current original synchronous TX"
+  ],
+  "count": 7,
+  "scope": "Existing small receipts and pending-state reporting only; no native execution or device access.",
+  "preparation_note": "First ad-hoc check expected a different substring in the correct incomplete-campaign refusal; corrected that wording check. No reporter acceptance condition changed."
+}

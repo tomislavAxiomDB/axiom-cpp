@@ -1,0 +1,167 @@
+{
+  "state": "ACCEPTED_FOR_NEXT_GATE",
+  "utc": "2026-10-27T08:17:25.926989+00:00",
+  "next_gate": "e5b",
+  "correctness": "PASS including reopen 10000-key validation and unchanged retained catalog",
+  "performance_acceptance": "PENDING_E_AND_FINAL_REVIEW",
+  "reason": "A improves workload throughput, latency, full process elapsed time, reopen, RSS, routing BPE and FPR with unchanged configuration and transient budget. Preserve the 1.31% load throughput decline and higher aggregate scratch peak as observed differences.",
+  "metrics": {
+    "peak_rss_kib": {
+      "candidate": 82396408.0,
+      "reference": 82647840.0,
+      "change_percent": -0.3042208967590665
+    },
+    "load_ops_s": {
+      "candidate": 4267560.0,
+      "reference": 4324020.0,
+      "change_percent": -1.3057293907058676
+    },
+    "run_ops_s": {
+      "candidate": 2273650.0,
+      "reference": 2056460.0,
+      "change_percent": 10.561353004677931
+    },
+    "cleanup_seconds": {
+      "candidate": 19.1769,
+      "reference": 19.1539,
+      "change_percent": 0.12007998371088568
+    },
+    "workload_including_cleanup_ops_s": {
+      "candidate": 2178654.4586490295,
+      "reference": 1978529.394714438,
+      "change_percent": 10.114839055169856
+    },
+    "routing_bytes_without_fences": {
+      "candidate": 6937920944.0,
+      "reference": 7027366320.0,
+      "change_percent": -1.2728150480136091
+    },
+    "routing_bpe_without_fences": {
+      "candidate": 10.736619398,
+      "reference": 10.883184463,
+      "change_percent": -1.3467112084544985
+    },
+    "routing_physical_routes": {
+      "candidate": 5169538520.0,
+      "reference": 5165669180.0,
+      "change_percent": 0.07490491290036427
+    },
+    "routing_route_scratch_reserved_peak_bytes": {
+      "candidate": 343178624.0,
+      "reference": 304129920.0,
+      "change_percent": 12.839481232231286
+    },
+    "routing_route_map_transient_reserved_peak_bytes": {
+      "candidate": 1300440.0,
+      "reference": 1564596.0,
+      "change_percent": -16.883336017732375
+    },
+    "routing_route_gate_reserved_peak_bytes": {
+      "candidate": 395604365.0,
+      "reference": 375215746.0,
+      "change_percent": 5.43383885600579
+    },
+    "routing_query_fpr": {
+      "candidate": 0.051318,
+      "reference": 0.058189,
+      "change_percent": -11.808073690903775
+    },
+    "routing_mean_false_candidates": {
+      "candidate": 0.053837,
+      "reference": 0.061016,
+      "change_percent": -11.765766356365537
+    },
+    "READ_latency_us_Avg": {
+      "candidate": 77.65,
+      "reference": 84.37,
+      "change_percent": -7.9649164394927086
+    },
+    "READ_latency_us_99": {
+      "candidate": 351.74,
+      "reference": 397.06,
+      "change_percent": -11.413892106986346
+    },
+    "READ_latency_us_99.9": {
+      "candidate": 2308.09,
+      "reference": 2985.98,
+      "change_percent": -22.702429353177177
+    },
+    "READ_latency_us_99.99": {
+      "candidate": 10125.31,
+      "reference": 10919.93,
+      "change_percent": -7.276786572807703
+    },
+    "READ_latency_us_Max": {
+      "candidate": 145883.14,
+      "reference": 186253.31,
+      "change_percent": -21.674873858617595
+    },
+    "UPDATE_latency_us_Avg": {
+      "candidate": 4.16,
+      "reference": 5.35,
+      "change_percent": -22.242990654205595
+    },
+    "UPDATE_latency_us_99": {
+      "candidate": 39.65,
+      "reference": 61.66,
+      "change_percent": -35.69575089198832
+    },
+    "UPDATE_latency_us_99.9": {
+      "candidate": 251.65,
+      "reference": 333.57,
+      "change_percent": -24.55856341997181
+    },
+    "UPDATE_latency_us_99.99": {
+      "candidate": 5767.17,
+      "reference": 6385.66,
+      "change_percent": -9.685608065571916
+    },
+    "UPDATE_latency_us_Max": {
+      "candidate": 80281.6,
+      "reference": 70320.13,
+      "change_percent": 14.16588678092603
+    },
+    "process_elapsed_seconds": {
+      "candidate": 1631.000895678997,
+      "reference": 1663.0011614169925,
+      "change_percent": -1.9242479488546516
+    },
+    "process_user_seconds": {
+      "candidate": 30804.923832,
+      "reference": 31502.363344,
+      "change_percent": -2.213927585000819
+    },
+    "process_system_seconds": {
+      "candidate": 4089.070211,
+      "reference": 4841.620937,
+      "change_percent": -15.54336317923931
+    },
+    "process_peak_rss_kib": {
+      "candidate": 82396408.0,
+      "reference": 82647840.0,
+      "change_percent": -0.3042208967590665
+    },
+    "reopen-process_elapsed_seconds": {
+      "candidate": 135.0013067261316,
+      "reference": 144.00141166243702,
+      "change_percent": -6.250011602249539
+    },
+    "reopen-process_user_seconds": {
+      "candidate": 439.263393,
+      "reference": 458.493178,
+      "change_percent": -4.194126744455073
+    },
+    "reopen-process_system_seconds": {
+      "candidate": 12.302879,
+      "reference": 14.256996000000001,
+      "change_percent": -13.706372646804422
+    },
+    "reopen-process_peak_rss_kib": {
+      "candidate": 10635156.0,
+      "reference": 10709852.0,
+      "change_percent": -0.6974512813062161
+    }
+  },
+  "caveat": "Independent single runs; compare full lifecycle and resources, not throughput alone.",
+  "transient_bound_review": "/mnt/ebs-archive/axiom-refresh-delete.20261027/a5b/transient-bound-review.json"
+}

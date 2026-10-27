@@ -1,0 +1,40 @@
+{
+  "state": "DIAGNOSIS_RECORDED_SPECIFIC_FLUSH_COST_UNRESOLVED",
+  "utc": "2026-10-23T19:18:52.290664+00:00",
+  "question": "Did extra CPU and routing-related serialization cause the slower candidate load?",
+  "measured_conclusion": "CPU-side underfeeding is supported. No new large-merge routing-tail serialization is visible. The specific increase in execution cost of unchanged sorting/range-writing code remains unresolved.",
+  "matched_3b_cpu_seconds": {
+    "v32_early_A": 16906.07,
+    "v32_later_A": 13974.36,
+    "v32_E_load": 16462.69,
+    "v35": 16342.95
+  },
+  "full_load_cpu_seconds": {
+    "v32_early_A": 29481.17,
+    "v32_later_A": 24329.24,
+    "v32_E_load": 27289.7,
+    "v35": 27292.33
+  },
+  "largest_merge_seconds": {
+    "control_production": 146.215,
+    "candidate_production": 149.228,
+    "control_postproduction_routing": 1.859,
+    "candidate_postproduction_routing": 0.922
+  },
+  "evidence": [
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/repeat-controls.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/pipeline-resource-comparison.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/pipeline-stage-comparison.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/load-cpu-capture.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/object-comparison/review.json"
+  ],
+  "limits": [
+    "The same old binary has substantial existing total-CPU variation; this does not explain the persistent candidate flush-sort excess.",
+    "CPU worker totals and elapsed phase sums do not individually establish whole-load critical-path attribution.",
+    "No retained v32 on-CPU profile; current profile alone cannot quantify a per-symbol regression.",
+    "Virtual PMU cache-miss counts from prior captures were unvalidated; no cache/SMT/frequency cause is established.",
+    "Device weighted-I/O and write-duration endpoint counters were nonmonotonic; excluded from causal claims.",
+    "The candidate contains a requested31.366-second profiling interval late in load; the3B CPU difference predates it."
+  ],
+  "next_authorized_measurement": "Finish current A lifecycle and evaluate original1x E then original synchronousTX. E fresh load will provide existing requested-workload evidence on whether elevated sort/production cost repeats. No new control, settings change, engine edit, or extra optimization inserted."
+}

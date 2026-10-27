@@ -1,0 +1,68 @@
+{
+  "state": "PREPARED_NOT_SELECTED",
+  "utc": "2026-10-23T07:44:36.361261+00:00",
+  "scope": "Manual E then original synchronous TX cross-workload followups for the two explicitly approved capacities; no automatic advancement.",
+  "capacities": {
+    "aggregate_bytes": 1275068416,
+    "preferred_per_shard_bytes": 23920640
+  },
+  "E": {
+    "records": 5000000000,
+    "operations": 200000000,
+    "wal": "off",
+    "same_binary_1x_comparison": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/summary.json",
+    "lifecycle": "Exact constructor-entry preflight and full printed configuration before DB open; native, exact 2x joint-memory accounting, reopen, verified archive, own namespace retirement, status and permissions."
+  },
+  "TX": {
+    "records": 999561142,
+    "callers": 96,
+    "warmup_seconds": 600,
+    "measurement_seconds": 1800,
+    "weights": "45:43:4:4:4",
+    "durability": "sync",
+    "same_binary_1x_comparison": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/summary.json",
+    "lifecycle": "Existing native --check-config exits before DB open and compares full local profile; unchanged frozen model/durability/reopen validator bound to exact two-field local profile; explicit finish_tx.py archives and retires only its own namespace after completed PASS."
+  },
+  "prerequisites": {
+    "E": "P34 A final PASS, exact pinned root ACCEPTED receipt, successful reopen/archive/retirement/permissions and no native identities; original B-F remains PAUSED; E READY selection.",
+    "TX": "All E prerequisites plus E final PASS, root ACCEPTED, successful reopen/archive/retirement/permissions and no native identities; TX READY selection."
+  },
+  "selection_schema": {
+    "e5b": "NOT_SELECTED or READY",
+    "tx": "NOT_SELECTED or READY",
+    "reason": "Root review and selected stage; leave TX NOT_SELECTED during E."
+  },
+  "review": "Read-only second-agent guard/adapter review: no decisive issue. 16 focused fake tests PASS. Reuse v32 engine qualification; no build or native correctness rerun.",
+  "commands": {
+    "e5b": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-e5b-pipeline-both-2x-v34.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/controller.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/run_e.py",
+      "e5b"
+    ],
+    "tx": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-relational-durable-both-2x-v34.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/tx/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/tx/controller.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/run_tx.py"
+    ],
+    "finish_tx": [
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/finish_tx.py"
+    ]
+  },
+  "reference_files": "derivation-inputs.json hashes frozen code/profiles, binaries and finalized accepted A receipts; manifest hashes every static local adapter/profile/test. execution-selection.json and future runtime/acceptance receipts are mutable and excluded.",
+  "comparison_caveat": "A accepted only to continue cross-workload checks. Native-final routing/FPR suppressed after shutdown rollback; separate reopen is validated. E and TX performance require review of their completed results. No equivalence or matrix completion claim."
+}

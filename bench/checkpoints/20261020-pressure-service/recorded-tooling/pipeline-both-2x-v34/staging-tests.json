@@ -1,0 +1,21 @@
+{
+  "state": "PASS",
+  "command": "python3 -B test_staging.py",
+  "focused_methods": 12,
+  "inherited_cache_methods": 2,
+  "methods": [
+    "test_exact_A_plan_and_no_other_arms",
+    "test_reject_parameter_environment_and_scale_drift",
+    "test_unselected_execution_refuses_before_predecessor_actions",
+    "test_cancelled_predecessor_receipt_and_no_live_process_gates",
+    "test_frozen_loader_refuses_ambiguous_or_missing_substitutions",
+    "test_sample_validator_uses_actual_doubled_budget",
+    "test_inherited_cache_self_checks_at_new_budget",
+    "test_terminal_validator_accepts_only_new_budget_and_preserves_bounds",
+    "test_constructor_entry_preflight_uses_no_continue",
+    "test_constructor_rejects_old_budget_per_shard_and_cache_drift",
+    "test_exact_printed_config_guard_prevents_native_start",
+    "test_inherited_packet_and_tooling_hashes_unchanged"
+  ],
+  "scope": "Fake time/configuration/IO inputs plus read-only hashes; no native execution, GDB inferior, device, build or benchmark."
+}

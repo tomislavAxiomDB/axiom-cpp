@@ -1,0 +1,23 @@
+[io-pressure-device] max_transfer_bytes=131072
+[config] optional_compaction_mode=paced
+[config] nofile soft=4096 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=3000 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[config] page_cache_bytes=65536 slots=16 enabled=1
+[memtable-shards] mode=fixed initial=2 maximum=2 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=8388608 compaction_workspace_budget_bytes=0 minimum_set_bytes=1671168 preferred_set_bytes=524288 shard_alignment_bytes=8192
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=0
+[config] page_cache_share_pipeline=1 floor_bytes=65536 elastic_slab_bytes=1060864 elastic_control_bytes=9336 idle_tail_policy=drain sample_ms=250 growth_confirmations=4
+[flush-sort] threads=2
+[trl-replay-validation] files=0 validation-lanes=1 workspace-ceiling=138412032 seconds=0.000125385
+[trl-replay-budget] pipeline-loan=8388608 route-allowance=0 workspace-ceiling=138412032 batch-records=4089997 record-bytes=8 record-encoding=slot workers=4
+[trl-replay-timing] input-seconds=0 sort-seconds=0 merge-seconds=0 trim-seconds=0.000238239
+[trl-replay-input] input-lanes=0 parallel-files=0 parallel-records=0 boundary-files=0
+[trl-replay-build] chunk-merges=0 batches=0 batch-records=4089997 workspace-ceiling=138412032 record-bytes=8 reused-chunks=0 entry-allocations=0 grown-chunks=0 presized-chunks=0 trimmed-chunks=0 trimmed-bytes=0 workers=4 scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=2 range-workers=4 per-job-partitions=2 scheduling=required-first-least-active optional-range-limit=3
+[trl-validate] structural validation disabled (set AXIOM_TRLMAP_VALIDATE=1)
+[shutdown] stop-request monotonic_ns=3536849280509921 compactions=0 active-work=0 io-errno=0
+[shutdown] joined monotonic_ns=3536849328990434 elapsed_ns=50793287 routing-requires-reopen=0 retained-workspaces=0 workspace-bytes=0 io-errno=0
+[compaction-read-pipeline] capacity=16 peak-kernel-inflight=0 submitted=0 completed=0 active=0
+[compaction-route-pipeline] workers=28 submitted=0 completed=0 active=0 peak-active=0 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=0 queue-wait=0s max-queue-wait=0ms worker-wall=0s worker-cpu=0s scratch-live-bytes=0 scratch-peak-bytes=0 scratch-write-bytes=0 scratch-read-bytes=0
+[SlabStats] class | block_sz | base | frontier | gap

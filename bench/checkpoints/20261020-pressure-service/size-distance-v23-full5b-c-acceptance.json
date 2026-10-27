@@ -1,0 +1,12 @@
+{
+  "state": "ACCEPTED",
+  "utc": "2026-10-22T15:33:33.232087+00:00",
+  "scope": "Completed C in full5B rerun; D-F remain required.",
+  "workload_ops_s": 772444.0,
+  "peak_rss_kib": 8519168,
+  "relative_september_workload_percent": -1.73718356443201,
+  "relative_september_rss_percent": -3.785702152880932,
+  "basis": "Workload1.737% belowSeptember with lowerRSS; no substantial workload regression. Native/reopen exit0, sharing/memory validation, verified archive, child-only cleanup and permission restoration PASS.",
+  "caveat": "Independent runs. September used schedulerOFF/FPR2.5%; current uses authorized pressureON/FPR5%. Load regression remains open and separately diagnosed.",
+  "next": "Continue D,E,F in order with preserved source/configuration."
+}

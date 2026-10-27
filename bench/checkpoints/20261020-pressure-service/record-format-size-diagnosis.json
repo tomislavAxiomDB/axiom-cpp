@@ -1,0 +1,128 @@
+{
+  "utc": "2026-10-22T22:58:01.640089+00:00",
+  "observations": {
+    "september": {
+      "completed_L1_jobs": 831,
+      "input_sst_page_bytes": 652387241984,
+      "records": 4459318840,
+      "sst_bytes_per_record": 146.29750986453348,
+      "first_examples": [
+        [
+          1043005440,
+          7129472
+        ],
+        [
+          764575744,
+          5226176
+        ],
+        [
+          764567552,
+          5226176
+        ],
+        [
+          764592128,
+          5226176
+        ]
+      ]
+    },
+    "v24": {
+      "completed_L1_jobs": 933,
+      "input_sst_page_bytes": 668354105344,
+      "records": 4405266556,
+      "sst_bytes_per_record": 151.71706339397275,
+      "first_examples": [
+        [
+          950976512,
+          6268288
+        ],
+        [
+          697114624,
+          4594848
+        ],
+        [
+          697114624,
+          4594848
+        ],
+        [
+          697122816,
+          4594848
+        ]
+      ]
+    },
+    "control_v29": {
+      "completed_L1_jobs": 937,
+      "input_sst_page_bytes": 670854164480,
+      "records": 4421746864,
+      "sst_bytes_per_record": 151.71699898558464,
+      "first_examples": [
+        [
+          950976512,
+          6268288
+        ],
+        [
+          697126912,
+          4594848
+        ],
+        [
+          697126912,
+          4594848
+        ],
+        [
+          697106432,
+          4594848
+        ]
+      ]
+    },
+    "capacity_v30": {
+      "completed_L1_jobs": 811,
+      "input_sst_page_bytes": 673116221440,
+      "records": 4436708688,
+      "sst_bytes_per_record": 151.71521701674544,
+      "first_examples": [
+        [
+          1081647104,
+          7129520
+        ],
+        [
+          989499392,
+          6522144
+        ],
+        [
+          891203584,
+          5874160
+        ],
+        [
+          891621376,
+          5876944
+        ]
+      ]
+    }
+  },
+  "extra_sst_bytes_per_record": 5.419489121051157,
+  "sst_expansion_percent": 3.704430188913954,
+  "page_density": {
+    "september": 28,
+    "current_typical": 27,
+    "page_bytes": 4096,
+    "data_bytes_per_page": 4094
+  },
+  "format": {
+    "september": "key-length varint, key, value-length varint, value",
+    "current": "key-length-plus-one varint, key, sequence/type varint, value-length varint, value",
+    "scope": "Current default typed format applies to KV even with WAL disabled. Scan index RAM reservation is separate."
+  },
+  "source": [
+    "include/record_format.h:71",
+    "include/database.h:108",
+    "src/flush.cpp:785",
+    "src/flush.cpp:901",
+    "src/compaction.cpp:8821",
+    "september-control/source/src/flush.cpp:655"
+  ],
+  "limitations": [
+    "SST page bytes from completed first-level load merges; metadata/routing side files excluded.",
+    "Load uses unique keys, so output-record count is the input record count; parser coverage is recorded.",
+    "Per-level execution/extra-merge effects and metadata decode/re-encode CPU are not isolated by this byte measurement.",
+    "For unchanged passes, expansion multiplies total bytes by1+epsilon, not(1+epsilon)^levels; extra passes/thresholds can increase the total further."
+  ]
+}

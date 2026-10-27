@@ -1,0 +1,1656 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1079,6 +1079,11 @@
+     add_executable(test_streaming_route_journal tests/test_streaming_route_journal.cpp)
+     target_link_libraries(test_streaming_route_journal PRIVATE axiom_core)
+     add_test(NAME streaming_route_journal COMMAND test_streaming_route_journal)
++    add_executable(test_streaming_route_journal_overlap tests/test_streaming_route_journal_overlap.cpp)
++    target_link_libraries(test_streaming_route_journal_overlap PRIVATE axiom_core)
++    target_link_options(test_streaming_route_journal_overlap PRIVATE "-Wl,--wrap=pwrite")
++    add_test(NAME streaming_route_journal_overlap COMMAND test_streaming_route_journal_overlap)
++    set_tests_properties(streaming_route_journal_overlap PROPERTIES TIMEOUT 60)
+     add_executable(test_streaming_route_admission tests/test_streaming_route_admission.cpp)
+     target_include_directories(test_streaming_route_admission PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+     add_test(NAME streaming_route_admission COMMAND test_streaming_route_admission)
+--- a/src/compaction.cpp
++++ b/src/compaction.cpp
+@@ -1004,6 +1004,10 @@
+     // must still publish ALL of it; it never executes a shortened mutation.
+     if (!journal.BatchPublished(capacity, transfer.stream_frontiers.size(),
+                                 published_frontier)) return false;
++    // Keep the successful header/read lease while admission is queued. Any
++    // rejected gate or exception releases it; successful submission hands it
++    // to the domain's sole consumer below.
++    detail::StreamingRouteJournal::ReadBufferGuard read_lease(journal, false);
+     const uint64_t raw_bytes = (capacity * (8u + transfer.mask_bytes) + 4095u) &
+         ~uint64_t{4095};
+     uint64_t scratch = raw_bytes + TRLMap::PublishedRelocationScratchUpperBound(
+@@ -1093,6 +1097,7 @@
+                     // neither hold the admission mutex nor block appending to
+                     // this or any other shard's independent write buffer.
+                     auto& input = *transfer.domains[domain_index].stream_journal;
++                    detail::StreamingRouteJournal::ReadBufferGuard read_cleanup(input);
+                     auto frontier = [&transfer](size_t producer) {
+                         return transfer.stream_frontiers[producer].load(
+                             std::memory_order_acquire);
+@@ -1197,6 +1202,7 @@
+         domain.active = false;
+         throw;
+     }
++    read_lease.Keep();
+     transfer.tasks.fetch_add(1, std::memory_order_relaxed);
+     domain.stream_partial_target = 0;
+     if (opportunistic && !final && capacity < transfer.stream_capacity) {
+@@ -1236,9 +1242,19 @@
+     uint64_t wait_ns = 0;
+     const auto boundaries = detail::PartitionStreamingProducerRecords(
+         records, count, transfer.mask_bytes, transfer.domain_bits);
++    // Partial try-appends need independent starts: boundaries[index] is also
++    // the preceding domain's end. This 512-byte array fits the existing 4 KiB
++    // producer control allowance; the partition helper's count/cursor tables
++    // are already dead before traversal, and no record staging is added.
++    std::array<uint16_t, 256> cursors{};
++    std::copy_n(boundaries.begin(), transfer.domains.size(), cursors.begin());
++    const auto& first_journal = *transfer.domains.front().stream_journal;
++    const size_t target_blocks = transfer.stream_capacity / first_journal.block_records();
++    const size_t minimum_records = (target_blocks / 2u + target_blocks % 2u) *
++        first_journal.block_records();
+     detail::VisitStreamingDomainsReadyFirst(transfer.domains.size(), producer,
+         [&](size_t index, bool blocking) {
+-        if (boundaries[index] == boundaries[index + 1]) return true;
++        if (cursors[index] == boundaries[index + 1]) return true;
+         const auto wait_begin = std::chrono::steady_clock::now();
+         std::unique_lock<std::mutex> append_lock(
+             *transfer.domains[index].stream_append_mutex, std::defer_lock);
+@@ -1249,9 +1265,12 @@
+                 std::chrono::steady_clock::now() - wait_begin).count());
+         auto& journal = *transfer.domains[index].stream_journal;
+         const uint64_t before = journal.written_bytes();
+-        journal.AppendProducerRecords(
+-            records + boundaries[index] * (16u + transfer.mask_bytes),
+-            boundaries[index + 1] - boundaries[index], producer);
++        const size_t consumed = journal.AppendProducerRecordsAvailable(
++            records + cursors[index] * (16u + transfer.mask_bytes),
++            boundaries[index + 1] - cursors[index], producer, minimum_records,
++            append_lock, blocking);
++        cursors[index] += static_cast<uint16_t>(consumed);
++        const bool complete = cursors[index] == boundaries[index + 1];
+         const bool sealed = journal.written_bytes() != before;
+         // Never acquire the admission mutex while holding an append mutex.
+         append_lock.unlock();
+@@ -1263,7 +1282,7 @@
+             std::lock_guard<std::mutex> lock(transfer.route_mutex);
+             (void)SubmitStreamingDomainLocked(transfer, index);
+         }
+-        return true;
++        return complete;
+     });
+     const uint64_t elapsed = static_cast<uint64_t>(
+         std::chrono::duration_cast<std::chrono::nanoseconds>(
+@@ -5901,222 +5920,11 @@
+     const VersionRetention latest_only;
+     VersionRetention::Cursor versions(retention ? *retention : latest_only);
+     std::vector<uint8_t> filtered_value;
+-    while (true) {
+-        int min_idx = -1;
+-        matched_cursors.clear();
+-        if (use_tournament) {
+-            uint64_t contributors = tournament.MinimumContributors();
+-            while (contributors != 0) {
+-                const size_t i = static_cast<size_t>(__builtin_ctzll(contributors));
+-                if (min_idx == -1) min_idx = static_cast<int>(i);
+-                matched_cursors.push_back(i);
+-                contributors &= contributors - 1;
+-            }
+-        } else for (size_t i = 0; i < cursors.size(); ++i) {
+-            if (!cursors[i].has_current) continue;
+-            const int order = min_idx == -1 ? -1 :
+-                CompareCursorKeys(cursors[i], cursors[static_cast<size_t>(min_idx)]);
+-            if (order < 0) {
+-                min_idx = static_cast<int>(i);
+-                // A smaller key invalidates every earlier contributor. No
+-                // cursor advances here, so the retained minimum still aliases
+-                // stable input storage throughout this one-pass selection.
+-                matched_cursors.clear();
+-            }
+-            if (order <= 0) matched_cursors.push_back(i);
+-        }
+-        if (min_idx == -1) break;
+-
+-        // Partition stop: everything from the upper bound on belongs to the
+-        // next partition (upper-exclusive; min_key is the smallest live key,
+-        // so every remaining record is out of range too).
+-        if (!upper_bound.empty() && CompareCursorBound(cursors[static_cast<size_t>(min_idx)],
+-                                                       upper_bound_prefix, upper_bound) >= 0) break;
+-        // Selection already collected exactly the equal-key contributors in
+-        // ascending cursor order. Keep the independent sequence/rank winner
+-        // rule below; cursor position alone is not a recency authority.
+-        size_t winner_idx = matched_cursors.front();
+-        for (size_t ci : matched_cursors) {
+-            // Operation sequence is the per-record recency authority. A
+-            // coalesced physical run spans several logical generations, so
+-            // its run-wide max sequence can overlap another input's range and
+-            // must not override the actual record sequence. The run rank is
+-            // only the deterministic fallback for legacy/equal sequences.
+-            if (cursors[ci].Sequence() > cursors[winner_idx].Sequence() ||
+-                (cursors[ci].Sequence() == cursors[winner_idx].Sequence() &&
+-                 cursors[ci].recency_rank >
+-                     cursors[winner_idx].recency_rank))
+-                winner_idx = ci;
+-        }
+-        const MemSpan group_key = cursors[winner_idx].Key();
+-        const auto range_sequence = range_coverage ? range_coverage->CoveringSequence(
+-            Slice(group_key.data, group_key.len), retention ? retention->OldestReadBefore() : UINT64_MAX)
+-            : std::optional<uint64_t>{};
+-        const bool range_discard = range_sequence && *range_sequence > cursors[winner_idx].Sequence();
+-        const uint64_t winning_sequence = cursors[winner_idx].Sequence();
+-        RecordType winning_type = cursors[winner_idx].Type();
+-        MemSpan winning_value = cursors[winner_idx].Value();
+-        bool filter_changed = false;
+-        if (!range_discard && winning_type == RecordType::kPut && compaction_filters) {
+-            const auto decision = compaction_filters->Apply(Slice(group_key.data, group_key.len),
+-                winning_sequence, output_bottommost, Slice(winning_value.data, winning_value.len),
+-                &filtered_value, UINT32_MAX);
+-            if (decision == CompactionFilter::Decision::kRemove) {
+-                winning_type = RecordType::kDelete; winning_value = {}; filter_changed = true;
+-            } else if (decision == CompactionFilter::Decision::kChangeValue) {
+-                winning_value = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
+-                filter_changed = true;
+-            }
+-        }
+-        const bool discard = range_discard ||
+-            (IsDeletion(winning_type) &&
+-             cursors[winner_idx].Sequence() < tombstone_gc_before);
+-        if (out.keys_consumed++ == 0)
+-            out.first_key.assign(group_key.data, group_key.data + group_key.len);
+-        out.last_key.assign(group_key.data, group_key.data + group_key.len);
+-        const uint64_t consumed_prefix = detail::KeyPrefix8(
+-            out.last_key.data(), out.last_key.size());
+-        history_group_start_page = retention
+-            ? sstable_id * 16384ULL + total_pages_written + pages_written : UINT64_MAX;
+-        if (range_discard) ++out.range_keys_dropped;
+-        else if (discard) ++out.tombstones_dropped;
+-
+-        // ESTIMATOR A: exact overlap with the resident bottom run. One pointer comparison
+-        // per key over a list already built for dedup, so it costs nothing measurable.
+-        if (overlap_input_idx >= 0) {
+-            ++out.keys_seen_for_overlap;
+-            for (size_t ci : matched_cursors) {
+-                if (static_cast<int>(ci) == overlap_input_idx) {
+-                    ++out.keys_overlap_resident;
+-                    break;
+-                }
+-            }
+-        }
+-
+-        // Deferred route flipping: the merge writes the .trl hash segment only.
+-        // Routes keep pointing at the (published, readable) INPUT runs for the
+-        // whole merge, so reads never hold a reference to the unregistered
+-        // output — the post-registration sweep below flips them. (The old
+-        // per-key Compact here put the index temporally AHEAD of the data:
+-        // measured 0.4->2.7 wasted probes/get across one merge as covered keys
+-        // fell back to recency walks.)
+-        uint64_t inline_key_hash = 0;
+-        bool have_inline_key_hash = false;
+-        bool inline_route_mutation_required = true;
+-        if (trl_map != nullptr &&
+-            (emit_trl_segments || !flip_input_numbers.empty() ||
+-             refresh_resident_routes || refresh_source_values != nullptr)) {
+-            const uint64_t out_hash = cursors[winner_idx].IsMemory() && group_key.len != 0
+-                ? (*cursors[winner_idx].memory)[cursors[winner_idx].memory_pos].hash()
+-                : trl_map->HashOfKey(group_key.data, group_key.len);
+-            if (!discard) seg_hash_buf.push_back(out_hash);
+-            if (inline_relocation) {
+-                inline_key_hash = out_hash;
+-                have_inline_key_hash = true;
+-            }
+-            if (spill_source_provenance) {
+-                const size_t domain = out_hash >> (64 - kTransferBucketBits);
+-                for (size_t ci : matched_cursors) {
+-                    // Surviving resident keys reuse their route. A reclaimed
+-                    // group_key has no replacement, so its resident contribution
+-                    // belongs to the exact source-retirement stream too.
+-                    if (static_cast<int>(ci) == resident_input_idx && !discard) continue;
+-                    if (ci >= routed_inputs.size() || !routed_inputs[ci]) continue;
+-                    DirectScratchBlock& block = source_domain_bufs[domain];
+-                    size_t& fill = source_domain_fills[domain];
+-                    const size_t capacity = DirectScratchRecordCapacity(
+-                        block.size(), sizeof(TransferSourceRecord));
+-                    if (fill >= capacity) std::abort();
+-                    const TransferSourceRecord record{
+-                        out_hash, flip_input_numbers[ci]};
+-                    std::memcpy(
+-                        block.data() + sizeof(RouteScratchBlockHeader) +
+-                            fill * sizeof(record),
+-                        &record, sizeof(record));
+-                    ++fill;
+-                    ++out.source_domain_counts[domain];
+-                    ++out.source_hash_counts[ci];
+-                    if (fill == capacity)
+-                        flush_source_domain(domain);
+-                }
+-            }
+-            if (coalesced_bottom_epoch) {
+-                const bool mutation_required = discard || BottomRouteMutationRequired(
+-                    bottom_epoch_routes->refresh_stable_routes,
+-                    resident_input_idx, matched_cursors, routed_inputs);
+-                if (mutation_required) {
+-                    if (bottom_epoch_producer_staging == nullptr)
+-                        std::abort();
+-                    const uint64_t write_ns = StageBottomEpochRouteRecord(
+-                        *bottom_epoch_routes, inline_part,
+-                        *bottom_epoch_producer_staging, out_hash,
+-                        matched_cursors, routed_inputs, discard);
+-                    out.t_route_scratch += write_ns / 1e9;
+-                } else {
+-                    ++out.route_relocations_omitted;
+-                }
+-            }
+-            for (size_t ci : matched_cursors) {
+-                if (ci < source_refresh_enabled.size() && source_refresh_enabled[ci])
+-                    source_refresh_bufs[ci].push_back(out_hash);
+-            }
+-            if (eager_supersede) {
+-                const size_t mask_base = seg_rm_mask_buf.size();
+-                seg_rm_mask_buf.resize(mask_base + rm_mask_bytes, 0);
+-                for (size_t ci : matched_cursors) {
+-                    if (ci < flip_input_numbers.size() && ci < routed_inputs.size() &&
+-                        routed_inputs[ci] &&
+-                        static_cast<int>(ci) != resident_input_idx &&
+-                        flip_input_numbers[ci] != flip_output_num)
+-                        seg_rm_mask_buf[mask_base + ci / 8] |=
+-                            static_cast<uint8_t>(uint8_t{1} << (ci % 8));
+-                }
+-            }
+-            bool resident_contributed = false;
+-            if (resident_input_idx >= 0) {
+-                for (size_t ci : matched_cursors) {
+-                    if (static_cast<int>(ci) == resident_input_idx) {
+-                        resident_contributed = true;
+-                        break;
+-                    }
+-                }
+-                if (resident_contributed) {
+-                    if (!discard) ++out.keys_flipped;
+-                    if (refresh_resident_routes)
+-                        resident_refresh_buf.push_back(out_hash);
+-                } else if (!discard) {
+-                    flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
+-                }
+-            }
+-            if (inline_relocation) {
+-                inline_route_mutation_required = discard || BottomRouteMutationRequired(
+-                    inline_routes->refresh_stable_routes,
+-                    resident_input_idx, matched_cursors, routed_inputs);
+-                if (!inline_route_mutation_required)
+-                    ++out.route_relocations_omitted;
+-            }
+-            if (spill_source_provenance && !discard &&
+-                (resident_input_idx < 0 || !resident_contributed)) {
+-                const size_t domain = out_hash >> (64 - kTransferBucketBits);
+-                DirectScratchBlock& block = output_domain_bufs[domain];
+-                size_t& fill = output_domain_fills[domain];
+-                const size_t capacity = DirectScratchRecordCapacity(
+-                    block.size(), sizeof(uint64_t));
+-                if (fill >= capacity) std::abort();
+-                std::memcpy(
+-                    block.data() + sizeof(RouteScratchBlockHeader) +
+-                        fill * sizeof(uint64_t),
+-                    &out_hash, sizeof(out_hash));
+-                ++fill;
+-                ++out.output_domain_counts[domain];
+-                ++out.output_hash_count;
+-                if (fill == capacity)
+-                    flush_output_domain(domain);
+-            }
+-            if (seg_hash_buf.size() >= 65536 || (out.keys_consumed & 65535u) == 0)
+-                flush_seg_hashes();
+-        }
+-        const auto emit_version = [&](MemSpan value, uint64_t sequence, RecordType type, bool borrowed) -> bool {
++    // The emitter owns no record bytes. Build its partition-wide reference
++    // state once; the selected input is explicit and remains live until this
++    // synchronous emission has copied every slice into writer-owned pages.
++    const auto emit_version = [&](size_t winner_idx, MemSpan value, uint64_t sequence,
++                                  RecordType type, bool borrowed) -> bool {
+         const MemSpan key{out.last_key.data(), static_cast<uint32_t>(out.last_key.size())};
+         const bool continues_group = keys_emitted != 0 &&
+             key.len == last_key.size() &&
+@@ -6667,14 +6475,231 @@
+         }
+ 
+         return true;
+-        };
++    };
++
++    while (true) {
++        int min_idx = -1;
++        matched_cursors.clear();
++        if (use_tournament) {
++            uint64_t contributors = tournament.MinimumContributors();
++            while (contributors != 0) {
++                const size_t i = static_cast<size_t>(__builtin_ctzll(contributors));
++                if (min_idx == -1) min_idx = static_cast<int>(i);
++                matched_cursors.push_back(i);
++                contributors &= contributors - 1;
++            }
++        } else for (size_t i = 0; i < cursors.size(); ++i) {
++            if (!cursors[i].has_current) continue;
++            const int order = min_idx == -1 ? -1 :
++                CompareCursorKeys(cursors[i], cursors[static_cast<size_t>(min_idx)]);
++            if (order < 0) {
++                min_idx = static_cast<int>(i);
++                // A smaller key invalidates every earlier contributor. No
++                // cursor advances here, so the retained minimum still aliases
++                // stable input storage throughout this one-pass selection.
++                matched_cursors.clear();
++            }
++            if (order <= 0) matched_cursors.push_back(i);
++        }
++        if (min_idx == -1) break;
++
++        // Partition stop: everything from the upper bound on belongs to the
++        // next partition (upper-exclusive; min_key is the smallest live key,
++        // so every remaining record is out of range too).
++        if (!upper_bound.empty() && CompareCursorBound(cursors[static_cast<size_t>(min_idx)],
++                                                       upper_bound_prefix, upper_bound) >= 0) break;
++        // Selection already collected exactly the equal-key contributors in
++        // ascending cursor order. Keep the independent sequence/rank winner
++        // rule below; cursor position alone is not a recency authority.
++        size_t winner_idx = matched_cursors.front();
++        for (size_t ci : matched_cursors) {
++            // Operation sequence is the per-record recency authority. A
++            // coalesced physical run spans several logical generations, so
++            // its run-wide max sequence can overlap another input's range and
++            // must not override the actual record sequence. The run rank is
++            // only the deterministic fallback for legacy/equal sequences.
++            if (cursors[ci].Sequence() > cursors[winner_idx].Sequence() ||
++                (cursors[ci].Sequence() == cursors[winner_idx].Sequence() &&
++                 cursors[ci].recency_rank >
++                     cursors[winner_idx].recency_rank))
++                winner_idx = ci;
++        }
++        const MemSpan group_key = cursors[winner_idx].Key();
++        const auto range_sequence = range_coverage ? range_coverage->CoveringSequence(
++            Slice(group_key.data, group_key.len), retention ? retention->OldestReadBefore() : UINT64_MAX)
++            : std::optional<uint64_t>{};
++        const bool range_discard = range_sequence && *range_sequence > cursors[winner_idx].Sequence();
++        const uint64_t winning_sequence = cursors[winner_idx].Sequence();
++        RecordType winning_type = cursors[winner_idx].Type();
++        MemSpan winning_value = cursors[winner_idx].Value();
++        bool filter_changed = false;
++        if (!range_discard && winning_type == RecordType::kPut && compaction_filters) {
++            const auto decision = compaction_filters->Apply(Slice(group_key.data, group_key.len),
++                winning_sequence, output_bottommost, Slice(winning_value.data, winning_value.len),
++                &filtered_value, UINT32_MAX);
++            if (decision == CompactionFilter::Decision::kRemove) {
++                winning_type = RecordType::kDelete; winning_value = {}; filter_changed = true;
++            } else if (decision == CompactionFilter::Decision::kChangeValue) {
++                winning_value = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
++                filter_changed = true;
++            }
++        }
++        const bool discard = range_discard ||
++            (IsDeletion(winning_type) &&
++             cursors[winner_idx].Sequence() < tombstone_gc_before);
++        if (out.keys_consumed++ == 0)
++            out.first_key.assign(group_key.data, group_key.data + group_key.len);
++        out.last_key.assign(group_key.data, group_key.data + group_key.len);
++        const uint64_t consumed_prefix = detail::KeyPrefix8(
++            out.last_key.data(), out.last_key.size());
++        history_group_start_page = retention
++            ? sstable_id * 16384ULL + total_pages_written + pages_written : UINT64_MAX;
++        if (range_discard) ++out.range_keys_dropped;
++        else if (discard) ++out.tombstones_dropped;
++
++        // ESTIMATOR A: exact overlap with the resident bottom run. One pointer comparison
++        // per key over a list already built for dedup, so it costs nothing measurable.
++        if (overlap_input_idx >= 0) {
++            ++out.keys_seen_for_overlap;
++            for (size_t ci : matched_cursors) {
++                if (static_cast<int>(ci) == overlap_input_idx) {
++                    ++out.keys_overlap_resident;
++                    break;
++                }
++            }
++        }
++
++        // Deferred route flipping: the merge writes the .trl hash segment only.
++        // Routes keep pointing at the (published, readable) INPUT runs for the
++        // whole merge, so reads never hold a reference to the unregistered
++        // output — the post-registration sweep below flips them. (The old
++        // per-key Compact here put the index temporally AHEAD of the data:
++        // measured 0.4->2.7 wasted probes/get across one merge as covered keys
++        // fell back to recency walks.)
++        uint64_t inline_key_hash = 0;
++        bool have_inline_key_hash = false;
++        bool inline_route_mutation_required = true;
++        if (trl_map != nullptr &&
++            (emit_trl_segments || !flip_input_numbers.empty() ||
++             refresh_resident_routes || refresh_source_values != nullptr)) {
++            const uint64_t out_hash = cursors[winner_idx].IsMemory() && group_key.len != 0
++                ? (*cursors[winner_idx].memory)[cursors[winner_idx].memory_pos].hash()
++                : trl_map->HashOfKey(group_key.data, group_key.len);
++            if (!discard) seg_hash_buf.push_back(out_hash);
++            if (inline_relocation) {
++                inline_key_hash = out_hash;
++                have_inline_key_hash = true;
++            }
++            if (spill_source_provenance) {
++                const size_t domain = out_hash >> (64 - kTransferBucketBits);
++                for (size_t ci : matched_cursors) {
++                    // Surviving resident keys reuse their route. A reclaimed
++                    // group_key has no replacement, so its resident contribution
++                    // belongs to the exact source-retirement stream too.
++                    if (static_cast<int>(ci) == resident_input_idx && !discard) continue;
++                    if (ci >= routed_inputs.size() || !routed_inputs[ci]) continue;
++                    DirectScratchBlock& block = source_domain_bufs[domain];
++                    size_t& fill = source_domain_fills[domain];
++                    const size_t capacity = DirectScratchRecordCapacity(
++                        block.size(), sizeof(TransferSourceRecord));
++                    if (fill >= capacity) std::abort();
++                    const TransferSourceRecord record{
++                        out_hash, flip_input_numbers[ci]};
++                    std::memcpy(
++                        block.data() + sizeof(RouteScratchBlockHeader) +
++                            fill * sizeof(record),
++                        &record, sizeof(record));
++                    ++fill;
++                    ++out.source_domain_counts[domain];
++                    ++out.source_hash_counts[ci];
++                    if (fill == capacity)
++                        flush_source_domain(domain);
++                }
++            }
++            if (coalesced_bottom_epoch) {
++                const bool mutation_required = discard || BottomRouteMutationRequired(
++                    bottom_epoch_routes->refresh_stable_routes,
++                    resident_input_idx, matched_cursors, routed_inputs);
++                if (mutation_required) {
++                    if (bottom_epoch_producer_staging == nullptr)
++                        std::abort();
++                    const uint64_t write_ns = StageBottomEpochRouteRecord(
++                        *bottom_epoch_routes, inline_part,
++                        *bottom_epoch_producer_staging, out_hash,
++                        matched_cursors, routed_inputs, discard);
++                    out.t_route_scratch += write_ns / 1e9;
++                } else {
++                    ++out.route_relocations_omitted;
++                }
++            }
++            for (size_t ci : matched_cursors) {
++                if (ci < source_refresh_enabled.size() && source_refresh_enabled[ci])
++                    source_refresh_bufs[ci].push_back(out_hash);
++            }
++            if (eager_supersede) {
++                const size_t mask_base = seg_rm_mask_buf.size();
++                seg_rm_mask_buf.resize(mask_base + rm_mask_bytes, 0);
++                for (size_t ci : matched_cursors) {
++                    if (ci < flip_input_numbers.size() && ci < routed_inputs.size() &&
++                        routed_inputs[ci] &&
++                        static_cast<int>(ci) != resident_input_idx &&
++                        flip_input_numbers[ci] != flip_output_num)
++                        seg_rm_mask_buf[mask_base + ci / 8] |=
++                            static_cast<uint8_t>(uint8_t{1} << (ci % 8));
++                }
++            }
++            bool resident_contributed = false;
++            if (resident_input_idx >= 0) {
++                for (size_t ci : matched_cursors) {
++                    if (static_cast<int>(ci) == resident_input_idx) {
++                        resident_contributed = true;
++                        break;
++                    }
++                }
++                if (resident_contributed) {
++                    if (!discard) ++out.keys_flipped;
++                    if (refresh_resident_routes)
++                        resident_refresh_buf.push_back(out_hash);
++                } else if (!discard) {
++                    flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
++                }
++            }
++            if (inline_relocation) {
++                inline_route_mutation_required = discard || BottomRouteMutationRequired(
++                    inline_routes->refresh_stable_routes,
++                    resident_input_idx, matched_cursors, routed_inputs);
++                if (!inline_route_mutation_required)
++                    ++out.route_relocations_omitted;
++            }
++            if (spill_source_provenance && !discard &&
++                (resident_input_idx < 0 || !resident_contributed)) {
++                const size_t domain = out_hash >> (64 - kTransferBucketBits);
++                DirectScratchBlock& block = output_domain_bufs[domain];
++                size_t& fill = output_domain_fills[domain];
++                const size_t capacity = DirectScratchRecordCapacity(
++                    block.size(), sizeof(uint64_t));
++                if (fill >= capacity) std::abort();
++                std::memcpy(
++                    block.data() + sizeof(RouteScratchBlockHeader) +
++                        fill * sizeof(uint64_t),
++                    &out_hash, sizeof(out_hash));
++                ++fill;
++                ++out.output_domain_counts[domain];
++                ++out.output_hash_count;
++                if (fill == capacity)
++                    flush_output_domain(domain);
++            }
++            if (seg_hash_buf.size() >= 65536 || (out.keys_consumed & 65535u) == 0)
++                flush_seg_hashes();
++        }
++
+         std::shared_ptr<const MergeOperator> merge_operation;
+         std::optional<MergeAccumulator> merge;
+         std::vector<uint8_t> merged_value;
+         uint64_t merge_sequence = 0;
+         const auto emit_operand = [&]() {
+             const Slice operand = merge->operand();
+-            const bool emitted = emit_version(
++            const bool emitted = emit_version(winner_idx,
+                 {reinterpret_cast<const uint8_t*>(operand.data()), static_cast<uint32_t>(operand.size())},
+                 merge_sequence, RecordType::kMerge, false);
+             merge.reset(); merge_operation.reset();
+@@ -6697,7 +6722,7 @@
+                 } else if (decision == CompactionFilter::Decision::kChangeValue)
+                     output = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
+             }
+-            const bool emitted = emit_version(
++            const bool emitted = emit_version(winner_idx,
+                 output, merge_sequence, output_type, false);
+             merge.reset(); merge_operation.reset();
+             return emitted;
+@@ -6732,10 +6757,10 @@
+                     if (!status.ok()) {
+                         if (!merge->empty()) { if (!emit_operand()) return false; }
+                         else { merge.reset(); merge_operation.reset(); }
+-                        if (!emit_version(value, version_sequence, type, !transformed)) return false;
++                        if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
+                     }
+-                } else if (!emit_version(value, version_sequence, type, !transformed)) return false;
+-            } else if (!emit_version(value, version_sequence, type, !transformed)) return false;
++                } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
++            } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
+         }
+         if (!retention) break;
+         // All contributors were captured before advancing any input, so their
+--- a/src/trl_map.cpp
++++ b/src/trl_map.cpp
+@@ -13658,28 +13658,44 @@
+         }
+     }
+ 
++    // One machine word covers the common multi-tier merge's source positions.
++    // Keep the existing arbitrary-width path when the source set is wider.
++    // The optional discard flag is not a source position: classification has
++    // already cleared it, and it may add a stride byte at a word boundary.
++    const bool word_level_projection = values.size() <= sizeof(uint64_t) * 8u;
++    const uint32_t source_mask_bits = word_level_projection
++        ? static_cast<uint32_t>(values.size()) : 0;
+     for (uint32_t li = 0; li < lay.levels.size(); ++li) {
+         if (skip_output_level && li == output_level) continue;
+         level_inputs.clear();
+-        uint8_t byte_level_inputs = 0;
++        uint64_t word_level_inputs = 0;
+         for (size_t vi = 0; vi < value_levels.size(); ++vi) {
+             if (value_levels[vi] == li) {
+                 level_inputs.push_back(vi);
+-                if (mask_bytes == 1)
+-                    byte_level_inputs |= static_cast<uint8_t>(1u << vi);
+-            }
+-        }
++                if (word_level_projection)
++                    word_level_inputs |= UINT64_C(1) << vi;
++            }
++        }
++        const uint8_t byte_level_inputs = static_cast<uint8_t>(word_level_inputs);
+         const bool has_value = !level_inputs.empty();
+         const bool refresh_here = refresh_stable && output_level == li;
+         if (!has_value && !refresh_here) continue;
+ 
+         const size_t level_source_count = level_source_counts[li];
++        auto word_contributors_to_level = [&](size_t hi) {
++            // The existing bounded loader reads exactly ceil(bits/8) bytes,
++            // including an unaligned final record. It has a portable fallback.
++            return detail::LoadPackedRouteWord(masks + hi * mask_bytes,
++                                               0, source_mask_bits) & word_level_inputs;
++        };
+         auto hash_contributes_to_level = [&](size_t hi) {
+-            // Project once from input positions to this physical level. The
+-            // common eight-input case needs one AND, not repeated set-bit
+-            // decoding and value->level loads at each chunk/slot boundary.
++            // Retain every physical input position, including repeated values.
++            // Project once per level rather than decoding each source bit at
++            // every chunk/slot boundary. Preserve the direct one-byte path.
+             if (mask_bytes == 1)
+                 return (masks[hi] & byte_level_inputs) != 0;
++            if (word_level_projection)
++                return word_contributors_to_level(hi) != 0;
+             for (size_t byte = 0; byte < mask_bytes; ++byte) {
+                 uint8_t remaining = masks[hi * mask_bytes + byte];
+                 while (remaining != 0) {
+@@ -13791,6 +13807,9 @@
+                 if (mask_bytes == 1) {
+                     group_sources += static_cast<unsigned>(__builtin_popcount(
+                         static_cast<unsigned>(masks[group_end] & byte_level_inputs)));
++                } else if (word_level_projection) {
++                    group_sources += static_cast<unsigned>(__builtin_popcountll(
++                        word_contributors_to_level(group_end)));
+                 } else {
+                     for (size_t vi : level_inputs)
+                         group_sources += contributes(group_end, vi);
+--- a/tests/test_trl_packed_retire.cpp
++++ b/tests/test_trl_packed_retire.cpp
+@@ -477,7 +477,12 @@
+             for (unsigned bpe : {1u, 2u, 3u, 4u, 7u, 8u, 9u, 12u, 15u, 16u, 17u,
+                                  31u, 32u, 33u, 63u, 64u, 65u})
+                 CheckFixture(bpe, 8, false, true);
+-            CheckFixture(12, 65, false, false);
++            // Both physical source levels, duplicate values and progressively
++            // consumed masks must match the scalar byte/padding oracle across
++            // every bounded-word byte width and the arbitrary-width fallback.
++            for (size_t inputs : {9u, 15u, 16u, 17u, 25u, 33u, 41u, 49u,
++                                   57u, 63u, 64u, 65u, 129u})
++                CheckFixture(12, inputs, false, false);
+             CheckFixture(17, 17, false, false);
+             CheckIndependentChunks(false);
+             CheckIndependentChunks(true);
+--- a/tests/test_trl_frontier_multiplicity.cpp
++++ b/tests/test_trl_frontier_multiplicity.cpp
+@@ -12,6 +12,8 @@
+ #include <string>
+ #include <thread>
+ #include <vector>
++#include <sys/mman.h>
++#include <unistd.h>
+ 
+ namespace {
+ 
+@@ -132,6 +134,89 @@
+     for (uint64_t hash : hashes)
+         if (!ExpectRoute(map, hash, destination, true,
+                          "ordinary fifteen-input provenance")) return false;
++    return true;
++}
++
++bool CheckSourceMaskWordBoundaries() {
++    // Every set input position is a physical witness, even when many positions
++    // name the same logical value. Separate source levels exercise projection.
++    // Place the complete mask against an inaccessible page and also at a
++    // deliberately unaligned address. No padding may be read as part of a word.
++    const long page_size = ::sysconf(_SC_PAGESIZE);
++    if (page_size <= 0) return false;
++    const size_t page = static_cast<size_t>(page_size);
++    void* allocation = ::mmap(nullptr, page * 2, PROT_READ | PROT_WRITE,
++                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (allocation == MAP_FAILED) return false;
++    struct MappingGuard {
++        void* allocation;
++        size_t bytes;
++        ~MappingGuard() { ::munmap(allocation, bytes); }
++    } guard{allocation, page * 2};
++    auto* end = static_cast<uint8_t*>(allocation) + page;
++    if (::mprotect(end, page, PROT_NONE) != 0) return false;
++    for (size_t inputs_count : {8u, 9u, 15u, 16u, 17u, 25u, 33u, 41u,
++                               49u, 57u, 63u, 64u, 65u, 129u}) {
++        // No flag, a cleared flag with an extra stride byte, and a discarded
++        // output. In particular, 64 sources plus discard uses a 9-byte stride.
++        for (unsigned flag_mode : {0u, 1u, 2u}) {
++            const bool has_discard = flag_mode != 0;
++            const bool discarded = flag_mode == 2;
++            const size_t bytes = (inputs_count + has_discard + 7u) / 8u;
++            if (bytes + 1 >= page) return false;
++            for (size_t gap : {0u, 1u}) {
++                std::vector<axiom::TRLMap::LevelConfig> levels;
++                for (uint16_t value : {0u, 1u, 2u}) {
++                    axiom::TRLMap::LevelConfig level;
++                    level.bitSpacePower = 11;
++                    level.lookaheadBits = 4;
++                    level.valueBits = 0;
++                    level.valueMin = level.valueMax = value;
++                    levels.push_back(level);
++                }
++                axiom::TRLMap map(levels);
++                map.SetInsertDeltaCap(0);
++                for (uint16_t value : {0u, 1u, 2u}) map.NotifyBucketCreated(value);
++                const uint64_t requested = UINT64_C(0x91a2c00000001234);
++                const uint64_t neighbor = UINT64_C(0x91a2c00000002345);
++                std::vector<uint16_t> inputs(inputs_count);
++                std::array<std::vector<uint64_t>, 2> sources;
++                for (auto& source : sources) source.push_back(neighbor);
++                uint8_t* mask = end - bytes - gap;
++                std::memset(mask, 0, bytes);
++                uint64_t contributors = 0;
++                for (size_t vi = 0; vi < inputs_count; ++vi) {
++                    inputs[vi] = static_cast<uint16_t>(vi % 2);
++                    if (flag_mode != 1 && vi % 5 != 0 && vi + 1 != inputs_count) continue;
++                    mask[vi / 8] |= static_cast<uint8_t>(1u << (vi % 8));
++                    sources[inputs[vi]].push_back(requested);
++                    ++contributors;
++                }
++                if (discarded)
++                    mask[inputs_count / 8] |= static_cast<uint8_t>(1u << (inputs_count % 8));
++                for (uint16_t value : {0u, 1u})
++                    map.PutHashBatch(sources[value].data(), sources[value].size(), value);
++                uint64_t hash = requested;
++                {
++                    auto freeze = map.AcquireSweepWidthFreeze();
++                    const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
++                        &hash, mask, 1, bytes, 2, inputs, -1, true, 0, has_discard);
++                    if (stats.source_routes != contributors ||
++                        stats.removed_routes != contributors ||
++                        stats.inserted_routes != static_cast<unsigned>(!discarded) ||
++                        stats.discarded_records != static_cast<unsigned>(discarded) ||
++                        map.CountPackedEntriesForValuesWidthFrozen({0}) != 1 ||
++                        map.CountPackedEntriesForValuesWidthFrozen({1}) != 1 ||
++                        map.CountPackedEntriesForValuesWidthFrozen({2}) !=
++                            static_cast<unsigned>(!discarded)) return false;
++                }
++                for (size_t byte = 0; byte < bytes; ++byte)
++                    if (mask[byte] != 0) return false;
++                if (!ExpectRoute(map, neighbor, 0, true, "word-mask neighbor") ||
++                    !ExpectRoute(map, neighbor, 1, true, "word-mask neighbor")) return false;
++            }
++        }
++    }
+     return true;
+ }
+ 
+@@ -324,6 +409,10 @@
+ }  // namespace
+ 
+ int main() {
++    if (!CheckSourceMaskWordBoundaries()) {
++        std::cerr << "bounded source-mask projection failed\n";
++        return 1;
++    }
+     if (!CheckTombstoneRetirement()) {
+         std::cerr << "covered tombstone route retirement failed\n";
+         return 1;
+--- a/tests/test_streaming_route_journal_overlap.cpp
++++ b/tests/test_streaming_route_journal_overlap.cpp
+@@ -0,0 +1,544 @@
++#include "streaming_route_journal.h"
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <filesystem>
++#include <future>
++#include <iostream>
++#include <mutex>
++#include <stdexcept>
++#include <string>
++#include <vector>
++#include <sys/stat.h>
++#include <unistd.h>
++
++// This test intercepts only the selected scratch file. Deliberately holding a
++// pwrite proves useful append progress before completion; timing an ordinary
++// run would not establish that dependency. Link with -Wl,--wrap=pwrite.
++namespace {
++using Journal = axiom::detail::StreamingRouteJournal;
++constexpr auto kDeadline = std::chrono::seconds(3);
++void Require(bool value, const char* reason) {
++    if (!value) throw std::runtime_error(reason);
++}
++
++struct WriteScript {
++    struct Attempt { off_t offset; size_t bytes; };
++    dev_t device{};
++    ino_t inode{};
++    std::mutex mutex;
++    std::condition_variable changed;
++    std::vector<Attempt> attempts;
++    std::vector<uint8_t> held_bytes;
++    size_t hold_attempt = 1;
++    bool partial_retry = false;
++    int released_error = 0;
++    bool entered = false, released = false, immutable = true;
++    explicit WriteScript(const std::string& path) {
++        struct stat st{};
++        Require(::stat(path.c_str(), &st) == 0, "cannot identify journal file");
++        device = st.st_dev; inode = st.st_ino;
++    }
++    bool Matches(int fd) const {
++        struct stat st{};
++        return ::fstat(fd, &st) == 0 && st.st_dev == device && st.st_ino == inode;
++    }
++    bool WaitEntered() {
++        std::unique_lock<std::mutex> lock(mutex);
++        return changed.wait_for(lock, kDeadline, [&] { return entered; });
++    }
++    void Release() {
++        { std::lock_guard<std::mutex> lock(mutex); released = true; }
++        changed.notify_all();
++    }
++};
++std::atomic<WriteScript*> active_script{nullptr};
++struct ScriptScope {
++    WriteScript& script;
++    explicit ScriptScope(WriteScript& value) : script(value) {
++        Require(active_script.exchange(&script) == nullptr, "nested write script");
++    }
++    ~ScriptScope() { script.Release(); active_script.store(nullptr); }
++};
++
++// Even a failed assertion releases blocked I/O before joining threads, so an
++// old protocol produces an ordinary failed test instead of a test timeout.
++struct Tasks {
++    WriteScript& script;
++    std::vector<std::future<void>> tasks;
++    explicit Tasks(WriteScript& value) : script(value) {}
++    template<class F> size_t Start(F&& operation) {
++        tasks.push_back(std::async(std::launch::async, std::forward<F>(operation)));
++        return tasks.size() - 1;
++    }
++    bool Done(size_t index) {
++        return tasks[index].wait_for(kDeadline) == std::future_status::ready;
++    }
++    void Join() {
++        script.Release();
++        std::exception_ptr error;
++        for (auto& task : tasks) {
++            if (!task.valid()) continue;
++            try { task.get(); } catch (...) { if (!error) error = std::current_exception(); }
++        }
++        if (error) std::rethrow_exception(error);
++    }
++    ~Tasks() {
++        script.Release();
++        for (auto& task : tasks) if (task.valid()) task.wait();
++    }
++};
++
++size_t AppendAvailable(Journal& journal, const uint8_t* records, size_t count,
++                       size_t producer, size_t minimum,
++                       std::unique_lock<std::mutex>& lock, bool blocking) {
++#ifdef AXIOM_TEST_ORIGINAL_JOURNAL_PROTOCOL
++    // Negative control against the original header: build this exact test with
++    // this definition. It must fail the overlap assertion, not compilation.
++    (void)minimum; (void)blocking;
++    journal.AppendProducerRecords(records, count, producer);
++    return count;
++#else
++    const size_t done = journal.AppendProducerRecordsAvailable(
++        records, count, producer, minimum, lock, blocking);
++    Require(lock.owns_lock(), "append returned without restoring caller lock");
++    return done;
++#endif
++}
++void Abandon(Journal& journal) {
++#ifndef AXIOM_TEST_ORIGINAL_JOURNAL_PROTOCOL
++    journal.AbandonReadBuffer();
++#else
++    (void)journal;
++#endif
++}
++std::vector<uint8_t> Records(uint64_t first, size_t count, size_t width, uint64_t page) {
++    std::vector<uint8_t> records(count * (16u + width));
++    for (size_t i = 0; i < count; ++i) {
++        const uint64_t hash = first + i;
++        uint8_t* at = records.data() + i * (16u + width);
++        std::memcpy(at, &hash, 8);
++        std::memcpy(at + 8, &page, 8);
++        for (size_t b = 0; b < width; ++b)
++            at[16u + b] = static_cast<uint8_t>(hash * 31u + b * 73u + (hash >> 8u));
++    }
++    return records;
++}
++void AppendAll(Journal& journal, const std::vector<uint8_t>& records, size_t width,
++               size_t producer, size_t minimum, std::mutex& mutex) {
++    std::unique_lock<std::mutex> lock(mutex);
++    Require(AppendAvailable(journal, records.data(), records.size() / (16u + width),
++                            producer, minimum, lock, true) == records.size() / (16u + width),
++            "blocking append did not consume all records");
++}
++std::vector<uint64_t> ReadAll(Journal& journal, size_t count, size_t producers,
++                             size_t width) {
++    auto all = [](size_t) { return UINT64_MAX; };
++    const auto extent = journal.BeginPublishedBatch(count, producers, all);
++    Require(extent.has_value(), "complete journal extent not readable");
++    std::vector<uint64_t> hashes;
++    for (size_t block = 0; block < extent->block_count; ++block) {
++        const auto view = journal.ReadPublishedBatchBlock(
++            *extent, block, journal.BatchReadBuffer(), producers, all);
++        for (size_t i = 0; i < view.count; ++i) {
++            const uint8_t* at = view.records + i * (8u + width);
++            uint64_t hash;
++            std::memcpy(&hash, at, 8);
++            hashes.push_back(hash);
++            for (size_t b = 0; b < width; ++b)
++                Require(at[8u + b] == static_cast<uint8_t>(
++                            hash * 31u + b * 73u + (hash >> 8u)),
++                        "overlap detached hash and exact provenance");
++        }
++    }
++    Require(hashes.size() == count, "journal lost or duplicated records");
++    journal.CommitPublishedBatch(*extent);
++    return hashes;
++}
++
++void CheckOverlap(const std::string& directory, size_t width, bool retry, size_t producers = 3) {
++    const std::string path = directory + "/overlap-" + std::to_string(width) +
++        (retry ? "-retry" : "");
++    axiom::CompactionRoutePipeline pipeline(1);
++    {
++        Journal journal(path, width, &pipeline, false, producers);
++        std::mutex append_mutex;
++        const size_t full = journal.block_records(), minimum = 2u * full;
++        const auto head = Records(0, full, width, 100);
++        const auto trigger = Records(full, 1, width, 3);
++        const auto independent = Records(full + 1u, 13, width, 7);
++        AppendAll(journal, head, width, 0, minimum, append_mutex);
++        WriteScript script(path);
++        script.partial_retry = retry;
++        script.hold_attempt = retry ? 2u : 1u;
++        ScriptScope scope(script);
++        Tasks tasks(script);
++        tasks.Start([&] { AppendAll(journal, trigger, width, 2, minimum, append_mutex); });
++        Require(script.WaitEntered(), "eligible write never reached pwrite");
++        const size_t follower = tasks.Start([&] {
++            AppendAll(journal, independent, width, 1, minimum, append_mutex);
++        });
++        const bool overlapped = tasks.Done(follower);
++        const bool hidden = journal.readable_records() == 0 && journal.written_bytes() == 0 &&
++                            journal.physical_written_bytes() == 0;
++        const auto unpublished = journal.BeginPublishedBatch(full, producers,
++            [](size_t) { return UINT64_MAX; });
++        tasks.Join();
++        Require(overlapped, "independent same-domain append waited for the held pwrite");
++        Require(hidden && !unpublished, "pending or partially written block became visible");
++        Require(script.immutable, "another producer modified the in-flight direct-I/O buffer");
++        Require(journal.readable_records() == full &&
++                    journal.physical_written_bytes() == Journal::kBlockBytes &&
++                    journal.pending_records() == full + 14u,
++                "completion published alternate mutable bytes or miscounted prefix");
++        journal.Finish();
++        journal.Finish();
++        const size_t total = full + 14u;
++        const std::array<uint64_t, 3> requirements{100, 7, 3};
++        for (size_t producer = 0; producer < 3; ++producer) {
++            Require(!journal.BatchPublished(total, producers, [&](size_t p) {
++                return p < requirements.size() ? requirements[p] - (p == producer ? 1u : 0u) : 0u;
++            }), "buffer handoff lost cumulative producer requirement");
++        }
++        const auto hashes = ReadAll(journal, total, producers, width);
++        for (size_t i = 0; i < full; ++i) Require(hashes[i] == i, "head order changed");
++        for (size_t i = 0; i < 13; ++i)
++            Require(hashes[full + i] == full + 1u + i, "independent append order changed");
++        Require(hashes.back() == full && journal.pending_records() == 0 &&
++                    journal.written_bytes() == 2u * Journal::kBlockBytes &&
++                    pipeline.GetStats().scratch_write_bytes == Journal::kBlockBytes,
++                "Finish changed tail ordering or charged a physical RAM-tail write");
++        if (retry) {
++            Require(script.attempts.size() == 4 && script.attempts[0].offset == 0 &&
++                        script.attempts[0].bytes == Journal::kBlockBytes,
++                    "partial/retry path did not exercise four exact attempts");
++            for (size_t i = 1; i < 4; ++i)
++                Require(script.attempts[i].offset == 4096 &&
++                            script.attempts[i].bytes == Journal::kBlockBytes - 4096u,
++                        "retry rewrote/skipped an already completed aligned prefix");
++        }
++    }
++    Require(pipeline.GetStats().scratch_live_bytes == 0, "overlap scratch charge leaked");
++}
++
++void CheckFullAlternate(const std::string& directory) {
++    const std::string path = directory + "/full-alternate";
++    Journal journal(path, 2, nullptr, false, 3);
++    Journal other(directory + "/independent-domain", 2, nullptr, false, 3);
++    std::mutex append_mutex, other_mutex;
++    const size_t full = journal.block_records(), minimum = 3u * full;
++    const auto head = Records(0, full, 2, 100);
++    const auto trigger = Records(2u * full + 1u, 1, 2, 3);
++    const auto second = Records(full, full + 1u, 2, 7);
++    const auto other_record = Records(99, 1, 2, 1);
++    AppendAll(journal, head, 2, 0, minimum, append_mutex);
++    WriteScript script(path);
++    ScriptScope scope(script);
++    std::mutex event_mutex;
++    std::condition_variable event_changed;
++    bool unrelated_done = false, blocking_entered = false;
++    size_t consumed = 0;
++    Tasks tasks(script);
++    tasks.Start([&] { AppendAll(journal, trigger, 2, 2, minimum, append_mutex); });
++    Require(script.WaitEntered(), "first write did not become pending");
++    const size_t fill_alternate = tasks.Start([&] {
++        std::unique_lock<std::mutex> lock(append_mutex);
++        consumed = AppendAvailable(journal, second.data(), full + 1u, 1,
++                                   minimum, lock, false);
++    });
++    Require(tasks.Done(fill_alternate) && consumed == full && journal.readable_records() == 0,
++            "nonblocking append did not return exact full alternate prefix");
++    tasks.Start([&] {
++        axiom::detail::VisitStreamingDomainsReadyFirst(2, 0,
++            [&](size_t domain, bool blocking) {
++                if (domain == 1) {
++                    AppendAll(other, other_record, 2, 1, minimum, other_mutex);
++                    { std::lock_guard<std::mutex> lock(event_mutex); unrelated_done = true; }
++                    event_changed.notify_all();
++                    return true;
++                }
++                std::unique_lock<std::mutex> lock(append_mutex);
++                if (blocking) {
++                    { std::lock_guard<std::mutex> event_lock(event_mutex); blocking_entered = true; }
++                    event_changed.notify_all();
++                }
++                consumed += AppendAvailable(journal, second.data() + consumed * 18u,
++                    full + 1u - consumed, 1, minimum, lock, blocking);
++                return consumed == full + 1u;
++            });
++    });
++    bool reached;
++    {
++        std::unique_lock<std::mutex> lock(event_mutex);
++        reached = event_changed.wait_for(lock, kDeadline,
++            [&] { return unrelated_done && blocking_entered; });
++    }
++    const size_t observer = tasks.Start([&] {
++        std::lock_guard<std::mutex> lock(append_mutex);
++        Require(journal.pending_records() == 2u * full,
++                "waiting append consumed bytes without available storage");
++    });
++    const bool released_mutex = tasks.Done(observer);
++    tasks.Join();
++    Require(reached && released_mutex, "full alternate buffer blocked other domains or held append mutex");
++    Require(script.immutable && consumed == full + 1u, "alternate wait corrupted or lost a prefix");
++    journal.Finish();
++    other.Finish();
++    auto hashes = ReadAll(journal, 2u * full + 2u, 3, 2);
++    for (size_t i = 0; i < 2u * full; ++i) Require(hashes[i] == i, "full-buffer FIFO changed");
++    std::sort(hashes.begin(), hashes.end());
++    for (size_t i = 0; i < hashes.size(); ++i) Require(hashes[i] == i, "full-buffer conservation failed");
++    Require(ReadAll(other, 1, 3, 2).front() == 99, "independent domain record lost");
++}
++
++enum class Consumer { Eligible, Queued, Active, Legacy };
++void CheckConsumerOwnership(const std::string& directory, Consumer kind) {
++    const std::string path = directory + "/consumer-" + std::to_string(static_cast<int>(kind));
++    Journal journal(path, 9, nullptr, false, 3);
++    std::mutex append_mutex;
++    const size_t full = journal.block_records();
++    const size_t minimum = kind == Consumer::Eligible ? full : 3u * full;
++    const auto head = Records(0, full, 9, 100);
++    const auto second = Records(full, full, 9, 7);
++    const auto trigger = Records(2u * full, 1, 9, 3);
++    AppendAll(journal, head, 9, 0, minimum, append_mutex);
++    AppendAll(journal, second, 9, 1, minimum, append_mutex);
++    auto all = [](size_t) { return UINT64_MAX; };
++    std::optional<Journal::PublishedBatchReadExtent> extent;
++    const uint8_t* borrowed = nullptr;
++    size_t borrowed_count = 0;
++    if (kind == Consumer::Queued)
++        Require(journal.BatchPublished(full, 3, all), "queued consumer not admitted");
++    if (kind == Consumer::Active) {
++        extent = journal.BeginPublishedBatch(full, 3, all);
++        Require(extent.has_value(), "active consumer not admitted");
++    }
++    if (kind == Consumer::Legacy)
++        Require(journal.PeekPublished(3, all, &borrowed, &borrowed_count) && borrowed_count == full,
++                "legacy consumer did not borrow full block");
++    uint8_t* const original_read = journal.BatchReadBuffer();
++    std::vector<uint8_t> saved;
++    if (borrowed != nullptr) saved.assign(borrowed, borrowed + full * 17u);
++    WriteScript script(path);
++    ScriptScope scope(script);
++    Tasks tasks(script);
++    tasks.Start([&] { AppendAll(journal, trigger, 9, 2, minimum, append_mutex); });
++    Require(script.WaitEntered(), "writer with eligible/owned reader never reached I/O");
++    // While write completion is held, the existing reader must execute and
++    // preserve every borrowed byte. Appender throughput cannot buy its storage.
++    const size_t reader = tasks.Start([&] {
++        Require(journal.BatchReadBuffer() == original_read, "writer took an eligible/owned reader buffer");
++        if (kind == Consumer::Legacy) {
++            Require(std::memcmp(borrowed, saved.data(), saved.size()) == 0,
++                    "writer changed a live legacy Peek pointer");
++            journal.Consume();
++        } else {
++            if (!extent) extent = journal.BeginPublishedBatch(full, 3, all);
++            Require(extent.has_value(), "held write prevented published batch begin");
++            const auto block = journal.ReadPublishedBatchBlock(
++                *extent, 0, journal.BatchReadBuffer(), 3, all);
++            Require(block.count == full, "reader lost admitted extent");
++            for (size_t i = 0; i < full; ++i) {
++                uint64_t hash;
++                std::memcpy(&hash, block.records + i * 17u, 8);
++                Require(hash == i, "owned read buffer returned a different block");
++            }
++            journal.CommitPublishedBatch(*extent);
++        }
++    });
++    const bool read_during_write = tasks.Done(reader);
++    tasks.Join();
++    Require(read_during_write && script.immutable,
++            "eligible consumer waited for unrelated write or changed its bytes");
++    journal.Finish();
++    const auto rest = ReadAll(journal, full + 1u, 3, 9);
++    for (size_t i = 0; i < rest.size(); ++i) Require(rest[i] == full + i, "owned-reader suffix lost");
++}
++
++void CheckCacheGeneration(const std::string& directory) {
++    const std::string path = directory + "/cache-generation";
++    axiom::CompactionRoutePipeline pipeline(1);
++    Journal journal(path, 2, &pipeline, false, 2);
++    std::mutex append_mutex;
++    const size_t full = journal.block_records(), minimum = 4u * full;
++    const auto first = Records(0, full, 2, 100);
++    const auto second = Records(full, full, 2, 7);
++    const auto trigger = Records(2u * full, 1, 2, 8);
++    AppendAll(journal, first, 2, 0, minimum, append_mutex);
++    AppendAll(journal, second, 2, 1, minimum, append_mutex);
++    auto blocked = [](size_t) { return uint64_t{0}; };
++    const uint8_t* borrowed = nullptr;
++    size_t borrowed_count = 0;
++    Require(journal.PeekPublished(2, [](size_t) { return UINT64_MAX; },
++                &borrowed, &borrowed_count) && borrowed_count == full,
++            "stale-consume test did not first expose a whole block");
++    Require(!journal.PeekPublished(2, blocked, &borrowed, &borrowed_count),
++            "failed Peek accepted unpublished producer requirements");
++    auto reject_stale_consume = [&](size_t pending) {
++        bool rejected = false;
++        try { journal.Consume(); }
++        catch (const std::logic_error&) { rejected = true; }
++        Require(rejected && journal.pending_records() == pending,
++                "failed Peek released storage but retained stale Consume authority");
++    };
++    reject_stale_consume(2u * full);
++    Require(!journal.BatchPublished(full, 2, blocked), "unpublished cached header admitted");
++    const uint64_t first_probe = pipeline.GetStats().scratch_read_bytes;
++    Require(!journal.BatchPublished(full, 2, blocked) &&
++                pipeline.GetStats().scratch_read_bytes == first_probe,
++            "same-generation failed probe did not retain cache");
++    uint8_t* const old_read = journal.BatchReadBuffer();
++    AppendAll(journal, trigger, 2, 1, minimum, append_mutex);
++    Require(journal.BatchReadBuffer() != old_read, "released probe prevented eligible buffer handoff");
++    reject_stale_consume(2u * full + 1u);
++    Require(!journal.BatchPublished(full, 2, blocked) &&
++                pipeline.GetStats().scratch_read_bytes == first_probe + 4096u,
++            "new buffer generation reused stale cached header bytes");
++    auto all = [](size_t) { return UINT64_MAX; };
++    Require(journal.BatchPublished(full, 2, all), "cached header failed frontier advance");
++    Abandon(journal); // admission rejected later; the queued lease must be releasable.
++    auto extent = journal.BeginPublishedBatch(full, 2, all);
++    Require(extent.has_value(), "abandoned admission could not retry");
++    // A failed helper may overwrite its scratch; abandonment must revoke its
++    // extent and permit the exact same cursor to be retried with a fresh token.
++    std::memset(journal.BatchReadBuffer(), 0x5c, Journal::kBlockBytes);
++    const auto stale = *extent;
++    Abandon(journal);
++    extent = journal.BeginPublishedBatch(full, 2, all);
++    Require(extent.has_value(), "abandoned read could not retry");
++    bool rejected = false;
++    try { journal.CommitPublishedBatch(stale); }
++    catch (const std::logic_error&) { rejected = true; }
++    Require(rejected, "abandoned generation committed a stale extent");
++    Abandon(journal);
++    journal.Finish();
++    const auto hashes = ReadAll(journal, 2u * full + 1u, 2, 2);
++    for (size_t i = 0; i < hashes.size(); ++i) Require(hashes[i] == i, "cache retry changed records");
++}
++
++void CheckCancelledWrite(const std::string& directory, bool explicit_stop) {
++    const std::string path = directory + (explicit_stop ? "/stopped-write" : "/failed-close");
++    axiom::IoRetryContext context;
++    axiom::IoRetryScope retry_scope(&context);
++    Journal journal(path, 1, nullptr, false, 2);
++    std::mutex append_mutex;
++    const size_t full = journal.block_records(), minimum = 3u * full;
++    const auto head = Records(0, full, 1, 100);
++    const auto trigger = Records(2u * full, 1, 1, 1);
++    const auto alternate = Records(full, full + 1u, 1, 7);
++    AppendAll(journal, head, 1, 0, minimum, append_mutex);
++    WriteScript script(path);
++    script.released_error = explicit_stop ? EINTR : EIO;
++    script.partial_retry = !explicit_stop;
++    script.hold_attempt = explicit_stop ? 1u : 2u;
++    ScriptScope scope(script);
++    bool owner_failed = false, waiter_failed = false;
++    std::mutex event_mutex;
++    std::condition_variable event_changed;
++    bool waiter_entering = false;
++    Tasks tasks(script);
++    auto expect_error = [&](bool& failed, auto&& operation) {
++        try { operation(); }
++        catch (const axiom::CompactionStopped&) { failed = explicit_stop; }
++        catch (const axiom::IoShutdownError& error) { failed = !explicit_stop && error.code().value() == EIO; }
++    };
++    tasks.Start([&] {
++        expect_error(owner_failed, [&] { AppendAll(journal, trigger, 1, 0, minimum, append_mutex); });
++    });
++    Require(script.WaitEntered(), "cancelled write never reached pwrite");
++    const size_t fill_alternate = tasks.Start([&] {
++        std::unique_lock<std::mutex> lock(append_mutex);
++        Require(AppendAvailable(journal, alternate.data(), full + 1u, 1,
++                    minimum, lock, false) == full, "cancel test did not fill alternate buffer");
++    });
++    Require(tasks.Done(fill_alternate), "cancel test could not fill alternate during write");
++    tasks.Start([&] {
++        expect_error(waiter_failed, [&] {
++            std::unique_lock<std::mutex> lock(append_mutex);
++            { std::lock_guard<std::mutex> event_lock(event_mutex); waiter_entering = true; }
++            event_changed.notify_all();
++            (void)AppendAvailable(journal, alternate.data() + full * 17u, 1, 1,
++                                   minimum, lock, true);
++        });
++    });
++    {
++        std::unique_lock<std::mutex> lock(event_mutex);
++        Require(event_changed.wait_for(lock, kDeadline, [&] { return waiter_entering; }),
++                "cancel test waiter did not enter append");
++    }
++    const size_t observer = tasks.Start([&] {
++        std::lock_guard<std::mutex> lock(append_mutex);
++        Require(journal.pending_records() == 2u * full,
++                "cancel test waiter advanced before write completion");
++    });
++    Require(tasks.Done(observer), "cancel test waiter did not release append mutex");
++    context.BeginClose();
++    if (explicit_stop) context.RequestCompactionStop();
++    tasks.Join();
++    Require(owner_failed && waiter_failed && journal.readable_records() == 0 &&
++                journal.written_bytes() == 0 && journal.physical_written_bytes() == 0 &&
++                script.immutable, "failed writer leaked prefix, lost cause, or stranded waiter");
++    bool finish_failed = false;
++    expect_error(finish_failed, [&] { journal.Finish(); });
++    Require(finish_failed && journal.readable_records() == 0,
++            "Finish published alternate bytes after predecessor failure");
++    bool seal_failed = false;
++    expect_error(seal_failed, [&] { journal.Seal(); });
++    Require(seal_failed, "Seal ignored sticky predecessor failure");
++}
++}  // namespace
++
++extern "C" ssize_t __real_pwrite(int, const void*, size_t, off_t);
++extern "C" ssize_t __wrap_pwrite(int fd, const void* data, size_t bytes, off_t offset) {
++    WriteScript* script = active_script.load();
++    if (script == nullptr || !script->Matches(fd)) return __real_pwrite(fd, data, bytes, offset);
++    size_t attempt;
++    {
++        std::unique_lock<std::mutex> lock(script->mutex);
++        script->attempts.push_back({offset, bytes});
++        attempt = script->attempts.size();
++        if (attempt == script->hold_attempt) {
++            const auto* first = static_cast<const uint8_t*>(data);
++            script->held_bytes.assign(first, first + bytes);
++            script->entered = true;
++            script->changed.notify_all();
++            script->changed.wait(lock, [&] { return script->released; });
++            script->immutable = std::memcmp(data, script->held_bytes.data(), bytes) == 0;
++            if (script->released_error != 0) { errno = script->released_error; return -1; }
++        }
++    }
++    if (script->partial_retry) {
++        if (attempt == 1) return __real_pwrite(fd, data, 4096, offset);
++        if (attempt == 2 || attempt == 3) { errno = attempt == 2 ? EIO : EINTR; return -1; }
++    }
++    return __real_pwrite(fd, data, bytes, offset);
++}
++
++int main() {
++    static_assert(Journal::kResidentBytes == 2u * Journal::kBlockBytes,
++                  "overlap must retain exactly the two existing journal blocks");
++    static_assert(sizeof(Journal) <= 4096u,
++                  "journal control state must fit its existing per-domain allowance");
++    char directory[] = "/tmp/axiom-stream-overlap-XXXXXX";
++    if (::mkdtemp(directory) == nullptr) return 1;
++    struct Cleanup { const char* path; ~Cleanup() { std::filesystem::remove_all(path); } } cleanup{directory};
++    try {
++        // Keep this first: the original-protocol negative control fails this
++        // real execution-boundary invariant after releasing/joining both tasks.
++        CheckOverlap(directory, 1, false);
++        CheckOverlap(directory, 2, true);
++        CheckOverlap(directory, 9, false, 128);
++        CheckFullAlternate(directory);
++        for (Consumer kind : {Consumer::Eligible, Consumer::Queued, Consumer::Active, Consumer::Legacy})
++            CheckConsumerOwnership(directory, kind);
++        CheckCacheGeneration(directory);
++        CheckCancelledWrite(directory, false);
++        CheckCancelledWrite(directory, true);
++        std::cout << "streaming journal overlap tests passed\n";
++        return 0;
++    } catch (const std::exception& error) {
++        std::cerr << error.what() << '\n';
++        return 1;
++    }
++}
+--- a/include/streaming_route_journal.h
++++ b/include/streaming_route_journal.h
+@@ -7,6 +7,8 @@
+ #include <array>
+ #include <atomic>
+ #include <chrono>
++#include <condition_variable>
++#include <exception>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdlib>
+@@ -14,6 +16,7 @@
+ #include <functional>
+ #include <limits>
+ #include <new>
++#include <mutex>
+ #include <optional>
+ #include <stdexcept>
+ #include <string>
+@@ -92,6 +95,8 @@
+     StreamingRouteJournal(const StreamingRouteJournal&) = delete;
+     StreamingRouteJournal& operator=(const StreamingRouteJournal&) = delete;
+     ~StreamingRouteJournal() {
++        // Every producer and read helper must have joined before destruction.
++        if (write_pending_) std::abort();
+         IoRetryScope retry_scope(retry_context_);
+         if (fd_ >= 0) axiom::storage::close(fd_);
+         bool unlinked = false;
+@@ -134,6 +139,7 @@
+     // Return the zero-initialized provenance mask for this record. The caller
+     // fills contributor bits before the next Append/Seal/Peek call.
+     uint8_t* Append(uint64_t hash, uint64_t end_page, size_t producer = 0) {
++        CheckLegacyAppender();
+         if (finished_) throw std::logic_error("append after streaming journal finish");
+         if (producer >= std::max<size_t>(1, producers_))
+             throw std::invalid_argument("invalid streaming producer");
+@@ -169,6 +175,7 @@
+     // without first clearing provenance that the caller will overwrite.
+     void AppendProducerRecords(const uint8_t* records, size_t count,
+                                size_t producer) {
++        CheckLegacyAppender();
+         if (finished_) throw std::logic_error("append after streaming journal finish");
+         if (ordered_pages_ || producers_ == 0 || producer >= producers_ ||
+             (count != 0 && records == nullptr) ||
+@@ -182,7 +189,85 @@
+         else AppendProducerRecordsImpl<0>(records, count, producer);
+     }
+ 
++    // The caller owns append_lock on entry and return. A nonblocking call may
++    // consume a prefix when both fixed blocks are occupied; retry only the
++    // remainder after visiting other domains. A blocking call releases the
++    // mutex while waiting. The sealing producer owns and joins its own I/O.
++    // minimum_batch_records is the existing admission minimum, not a new knob.
++    // Every consumer must honor that minimum until all appenders join; final
++    // smaller batches and Finish cannot run while a producer owns pending I/O.
++    size_t AppendProducerRecordsAvailable(const uint8_t* records, size_t count,
++        size_t producer, size_t minimum_batch_records,
++        std::unique_lock<std::mutex>& append_lock, bool blocking) {
++        if (!append_lock.owns_lock())
++            throw std::invalid_argument("streaming append requires ownership");
++        if (write_error_) std::rethrow_exception(write_error_);
++        if (finished_) throw std::logic_error("append after streaming journal finish");
++        if (ordered_pages_ || producers_ == 0 || producer >= producers_ ||
++            (count != 0 && records == nullptr) ||
++            count > SIZE_MAX / (16u + mask_bytes_) ||
++            minimum_batch_records == 0 || minimum_batch_records % block_records() != 0)
++            throw std::invalid_argument("invalid available streaming batch");
++        if (overlap_minimum_ != 0 && overlap_minimum_ != minimum_batch_records)
++            throw std::logic_error("streaming admission minimum changed");
++        overlap_minimum_ = minimum_batch_records;
++        if (partial_sealed_)
++            packed_prefix_.store(false, std::memory_order_release);
++        size_t done = 0;
++        while (done != count) {
++            if (write_error_) std::rethrow_exception(write_error_);
++            if (fill_ == block_records()) {
++                if (write_pending_) {
++                    if (!blocking) return done;
++                    write_completed_.wait(append_lock, [this] { return !write_pending_; });
++                    continue;
++                }
++                SealAvailable(append_lock);
++                continue;
++            }
++            const size_t take = std::min(count - done, block_records() - fill_);
++            const uint8_t* next = records + done * (16u + mask_bytes_);
++            // This chunk fits the current block, so the legacy kernel cannot
++            // seal or wait. Its copies remain under short append ownership.
++            if (mask_bytes_ == 1) AppendProducerRecordsImpl<1>(next, take, producer);
++            else if (mask_bytes_ == 2) AppendProducerRecordsImpl<2>(next, take, producer);
++            else AppendProducerRecordsImpl<0>(next, take, producer);
++            done += take;
++        }
++        return done;
++    }
++
++    // Release a rejected admission or failed read only after all helpers have
++    // joined. Successful BatchPublished/Peek retain the lease until Commit,
++    // Consume, or this explicit abandonment; their returned pointers stay live.
++    void AbandonReadBuffer() noexcept {
++        batch_read_records_ = 0;
++        read_valid_ = false;
++        cached_offset_ = UINT64_MAX;
++        cached_bytes_ = 0;
++        ReleaseReadBufferLease();
++    }
++
++    class ReadBufferGuard {
++    public:
++        explicit ReadBufferGuard(StreamingRouteJournal& journal,
++                                 bool invalidate = true) noexcept
++            : journal_(&journal), invalidate_(invalidate) {}
++        ~ReadBufferGuard() {
++            if (journal_ == nullptr) return;
++            if (invalidate_) journal_->AbandonReadBuffer();
++            else journal_->ReleaseReadBufferLease();
++        }
++        ReadBufferGuard(const ReadBufferGuard&) = delete;
++        ReadBufferGuard& operator=(const ReadBufferGuard&) = delete;
++        void Keep() noexcept { journal_ = nullptr; }
++    private:
++        StreamingRouteJournal* journal_;
++        bool invalidate_;
++    };
++
+     void Seal() {
++        CheckLegacyAppender();
+         if (finished_) throw std::logic_error("seal after streaming journal finish");
+         if (fill_ == 0) return;
+         const uint64_t offset = written_.load(std::memory_order_relaxed);
+@@ -210,6 +295,7 @@
+     // Recovery never consumes these scratch journals; durable source runs stay
+     // authoritative until the ordinary output metadata commit/retirement.
+     void Finish() {
++        CheckLegacyAppender();
+         if (finished_) return;
+         if (fill_ != 0) {
+             const uint64_t offset = written_.load(std::memory_order_relaxed);
+@@ -231,9 +317,12 @@
+     // beyond the published closed-chunk frontier. No partial-record exposure.
+     bool Peek(uint64_t published_end_page, const uint8_t** records,
+               size_t* count) {
++        if (!AcquireReadBufferLease()) return false;
++        ReadBufferGuard lease(*this, false);
+         if (!ReadNextBlock()) return false;
+         if (read_header_.end_page > published_end_page) return false;
+         Expose(records, count);
++        lease.Keep();
+         return true;
+     }
+ 
+@@ -248,9 +337,12 @@
+                        bool* ahead_of_global_minimum = nullptr) {
+         if (producers_ == 0 || producers != producers_)
+             throw std::invalid_argument("streaming frontier shape mismatch");
++        if (!AcquireReadBufferLease()) return false;
++        ReadBufferGuard lease(*this, false);
+         if (!ReadNextBlock()) return false;
+         if (!RequirementsPublished(frontier, ahead_of_global_minimum)) return false;
+         Expose(records, count);
++        lease.Keep();
+         return true;
+     }
+ 
+@@ -265,6 +357,8 @@
+     bool BatchPublished(size_t records, size_t producers, Frontier&& frontier) {
+         if (records == 0 || producers_ == 0 || producers != producers_)
+             throw std::invalid_argument("invalid streaming batch shape");
++        if (!AcquireReadBufferLease()) return false;
++        ReadBufferGuard lease(*this, false);
+         read_valid_ = false;
+         const uint64_t written = written_.load(std::memory_order_acquire);
+         if (!packed_prefix_.load(std::memory_order_acquire))
+@@ -279,7 +373,9 @@
+         const size_t last_count = records - blocks_before_last * block_records();
+         if (read_header_.count != last_count)
+             throw std::logic_error("streaming batch splits a physical block");
+-        return RequirementsPublished(frontier, nullptr);
++        if (!RequirementsPublished(frontier, nullptr)) return false;
++        lease.Keep();
++        return true;
+     }
+ 
+     // One consumer owns the cursor. It may fan this immutable, fully published
+@@ -289,6 +385,7 @@
+     template <class Frontier>
+     std::optional<PublishedBatchReadExtent> BeginPublishedBatch(
+         size_t records, size_t producers, Frontier&& frontier) {
++        ReadBufferGuard lease(*this, false);
+         if (records == 0 || producers_ == 0 || producers != producers_)
+             throw std::invalid_argument("invalid published batch read shape");
+         if (records > readable_records() || !BatchPublished(records, producers, frontier))
+@@ -307,6 +404,7 @@
+         read_valid_ = false;
+         cached_offset_ = UINT64_MAX;
+         cached_bytes_ = 0;
++        lease.Keep();
+         return extent;
+     }
+ 
+@@ -359,20 +457,123 @@
+         read_valid_ = false;
+         cached_offset_ = UINT64_MAX;
+         cached_bytes_ = 0;
++        ReleaseReadBufferLease();
+     }
+ 
+     void Consume() {
+-        if (!read_valid_ || cached_offset_ != read_offset_ ||
++        if (!read_lease_ || !read_valid_ || cached_offset_ != read_offset_ ||
+             cached_bytes_ != kBlockBytes)
+             throw std::logic_error("unread streaming block consumed");
+         consumed_.fetch_add(read_header_.count, std::memory_order_release);
+         read_offset_ += kBlockBytes;
+         read_valid_ = false;
++        ReleaseReadBufferLease();
+     }
+ 
+ private:
++    void CheckLegacyAppender() const {
++        if (write_error_) std::rethrow_exception(write_error_);
++        if (write_pending_)
++            throw std::logic_error("legacy append while streaming write pending");
++    }
++
++    // Low bits are the reader lease or writer loan; upper bits identify the
++    // physical read-buffer generation. Only the consumer touches its caches.
++    static constexpr uint64_t kReadLease = 1;
++    static constexpr uint64_t kWriteLoan = 2;
++    static constexpr uint64_t kBufferRoles = 3;
++    bool AcquireReadBufferLease() {
++        if (read_lease_) return true;
++        uint64_t state = read_buffer_state_.load(std::memory_order_acquire);
++        for (;;) {
++            if ((state & kWriteLoan) != 0) return false;
++            if ((state & kReadLease) != 0)
++                throw std::logic_error("multiple streaming readers");
++            if (read_buffer_state_.compare_exchange_weak(state, state | kReadLease,
++                    std::memory_order_acquire, std::memory_order_acquire)) break;
++        }
++        read_lease_ = true;
++        if (read_generation_ != state) {
++            read_generation_ = state;
++            read_valid_ = false;
++            cached_offset_ = UINT64_MAX;
++            cached_bytes_ = 0;
++        }
++        return true;
++    }
++    void ReleaseReadBufferLease() noexcept {
++        if (!read_lease_) return;
++        // Another Peek/BatchPublished ends any previously exposed pointer.
++        // Keep header bytes cached, but never leave Consume authorized after
++        // the physical buffer is available for a writer loan.
++        read_valid_ = false;
++        read_lease_ = false;
++        const uint64_t before = read_buffer_state_.fetch_and(~kReadLease,
++            std::memory_order_release);
++        if ((before & kBufferRoles) != kReadLease) std::abort();
++    }
++
++    // Called under the external append mutex, only for a full block. Holding
++    // that mutex is not required by I/O: the block has a distinct immutable
++    // owner until this same producer completes or reports its failure.
++    void SealAvailable(std::unique_lock<std::mutex>& append_lock) {
++        if (write_pending_ || fill_ != block_records()) std::abort();
++        const uint64_t offset = written_.load(std::memory_order_relaxed);
++        const size_t records = fill_;
++        uint8_t* const sealed = write_;
++        const Header header{kMagic, offset / kBlockBytes, records, block_end_page_};
++        std::memcpy(sealed, &header, sizeof(header));
++        uint64_t state = read_buffer_state_.load(std::memory_order_acquire);
++        bool loan = false;
++        // No nonfinal consumer can become eligible while this write is held:
++        // it is the only producer of the next readable prefix, and it returns
++        // read storage before publishing that prefix. Final/drain happens
++        // only after every synchronous appender has joined.
++        if (readable_records() < overlap_minimum_ &&
++            (state & kBufferRoles) == 0 && state <= UINT64_MAX - 4u)
++            loan = read_buffer_state_.compare_exchange_strong(state, state | kWriteLoan,
++                std::memory_order_acq_rel, std::memory_order_acquire);
++        if (loan) {
++            std::memcpy(read_ + sizeof(Header), sealed + sizeof(Header),
++                        producers_ * sizeof(uint64_t));
++            write_ = read_;
++            fill_ = 0;
++            block_end_page_ = 0;
++        }
++        write_pending_ = true;
++        append_lock.unlock();
++        try {
++            Transfer(sealed, offset, true);
++        } catch (...) {
++            const auto error = std::current_exception();
++            append_lock.lock();
++            write_error_ = error;
++            if (loan) {
++                read_ = sealed;
++                read_buffer_state_.store(state + 4u, std::memory_order_release);
++            }
++            write_pending_ = false;
++            write_completed_.notify_all();
++            std::rethrow_exception(error);
++        }
++        append_lock.lock();
++        if (loan) {
++            read_ = sealed;
++            read_buffer_state_.store(state + 4u, std::memory_order_release);
++        } else {
++            fill_ = 0;
++            block_end_page_ = 0;
++        }
++        physical_written_.fetch_add(kBlockBytes, std::memory_order_relaxed);
++        sealed_records_.fetch_add(records, std::memory_order_release);
++        if (pipeline_ != nullptr) pipeline_->AccountScratchWrite(kBlockBytes);
++        written_.store(offset + kBlockBytes, std::memory_order_release);
++        write_pending_ = false;
++        write_completed_.notify_all();
++    }
++
+     void ValidatePublishedBatchExtent(const PublishedBatchReadExtent& extent) const {
+-        if (extent.owner != this || extent.first_offset != read_offset_ ||
++        if (!read_lease_ || extent.owner != this || extent.first_offset != read_offset_ ||
+             extent.first_record != consumed_.load(std::memory_order_acquire) ||
+             extent.records == 0 || extent.records != batch_read_records_ ||
+             extent.read_token != batch_read_token_ ||
+@@ -551,6 +752,15 @@
+     size_t cached_bytes_ = 0;
+     Header read_header_{};
+     bool read_valid_ = false;
++    // Fixed control state fits the existing per-domain 4 KiB allowance. Data
++    // mappings remain exactly kResidentBytes; no completion worker is added.
++    std::atomic<uint64_t> read_buffer_state_{0};
++    uint64_t read_generation_ = 0; // consumer only
++    bool read_lease_ = false;     // consumer only
++    bool write_pending_ = false;  // external append mutex
++    size_t overlap_minimum_ = 0;  // external append mutex; immutable once set
++    std::exception_ptr write_error_; // sticky; external append mutex
++    std::condition_variable write_completed_;
+ };
+ 
+ // All producer records already reside in its fixed buffer. Visit independently

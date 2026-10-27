@@ -1,0 +1,93 @@
+{
+  "v16": {
+    "commits": 50053047,
+    "seconds": 594.391887889,
+    "commits_s": 84208.83262348153,
+    "read_GB": 1548.772298752,
+    "write_GB": 361.503174656,
+    "read_service": {
+      "get_device_ns": 173687.64187980405,
+      "get_device_ops": 0.7138806154997916,
+      "scan_device_ns": 430942.2933001861,
+      "scan_device_ops": 1.540190470322416
+    },
+    "approx_log_boundary_note": "Untimestamped merge lines assigned nearest preceding phase timestamp; spanning work may cross boundary.",
+    "merge_count_workbytes_seconds": {
+      "source=0 out=1 optional=0": [
+        102,
+        171417878528,
+        60.31192999999999
+      ],
+      "source=1 out=2 optional=0": [
+        13,
+        157882220544,
+        41.03577
+      ],
+      "source=2 out=3 optional=0": [
+        2,
+        208521838592,
+        52.1767
+      ]
+    },
+    "flush_range_records": 595792408,
+    "flush_count": 911
+  },
+  "v18": {
+    "commits": 50003785,
+    "seconds": 782.312320976,
+    "commits_s": 63917.93106059751,
+    "read_GB": 2168.945917952,
+    "write_GB": 886.045274112,
+    "read_service": {
+      "get_device_ns": 134342.64128979435,
+      "get_device_ops": 0.733167859193059,
+      "scan_device_ns": 309128.8327465211,
+      "scan_device_ops": 1.4924214836936844
+    },
+    "approx_log_boundary_note": "Untimestamped merge lines assigned nearest preceding phase timestamp; spanning work may cross boundary.",
+    "merge_count_workbytes_seconds": {
+      "source=0 out=1 optional=0": [
+        114,
+        208073375744,
+        63.32229599999999
+      ],
+      "source=3 out=4 optional=1": [
+        23,
+        125355302912,
+        31.520249999999997
+      ],
+      "source=1 out=2 optional=1": [
+        24,
+        76266209280,
+        22.8464
+      ],
+      "source=2 out=3 optional=1": [
+        23,
+        98565775360,
+        28.75925000000001
+      ],
+      "source=4 out=5 optional=1": [
+        15,
+        142700584960,
+        35.0703
+      ],
+      "source=5 out=6 optional=0": [
+        1,
+        71619682304,
+        16.3085
+      ],
+      "source=6 out=7 optional=0": [
+        1,
+        457420980224,
+        94.444
+      ],
+      "source=5 out=6 optional=1": [
+        4,
+        96273317888,
+        23.29091
+      ]
+    },
+    "flush_range_records": 646114234,
+    "flush_count": 909
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "utc": "2026-10-22T16:15:38.021890+00:00",
+  "state": "IMPLEMENTING_NOT_QUALIFIED",
+  "authorization": "User: ok let's give that a shot with the geometric mean. Preserve separate protection against merging a tiny and huge sibling because another tiny run arrives; preserve pressure-funded scan work.",
+  "objective": "Reduce unnecessary merge work without harming A, E or synchronous TX. September control first, then qualification and A, E, TX before the full5B matrix.",
+  "observed": "Matched10s load intervals at0.5B\u20132.5B: September rerun p90 6.439M/s versus v23 5.672M/s. At2.5B v23 has51GB more L1\u2013L3 planned merge input plus75GB more L4 than September. Two newly admitted resident rewrites have incoming/resident ratios about1.73.",
+  "change": "Use strict geometric distance R^2*N^2 < I^2*K for free-slot mandatory resident growth. Apply the existing shared predicate to selection and immutable snapshot validation. No new policy parameter.",
+  "preserve": [
+    "Full destination small-sibling replacement and its required progress/recovery paths.",
+    "Optional scan merges rank actual read relief against complete merge read/write cost and repeated rewrite cost; the mandatory geometric rule does not veto separately justified scan work.",
+    "Ownership, recency, routing value identity, publication, recovery, memory and all representative benchmark settings."
+  ],
+  "validation": [
+    "Exact tie, near-boundary, invalid-input and full-width arithmetic checks.",
+    "Real-engine half-sized-resident regression must fail against v23 and pass with geometric comparison; retain small-bottom sibling and equal-size full-level progress checks.",
+    "Relevant release and sanitizer gates, then5BA before E and synchronous TX."
+  ],
+  "before_sha256": {
+    "include/rolling_fold_policy.h": "03288c769c23ea38ce403d73d812cf424410258cda99c45d7e368445d3875c6c",
+    "src/database.cpp": "87b3154e4c2931792ddc282ed6517db567db82c7d3d0a398192d8a2f1be9044d",
+    "tests/test_scan_fold_policy.cpp": "9bf9d8bbf9c268e40173f09a61bcbd1615e8abce324318148f28f9f0f8a2c3ec",
+    "tests/test_rolling_sizing.cpp": "27d4b5c1ecd9a2c264553214bea6bd06b7239325f65c7467e5d5672ceb5d8a33",
+    "CMakeLists.txt": "fe4221a440a48d4e8c75aea74dce12b284ba4338c728fdc7f3270f0f1ab15054"
+  },
+  "active_control": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+  "old_matrix": "v23 A/B/C complete; D stopped for September priority, E/F pending. Superseded next-run order by user-authorized v24 optimization; do not claim full matrix complete."
+}

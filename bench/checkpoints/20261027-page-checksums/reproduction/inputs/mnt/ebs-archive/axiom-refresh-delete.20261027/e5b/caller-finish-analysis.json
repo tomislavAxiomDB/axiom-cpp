@@ -1,0 +1,181 @@
+{
+  "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b",
+  "workload_seconds": 1206.44,
+  "callers": 96,
+  "caller_identification": "New ycsb threads absent before workload start, first observed 0..3s after start, alive past 500s, >10 CPU seconds; status thread excluded",
+  "finish_quantiles_seconds": {
+    "0": 1001.0,
+    "0.25": 1065.0,
+    "0.5": 1070.0,
+    "0.75": 1151.0,
+    "0.9": 1169.0,
+    "0.99": 1205.0,
+    "1": 1206.0
+  },
+  "runtime_seconds": 21811.544655273,
+  "runnable_wait_seconds": 25595.810174523,
+  "nonrunnable_residual_seconds": 58520.645170204,
+  "slowest": [
+    {
+      "tid": 3690163,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        331249715,
+        360175276,
+        176
+      ],
+      "last": 1206.0,
+      "last_sched": [
+        276296708538,
+        289801963924,
+        18905168
+      ],
+      "runtime_seconds": 275.965458823,
+      "runnable_wait_seconds": 289.441788648,
+      "nonrunnable_residual_seconds": 639.5927525289999,
+      "timeslices": 18904992
+    },
+    {
+      "tid": 3690089,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        193913059,
+        401076638,
+        157
+      ],
+      "last": 1205.0,
+      "last_sched": [
+        275108100598,
+        290199565765,
+        18825669
+      ],
+      "runtime_seconds": 274.914187539,
+      "runnable_wait_seconds": 289.798489127,
+      "nonrunnable_residual_seconds": 639.2873233339999,
+      "timeslices": 18825512
+    },
+    {
+      "tid": 3690120,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        159067223,
+        457213899,
+        100
+      ],
+      "last": 1205.0,
+      "last_sched": [
+        275541329182,
+        289764487933,
+        18814701
+      ],
+      "runtime_seconds": 275.382261959,
+      "runnable_wait_seconds": 289.307274034,
+      "nonrunnable_residual_seconds": 639.310464007,
+      "timeslices": 18814601
+    },
+    {
+      "tid": 3690179,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        259894090,
+        334732231,
+        149
+      ],
+      "last": 1205.0,
+      "last_sched": [
+        275406615586,
+        290073466151,
+        18841680
+      ],
+      "runtime_seconds": 275.146721496,
+      "runnable_wait_seconds": 289.73873392,
+      "nonrunnable_residual_seconds": 639.114544584,
+      "timeslices": 18841531
+    },
+    {
+      "tid": 3690101,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        185513325,
+        461252406,
+        91
+      ],
+      "last": 1204.0,
+      "last_sched": [
+        274573815279,
+        290743876877,
+        18777678
+      ],
+      "runtime_seconds": 274.388301954,
+      "runnable_wait_seconds": 290.282624471,
+      "nonrunnable_residual_seconds": 638.3290735749999,
+      "timeslices": 18777587
+    },
+    {
+      "tid": 3690161,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        102917545,
+        467561346,
+        93
+      ],
+      "last": 1204.0,
+      "last_sched": [
+        274567610166,
+        290116786618,
+        18779679
+      ],
+      "runtime_seconds": 274.464692621,
+      "runnable_wait_seconds": 289.649225272,
+      "nonrunnable_residual_seconds": 638.886082107,
+      "timeslices": 18779586
+    },
+    {
+      "tid": 3690115,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        414165313,
+        266360128,
+        125
+      ],
+      "last": 1170.0,
+      "last_sched": [
+        250425269849,
+        281603987851,
+        14048375
+      ],
+      "runtime_seconds": 250.011104536,
+      "runnable_wait_seconds": 281.337627723,
+      "nonrunnable_residual_seconds": 637.6512677410001,
+      "timeslices": 14048250
+    },
+    {
+      "tid": 3690145,
+      "name": "ycsb",
+      "first": 1.0,
+      "first_sched": [
+        253730168,
+        360749058,
+        122
+      ],
+      "last": 1170.0,
+      "last_sched": [
+        250310803308,
+        281751442047,
+        14070924
+      ],
+      "runtime_seconds": 250.05707314,
+      "runnable_wait_seconds": 281.390692989,
+      "nonrunnable_residual_seconds": 637.552233871,
+      "timeslices": 14070802
+    }
+  ],
+  "caveat": "1 Hz observations and second-resolution phase origin; per-caller times have roughly 1-2s boundary uncertainty. Nonrunnable residual combines all sleeps and dependencies, not just I/O."
+}

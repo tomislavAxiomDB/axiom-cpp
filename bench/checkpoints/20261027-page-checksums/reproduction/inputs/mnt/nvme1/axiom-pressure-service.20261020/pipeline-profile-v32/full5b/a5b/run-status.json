@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "unit": "axiom-ycsb-eval-static-a5b-pipeline-profile-v32-full5b.service",
+  "controller_pid": 2580315,
+  "started_utc": "2026-10-23T06:10:38Z",
+  "native_and_reopen": "PASS",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-23T06:47:51Z"
+}

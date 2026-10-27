@@ -1,0 +1,12 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-ycsb-a5b-pipeline-profile-v32-full.20261023",
+  "removed_entries": 24450,
+  "other_files_unchanged": true,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-pipeline-profile-v32-full5b-completed.tar.gz",
+    "sha256": "edbbea3b9ceb4d0c43347379554eb34d25e4042f9b21681ea2b657c56b90fb7a",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b"
+  }
+}

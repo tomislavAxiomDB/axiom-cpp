@@ -1,0 +1,15 @@
+{
+  "utc": "2026-10-23T05:28:48.692354+00:00",
+  "scope": "Read-only TX load/warmup observations; measured result remains pending",
+  "native_pid": 2553351,
+  "native_start_ticks": 314272177,
+  "files": {
+    "summarize_tx_merges.py": "cb3ab9074774692c1d01e72fb72217ebcd0ab51fa6668459f2fdcd82610973f3",
+    "load-midpoint.json": "7e7993d1eda2784034a78301cde5ef5fa01ff78a99404dfab0fe238f8d1a6573",
+    "load-complete.json": "0bbf9c7c928d9b4ab6e1e91c2e8fe7241794d394401f23110ac4a8ed3da078c8",
+    "warmup-early.json": "bcaa4627dd9b1e9281798d94058d7367dfd8a2bbb3a1e95eb0033bc1ba7c2a89",
+    "warmup-early-comparison.json": "3a95ac32336741a952e0eda559cb9b79f4303979d31461c99f2c090878bec5b9",
+    "warmup-complete.json": "f75b565cb6665d98067561c470604affac6692315d80c1be243b1ddfcee1dbf7",
+    "warmup-merge-boundaries.json": "3561c972db85cf4c3ec61b756869ed97ead4feae78e69c0cf6e1257b7c072185"
+  }
+}

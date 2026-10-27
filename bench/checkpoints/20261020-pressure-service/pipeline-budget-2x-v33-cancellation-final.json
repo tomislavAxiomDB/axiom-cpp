@@ -1,0 +1,32 @@
+{
+  "state": "PASS",
+  "unit": "axiom-ycsb-eval-static-a5b-pipeline-budget-2x-v33.service",
+  "started_utc": "2026-10-23T06:59:41Z",
+  "namespace": "axiom-ycsb-a5b-pipeline-budget-2x-v33.20261023",
+  "native_gone": true,
+  "controller_gone": true,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-pipeline-budget-only-v33-user-replaced.tar.gz",
+    "sha256": "799b1ca7e9fb12c6b2a48b1d9d014fda67aeb1096d520b338c637addcd49aec3",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-budget-2x-v33/a5b"
+  },
+  "deletion": {
+    "state": "PASS",
+    "namespace": "axiom-ycsb-a5b-pipeline-budget-2x-v33.20261023",
+    "removed_entries": 5571,
+    "other_files_unchanged": true,
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-pipeline-budget-only-v33-user-replaced.tar.gz",
+      "sha256": "799b1ca7e9fb12c6b2a48b1d9d014fda67aeb1096d520b338c637addcd49aec3",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-budget-2x-v33/a5b"
+    }
+  },
+  "retained_entries": 5905,
+  "retained_allocated_bytes": 184707710976,
+  "benchmark_state": "STOPPED_INCOMPLETE",
+  "permission_restore": "PASS",
+  "original_controller_permission_restore": "FAILED",
+  "finished_utc": "2026-10-23T06:59:50Z"
+}

@@ -1,0 +1,126 @@
+{
+  "before": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b",
+    "phases": {
+      "load": {
+        "start_utc": "2026-10-22T05:23:31Z",
+        "end_utc": "2026-10-22T05:48:45Z",
+        "sampled_seconds": 1514.000225129,
+        "read_GB": 3208.130994176,
+        "write_GB": 3995.63522048,
+        "total_GB": 7203.766214656,
+        "mean_read_GB_s": 2.1189765634959876,
+        "mean_write_GB_s": 2.639124588069036,
+        "cpu_seconds": 29844.36,
+        "mean_cpu_cores": 19.71225598560074
+      },
+      "workload": {
+        "start_utc": "2026-10-22T05:48:45Z",
+        "end_utc": "2026-10-22T06:02:34Z",
+        "sampled_seconds": 828.999832668,
+        "read_GB": 1966.489911296,
+        "write_GB": 891.066990592,
+        "total_GB": 2857.556901888,
+        "mean_read_GB_s": 2.37212341161418,
+        "mean_write_GB_s": 1.0748699281690408,
+        "cpu_seconds": 14360.18,
+        "mean_cpu_cores": 17.322295414444316
+      },
+      "whole": {
+        "start_utc": "2026-10-22T05:23:31Z",
+        "end_utc": "2026-10-22T06:02:39Z",
+        "sampled_seconds": 2348.000108268,
+        "read_GB": 5174.642614272,
+        "write_GB": 4886.744682496,
+        "total_GB": 10061.387296768,
+        "mean_read_GB_s": 2.2038510969614347,
+        "mean_write_GB_s": 2.0812369919781233,
+        "cpu_seconds": 44209.6,
+        "mean_cpu_cores": 18.828619234013225
+      }
+    }
+  },
+  "first_after": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/a5b",
+    "phases": {
+      "load": {
+        "start_utc": "2026-10-22T06:41:33Z",
+        "end_utc": "2026-10-22T07:08:23Z",
+        "sampled_seconds": 1610.000029298,
+        "read_GB": 3560.490766336,
+        "write_GB": 4362.028064768,
+        "total_GB": 7922.518831104,
+        "mean_read_GB_s": 2.2114849077912515,
+        "mean_write_GB_s": 2.7093341524161043,
+        "cpu_seconds": 31163.04,
+        "mean_cpu_cores": 19.355925113608762
+      },
+      "workload": {
+        "start_utc": "2026-10-22T07:08:23Z",
+        "end_utc": "2026-10-22T07:18:54Z",
+        "sampled_seconds": 631.00004307,
+        "read_GB": 1278.088241152,
+        "write_GB": 173.984231424,
+        "total_GB": 1452.072472576,
+        "mean_read_GB_s": 2.0254962819554283,
+        "mean_write_GB_s": 0.2757277647359828,
+        "cpu_seconds": 10761.7,
+        "mean_cpu_cores": 17.054990911951734
+      },
+      "whole": {
+        "start_utc": "2026-10-22T06:41:33Z",
+        "end_utc": "2026-10-22T07:19:00Z",
+        "sampled_seconds": 2247.000092075,
+        "read_GB": 4839.008137216,
+        "write_GB": 4536.044056576,
+        "total_GB": 9375.052193792,
+        "mean_read_GB_s": 2.153541583857881,
+        "mean_write_GB_s": 2.0187111129075097,
+        "cpu_seconds": 41933.5,
+        "mean_cpu_cores": 18.661993004760568
+      }
+    }
+  },
+  "repeat_after": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b",
+    "phases": {
+      "load": {
+        "start_utc": "2026-10-22T13:07:36Z",
+        "end_utc": "2026-10-22T13:34:17Z",
+        "sampled_seconds": 1601.000051869,
+        "read_GB": 3568.273432576,
+        "write_GB": 4369.65076992,
+        "total_GB": 7937.924202496,
+        "mean_read_GB_s": 2.228777836959102,
+        "mean_write_GB_s": 2.729325814086571,
+        "cpu_seconds": 30964.82,
+        "mean_cpu_cores": 19.340923795631248
+      },
+      "workload": {
+        "start_utc": "2026-10-22T13:34:17Z",
+        "end_utc": "2026-10-22T13:44:51Z",
+        "sampled_seconds": 633.99997889,
+        "read_GB": 1272.946024448,
+        "write_GB": 173.30946048,
+        "total_GB": 1446.255484928,
+        "mean_read_GB_s": 2.0078013672439856,
+        "mean_write_GB_s": 0.2733587795750849,
+        "cpu_seconds": 11055.74,
+        "mean_cpu_cores": 17.43807629040661
+      },
+      "whole": {
+        "start_utc": "2026-10-22T13:07:36Z",
+        "end_utc": "2026-10-22T13:44:55Z",
+        "sampled_seconds": 2239.000049073,
+        "read_GB": 4841.219457024,
+        "write_GB": 4542.9602304,
+        "total_GB": 9384.179687424,
+        "mean_read_GB_s": 2.1622239173368407,
+        "mean_write_GB_s": 2.0290130106432533,
+        "cpu_seconds": 42024.53,
+        "mean_cpu_cores": 18.769329646687222
+      }
+    }
+  },
+  "scope": "Existing device and process samples, with phase boundaries from second-resolution YCSB progress lines; boundaries approximate to about one second. No new benchmark or profiler. Whole interval includes native cleanup/close and excludes separate reopening."
+}

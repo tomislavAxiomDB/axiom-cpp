@@ -1,0 +1,30 @@
+Arm | State   | v32 WALoff ops/s | RSS GiB | Sept WALoff ops/s | RSS GiB | Rocks WALon async ops/s | RSS GiB
+A   | PENDING | pending          | -       | 1,621,390         | 8.650   | 751,356                 | 10.287 
+B   | PENDING | pending          | -       | 922,971           | 8.496   | 735,971                 | 10.101 
+C   | PENDING | pending          | -       | 786,100           | 8.444   | 404,590                 | 10.097 
+D   | PENDING | pending          | -       | 1,176,240         | 8.483   | 944,153                 | 10.112 
+E   | PENDING | pending          | -       | 169,158           | 8.488   | 63,677                  | 10.178 
+F   | PENDING | pending          | -       | 837,992           | 8.656   | 530,243                 | 10.366 
+
+Separate Rocks WAL-OFF A: 731,550 ops/s, peak RSS 10.384 GiB. No WAL-OFF B-F references.
+
+Synchronous transactions (separate durability category)
+Engine                 | Committed tx/s | Peak RSS GiB | Validation / exit
+Axiom v32               | pending | - | awaiting accepted original TX
+RocksDB                 | 41,750.1 | 9.645 | model/reopen PASS; native exit unknown
+
+TX: 999,561,142 initial entries; 96 callers; 600s warmup + 1800s measurement; weights 45/43/4/4/4 for new-order/payment/order-status/delivery/stock-level. WAL ON and synchronous acknowledgement on both writing transaction paths. Snapshot reads with tracked point-write conflicts; serializable=false, no general predicate validation; TPC-C-style, not compliant TPC-C.
+TX peak RSS includes load, warmup, measurement, validation and reopen in the same process. YCSB reopen runs in a separate process.
+Rocks TX observer lost native exit status; validation/reopen and native completion output passed. Calibration write bandwidth changed 3274.3 to 2371.4 MB/s and concurrent total bandwidth 3303.6 to 2023.5 MB/s. Different engine memory/allocator/storage profiles and physical devices remain.
+
+- Original September 23 Axiom results; independent random streams and single trials.
+- Pressure scheduler OFF and FPR2.5%; current authorized settings are pressure ON and FPR5%.
+- Preserve full measured load/workload/cleanup and whole-process RSS; no current pending result is replaced by an acceptance arm.
+- WAL-on A-F differs from requested Axiom WAL-off; retain separate columns and do not label them durability-matched. Read-only C has no foreground WAL writes, but its fresh load still used WAL.
+- Rocks used a filesystem directory on nvme1n1, serial AWS22D22BE5C29CCA82A, with direct data I/O. Current Axiom uses the raw pool on nvme2n1, serial AWS648C7147E0B6DA632. These are different physical devices and storage backends.
+- Historical single trials from September19 and September22, not contemporaneous repeated runs. No statistical equivalence or isolated WAL-effect claim.
+- Peak RSS is whole measured native process load plus workload plus cleanup, not only the 64KiB data cache. Metadata/memtables live outside that cache. Reopen is not included in these measurements.
+- F uses 1B logical operations; approximately1.5B underlying READ/UPDATE calls appear in the final histogram. Use Run operations and Run throughput for logical throughput.
+- workload.properties retains small correctness defaults. command.txt explicitly overrides recordcount/operationcount/mix/distribution; those effective command values are checked against native summaries.
+- All seven summary/command/time receipts match completed-results.sha256 and native exit0/validationPASS. Whole packet and binary contents were not fully rehashed during this bounded lookup.
+- The exact Rocks upstream source revision is not established by this lookup; preserved executable hashes are the engine provenance. Campaign base-commit.txt concerns Axiom and must not be labeled a Rocks commit.

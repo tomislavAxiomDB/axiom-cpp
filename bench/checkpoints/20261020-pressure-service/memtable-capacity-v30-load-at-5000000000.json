@@ -1,0 +1,460 @@
+{
+  "target_records": 5000000000,
+  "runs": {
+    "memtable_capacity_v30": {
+      "state": "REACHED",
+      "seconds_approx": 1613.0,
+      "ops_s_approx": 3099814.0111593306,
+      "read_bytes_sampled": 3591985520640,
+      "write_bytes_sampled": 4424716222464,
+      "total_bytes_sampled": 8016701743104,
+      "cpu_seconds_sampled": 30044.48,
+      "plans_input_bytes_by_destination": {
+        "1": 679353491456,
+        "2": 687237943296,
+        "3": 727411187712,
+        "4": 729079775232,
+        "5": 455861927936
+      },
+      "plan_counts_by_destination": {
+        "1": 818,
+        "2": 105,
+        "3": 16,
+        "4": 4,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 7713173504,
+        "4": 64823504896
+      },
+      "bracketing_progress": [
+        [
+          1610,
+          4993015594,
+          1792709743.0
+        ],
+        [
+          1613,
+          5000000000,
+          1792709747.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T22:55:47Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 10308.718492254002,
+        "axiom-flsort": 2874.9665673320005,
+        "axiom-cmp-io": 202.868885308,
+        "axiom-route": 7630.275481716,
+        "axiom-part": 7249.964709849001,
+        "axiom-lvload": 5.883772749,
+        "axiom-flush": 641.287302718,
+        "axiom-cmpct": 31.596511034000002,
+        "axiom-mtprep": 36.655631266,
+        "axiom-cache": 0.168690723,
+        "axiom-smooth": 0.120591105,
+        "axiom-pgwr": 381.28028062100003,
+        "iou-wrk-2338876": 183.73796272999996
+      },
+      "sampled_thread_cpu_seconds": 29547.524879405002
+    },
+    "partition_result_alignment_v29": {
+      "state": "REACHED",
+      "seconds_approx": 1559.0,
+      "ops_s_approx": 3207184.0923669017,
+      "read_bytes_sampled": 3424635174912,
+      "write_bytes_sampled": 4221029097472,
+      "total_bytes_sampled": 7645664272384,
+      "cpu_seconds_sampled": 30802.19,
+      "plans_input_bytes_by_destination": {
+        "1": 676604850176,
+        "2": 683531104256,
+        "3": 763310637056,
+        "4": 437659701248,
+        "5": 389315473408
+      },
+      "plan_counts_by_destination": {
+        "1": 945,
+        "2": 121,
+        "3": 19,
+        "4": 3,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 5829509120,
+        "4": 48342388736
+      },
+      "bracketing_progress": [
+        [
+          1550,
+          4978366034,
+          1792707157.0
+        ],
+        [
+          1559,
+          5000000000,
+          1792707166.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T22:12:46Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 12127.758685415998,
+        "axiom-flsort": 2720.8007776720005,
+        "axiom-cmp-io": 197.47183508,
+        "axiom-route": 7043.891953732,
+        "axiom-part": 6907.259580566971,
+        "axiom-lvload": 5.725366785,
+        "axiom-flush": 643.1321681479999,
+        "axiom-cmpct": 31.364769611,
+        "axiom-mtprep": 41.12774538,
+        "axiom-cache": 0.172119274,
+        "axiom-smooth": 0.117082218,
+        "axiom-pgwr": 396.066139596,
+        "iou-wrk-2295595": 177.51545239
+      },
+      "sampled_thread_cpu_seconds": 30292.40367586897
+    },
+    "independent_pacing_v28": {
+      "state": "REACHED",
+      "seconds_approx": 1576.0,
+      "ops_s_approx": 3172588.83248731,
+      "read_bytes_sampled": 3418646937600,
+      "write_bytes_sampled": 4214035038208,
+      "total_bytes_sampled": 7632681975808,
+      "cpu_seconds_sampled": 29692.1,
+      "plans_input_bytes_by_destination": {
+        "1": 675623927808,
+        "2": 683870179328,
+        "3": 717996564480,
+        "4": 621118996480,
+        "5": 389656625152
+      },
+      "plan_counts_by_destination": {
+        "1": 943,
+        "2": 121,
+        "3": 18,
+        "4": 4,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 5916610560,
+        "4": 48429080576
+      },
+      "bracketing_progress": [
+        [
+          1570,
+          4989818673,
+          1792704484.0
+        ],
+        [
+          1576,
+          5000000000,
+          1792704490.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T21:28:10Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 10312.998141297,
+        "axiom-flsort": 2726.138387017,
+        "axiom-cmp-io": 196.786922683,
+        "axiom-route": 7102.191234742,
+        "axiom-part": 7561.848071139992,
+        "axiom-lvload": 5.358418979,
+        "axiom-flush": 641.3955538730003,
+        "axiom-cmpct": 31.090957573999997,
+        "axiom-mtprep": 41.621593378,
+        "axiom-cache": 0.162442,
+        "axiom-smooth": 0.119362199,
+        "axiom-pgwr": 389.95279092900006,
+        "iou-wrk-2229757": 177.06958086899996
+      },
+      "sampled_thread_cpu_seconds": 29186.73345667999
+    },
+    "buffer_reuse_v27": {
+      "state": "REACHED",
+      "seconds_approx": 1619.0,
+      "ops_s_approx": 3088326.1272390364,
+      "read_bytes_sampled": 3421599338496,
+      "write_bytes_sampled": 4217805504512,
+      "total_bytes_sampled": 7639404843008,
+      "cpu_seconds_sampled": 32638.52,
+      "plans_input_bytes_by_destination": {
+        "1": 676398149632,
+        "2": 677754470400,
+        "3": 763552641024,
+        "4": 620316721152,
+        "5": 389527887872
+      },
+      "plan_counts_by_destination": {
+        "1": 944,
+        "2": 120,
+        "3": 19,
+        "4": 4,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 5830352896,
+        "4": 48262025216
+      },
+      "bracketing_progress": [
+        [
+          1610,
+          4975204530,
+          1792701118.0
+        ],
+        [
+          1619,
+          5000000000,
+          1792701127.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T20:32:07Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 12895.818005709001,
+        "axiom-flsort": 2713.535695597,
+        "axiom-cmp-io": 203.99577363,
+        "axiom-route": 7038.261982346001,
+        "axiom-part": 7878.278813026008,
+        "axiom-lvload": 12.292629264,
+        "axiom-flush": 640.2556698739987,
+        "axiom-cmpct": 31.219526596,
+        "axiom-mtprep": 41.480885249,
+        "axiom-cache": 0.166291538,
+        "axiom-smooth": 0.119389223,
+        "axiom-pgwr": 396.7999032370001,
+        "iou-wrk-2161366": 178.84249299899997,
+        "axiom-rela": 4.545116543999999
+      },
+      "sampled_thread_cpu_seconds": 32035.612174832007
+    },
+    "slices_pacing_v26": {
+      "state": "REACHED",
+      "seconds_approx": 1657.0,
+      "ops_s_approx": 3017501.5087507544,
+      "read_bytes_sampled": 3420240678912,
+      "write_bytes_sampled": 4216345587712,
+      "total_bytes_sampled": 7636586266624,
+      "cpu_seconds_sampled": 32364.11,
+      "plans_input_bytes_by_destination": {
+        "1": 675134386176,
+        "2": 677280198656,
+        "3": 763239956480,
+        "4": 620364308480,
+        "5": 389416849408
+      },
+      "plan_counts_by_destination": {
+        "1": 943,
+        "2": 120,
+        "3": 19,
+        "4": 4,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 5829935104,
+        "4": 48344989696
+      },
+      "bracketing_progress": [
+        [
+          1650,
+          4985123778,
+          1792698727.0
+        ],
+        [
+          1657,
+          5000000000,
+          1792698735.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T19:52:15Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 11502.035066712002,
+        "axiom-flsort": 2761.9789659489998,
+        "axiom-cmp-io": 210.289540503,
+        "axiom-route": 7055.824712321001,
+        "axiom-part": 8929.879715091982,
+        "axiom-lvload": 6.125845209,
+        "axiom-flush": 653.3495086630004,
+        "axiom-cmpct": 31.555533338,
+        "axiom-mtprep": 41.576118023,
+        "axiom-cache": 0.174943765,
+        "axiom-smooth": 0.128117655,
+        "axiom-pgwr": 395.39698471200006,
+        "iou-wrk-2094637": 179.25982299200004,
+        "axiom-rela": 0.15538042100000002
+      },
+      "sampled_thread_cpu_seconds": 31767.730255354985
+    },
+    "caller_v25": {
+      "state": "REACHED",
+      "seconds_approx": 1686.0,
+      "ops_s_approx": 2965599.0510083036,
+      "read_bytes_sampled": 3418008621056,
+      "write_bytes_sampled": 4213349224448,
+      "total_bytes_sampled": 7631357845504,
+      "cpu_seconds_sampled": 32879.37,
+      "plans_input_bytes_by_destination": {
+        "1": 676862898176,
+        "2": 677865840640,
+        "3": 763738443776,
+        "4": 621210918912,
+        "5": 389572227072
+      },
+      "plan_counts_by_destination": {
+        "1": 945,
+        "2": 120,
+        "3": 19,
+        "4": 4,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 5917028352,
+        "4": 48429436928
+      },
+      "bracketing_progress": [
+        [
+          1680,
+          4988579336,
+          1792694673.0
+        ],
+        [
+          1686,
+          5000000000,
+          1792694679.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T18:44:39Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 11693.690543265,
+        "axiom-flsort": 2781.5438546,
+        "axiom-cmp-io": 207.859152538,
+        "axiom-route": 7315.699847061002,
+        "axiom-part": 9007.539341024927,
+        "axiom-lvload": 5.508710216,
+        "axiom-flush": 652.7772308380006,
+        "axiom-cmpct": 31.833614665,
+        "axiom-mtprep": 41.548216101,
+        "axiom-cache": 0.179779342,
+        "axiom-smooth": 0.132796783,
+        "axiom-pgwr": 385.7738169490001,
+        "iou-wrk-2009413": 175.96077078200003
+      },
+      "sampled_thread_cpu_seconds": 32300.04767416493
+    },
+    "geometric_v24": {
+      "state": "REACHED",
+      "seconds_approx": 1560.0,
+      "ops_s_approx": 3205128.205128205,
+      "read_bytes_sampled": 3425153912832,
+      "write_bytes_sampled": 4221268852736,
+      "total_bytes_sampled": 7646422765568,
+      "cpu_seconds_sampled": 30540.22,
+      "plans_input_bytes_by_destination": {
+        "1": 674801090560,
+        "2": 677219233792,
+        "3": 763610488832,
+        "4": 620829073408,
+        "5": 389781889024
+      },
+      "plan_counts_by_destination": {
+        "1": 942,
+        "2": 120,
+        "3": 19,
+        "4": 4,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "3": 5830356992,
+        "4": 48434880512
+      },
+      "bracketing_progress": [
+        [
+          1550,
+          4990666992,
+          1792688945.0
+        ],
+        [
+          1560,
+          5000000000,
+          1792688955.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T17:09:15Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 12911.363680063,
+        "axiom-flsort": 2325.1975774700004,
+        "axiom-cmp-io": 171.798413686,
+        "axiom-route": 5957.549381378999,
+        "axiom-part": 7543.146707239947,
+        "axiom-lvload": 7.113494848,
+        "axiom-flush": 545.3500778300005,
+        "axiom-cmpct": 26.459006432000002,
+        "axiom-mtprep": 35.960046555,
+        "axiom-cache": 0.140836387,
+        "axiom-smooth": 0.106085201,
+        "axiom-pgwr": 335.771286521,
+        "iou-wrk-1913950": 151.59427974699992,
+        "axiom-rela": 0.665500588
+      },
+      "sampled_thread_cpu_seconds": 30012.216373946947
+    },
+    "september": {
+      "state": "REACHED",
+      "seconds_approx": 1441.0,
+      "ops_s_approx": 3469812.630117974,
+      "read_bytes_sampled": 3383100325888,
+      "write_bytes_sampled": 4170479259648,
+      "total_bytes_sampled": 7553579585536,
+      "cpu_seconds_sampled": 25785.76,
+      "plans_input_bytes_by_destination": {
+        "1": 653916401664,
+        "2": 674421964800,
+        "3": 703746437120,
+        "4": 629679464448,
+        "5": 401312968704
+      },
+      "plan_counts_by_destination": {
+        "1": 833,
+        "2": 109,
+        "3": 16,
+        "4": 4,
+        "5": 1
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "4": 28180049920
+      },
+      "bracketing_progress": [
+        [
+          1440,
+          4997235818,
+          1792685775.0
+        ],
+        [
+          1441,
+          5000000000,
+          1792685777.0
+        ]
+      ],
+      "resource_sample_utc": "2026-10-22T16:16:17Z",
+      "sampled_cpu_seconds_by_worker": {
+        "ycsb": 10465.644158599998,
+        "axiom-flsort": 2226.918367076,
+        "axiom-cmp-io": 162.888717383,
+        "axiom-route": 6336.080070529999,
+        "axiom-part": 5196.502571552968,
+        "axiom-lvload": 4.95817081,
+        "axiom-flush": 388.93033879,
+        "axiom-cmpct": 23.442197608,
+        "axiom-mtprep": 30.936302291,
+        "axiom-cache": 0.119671327,
+        "axiom-pgwr": 322.52686889700004,
+        "iou-wrk-1849335": 152.13770278
+      },
+      "sampled_thread_cpu_seconds": 25311.085137644965
+    }
+  },
+  "limits": [
+    "Load cutoff is interpolated from ten-second progress reports and uses nearest resource sample.",
+    "Thread CPU is the greatest sampled lifetime CPU per tid before cutoff; one-second sampling misses short threads and final CPU tails.",
+    "The ycsb worker group includes client and unnamed engine/observer threads.",
+    "Partial-load measurements do not establish full A/E/TX acceptance."
+  ]
+}

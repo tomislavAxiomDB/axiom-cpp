@@ -1,0 +1,42 @@
+{
+  "geometric": {
+    "load_flush_batches": 8484,
+    "load_flush_records": 4998506338,
+    "load_flush_producer_cpu_seconds": 1286.0975704,
+    "load_flush_producer_ns_per_record": 257.29637684416593,
+    "median_flush_records": 573664.0,
+    "whole_cpu_scopes": {
+      "flush": {
+        "cpu_ns": 2950246656515,
+        "wall_ns": 1553755523003,
+        "spans": 9128
+      },
+      "cmpct": {
+        "cpu_ns": 7059968352411,
+        "wall_ns": 10585222833091,
+        "spans": 13845
+      }
+    },
+    "whole_native_cpu_seconds": 41045.555684
+  },
+  "september": {
+    "load_flush_batches": 7463,
+    "load_flush_records": 4998823392,
+    "load_flush_producer_cpu_seconds": 1166.22577257,
+    "load_flush_producer_ns_per_record": 233.30005505623592,
+    "median_flush_records": 652576,
+    "whole_cpu_scopes": {
+      "flush": {
+        "cpu_ns": 2677677685890,
+        "wall_ns": 1355530659747,
+        "spans": 8033
+      },
+      "cmpct": {
+        "cpu_ns": 4513327680548,
+        "wall_ns": 9351275448468,
+        "spans": 12514
+      }
+    },
+    "whole_native_cpu_seconds": 35796.51939
+  }
+}

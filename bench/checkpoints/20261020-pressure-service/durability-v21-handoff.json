@@ -1,0 +1,64 @@
+{
+  "utc": "2026-10-22T01:57:10.842443+00:00",
+  "rocks": {
+    "state": "VALIDATED_NATIVE_OUTPUT_EXIT_STATUS_UNKNOWN",
+    "validator": "PASS",
+    "calibration": "PASS",
+    "native_completion_event": "PASS",
+    "native_exit_status": null,
+    "original_controller_state": "FAILED",
+    "native_pid": 1235304,
+    "native_start_ticks": 303928588,
+    "committed_s": 41750.1320901901,
+    "peak_rss_kib": 10113604,
+    "allows_independent_axiom_work": true,
+    "scope": "The original observer failure remains. All native workload/check phases finished; independent Axiom qualification may proceed after process/device idle. No claim of a recovered native exit status."
+  },
+  "rocks_original_controller": {
+    "state": "FAILED",
+    "controller_pid": 1235014,
+    "unit": "axiom-ycsb-eval-rocks-durable-tx.service",
+    "started_utc": "2026-10-22T00:26:31Z",
+    "native_pid": 1235304,
+    "native_start_ticks": 303928588,
+    "error": "PermissionError(13, 'Permission denied')",
+    "finished_utc": "2026-10-22T01:20:41Z"
+  },
+  "rocks_archive": "/mnt/nvme1/axiom-pressure-service.20261020/rocks-durable-tx/archive.json",
+  "qualification": {
+    "state": "PASS",
+    "release": "19/19 PASS",
+    "asan_ubsan": "10/10 PASS",
+    "previous_engine_dependency_reproduced": true,
+    "final_axiom_sync_driver": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-coalesce-v21/driver-check/result.json",
+    "binary_sha256": "69a8eb95a29e3f1a91939a6dd8fdb86b0a1ea655ddba670bc05fc4afbf90fa8c",
+    "source_manifest_sha256": "10ca40c37454423b120c4336cfb7be8f88bf7b49e3edc542460161838ae4801d",
+    "scope": "Correctness qualification; performance remains to be measured."
+  },
+  "launcher": {
+    "state": "LAUNCHED",
+    "pid": 1250639,
+    "utc": "2026-10-22T01:41:25.662261+00:00",
+    "binary_sha256": "69a8eb95a29e3f1a91939a6dd8fdb86b0a1ea655ddba670bc05fc4afbf90fa8c",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v21",
+    "unit": "axiom-ycsb-eval-relational-durable-v21.service"
+  },
+  "warmup_profile_unit": "axiom-durability-profile-v21-resume2b.service",
+  "completion_observer_unit": "axiom-durable-v21-preservation-resume2.service",
+  "stop_scope": "v19 request consumed. No successor stop request.",
+  "parent": "Durability performance unmet: v20 full62641.03/s versus retained WAL-off81862.31/s. Qualify and evaluate pending-barrier coalescing; then A1B,E1B,A5B,B5B,C5B,D5B,E5B,F5B in exact order.",
+  "next": "Continue full1800s measurement unchanged, then final correctness/reopen/archive and performance review. No stop authorized; no new engine edits or benchmark settings changed. A1B,E1B,5B A-F still pending durability performance.",
+  "correctness_blocker": "Resolved with legacy routing guards, retaining failed test and adding rolling-tiered directory/pool crash cases. Release19/19, ASAN/UBSAN10/10 and final native sync/model/reopen PASS.",
+  "active_run": {
+    "started_utc": "2026-10-22T01:41:25Z",
+    "unit": "axiom-ycsb-eval-relational-durable-v21.service",
+    "controller_pid": 1267067,
+    "native_pid": 1267081,
+    "native_start_ticks": 304369355,
+    "state": "RUNNING"
+  },
+  "phase": "MEASUREMENT",
+  "warmup_committed": 39131355,
+  "warmup_committed_s": 65218.925,
+  "warmup_profile_assessment": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v21/warmup-timing-assessment.json"
+}

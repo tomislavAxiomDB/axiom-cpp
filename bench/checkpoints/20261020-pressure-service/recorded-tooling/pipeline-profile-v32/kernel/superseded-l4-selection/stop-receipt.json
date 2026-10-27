@@ -1,0 +1,35 @@
+{
+  "utc": "2026-10-23T03:44:20.097866+00:00",
+  "unit": "axiom-profile-deep-v32.service",
+  "stopped_helper_pid": 2468164,
+  "stopped_helper_start_ticks": "313722689",
+  "helper_command": [
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/watch_deep_merge.py",
+    "--packet",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+    "--build-manifest",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+    "--binary",
+    "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+    "--pid",
+    "2465916",
+    "--start-ticks",
+    "313716791"
+  ],
+  "prior_status": {
+    "state": "WAITING_FOR_LARGE_MULTI_INPUT_PRODUCER_BODY",
+    "utc": "2026-10-23T03:40:25.261536+00:00",
+    "pid": 2465916,
+    "start_ticks": "313716791",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+    "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+    "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+    "build_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+    "minimum_input_bytes": 107374182400,
+    "minimum_body_age_seconds": 20
+  },
+  "capture_started": false,
+  "reason": "Coordinator requested matched L5 body instead of unmatched L4; exactly one future capture retained. Native benchmark untouched.",
+  "stop_returncode": 0
+}

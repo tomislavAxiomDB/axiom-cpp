@@ -1,0 +1,16 @@
+{
+  "state": "PASS",
+  "release": {
+    "passed": 19,
+    "log": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-pipeline-v19/release-gates.log"
+  },
+  "asan_ubsan": {
+    "passed": 10,
+    "log": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-pipeline-v19/sanitizer-gates.log"
+  },
+  "previous_engine_dependency_reproduced": true,
+  "final_axiom_sync_driver": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-pipeline-v19/driver-check/result.json",
+  "binary_sha256": "50dfe4f072e77573b2de97274d450082e23fc65465b0f51bcef7427cf8fbc5d4",
+  "source_manifest_sha256": "5deda31cf0466d6cd690164ee9a7d3c959ddb7678d31fd40805a2a5cc2d3c4fd",
+  "scope": "Correctness qualification; performance remains to be measured."
+}

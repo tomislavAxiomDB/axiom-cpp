@@ -1,0 +1,32 @@
+{
+  "A_identity": {
+    "unit": "axiom-ycsb-eval-static-a5b-pipeline-profile-v32.service",
+    "controller_pid": 2465869,
+    "started_utc": "2026-10-23T03:39:21Z"
+  },
+  "A_native": {
+    "native_pid": 2465916,
+    "native_start_ticks": 313716791
+  },
+  "sha256": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/run_ycsb_pipeline_profile_v32.py": "3f7b1fdd550cff96a85f96802ee5dd137fc72df9e2003c892cb56908428d9020",
+    "/mnt/nvme1/axiom-pressure-service.20261020/run_relational_durable_v23.py": "8e7912677483c4da3a3226ac24f40e9b55f72bc742048791b2ad344e30919a89",
+    "/mnt/nvme1/axiom-pressure-service.20261020/finish_relational_durable_v23.py": "28f5d2d7582e1fc98953df06bcbeb39179e674fcd4fa16f35203dba1bb75c013",
+    "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23/build_native.py": "77305c53bbe55bb2531a05ca390f89100111f740135181b3b868e295e4f45ad4",
+    "/mnt/nvme1/axiom-pressure-service.20261020/validate_pipeline_profile_v32_plan.py": "561053a0dd47a70825a53fdc7b8d0c6ba9f36fdcc638a235fb3ac257e06015dc",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b/plan.json": "342a27dd83271aa12a00d756f103aa91b4545fb35b250c53e02ffb1319c1c5fa",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b/workload.properties": "ba19cb9c4636e8c0101e8156825c686231106ea0c93e18362b56dca1b41da268",
+    "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/plan.json": "71da46132d7e4298cf8000b5df82c216d6cc3d16491f0e4ab06332aa787195ce",
+    "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/snapshot_production_profile.json": "6b3fa4fca9d970aa1d3c2a3bdd213cb62e09410a13d9518a35271358e83e49df",
+    "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/relational_mixed_profile.json": "c1853541ed2ab7c47a58d7b276c03b95a6827df8a4695fef60b373ee12a630ca",
+    "/mnt/nvme1/axiom-pressure-service.20261020/source-v32-manifest.json": "69d3117475e3f410f9ded918538a0dd91d12b615bfbd54fdef9ede93eb3402ef",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/qualification-status.json": "b8f58c2305511a3e24877f614966f85b7fe73170b999a5c1ffa4affa5b66d5e5",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json": "6950f7523c504f0ad4d9cf673af1f19a44c0e3a62b2b974d74a6c73d0ed9f7d7",
+    "/mnt/nvme1/axiom-pressure-service.20261020/durability-driver-checks/results.json": "522917da8c145b8dbc798fcc5f47548a314b541218e4dfd06bf88007d37e4960",
+    "/mnt/nvme1/axiom-pressure-service.20261020/durability-driver-checks/mixed.json": "582f5d3d60c22b84a9ab337abdab2fb6d58a715fb92863260f8307fed727b02b",
+    "/mnt/ebs-archive/axiom-durability-workload/engine/CMakeFiles/axiom_core.dir/flags.make": "5b050574d4db52bf816d5b7df6f298681afd323db7ccf2e9c39bd2aa3bcab7c6",
+    "/mnt/ebs-archive/axiom-durability-workload/CMakeFiles/axiom-relational-mixed.dir/flags.make": "91f0f638ae3e56b64d33e1455464ad6407febf0fd431270e372fe66362303fd6"
+  },
+  "active_A_plan_sha256": "1bfd8b00f7708521f1b8c8fd63e781be6690fc2e42f410068895fab4a8e767f0",
+  "active_A_series_sha256": "9b1cb6ca0520626a3a829b8781a284c243098ad975d2b3a8191eb379ac3638de"
+}

@@ -1,0 +1,11 @@
+{
+  "requested_utc": "2026-10-22T18:44:57Z",
+  "request": "this is fucking abysmal rightnow. Kill the current run.",
+  "status_path": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-caller-measurement-v25/a5b/tracked-service.status",
+  "unit": "axiom-ycsb-eval-static-a5b-caller-measurement-v25.service",
+  "controller_pid": 2009329,
+  "native_pid": 2009384,
+  "native_start_ticks": 310339513,
+  "started_utc": "2026-10-22T18:16:29Z",
+  "scope": "This run only. No replacement launch authorized by stop request."
+}

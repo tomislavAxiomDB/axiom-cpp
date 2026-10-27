@@ -1,0 +1,385 @@
+{
+  "utc": "2026-10-22T18:11:21.831152+00:00",
+  "objective": "Reduce unnecessary merge I/O while preserving A, E and synchronous TX performance; complete requested5B A-F matrix after successful checks.",
+  "latest_direction": "Investigated CPU/reservation; user explicitly authorized caller-measurement optimization v25.",
+  "candidate": "geometric-size-v24",
+  "state": "E_MEASURED_PASS_REOPEN_RUNNING",
+  "decision": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/decision.json",
+  "active_control": null,
+  "continuation": {
+    "unit": "axiom-geometric-v24-after-september-resume.service",
+    "pid": 1888085,
+    "start_ticks": 309737543,
+    "status": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/resumption-status.json",
+    "state": "A_LAUNCHED",
+    "steps": [
+      "release and sanitizer qualification",
+      "build instrumented YCSB",
+      "launch A only"
+    ]
+  },
+  "configuration": "CurrentKV pressureON,FPR5%,rollingON,WALOFF,sharingON; all other September settings unchanged. Original synchronous TX profile. September control keeps its original schedulerOFF,FPR2.5%.",
+  "source_changes": [
+    "include/rolling_fold_policy.h: strict geometric comparison with exact192-bit products",
+    "tests/test_scan_fold_policy.cpp: actual rewrite examples, geometric boundaries, overflow and bounded exhaustive comparison",
+    "tests/test_rolling_sizing.cpp: half-sized-resident regression and full-destination override check"
+  ],
+  "next": "Finish E preservation, then v25 qualification/A/E/TX; see caller-measurement-v25-handoff.json.",
+  "unfinished_previous_matrix": "v23 A/B/C completed. D interrupted for September priority; E/F pending. User-authorized v24 trial now takes precedence; no complete matrix claim.",
+  "parent_checkpoint": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/size-distance-v23-handoff.json",
+  "academic_scope": "Feedback-driven service allocation plus cost-aware merge selection is the intended framing. Geometric nearest-scale rule does not establish globally minimum write amplification; formal derivation deferred by user.",
+  "september_control": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+    "state": "MEASURED_PASS_REOPEN_SKIPPED",
+    "measured_native_exit": 0,
+    "load_ops_s": 3467860,
+    "workload_ops_s": 1618400,
+    "peak_rss_kib": 9132520,
+    "device_read_bytes": 4623288791040,
+    "device_write_bytes": 4320858902528,
+    "reopen_stop_request": {
+      "state": "REOPEN_STOPPED_USER_REQUEST",
+      "request_utc": "2026-10-22T16:33:09Z",
+      "reason": "User: yeah we do not need to reopen that one. Stop only the historical reopen; retain completed measured results.",
+      "unit": "axiom-ycsb-eval-static-a5b-september-control.service",
+      "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b/tracked-service.status",
+      "controller_pid": 1849259,
+      "native_pid": 1887513,
+      "native_start_ticks": 309681465,
+      "phase": "reopen",
+      "consumed": true,
+      "stop_helper_returncode": 0,
+      "stopped_utc": "2026-10-22T16:33:23Z"
+    },
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-september-control-reopen-skipped.tar.gz",
+      "sha256": "ea3998a69dbbb7acc5075db4ccc8a0e1500e3e7a5f7fc9fa771385d36cc21f4a",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b"
+    },
+    "cleanup": {
+      "state": "PASS",
+      "namespace": "axiom-september-control-a5b.20261022",
+      "started_utc": "2026-10-22T16:35:10Z",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-september-control-reopen-skipped.tar.gz",
+        "sha256": "ea3998a69dbbb7acc5075db4ccc8a0e1500e3e7a5f7fc9fa771385d36cc21f4a",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b"
+      },
+      "removed_entries": 23347,
+      "retained_entries": 5905,
+      "retained_allocated_bytes": 184707710976,
+      "other_files_unchanged": true,
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-22T16:35:15Z"
+    },
+    "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/september-control-assessment.json"
+  },
+  "qualification": {
+    "state": "PASS",
+    "pid": 1888089,
+    "steps": [
+      {
+        "name": "verify-old-policy",
+        "argv": [
+          "python3",
+          "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/verify_old_policy.py"
+        ],
+        "returncode": 0,
+        "seconds": 15.378316953312606
+      },
+      {
+        "name": "diff-check",
+        "argv": [
+          "git",
+          "diff",
+          "--check"
+        ],
+        "returncode": 0,
+        "seconds": 0.015599132049828768
+      },
+      {
+        "name": "build-release",
+        "argv": [
+          "cmake",
+          "--build",
+          "/mnt/ebs-archive/axiom-durability-build",
+          "-j4",
+          "--target",
+          "test_rolling_sizing",
+          "test_scan_fold_policy",
+          "test_rolling_bottom",
+          "test_rolling_resident_fold",
+          "test_grouped_scan_fold",
+          "test_preterminal_fold",
+          "test_preterminal_fold_policy",
+          "test_scan_fold_accounting",
+          "test_database_write_stalls",
+          "test_database_merge",
+          "test_transactions"
+        ],
+        "returncode": 0,
+        "seconds": 93.79245118796825
+      },
+      {
+        "name": "new-regression",
+        "argv": [
+          "ctest",
+          "--output-on-failure",
+          "-R",
+          "^rolling_size_distance$"
+        ],
+        "returncode": 0,
+        "seconds": 9.11143023474142
+      },
+      {
+        "name": "release-gates",
+        "argv": [
+          "ctest",
+          "--output-on-failure",
+          "-j4",
+          "-R",
+          "^(rolling_bottom(_no_carry)?|rolling_resident_fold|rolling_sizing(_crash)?|rolling_bottom_sibling_(growth|crash)|grouped_scan_.*|compaction_admission|preterminal_fold.*|scan_fold_(policy|accounting)|database_write_stalls.*|database_merge.*|transactions.*)$"
+        ],
+        "returncode": 0,
+        "seconds": 102.53593175113201
+      },
+      {
+        "name": "build-sanitizer",
+        "argv": [
+          "cmake",
+          "--build",
+          "/mnt/ebs-archive/axiom-durability-sanitizer",
+          "-j4",
+          "--target",
+          "test_rolling_sizing",
+          "test_scan_fold_policy",
+          "test_rolling_resident_fold",
+          "test_database_write_stalls",
+          "test_transactions"
+        ],
+        "returncode": 0,
+        "seconds": 69.76743929414079
+      },
+      {
+        "name": "sanitizer-gates",
+        "argv": [
+          "ctest",
+          "--output-on-failure",
+          "-j4",
+          "-R",
+          "^(rolling_size_distance|rolling_sizing_crash|rolling_bottom_sibling_(growth|crash)|rolling_resident_fold|scan_fold_policy|database_write_stalls.*|transactions.*)$"
+        ],
+        "returncode": 0,
+        "seconds": 113.17592034302652
+      }
+    ],
+    "current": "sanitizer-gates",
+    "utc": "2026-10-22T16:43:01.575435+00:00",
+    "scope": "Correctness only; representative A5B must pass before E or TX."
+  },
+  "old_core_regression": {
+    "state": "EXPECTED_REGRESSION_REPRODUCED",
+    "returncode": 1,
+    "reason": "The v23 engine selects the half-sized resident for mandatory rewriting despite a free destination slot.",
+    "core_sha256": "6894672000eab61cd4912029a3052d1040969c6f397d04cf333dec6572e00ad5",
+    "steps": [
+      {
+        "name": "compile-old-core",
+        "argv": [
+          "/usr/bin/c++",
+          "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+          "-I/home/ubuntu/axiom-pressure-service/include",
+          "-I/home/ubuntu/axiom-pressure-service/src",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+          "-I/home/ubuntu/axiom-pressure-service/lib/rinne/include",
+          "-Wall",
+          "-Wextra",
+          "-Wshadow",
+          "-Wformat=2",
+          "-Wcast-qual",
+          "-Wstrict-aliasing=2",
+          "-Wuninitialized",
+          "-Wmaybe-uninitialized",
+          "-O3",
+          "-DNDEBUG",
+          "-O3",
+          "-DNDEBUG",
+          "-fno-omit-frame-pointer",
+          "-g",
+          "-march=native",
+          "-std=gnu++17",
+          "-c",
+          "/home/ubuntu/axiom-pressure-service/tests/test_rolling_sizing.cpp",
+          "-o",
+          "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/old-core-regression.o"
+        ],
+        "returncode": 0,
+        "seconds": 5.3648329130373895
+      },
+      {
+        "name": "link-old-core",
+        "argv": [
+          "/usr/bin/c++",
+          "-Wall",
+          "-Wextra",
+          "-Wshadow",
+          "-Wformat=2",
+          "-Wcast-qual",
+          "-Wstrict-aliasing=2",
+          "-Wuninitialized",
+          "-Wmaybe-uninitialized",
+          "-O3",
+          "-DNDEBUG",
+          "-O3",
+          "-DNDEBUG",
+          "-fno-omit-frame-pointer",
+          "-g",
+          "-march=native",
+          "-Wl,--wrap=fsync",
+          "-Wl,--wrap=_ZNSt10filesystem6removeERKNS_7__cxx114pathERSt10error_code",
+          "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/old-core-regression.o",
+          "-o",
+          "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/old-core-regression",
+          "libaxiom_core.a",
+          "_deps/abseil-build/absl/strings/libabsl_cord.a",
+          "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+          "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+          "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+          "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+          "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+          "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+          "_deps/abseil-build/absl/hash/libabsl_hash.a",
+          "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+          "_deps/abseil-build/absl/hash/libabsl_city.a",
+          "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+          "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+          "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+          "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+          "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+          "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+          "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+          "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+          "_deps/abseil-build/absl/time/libabsl_time.a",
+          "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+          "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+          "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+          "_deps/abseil-build/absl/strings/libabsl_strings.a",
+          "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+          "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+          "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+          "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+          "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+          "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+          "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+          "_deps/abseil-build/absl/base/libabsl_base.a",
+          "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+          "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+          "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+          "-lrt",
+          "_deps/zstd-build/lib/libzstd.a",
+          "lib/rinne/librinne_rt.a",
+          "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+          "/usr/lib/x86_64-linux-gnu/liburing.so"
+        ],
+        "returncode": 0,
+        "seconds": 3.823930715676397
+      },
+      {
+        "name": "old-core-regression",
+        "argv": [
+          "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/old-core-regression",
+          "--size-distance"
+        ],
+        "returncode": 1,
+        "seconds": 5.740423594601452
+      }
+    ]
+  },
+  "prepared_tx": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v24/plan.json",
+  "benchmark_build": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/benchmark-build.json",
+  "active_candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b",
+    "status": {
+      "state": "RUNNING",
+      "unit": "axiom-ycsb-eval-static-e5b-geometric-size-v24.service",
+      "controller_pid": 1957702,
+      "started_utc": "2026-10-22T17:23:47Z"
+    },
+    "native_identity": {
+      "native_pid": 1957749,
+      "native_start_ticks": 310023326
+    },
+    "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b/tracked-service.status"
+  },
+  "partial_measurements": {
+    "source": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-v24-load-at-2500000000.json",
+    "state": "PARTIAL_NOT_ACCEPTED",
+    "loaded_records": 2500000000,
+    "candidate_seconds_approx": 677.3286622598723,
+    "v23_seconds_approx": 706.860464806921,
+    "candidate_device_bytes_sampled": 3264771129344,
+    "v23_device_bytes_sampled": 3441056292864,
+    "finding": "Two unnecessary resident rewrites (2.88GB and23.09GB) absent; small5.83GB resident still merged. Upper-level input1.039TB vs1.071TB. Whole-run performance and E/TX remain unverified."
+  },
+  "phase": "E_LOAD",
+  "completed_load": {
+    "records": 5000000000,
+    "ops_s": 3204970,
+    "seconds": 1560.07,
+    "previous_v23_ops_s": 3123920,
+    "device_io_bytes_sampled": 7646422765568,
+    "previous_v23_device_io_bytes_sampled": 7937924202496,
+    "comparison": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-v24-load-at-5000000000.json",
+    "status": "Load measured; A workload/cleanup/reopen and acceptance still pending."
+  },
+  "completed_a": {
+    "acceptance": {
+      "state": "ACCEPTED",
+      "utc": "2026-10-22T17:23:47.501497+00:00",
+      "scope": "A only. E and synchronous TX still unverified.",
+      "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-v24-a5b-assessment.json",
+      "workload_ops_s": 1583960,
+      "load_ops_s": 3204970,
+      "peak_rss_kib": 8742352,
+      "basis": [
+        "Workload throughput is within -0.08% to +0.35% of the two accepted v23 runs; 2.13% below the fresh September control.",
+        "Load throughput improves 2.59% versus v23 full, with total load/workload/cleanup time 1.87% lower and device I/O 3.09% lower.",
+        "Native and reopen exit0; read errors zero; memory/sharing checks PASS; evidence archived and only the child database removed."
+      ],
+      "limitations": [
+        "Peak RSS +1.32% versus v23 full; settled routing memory +116MB, mainly chunk/topology allocation. Main route buffers slightly smaller.",
+        "Load remains 7.58% below September. Geometric policy reduces unnecessary work but does not close the full gap.",
+        "No E/TX or full-matrix performance claim."
+      ],
+      "next": "E5B, then synchronous TX; full5B A-F only after all three succeed."
+    },
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-geometric-size-v24-completed.tar.gz",
+      "sha256": "9d7164468d36f42d5c6f56d99c488e4a3c1399acffc4a3972c80701ba6d41efb",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/a5b"
+    },
+    "deletion": {
+      "state": "PASS",
+      "namespace": "axiom-ycsb-a5b-geometric-v24.20261022",
+      "removed_entries": 24417,
+      "other_files_unchanged": true,
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-geometric-size-v24-completed.tar.gz",
+        "sha256": "9d7164468d36f42d5c6f56d99c488e4a3c1399acffc4a3972c80701ba6d41efb",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/a5b"
+      }
+    },
+    "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-v24-a5b-assessment.json"
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "rows": [
+    {
+      "workload": "A",
+      "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "ops_s": 1621390.0,
+      "load_ops_s": 3474080.0,
+      "load_seconds": 1439.23,
+      "workload_seconds": 616.755,
+      "cleanup_seconds": 9.65867,
+      "peak_rss_kib": 9069712,
+      "durability": "wal_off",
+      "target_fpr": 0.025,
+      "pressure_scheduler": "off",
+      "validation": "PASS",
+      "receipts": {
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/summary.json": "ce55ea19fdb4a3b63169f2121bad5bc7522ab28af82ffe896746cc047ef20214",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/command.txt": "16579d7cebbf48f5c6955d5b9ab0b4bd351f5742cdedd95d26c0434a5b3d26ba",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/environment.txt": "3a673c6a68f3ed85bfee0c2dd8e5876e603656f8fd5d7f36723a2db0d42d292d"
+      }
+    },
+    {
+      "workload": "B",
+      "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/B",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "ops_s": 922971.0,
+      "load_ops_s": 3430500.0,
+      "load_seconds": 1457.51,
+      "workload_seconds": 1083.46,
+      "cleanup_seconds": 9.23469,
+      "peak_rss_kib": 8908636,
+      "durability": "wal_off",
+      "target_fpr": 0.025,
+      "pressure_scheduler": "off",
+      "validation": "PASS",
+      "receipts": {
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/B/summary.json": "5621bf628f7f34bdf28278c834361151968cd20d2653a5e5340229ef0202a99f",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/B/command.txt": "aa1eac968b3f9ca38a4583797e5311f2854a464017113ef317468cf4f2fe4c24",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/B/environment.txt": "3a673c6a68f3ed85bfee0c2dd8e5876e603656f8fd5d7f36723a2db0d42d292d"
+      }
+    },
+    {
+      "workload": "C",
+      "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/C",
+      "records": 5000000000,
+      "operations": 500000000,
+      "ops_s": 786100.0,
+      "load_ops_s": 3453460.0,
+      "load_seconds": 1447.83,
+      "workload_seconds": 636.051,
+      "cleanup_seconds": 10.1318,
+      "peak_rss_kib": 8854368,
+      "durability": "wal_off",
+      "target_fpr": 0.025,
+      "pressure_scheduler": "off",
+      "validation": "PASS",
+      "receipts": {
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/C/summary.json": "03a4580c3a552aa94b117baac75677449e6a789112f79dbd1a622f50531ede95",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/C/command.txt": "a95aa779183184484dcfd51f475deceeab387278ba9ad8b88e4294bdbdfa8479",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/C/environment.txt": "3a673c6a68f3ed85bfee0c2dd8e5876e603656f8fd5d7f36723a2db0d42d292d"
+      }
+    },
+    {
+      "workload": "D",
+      "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/D",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "ops_s": 1176240.0,
+      "load_ops_s": 3441970.0,
+      "load_seconds": 1452.65,
+      "workload_seconds": 850.166,
+      "cleanup_seconds": 10.405,
+      "peak_rss_kib": 8895576,
+      "durability": "wal_off",
+      "target_fpr": 0.025,
+      "pressure_scheduler": "off",
+      "validation": "PASS",
+      "receipts": {
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/D/summary.json": "e917145e448e3079c5ff1d7ed180dfa3129c5f3ac9f276e326d73a60877d28ef",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/D/command.txt": "16b02814325739bd9649588cc1647271cacaba22ef231a19177a0cf63e6f6543",
+        "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/D/environment.txt": "3a673c6a68f3ed85bfee0c2dd8e5876e603656f8fd5d7f36723a2db0d42d292d"
+      }
+    },
+    {
+      "workload": "E",
+      "packet": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E",
+      "records": 5000000000,
+      "operations": 200000000,
+      "ops_s": 169158.0,
+      "load_ops_s": 3358560.0,
+      "load_seconds": 1488.73,
+      "workload_seconds": 1182.32,
+      "cleanup_seconds": 6.52657,
+      "peak_rss_kib": 8900692,
+      "durability": "wal_off",
+      "target_fpr": 0.025,
+      "pressure_scheduler": "off",
+      "validation": "PASS",
+      "receipts": {
+        "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E/summary.json": "ba922c7006704cdf13a942866ea6355256ba2cdb056ede5ea286ef96b0e88133",
+        "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E/command.txt": "c3bc23b8598d57903d2bfd935674c30c1738808f257db2e3882962d1900889d2",
+        "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E/environment.txt": "3a673c6a68f3ed85bfee0c2dd8e5876e603656f8fd5d7f36723a2db0d42d292d"
+      }
+    },
+    {
+      "workload": "F",
+      "packet": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/F",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "ops_s": 837992.0,
+      "load_ops_s": 3425440.0,
+      "load_seconds": 1459.67,
+      "workload_seconds": 1193.33,
+      "cleanup_seconds": 9.54091,
+      "peak_rss_kib": 9076936,
+      "durability": "wal_off",
+      "target_fpr": 0.025,
+      "pressure_scheduler": "off",
+      "validation": "PASS",
+      "receipts": {
+        "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/F/summary.json": "04c91b6f69d2f1df366e4434b1ef561e360ef9e502fcfbb53b2a10a3e984b7d8",
+        "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/F/command.txt": "6cb4ec36aa912ac4b8e3bd3a58a5a7c3ccb94313a138baad7c4d633f0d367586",
+        "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/F/environment.txt": "3a673c6a68f3ed85bfee0c2dd8e5876e603656f8fd5d7f36723a2db0d42d292d"
+      }
+    }
+  ],
+  "caveats": [
+    "Original September 23 Axiom results; independent random streams and single trials.",
+    "Pressure scheduler OFF and FPR2.5%; current authorized settings are pressure ON and FPR5%.",
+    "Preserve full measured load/workload/cleanup and whole-process RSS; no current pending result is replaced by an acceptance arm."
+  ]
+}

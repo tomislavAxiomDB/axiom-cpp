@@ -1,0 +1,162 @@
+{
+  "capacity": {
+    "by_phase_and_destination": {
+      "load/L1": {
+        "parsed_plans": 818,
+        "input_bytes": 679353491456,
+        "completed_jobs": 819
+      },
+      "load/L2": {
+        "parsed_plans": 105,
+        "input_bytes": 687237943296,
+        "completed_jobs": 105
+      },
+      "load/L3": {
+        "parsed_plans": 16,
+        "input_bytes": 727411187712,
+        "completed_jobs": 16
+      },
+      "load/L4": {
+        "parsed_plans": 4,
+        "input_bytes": 729079775232,
+        "completed_jobs": 4
+      },
+      "load/L5": {
+        "parsed_plans": 1,
+        "input_bytes": 455861927936,
+        "completed_jobs": 1
+      },
+      "workload/L1": {
+        "parsed_plans": 64,
+        "input_bytes": 39221764096,
+        "completed_jobs": 64
+      },
+      "workload/L2": {
+        "parsed_plans": 8,
+        "input_bytes": 36237402112,
+        "completed_jobs": 8
+      },
+      "workload/L3": {
+        "parsed_plans": 1,
+        "input_bytes": 46678093824,
+        "completed_jobs": 1
+      }
+    },
+    "repaired_split_records": [],
+    "unresolved_split_records": [],
+    "scope": "Input SST page bytes counted once per planned merge. Completed-job lines independently check coverage; jobs may complete in a later phase. Interleaved logs can leave unresolved records."
+  },
+  "control": {
+    "by_phase_and_destination": {
+      "load/L1": {
+        "parsed_plans": 945,
+        "input_bytes": 676604850176,
+        "completed_jobs": 944
+      },
+      "load/L2": {
+        "parsed_plans": 121,
+        "input_bytes": 683531104256,
+        "completed_jobs": 121
+      },
+      "load/L3": {
+        "parsed_plans": 19,
+        "input_bytes": 763310637056,
+        "completed_jobs": 18
+      },
+      "load/L4": {
+        "parsed_plans": 4,
+        "input_bytes": 620083036160,
+        "completed_jobs": 4
+      },
+      "load/L5": {
+        "parsed_plans": 1,
+        "input_bytes": 389315473408,
+        "completed_jobs": 1
+      },
+      "workload/L3": {
+        "parsed_plans": 1,
+        "input_bytes": 25182908416,
+        "completed_jobs": 2
+      },
+      "workload/L1": {
+        "parsed_plans": 72,
+        "input_bytes": 39627456512,
+        "completed_jobs": 72
+      },
+      "workload/L2": {
+        "parsed_plans": 9,
+        "input_bytes": 34584408064,
+        "completed_jobs": 9
+      }
+    },
+    "repaired_split_records": [
+      {
+        "out": 57,
+        "line": 259428,
+        "phase": "load",
+        "continuation_line": 259429,
+        "input_bytes": 182423334912
+      }
+    ],
+    "unresolved_split_records": [],
+    "scope": "Input SST page bytes counted once per planned merge. Completed-job lines independently check coverage; jobs may complete in a later phase. Interleaved logs can leave unresolved records."
+  },
+  "september": {
+    "by_phase_and_destination": {
+      "load/L1": {
+        "parsed_plans": 832,
+        "input_bytes": 653152235520,
+        "completed_jobs": 834
+      },
+      "load/L2": {
+        "parsed_plans": 109,
+        "input_bytes": 674421964800,
+        "completed_jobs": 108
+      },
+      "load/L3": {
+        "parsed_plans": 16,
+        "input_bytes": 703746437120,
+        "completed_jobs": 16
+      },
+      "load/L4": {
+        "parsed_plans": 4,
+        "input_bytes": 629679464448,
+        "completed_jobs": 4
+      },
+      "load/L5": {
+        "parsed_plans": 1,
+        "input_bytes": 401312968704,
+        "completed_jobs": 1
+      },
+      "workload/L2": {
+        "parsed_plans": 8,
+        "input_bytes": 33044504576,
+        "completed_jobs": 9
+      },
+      "workload/L1": {
+        "parsed_plans": 64,
+        "input_bytes": 37854199808,
+        "completed_jobs": 64
+      },
+      "workload/L3": {
+        "parsed_plans": 1,
+        "input_bytes": 40829157376,
+        "completed_jobs": 1
+      }
+    },
+    "repaired_split_records": [],
+    "unresolved_split_records": [
+      {
+        "out": 33,
+        "line": 55313,
+        "phase": "load"
+      },
+      {
+        "out": 32,
+        "line": 266922,
+        "phase": "load"
+      }
+    ],
+    "scope": "Input SST page bytes counted once per planned merge. Completed-job lines independently check coverage; jobs may complete in a later phase. Interleaved logs can leave unresolved records."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-ycsb-a5b-pipeline-4x-v36.20261025",
+  "removed_entries": 24285,
+  "other_files_unchanged": true,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-pipeline-4x-v36-completed.tar.gz",
+    "sha256": "3d67a19e4a76da293b61e4027764a91aeeca76359bb02e55027bb9c565db0a09",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-4x-v36/a5b"
+  }
+}

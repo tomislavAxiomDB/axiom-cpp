@@ -1,0 +1,11 @@
+{
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v18-completed.tar.gz",
+  "sha256": "a1247745c63cff31e11392251407f76c4d332420900a1f1fc936686cda81170f",
+  "all_files_verified": true,
+  "correctness": "PASS",
+  "performance": "FAILED_REQUIREMENT",
+  "committed_s": 60575.063856294626,
+  "vs_retained_percent": -26.003715810394677,
+  "peak_rss_kib": 5471484,
+  "database_retained": true
+}

@@ -1,0 +1,322 @@
+{
+  "utc": "2026-10-22T18:46:24.874321+00:00",
+  "objective": "Reduce load CPU and unnecessary merge I/O while preserving A/E/synchronous TX, then complete fresh5B A-F.",
+  "latest_direction": "User explicitly ordered current run killed. Exact stop request2026-10-22T18:44:57Z consumed against controller2009329/native2009384.",
+  "candidate": "caller-measurement-v25",
+  "state": "A5B_STOPPED_BY_USER",
+  "decision": "/mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/decision.json",
+  "implementation": "Skip caller wall/CPU clocks only for immutable pressure scheduler mode, which consumes exact active gauge and bypasses idle-time rate law. Other scheduler modes retain exact timing. No sampling, thresholds or benchmark configuration changes.",
+  "active_predecessor": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b",
+    "unit": "axiom-ycsb-eval-static-e5b-geometric-size-v24.service",
+    "controller_pid": 1957702,
+    "measured_native_pid": 1957749,
+    "measured_native_start_ticks": 310023326,
+    "reopen_native_pid": 1999615,
+    "reopen_native_start_ticks": 310301766,
+    "state": "COMPLETE_PRESERVED",
+    "load_ops_s": 3220490,
+    "workload_ops_s": 164587,
+    "peak_rss_kib": 8591144,
+    "note": "No stop request applies. Current engine files unchanged until this controller passes and exits.",
+    "reopen": "PASS",
+    "acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b/acceptance.json",
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-geometric-size-v24-completed.tar.gz",
+      "sha256": "db1fb7eb2cef6b8bd5ad2ec032ef8c71fe5a30418291a87e14ac3d1a7ee6aef1",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b"
+    },
+    "deletion": {
+      "state": "PASS",
+      "namespace": "axiom-ycsb-e5b-geometric-v24.20261022",
+      "removed_entries": 22895,
+      "other_files_unchanged": true,
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-geometric-size-v24-completed.tar.gz",
+        "sha256": "db1fb7eb2cef6b8bd5ad2ec032ef8c71fe5a30418291a87e14ac3d1a7ee6aef1",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b"
+      }
+    }
+  },
+  "continuation": {
+    "unit": "axiom-caller-measurement-v25-after-e.service",
+    "pid": 1999738,
+    "start_ticks": 310308353,
+    "status": "/mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/continuation-status.json",
+    "steps": [
+      "Wait for exact E PASS and controller exit",
+      "Assess and preserve E",
+      "Guarded candidate application",
+      "release and sanitizer checks",
+      "frozen v25 YCSB build",
+      "A5B only"
+    ],
+    "state": "INACTIVE_MAINPID_ZERO_VERIFIED"
+  },
+  "superseded": "v24 A/E accepted; its TX superseded by v25. v25 A interrupted at user direction; E/TX never launched.",
+  "next": "No replacement launched. Preserve uncommitted work and review; interrupted namespace remains for guarded cleanup before any next run. Parent load/A/E/TX improvement and fresh5B A-F remain unfinished.",
+  "unresolved": [
+    "Load reservation causes smaller batches and more jobs; do not weaken memory accounting.",
+    "Extra merge-partition CPU not yet causally attributed; typed-record re-encoding is a source-level lead, not a measured attribution.",
+    "Current v24 E throughput -2.6% versus v23; complete result preserved for comparison.",
+    "Client/unnamed-thread CPU declines about10%, but totalCPU rises5% and load is6-7% slower at matched1-1.5B prefixes. Planned work and actual I/O are similar. No throughput-win claim."
+  ],
+  "configuration": "Exact current5B A/E pressureON,FPR5%,rollingON,WALOFF,sharingON; original synchronous TX; all resource and storage settings unchanged.",
+  "qualification": {
+    "state": "PASS",
+    "pid": 1999861,
+    "steps": [
+      {
+        "name": "diff-check",
+        "argv": [
+          "git",
+          "diff",
+          "--check"
+        ],
+        "returncode": 0,
+        "seconds": 0.018482577987015247
+      },
+      {
+        "name": "build-release",
+        "argv": [
+          "cmake",
+          "--build",
+          "/mnt/ebs-archive/axiom-durability-build",
+          "-j4",
+          "--target",
+          "test_caller_slack",
+          "test_optional_compaction_io",
+          "test_io_scheduler_pressure",
+          "test_database_write_stalls",
+          "test_transactions",
+          "test_wal_durability"
+        ],
+        "returncode": 0,
+        "seconds": 61.277937069069594
+      },
+      {
+        "name": "release-gates",
+        "argv": [
+          "ctest",
+          "--output-on-failure",
+          "-j4",
+          "-R",
+          "^(caller_slack|optional_compaction_io|io_scheduler_pressure|database_write_stalls.*|transactions.*|wal_durability)$"
+        ],
+        "returncode": 0,
+        "seconds": 7.061546633951366
+      },
+      {
+        "name": "build-sanitizer",
+        "argv": [
+          "cmake",
+          "--build",
+          "/mnt/ebs-archive/axiom-durability-sanitizer",
+          "-j4",
+          "--target",
+          "test_caller_slack",
+          "test_optional_compaction_io",
+          "test_io_scheduler_pressure",
+          "test_database_write_stalls",
+          "test_transactions",
+          "test_wal_durability"
+        ],
+        "returncode": 0,
+        "seconds": 76.11406367504969
+      },
+      {
+        "name": "sanitizer-gates",
+        "argv": [
+          "ctest",
+          "--output-on-failure",
+          "-j4",
+          "-R",
+          "^(caller_slack|optional_compaction_io|io_scheduler_pressure|database_write_stalls.*|transactions.*|wal_durability)$"
+        ],
+        "returncode": 0,
+        "seconds": 14.620569359045476
+      }
+    ],
+    "applied_files": [
+      "include/caller_slack.h",
+      "include/database.h",
+      "src/database.cpp",
+      "tests/test_caller_slack.cpp",
+      "CMakeLists.txt"
+    ],
+    "utc": "2026-10-22T18:16:17.354024+00:00",
+    "current": "sanitizer-gates",
+    "scope": "Correctness only. A, E and synchronous TX performance remain unverified."
+  },
+  "reservation_diagnosis": "/mnt/nvme1/axiom-pressure-service.20261020/geometric-v24-memtable-reservation-diagnosis.json",
+  "active_candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-caller-measurement-v25/a5b",
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-caller-measurement-v25.service",
+    "controller_pid": 2009329,
+    "started_utc": "2026-10-22T18:16:29Z",
+    "native_pid": 2009384,
+    "native_start_ticks": 310339513
+  },
+  "benchmark_build": {
+    "state": "PASS",
+    "steps": [
+      {
+        "name": "build-axiom_db",
+        "argv": [
+          "/usr/bin/c++",
+          "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+          "-DHDRMEASUREMENT",
+          "-I/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp",
+          "-I/home/ubuntu/axiom-pressure-service/include",
+          "-I/home/ubuntu/axiom-pressure-service/src",
+          "-I/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/HdrHistogram_c/include",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+          "-I/home/ubuntu/axiom-pressure-service/lib/rinne/include",
+          "-O3",
+          "-DNDEBUG",
+          "-std=gnu++17",
+          "-c",
+          "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/axiom/axiom_db.cc",
+          "-o",
+          "/mnt/ebs-archive/axiom-caller-measurement-v25-bin/axiom_db.cc.o"
+        ],
+        "returncode": 0,
+        "seconds": 4.137375715188682
+      },
+      {
+        "name": "build-memory_ledger",
+        "argv": [
+          "/usr/bin/c++",
+          "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+          "-DHDRMEASUREMENT",
+          "-I/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp",
+          "-I/home/ubuntu/axiom-pressure-service/include",
+          "-I/home/ubuntu/axiom-pressure-service/src",
+          "-I/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/HdrHistogram_c/include",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+          "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+          "-I/home/ubuntu/axiom-pressure-service/lib/rinne/include",
+          "-O3",
+          "-DNDEBUG",
+          "-std=gnu++17",
+          "-c",
+          "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/axiom/memory_ledger.cc",
+          "-o",
+          "/mnt/ebs-archive/axiom-caller-measurement-v25-bin/memory_ledger.cc.o"
+        ],
+        "returncode": 0,
+        "seconds": 2.879959971178323
+      },
+      {
+        "name": "link-ycsb",
+        "argv": [
+          "/usr/bin/c++",
+          "-O3",
+          "-DNDEBUG",
+          "CMakeFiles/ycsb.dir/core/acknowledged_counter_generator.cc.o",
+          "CMakeFiles/ycsb.dir/core/basic_db.cc.o",
+          "CMakeFiles/ycsb.dir/core/core_workload.cc.o",
+          "CMakeFiles/ycsb.dir/core/db_factory.cc.o",
+          "CMakeFiles/ycsb.dir/core/measurements.cc.o",
+          "CMakeFiles/ycsb.dir/core/offered_driver.cc.o",
+          "CMakeFiles/ycsb.dir/core/phase_driver.cc.o",
+          "CMakeFiles/ycsb.dir/core/phase_metrics.cc.o",
+          "CMakeFiles/ycsb.dir/core/ycsbc.cc.o",
+          "/mnt/ebs-archive/axiom-caller-measurement-v25-bin/axiom_db.cc.o",
+          "/mnt/ebs-archive/axiom-caller-measurement-v25-bin/memory_ledger.cc.o",
+          "-o",
+          "/mnt/ebs-archive/axiom-caller-measurement-v25-bin/ycsb",
+          "/mnt/ebs-archive/axiom-durability-build/libaxiom_core.a",
+          "/usr/lib/x86_64-linux-gnu/libz.so",
+          "HdrHistogram_c/src/libhdr_histogram_static.a",
+          "_deps/abseil-build/absl/strings/libabsl_cord.a",
+          "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+          "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+          "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+          "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+          "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+          "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+          "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+          "_deps/abseil-build/absl/hash/libabsl_hash.a",
+          "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+          "_deps/abseil-build/absl/hash/libabsl_city.a",
+          "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+          "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+          "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+          "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+          "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+          "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+          "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+          "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+          "_deps/abseil-build/absl/time/libabsl_time.a",
+          "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+          "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+          "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+          "_deps/abseil-build/absl/strings/libabsl_strings.a",
+          "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+          "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+          "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+          "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+          "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+          "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+          "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+          "_deps/abseil-build/absl/base/libabsl_base.a",
+          "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+          "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+          "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+          "-lrt",
+          "_deps/zstd-build/lib/libzstd.a",
+          "axiom-build/lib/rinne/librinne_rt.a",
+          "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+          "/usr/lib/x86_64-linux-gnu/liburing.so",
+          "/usr/lib/x86_64-linux-gnu/libz.so",
+          "-lm",
+          "-lrt"
+        ],
+        "returncode": 0,
+        "seconds": 4.061707032844424
+      }
+    ],
+    "utc": "2026-10-22T18:16:28.937848+00:00",
+    "current": "link-ycsb",
+    "binaries": {
+      "/mnt/ebs-archive/axiom-caller-measurement-v25-bin/ycsb": "b76a669c4acd43eba7b3eb635c089b7338181958b94110a8a25cbb718607d094"
+    },
+    "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v25-manifest.json",
+    "qualification": "/mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/qualification-status.json",
+    "cores": {
+      "/mnt/ebs-archive/axiom-durability-build/libaxiom_core.a": "9a6b0b29298e80786798b20ac536fc005264e88d08532f4f9165d7d5b169d17c"
+    },
+    "profile_notes": "Preserved instrumented YCSB core and unchanged shared YCSB generator and measurement objects. TX build deferred until after A and E acceptance. No new benchmark settings."
+  },
+  "load_investigation": "/mnt/nvme1/axiom-pressure-service.20261020/caller-v25-load-investigation.json",
+  "latest_investigation_utc": "2026-10-22T18:41:58.813256+00:00",
+  "latest_investigation": {
+    "same_record": "caller-v25-load-at-2500000000.json",
+    "fast_intervals": "caller-v25-fast-intervals.json",
+    "profile": "caller-v25-load-investigation.json",
+    "record_copy_review": "caller-v25-record-copy-review.json",
+    "user_direction": "Explain why extra compaction record copy was introduced and whether necessary; careful read requested. Answer: Oct6 typed metadata re-encoding required under current format; intermediate payload copy unnecessary, existing flush writer already emits slices. Review only, no engine change.",
+    "remaining": "v25 A still running; no stop applies. A/E/TX acceptance and full5B A-F remain outstanding. Do not silently add a new optimization ahead of required checks."
+  },
+  "stop_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/caller-v25-a-stop-receipt.json",
+  "interrupted_archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-caller-measurement-v25-interrupted.tar.gz",
+    "sha256": "522998f819afbeb1a170a998573c6cdb269bda9ccc942281148f7997f0fa0b72",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-caller-measurement-v25/a5b"
+  },
+  "namespace_retained": "axiom-ycsb-a5b-caller-v25.20261022",
+  "active_run": null
+}

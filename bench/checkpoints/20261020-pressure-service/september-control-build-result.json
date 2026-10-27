@@ -1,0 +1,21 @@
+{
+  "state": "PASS",
+  "finished_utc": "2026-10-22T15:47:18.138626+00:00",
+  "base_commit": "a2de03af10930fe208f1beaa5939a3ff6b76b1ae",
+  "original_binary_sha256": "124572f07efedae7ad9dc9fa1d5a1d0cb050d850b3aa493011151fe618674174",
+  "binaries": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/september-control/build/ycsb": "47b06ae7ad7645166c9c5d2df3aa3a6da6313ba58c7c089d9301df6dc1426a11",
+    "/mnt/nvme1/axiom-pressure-service.20261020/september-control/build/axiom-build/axiom-storage": "57ea4bc507c41d5d2588a5285ace2269c21cb9bc7a00013b6f3828bfb6751480",
+    "/mnt/nvme1/axiom-pressure-service.20261020/september-control/build/namespace-delete": "ebb40ba020eaa7fa753b74bf3a21ad143afbcb7354ba3d8dba06b167f72dac9a"
+  },
+  "core_sha256": "48507e6582c438ae8c55e50e2d5538db23848656e732472bff033726137e9a03",
+  "engine_source_unchanged_from_september": true,
+  "original_compile_flags_matched": true,
+  "changed_harness_files": {
+    "third_party/YCSB-cpp/axiom/axiom_db.cc": "2ea49f1411cc92076425e402a37f31f4ac8b3bc386c528539cf2908b5d408d51",
+    "third_party/YCSB-cpp/axiom/axiom_db.h": "4b5c6d02e8f75b5127a9eaf91827e1a8a835c3271e57618bfbcfc9b3568757af"
+  },
+  "patch": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/benchmark-namespace-only.patch",
+  "historical_qualification": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/qualified-gates.log",
+  "scope": "Restored September engine plus isolated database-name support in YCSB wrapper. Namespace check still required before representative launch."
+}

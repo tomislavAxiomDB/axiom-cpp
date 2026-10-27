@@ -1,0 +1,46 @@
+{
+  "utc": "2026-10-22T20:06:22.584727+00:00",
+  "state": "A5B_LOAD_RUNNING",
+  "parent": "Restore load/A performance, preserve E and original synchronous TX, then full5B A-F.",
+  "evidence": "v26 10s99Hz profile:957 of5832 partition samples contain page-fault handling whose first engine frame is output page header. Completed output buffers explicitly MADV_DONTNEED after each1MiB write. v25 also shows693/4125 partition samples in user fault handling; this is not proof of the v24-v25 CPU regression cause.",
+  "dependency": "producer fills buffer -> Submit -> sequential writer completes I/O -> clears or discards buffer -> returns buffer -> next fill. Reuse removes discard/refault between writes; existing Drain still waits before fsync/close/publication and discards only free buffers.",
+  "change": "Select existing kReuseUntilDrain for compaction. Same buffer counts/sizes, worker counts, device requests, memory reservations, publication, retry and durability. Extend existing reuse ownership/residency checks to kCompactWrite.",
+  "bounds": "8x1MiB per range, explicitly reserved at compaction.cpp9184; executor8workers limits active ranges to8. Keep unused suffix untouched. Drain at SST boundaries releases idle pages; destructor unmaps all buffers.",
+  "acceptance": [
+    "Existing output byte, zero-tail, partial-write, held-buffer, rollover, retry tests pass for compaction class.",
+    "Real compaction typed sequence/history/large records plus reopen/recovery and existing memory-bound checks pass.",
+    "Representative original-profile load/A improves against retained baselines; keep full RSS/I/O/cleanup. E and original synchronous TX follow accepted A."
+  ],
+  "active_v26": {
+    "native_pid": 2094608,
+    "native_start_ticks": 310747938
+  },
+  "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-compaction-buffer-reuse-v27/a5b/tracked-service.status",
+  "no_stop_applies": true,
+  "base_sha256": {
+    "src/compaction.cpp": "0579666c126ed2eb591ef90628ba90d07f55ce481855ca2729df7fcc0bde87d4",
+    "tests/test_async_page_writer.cpp": "9fec4cba1c9778394af98a787aece2a5025bdf3d26efbeefe9da9b158249ba56"
+  },
+  "remaining_regression_question": "v25 background CPU increase despite unchanged background implementations; no causality claim from page-fault profile.",
+  "next": "Monitor5Bload recovery against retained v24/v26/September load CPU/I/O/throughput. No stop applies to v27. A must be healthy before E, original synchronousTX, full5BA-F.",
+  "stop_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/slices-v26-a-stop-receipt.json",
+  "benchmark_running": true,
+  "active_v26_state": "STOPPED_BY_USER",
+  "qualification_unit": "axiom-compaction-buffer-reuse-v27-qualification.service",
+  "continuation_unit": "axiom-compaction-buffer-reuse-v27-after-qualification.service",
+  "continuation_pid": 2150160,
+  "release": "19/19 PASS in25.97s",
+  "active": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-compaction-buffer-reuse-v27.service",
+    "controller_pid": 2161290,
+    "started_utc": "2026-10-22T20:05:03Z"
+  },
+  "native": {
+    "native_pid": 2161337,
+    "native_start_ticks": 310991031
+  },
+  "qualification": "release19/19 PASS25.97s, sanitizer19/19 PASS128.29s",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v27-manifest.json",
+  "v26_namespace": "Retired after verified archive. Original5905nodes/184707710976bytes unchanged."
+}

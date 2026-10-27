@@ -1,0 +1,30 @@
+{
+  "tx_profile": [
+    {
+      "field": "engines.axiom.memtable_bytes",
+      "before": 637534208,
+      "after": 1275068416
+    },
+    {
+      "field": "engines.axiom.write_buffer_bytes",
+      "before": 11960320,
+      "after": 23920640
+    }
+  ],
+  "E_capacity_properties": {
+    "axiom.memtable_pipeline_budget_bytes": [
+      637534208,
+      1275068416
+    ],
+    "axiom.memtable_bytes": [
+      11960320,
+      23920640
+    ]
+  },
+  "non_configuration_changes": [
+    "Fresh child namespaces and output/profile paths",
+    "Local exact two-capacity guards and read-only validator bindings",
+    "Distinct systemd units and archive/summary names"
+  ],
+  "unchanged": "Binary, engine/source/default configuration, workers/allocator, cache/sharing, rolling pressure, FPR 5%, WAL OFF for E and original synchronous TX, scales, operation mix, all inherited correctness and lifecycle checks."
+}

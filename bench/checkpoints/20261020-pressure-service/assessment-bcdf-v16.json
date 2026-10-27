@@ -1,0 +1,607 @@
+{
+  "state": "ALL_ORDERED_ARMS_COMPLETE",
+  "recorded_utc": "2026-10-21T00:45:58.077432+00:00",
+  "order": [
+    "B",
+    "C",
+    "D",
+    "F"
+  ],
+  "completed": [
+    "B",
+    "C",
+    "D",
+    "F"
+  ],
+  "results": {
+    "B": {
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "workload": "B",
+      "load": {
+        "seconds": 263.612,
+        "operations": 1000000000.0,
+        "ops_s": 3793450.0
+      },
+      "run": {
+        "seconds": 1157.99,
+        "operations": 1000000000.0,
+        "ops_s": 863569.0,
+        "cleanup_seconds": 2.14621
+      },
+      "load_run_cleanup_seconds": 1423.7482100000002,
+      "logical_operation_counts": {
+        "READ": 950005338,
+        "UPDATE": 49994662
+      },
+      "latency_us": {
+        "READ": {
+          "Count": 950005338.0,
+          "Max": 10846.21,
+          "Min": 0.71,
+          "Avg": 116.13,
+          "90": 213.25,
+          "99": 361.73,
+          "99.9": 481.02,
+          "99.99": 939.01
+        },
+        "UPDATE": {
+          "Count": 49994662.0,
+          "Max": 10592.25,
+          "Min": 0.65,
+          "Avg": 2.4,
+          "90": 3.7,
+          "99": 8.95,
+          "99.9": 17.17,
+          "99.99": 44.61
+        }
+      },
+      "latency_scope": "Per logical workload operation.",
+      "peak_rss_kib": 2088144,
+      "routing_bytes_excluding_fences": 1341837952,
+      "routing_bpe_excluding_fences": 10.510533558,
+      "settled_routing_metrics_status": "AVAILABLE",
+      "routing_quality_fully_assessed": true,
+      "shutdown_evidence": [
+        "[shutdown] joined monotonic_ns=2948399490442878 elapsed_ns=43549314 routing-requires-reopen=0 retained-workspaces=0 workspace-bytes=0 io-errno=0"
+      ],
+      "routing_suppression_evidence": [],
+      "routing_fpr": 0.047682,
+      "configured_fpr_target": 0.05,
+      "fpr_target_exceeded": false,
+      "routing_false_candidates": 49471,
+      "negative_probes": 1000000,
+      "routing_precision_levels": [
+        {
+          "level": "0",
+          "entries": "0",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "1",
+          "entries": "13387",
+          "bsp": "21",
+          "lookahead": "14",
+          "contract_k": "35",
+          "packed_bpe": "18",
+          "value_width_min": "14",
+          "value_width_max": "14",
+          "chunks": "2048"
+        },
+        {
+          "level": "2",
+          "entries": "0",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "3",
+          "entries": "0",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "4",
+          "entries": "515188848",
+          "bsp": "29",
+          "lookahead": "6",
+          "contract_k": "35",
+          "packed_bpe": "9",
+          "value_width_min": "4",
+          "value_width_max": "6",
+          "chunks": "524288"
+        },
+        {
+          "level": "5",
+          "entries": "0",
+          "bsp": "28",
+          "lookahead": "5",
+          "contract_k": "33",
+          "packed_bpe": "7",
+          "value_width_min": "5",
+          "value_width_max": "5",
+          "chunks": "262144"
+        },
+        {
+          "level": "6",
+          "entries": "387636096",
+          "bsp": "28",
+          "lookahead": "6",
+          "contract_k": "34",
+          "packed_bpe": "7",
+          "value_width_min": "6",
+          "value_width_max": "6",
+          "chunks": "262144"
+        },
+        {
+          "level": "7",
+          "entries": "106837411",
+          "bsp": "27",
+          "lookahead": "8",
+          "contract_k": "35",
+          "packed_bpe": "12",
+          "value_width_min": "8",
+          "value_width_max": "8",
+          "chunks": "131072"
+        },
+        {
+          "level": "8",
+          "entries": "11652391",
+          "bsp": "24",
+          "lookahead": "11",
+          "contract_k": "35",
+          "packed_bpe": "15",
+          "value_width_min": "11",
+          "value_width_max": "11",
+          "chunks": "16384"
+        }
+      ],
+      "final_runs_per_tier": "0,4,3,3,0,1",
+      "routing_memory_profiles_checked": 222,
+      "incomplete_profile_lines": 5,
+      "reopened_check_status": "PASS",
+      "reopen_and_read_check_seconds": 27.848217,
+      "reopen_timing_scope": "Entire separate reopen and 10000-read validation process, including close; not a pure Open duration.",
+      "archive": {
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-b-v16-completed.tar.gz",
+        "sha256": "0944e5ce99322e3cad8763707be4590836b368ee98fd8ce175529a171661ec8b",
+        "bytes": 29566245,
+        "catalog_sha256": "33fc047a66591af3e80652d3db411ec1b5271ccfd189bcf1c6ff85ff21b44d34"
+      },
+      "source_manifest_sha256": "d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4",
+      "comparison": null,
+      "comparison_limitation": "No matched retained v12/v15 B/C/D/F control identified. Historical 5B runs differ in scale and settings; no percentage speedup is claimed.",
+      "routing_limitation": null
+    },
+    "C": {
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "workload": "C",
+      "load": {
+        "seconds": 262.731,
+        "operations": 1000000000.0,
+        "ops_s": 3806170.0
+      },
+      "run": {
+        "seconds": 2088.75,
+        "operations": 1000000000.0,
+        "ops_s": 478756.0,
+        "cleanup_seconds": 2.30238
+      },
+      "load_run_cleanup_seconds": 2353.78338,
+      "logical_operation_counts": {
+        "READ": 1000000000
+      },
+      "latency_us": {
+        "READ": {
+          "Count": 1000000000.0,
+          "Max": 8921.09,
+          "Min": 1.26,
+          "Avg": 199.87,
+          "90": 263.42,
+          "99": 504.83,
+          "99.9": 1700.86,
+          "99.99": 3162.11
+        }
+      },
+      "latency_scope": "Per logical workload operation.",
+      "peak_rss_kib": 2138552,
+      "routing_bytes_excluding_fences": 1301663648,
+      "routing_bpe_excluding_fences": 10.413309184,
+      "settled_routing_metrics_status": "AVAILABLE",
+      "routing_quality_fully_assessed": true,
+      "shutdown_evidence": [
+        "[shutdown] joined monotonic_ns=2950903458968099 elapsed_ns=88789532 routing-requires-reopen=0 retained-workspaces=0 workspace-bytes=0 io-errno=0"
+      ],
+      "routing_suppression_evidence": [],
+      "routing_fpr": 0.049549,
+      "configured_fpr_target": 0.05,
+      "fpr_target_exceeded": false,
+      "routing_false_candidates": 50827,
+      "negative_probes": 1000000,
+      "routing_precision_levels": [
+        {
+          "level": "0",
+          "entries": "0",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "1",
+          "entries": "3557072",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "2",
+          "entries": "0",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "3",
+          "entries": "0",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "4",
+          "entries": "580088560",
+          "bsp": "30",
+          "lookahead": "5",
+          "contract_k": "35",
+          "packed_bpe": "8",
+          "value_width_min": "3",
+          "value_width_max": "5",
+          "chunks": "1048576"
+        },
+        {
+          "level": "5",
+          "entries": "0",
+          "bsp": "28",
+          "lookahead": "5",
+          "contract_k": "33",
+          "packed_bpe": "7",
+          "value_width_min": "5",
+          "value_width_max": "5",
+          "chunks": "262144"
+        },
+        {
+          "level": "6",
+          "entries": "385915104",
+          "bsp": "28",
+          "lookahead": "6",
+          "contract_k": "34",
+          "packed_bpe": "7",
+          "value_width_min": "6",
+          "value_width_max": "6",
+          "chunks": "262144"
+        },
+        {
+          "level": "7",
+          "entries": "0",
+          "bsp": "28",
+          "lookahead": "7",
+          "contract_k": "35",
+          "packed_bpe": "11",
+          "value_width_min": "6",
+          "value_width_max": "7",
+          "chunks": "262144"
+        },
+        {
+          "level": "8",
+          "entries": "30439264",
+          "bsp": "25",
+          "lookahead": "10",
+          "contract_k": "35",
+          "packed_bpe": "14",
+          "value_width_min": "10",
+          "value_width_max": "10",
+          "chunks": "32768"
+        }
+      ],
+      "final_runs_per_tier": "4,6,0,3,0,1",
+      "routing_memory_profiles_checked": 215,
+      "incomplete_profile_lines": 5,
+      "reopened_check_status": "PASS",
+      "reopen_and_read_check_seconds": 26.482481,
+      "reopen_timing_scope": "Entire separate reopen and 10000-read validation process, including close; not a pure Open duration.",
+      "archive": {
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-c-v16-completed.tar.gz",
+        "sha256": "716a16eeec7f0148a85dd9e71f6ff42201361cddf4f033448b259035f2c176e5",
+        "bytes": 29454889,
+        "catalog_sha256": "b59a55d738a2da29e704b26f41ac7a852233978b1101ac2224844d11173c5938"
+      },
+      "source_manifest_sha256": "d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4",
+      "comparison": null,
+      "comparison_limitation": "No matched retained v12/v15 B/C/D/F control identified. Historical 5B runs differ in scale and settings; no percentage speedup is claimed.",
+      "routing_limitation": null
+    },
+    "D": {
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "workload": "D",
+      "load": {
+        "seconds": 260.362,
+        "operations": 1000000000.0,
+        "ops_s": 3840810.0
+      },
+      "run": {
+        "seconds": 825.704,
+        "operations": 1000000000.0,
+        "ops_s": 1211090.0,
+        "cleanup_seconds": 2.25238
+      },
+      "load_run_cleanup_seconds": 1088.31838,
+      "logical_operation_counts": {
+        "INSERT": 50001637,
+        "READ": 949998363
+      },
+      "latency_us": {
+        "INSERT": {
+          "Count": 50001637.0,
+          "Max": 7507.97,
+          "Min": 0.63,
+          "Avg": 2.13,
+          "90": 2.57,
+          "99": 8.09,
+          "99.9": 17.95,
+          "99.99": 119.87
+        },
+        "READ": {
+          "Count": 949998363.0,
+          "Max": 10919.93,
+          "Min": 0.7,
+          "Avg": 82.53,
+          "90": 202.11,
+          "99": 271.36,
+          "99.9": 419.33,
+          "99.99": 1053.69
+        }
+      },
+      "latency_scope": "Per logical workload operation.",
+      "peak_rss_kib": 2061244,
+      "routing_bytes_excluding_fences": 1397280224,
+      "routing_bpe_excluding_fences": 10.645927966,
+      "settled_routing_metrics_status": "AVAILABLE",
+      "routing_quality_fully_assessed": true,
+      "shutdown_evidence": [
+        "[shutdown] joined monotonic_ns=2952157586590629 elapsed_ns=47936905 routing-requires-reopen=0 retained-workspaces=0 workspace-bytes=0 io-errno=0"
+      ],
+      "routing_suppression_evidence": [],
+      "routing_fpr": 0.068931,
+      "configured_fpr_target": 0.05,
+      "fpr_target_exceeded": true,
+      "routing_false_candidates": 71448,
+      "negative_probes": 1000000,
+      "routing_precision_levels": [
+        {
+          "level": "0",
+          "entries": "0",
+          "bsp": "23",
+          "lookahead": "12",
+          "contract_k": "35",
+          "packed_bpe": "16",
+          "value_width_min": "12",
+          "value_width_max": "12",
+          "chunks": "8192"
+        },
+        {
+          "level": "1",
+          "entries": "1311073",
+          "bsp": "22",
+          "lookahead": "13",
+          "contract_k": "35",
+          "packed_bpe": "17",
+          "value_width_min": "13",
+          "value_width_max": "13",
+          "chunks": "4096"
+        },
+        {
+          "level": "2",
+          "entries": "0",
+          "bsp": "23",
+          "lookahead": "12",
+          "contract_k": "35",
+          "packed_bpe": "16",
+          "value_width_min": "12",
+          "value_width_max": "12",
+          "chunks": "8192"
+        },
+        {
+          "level": "3",
+          "entries": "0",
+          "bsp": "23",
+          "lookahead": "12",
+          "contract_k": "35",
+          "packed_bpe": "16",
+          "value_width_min": "12",
+          "value_width_max": "12",
+          "chunks": "8192"
+        },
+        {
+          "level": "4",
+          "entries": "580663600",
+          "bsp": "30",
+          "lookahead": "5",
+          "contract_k": "35",
+          "packed_bpe": "8",
+          "value_width_min": "3",
+          "value_width_max": "5",
+          "chunks": "1048576"
+        },
+        {
+          "level": "5",
+          "entries": "0",
+          "bsp": "28",
+          "lookahead": "5",
+          "contract_k": "33",
+          "packed_bpe": "7",
+          "value_width_min": "4",
+          "value_width_max": "5",
+          "chunks": "262144"
+        },
+        {
+          "level": "6",
+          "entries": "349158624",
+          "bsp": "27",
+          "lookahead": "6",
+          "contract_k": "33",
+          "packed_bpe": "7",
+          "value_width_min": "6",
+          "value_width_max": "6",
+          "chunks": "131072"
+        },
+        {
+          "level": "7",
+          "entries": "82509172",
+          "bsp": "27",
+          "lookahead": "8",
+          "contract_k": "35",
+          "packed_bpe": "12",
+          "value_width_min": "8",
+          "value_width_max": "8",
+          "chunks": "131072"
+        },
+        {
+          "level": "8",
+          "entries": "36359168",
+          "bsp": "26",
+          "lookahead": "9",
+          "contract_k": "35",
+          "packed_bpe": "13",
+          "value_width_min": "9",
+          "value_width_max": "9",
+          "chunks": "65536"
+        }
+      ],
+      "final_runs_per_tier": "2,6,2,3,0,1",
+      "routing_memory_profiles_checked": 224,
+      "incomplete_profile_lines": 1,
+      "reopened_check_status": "PASS",
+      "reopen_and_read_check_seconds": 29.528259,
+      "reopen_timing_scope": "Entire separate reopen and 10000-read validation process, including close; not a pure Open duration.",
+      "archive": {
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-d-v16-completed.tar.gz",
+        "sha256": "db0e2baf90f3a18570918eddb1d7b20f54956117384f656a999e87f673fd5541",
+        "bytes": 29463099,
+        "catalog_sha256": "28d5bc39640da1fca7042eb023395915ba87d8b58cfed781767660087bfbd734"
+      },
+      "source_manifest_sha256": "d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4",
+      "comparison": null,
+      "comparison_limitation": "No matched retained v12/v15 B/C/D/F control identified. Historical 5B runs differ in scale and settings; no percentage speedup is claimed.",
+      "routing_limitation": null
+    },
+    "F": {
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "workload": "F",
+      "load": {
+        "seconds": 262.869,
+        "operations": 1000000000.0,
+        "ops_s": 3804180.0
+      },
+      "run": {
+        "seconds": 1241.89,
+        "operations": 1000000000.0,
+        "ops_s": 805223.0,
+        "cleanup_seconds": 0.693793
+      },
+      "load_run_cleanup_seconds": 1505.452793,
+      "logical_operation_counts": {
+        "READ": 500012431,
+        "READ-MODIFY-WRITE": 499987569
+      },
+      "latency_us": {
+        "READ": {
+          "Count": 1000000000.0,
+          "Max": 22740.99,
+          "Min": 0.83,
+          "Avg": 117.13,
+          "90": 215.17,
+          "99": 382.98,
+          "99.9": 922.62,
+          "99.99": 2568.19
+        },
+        "UPDATE": {
+          "Count": 499987569.0,
+          "Max": 16875.52,
+          "Min": 0.62,
+          "Avg": 2.06,
+          "90": 2.62,
+          "99": 8.8,
+          "99.9": 28.43,
+          "99.99": 427.26
+        }
+      },
+      "latency_scope": "Underlying Read and Update calls; this frozen harness has no end-to-end RMW latency histogram.",
+      "peak_rss_kib": 2132412,
+      "routing_bytes_excluding_fences": null,
+      "routing_bpe_excluding_fences": null,
+      "settled_routing_metrics_status": "SUPPRESSED_AFTER_TERMINAL_COMPACTION_CANCELLATION",
+      "routing_quality_fully_assessed": false,
+      "shutdown_evidence": [
+        "[shutdown] joined monotonic_ns=2953817482186850 elapsed_ns=77410530 routing-requires-reopen=1 retained-workspaces=0 workspace-bytes=0 io-errno=0"
+      ],
+      "routing_suppression_evidence": [
+        "[axiom-routing-final] state=rollback-requires-reopen metrics_suppressed=1 durable_sources_retained=1"
+      ],
+      "routing_fpr": null,
+      "configured_fpr_target": 0.05,
+      "fpr_target_exceeded": null,
+      "routing_false_candidates": null,
+      "negative_probes": null,
+      "routing_precision_levels": [],
+      "final_runs_per_tier": "7,5,2,4,0,1",
+      "routing_memory_profiles_checked": 298,
+      "incomplete_profile_lines": 1,
+      "reopened_check_status": "PASS",
+      "reopen_and_read_check_seconds": 30.299856,
+      "reopen_timing_scope": "Entire separate reopen and 10000-read validation process, including close; not a pure Open duration.",
+      "archive": {
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-f-v16-completed.tar.gz",
+        "sha256": "fe8324f4543484ad9a6f916da3cba355b96fa3c37eb78b612f75d0e8bbeb3b2e",
+        "bytes": 30719670,
+        "catalog_sha256": "cf8c869b63558478492e708d52bb6c448705305258d67e2886ba81fde384fdd4"
+      },
+      "source_manifest_sha256": "d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4",
+      "comparison": null,
+      "comparison_limitation": "No matched retained v12/v15 B/C/D/F control identified. Historical 5B runs differ in scale and settings; no percentage speedup is claimed.",
+      "routing_limitation": "Normal terminal cancellation preserved durable sources; reopened reads passed, but final FPR and settled routing memory were deliberately suppressed. Per-merge transient bounds and whole-process RSS do not replace these missing measurements."
+    }
+  },
+  "engine_changes_between_arms": false,
+  "final_joint_acceptance": false
+}

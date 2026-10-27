@@ -1,0 +1,6 @@
+{
+  "state": "VERIFIED",
+  "archive": "/mnt/ebs-archive/axiom-page-checksums.20261027/archives/relational-page-checksums-20261027-completed.tar.gz",
+  "sha256": "54e2db2ba0f034acc9855d18784aa1877c6d8b7f3a5dd8f37d09a88359cd015c",
+  "packet": "/mnt/ebs-archive/axiom-page-checksums.20261027/tx"
+}

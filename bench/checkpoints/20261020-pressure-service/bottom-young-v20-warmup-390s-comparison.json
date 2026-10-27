@@ -1,0 +1,44 @@
+{
+  "scope": "First approximately 390 warmup seconds only; v19 overall run user-stopped incomplete; no completed v20 score. Same fresh-load configuration apart from candidate engine correction.",
+  "rows": [
+    {
+      "run": "relational-durable-v18",
+      "seconds": 389.14669073,
+      "commits": 22170802,
+      "commits_s": 56972.86531824235,
+      "device_read_GB": 861.146943488,
+      "device_write_GB": 612.837605376,
+      "cpu_core_seconds": 8209.25,
+      "resource_boundary_error_seconds": [
+        -0.008069939,
+        -0.154727812
+      ]
+    },
+    {
+      "run": "relational-durable-v19",
+      "seconds": 389.165297751,
+      "commits": 21502073,
+      "commits_s": 55251.773794480745,
+      "device_read_GB": 841.195257856,
+      "device_write_GB": 604.972531712,
+      "cpu_core_seconds": 8039.13,
+      "resource_boundary_error_seconds": [
+        -0.18967258,
+        -0.3548791
+      ]
+    },
+    {
+      "run": "relational-durable-v20",
+      "seconds": 389.175254272,
+      "commits": 25392428,
+      "commits_s": 65246.76921583734,
+      "device_read_GB": 731.879698432,
+      "device_write_GB": 430.264905728,
+      "cpu_core_seconds": 8529.68,
+      "resource_boundary_error_seconds": [
+        -0.084707884,
+        -0.259899848
+      ]
+    }
+  ]
+}

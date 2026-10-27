@@ -1,0 +1,28 @@
+{
+  "utc": "2026-10-22T00:31:12.727834+00:00",
+  "state": "QUALIFYING",
+  "parent": "Crash-durable TX without dramatic performance loss, then 1B A,E and 5B A-F.",
+  "observed": "v20 62,641.03 tx/s, -23.48% against retained WAL-off baseline; full measurement about 3,263 sync completions/s. Prior same-WAL v19 profile mean WaitForWal665us versus pool Sync150us (short perturbed capture).",
+  "dependency": "TryScheduleWalSync returns without publishing partial data whenever one pending barrier exists. The previous fix permits the first successor data write but later arrivals must wait for that pending barrier to be claimed before submission, and need another sync.",
+  "competing_explanations": [
+    "Unnecessary pending-barrier submission gate",
+    "Device latency plus required transaction work and repeated compaction costs; exact remaining shares not established"
+  ],
+  "next_check": "Hold active barrier, enqueue one pending prefix, then more writes. Require all later data writes to complete and join that same pending prefix; first sync cannot acknowledge them. Repeat across two real ForceFlush WAL rotations and abrupt exit. New test must fail at the intended gate on retained v20.",
+  "candidate": "Publish complete-frame data regardless of pending status, replace only unclaimed pending dependencies under mutex, close superseded duplicate outside lock. Latest pipeline mark covers previous submissions and FIFO retirement of latest file covers all predecessor files. Worker owns immutable claimed dependency copy.",
+  "invariants": [
+    "One active and at most one pending dependency snapshot; existing four WAL writer slots and 320KiB payload budget unchanged",
+    "Complete-frame/page-aligned append boundaries; no rewrite of earlier acknowledged pages",
+    "Acknowledge only after all captured data writes, predecessor file retirement, file+directory or pool data+catalog sync succeed",
+    "Monotonic durable prefix, sticky failures, descriptor/pipeline lifetime through rotation and shutdown",
+    "No allocator, worker, queue, timer, memory, cache, routing, compaction, storage or benchmark-profile changes"
+  ],
+  "acceptance": "Directed dependency and byte/recovery tests, release and sanitizer gates, final native driver correctness, then representative TX improvement including cleanup and RSS. Tests alone are not a performance claim.",
+  "execution": "Await already-authorized Rocks comparison completion under exclusive benchmark lock; no builds/tests during measurement. Preserve failed proof or gate logs; no representative successor until all required checks pass.",
+  "correctness_blocker": {
+    "observed": "New two-rotation legacy case failed live-read assertion, then shutdown timed out; 18/19 release cases passed. GDB catch-throw isolated the actual assertion.",
+    "cause": "Legacy constructor makes one TRL level and allocates real run 0. Point resolver interpreted value0 as tiered stable bottom and removed it. Later flush asked BirthEmptyLevel for generation1 although only level0 exists; kInvalid retry could never finish. Same conditions present in frozen v20 source.",
+    "repair": "Guard stable-bottom resolution/diagnostics by size_tiered and map legacy L0 generations to physical routing level0. Retain legacy test and add directory/pool rolling-tiered crash cases. No benchmark setting change.",
+    "evidence": "rotation-first-throw.log, rotation-blocked-stacks.log; failed full gate in qualification-attempt-2-rotation-timeout. Optimized gdb jump attempt rotation-v20-first-throw.log was invalid and is not regression evidence."
+  }
+}

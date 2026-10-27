@@ -1,0 +1,27 @@
+
+/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+00000000003518d8 <axiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)+0x858>:
+  3518d8:	48 8b 85 28 fe ff ff 	mov    -0x1d8(%rbp),%rax
+  3518df:	8b 7b 50             	mov    0x50(%rbx),%edi
+  3518e2:	4c 89 e2             	mov    %r12,%rdx
+  3518e5:	4c 8b ad 50 fe ff ff 	mov    -0x1b0(%rbp),%r13
+  3518ec:	4a 8d 0c 38          	lea    (%rax,%r15,1),%rcx
+  3518f0:	48 8b 85 18 fe ff ff 	mov    -0x1e8(%rbp),%rax
+  3518f7:	4a 8d 34 38          	lea    (%rax,%r15,1),%rsi
+  3518fb:	e8 e0 e3 d8 ff       	call   dfce0 <axiom::storage::pwrite(int, void const*, unsigned long, long)>
+  351900:	c4 e1 f9 6e c0       	vmovq  %rax,%xmm0
+  351905:	c5 f1 ef c9          	vpxor  %xmm1,%xmm1,%xmm1
+  351909:	62 f2 fd 08 3d c1    	vpmaxsq %xmm1,%xmm0,%xmm0
+  35190f:	c5 f9 d6 85 20 ff ff 	vmovq  %xmm0,-0xe0(%rbp)
+  351916:	ff 
+  351917:	c5 f9 d6 85 d8 fe ff 	vmovq  %xmm0,-0x128(%rbp)
+  35191e:	ff 
+  35191f:	48 85 c0             	test   %rax,%rax
+  351922:	0f 8e e2 03 00 00    	jle    351d0a <axiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)+0xc8a>
+  351928:	49 01 c7             	add    %rax,%r15
+  35192b:	49 81 ff 00 00 01 00 	cmp    $0x10000,%r15
+  351932:	74 1e                	je     351952 <axiom::detail::StreamingRouteJournal::AppendProducerRecordsAvailable(unsigned char const*, unsigned long, unsigned long, unsigned long, std::unique_lock<std::mutex>&, bool)+0x8d2>

@@ -1,0 +1,6 @@
+{
+  "state": "VERIFIED",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-load-underfeeding-v36-completed.tar.gz",
+  "sha256": "efd9ef2f30bb0e80bd9212cc14eba8f06bcd158c39949af421a6866d99d9f42f",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/a5b"
+}

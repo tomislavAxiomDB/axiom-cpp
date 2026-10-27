@@ -1,0 +1,17 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-durable-tx-v32.20261023",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v32-completed.tar.gz",
+    "sha256": "25f1844d40ace00c34316580aaf74f8e250039edfd46310e30c4b7c57759579e",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx"
+  },
+  "retained_entries": 5905,
+  "retained_allocated_bytes": 184707710976,
+  "other_files_unchanged": true,
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-23T06:01:47.816865+00:00",
+  "verification_recovery": "Independent read-only catalog verification after successful helper; no deletion repeated.",
+  "first_attempt": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/cleanup-first-attempt.json"
+}

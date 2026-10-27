@@ -1,0 +1,282 @@
+{
+  "state": "PASS",
+  "checks": [
+    {
+      "name": "compile-capacity-probe",
+      "argv": [
+        "/usr/bin/c++",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v29/include",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v29/src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v29/lib/rinne/include",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "-std=gnu++17",
+        "-c",
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe.cpp",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe.o"
+      ],
+      "returncode": 0,
+      "seconds": 1.4456594907678664,
+      "output": ""
+    },
+    {
+      "name": "link-capacity-probe",
+      "argv": [
+        "/usr/bin/c++",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe.o",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe",
+        "libaxiom_core.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+        "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+        "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+        "_deps/abseil-build/absl/hash/libabsl_hash.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_city.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+        "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+        "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+        "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+        "_deps/abseil-build/absl/time/libabsl_time.a",
+        "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+        "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+        "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+        "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+        "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+        "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+        "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_base.a",
+        "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+        "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+        "-lrt",
+        "_deps/zstd-build/lib/libzstd.a",
+        "lib/rinne/librinne_rt.a",
+        "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+        "/usr/lib/x86_64-linux-gnu/liburing.so"
+      ],
+      "returncode": 0,
+      "seconds": 0.19766952330246568,
+      "output": ""
+    },
+    {
+      "name": "minimum-current",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe",
+        "7962624",
+        "7954944",
+        "35854",
+        "7953816"
+      ],
+      "returncode": 0,
+      "seconds": 0.006251198705285788,
+      "output": "records=35854 expected=35854 resident_limit=7954944 predicted_charge=7953816 actual_charge=7953816"
+    },
+    {
+      "name": "minimum-restored",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe",
+        "8953856",
+        "8945152",
+        "40786",
+        "8944488"
+      ],
+      "returncode": 0,
+      "seconds": 0.00645765895023942,
+      "output": "records=40786 expected=40786 resident_limit=8945152 predicted_charge=8944488 actual_charge=8944488"
+    },
+    {
+      "name": "initial-current",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe",
+        "11960320",
+        "11948672",
+        "52757",
+        "11948544"
+      ],
+      "returncode": 0,
+      "seconds": 0.007744691334664822,
+      "output": "records=52757 expected=52757 resident_limit=11948672 predicted_charge=11948544 actual_charge=11948544"
+    },
+    {
+      "name": "initial-restored",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe",
+        "13406208",
+        "13393152",
+        "59536",
+        "13392136"
+      ],
+      "returncode": 0,
+      "seconds": 0.008074222132563591,
+      "output": "records=59536 expected=59536 resident_limit=13393152 predicted_charge=13392136 actual_charge=13392136"
+    },
+    {
+      "name": "minimum-restored-32-shards",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity_probe",
+        "4476928",
+        "4472576",
+        "20393",
+        "4472504"
+      ],
+      "returncode": 0,
+      "seconds": 0.003711121156811714,
+      "output": "records=20393 expected=20393 resident_limit=4472576 predicted_charge=4472504 actual_charge=4472504"
+    }
+  ],
+  "basis": "Exact v29 qualified engine library; no engine rebuild.",
+  "model": {
+    "minimum": {
+      "september": {
+        "grant_bytes": 127401984,
+        "shards": 16,
+        "logical_bytes_per_shard": 7962624,
+        "resident_limit_per_shard": 7954944,
+        "slots_per_shard": 131072,
+        "record_directory_entries": 61,
+        "records_per_shard": 40786,
+        "records_per_set": 652576,
+        "charged_bytes": 7953528,
+        "next_record_charge": 7957632,
+        "flush_workspace_bytes": 122880
+      },
+      "current": {
+        "grant_bytes": 127401984,
+        "shards": 16,
+        "logical_bytes_per_shard": 7962624,
+        "resident_limit_per_shard": 7954944,
+        "slots_per_shard": 131072,
+        "record_directory_entries": 61,
+        "records_per_shard": 35854,
+        "records_per_set": 573664,
+        "charged_bytes": 7953816,
+        "next_record_charge": 7957944,
+        "flush_workspace_bytes": 122880
+      },
+      "restored": {
+        "grant_bytes": 143261696,
+        "shards": 16,
+        "logical_bytes_per_shard": 8953856,
+        "resident_limit_per_shard": 8945152,
+        "slots_per_shard": 131072,
+        "record_directory_entries": 69,
+        "records_per_shard": 40786,
+        "records_per_set": 652576,
+        "charged_bytes": 8944488,
+        "next_record_charge": 8948616,
+        "flush_workspace_bytes": 139264
+      }
+    },
+    "initial": {
+      "september": {
+        "grant_bytes": 382730240,
+        "shards": 32,
+        "logical_bytes_per_shard": 11960320,
+        "resident_limit_per_shard": 11948672,
+        "slots_per_shard": 262144,
+        "record_directory_entries": 92,
+        "records_per_shard": 59536,
+        "records_per_set": 1905152,
+        "charged_bytes": 11945824,
+        "next_record_charge": 11949928,
+        "flush_workspace_bytes": 372736
+      },
+      "current": {
+        "grant_bytes": 382730240,
+        "shards": 32,
+        "logical_bytes_per_shard": 11960320,
+        "resident_limit_per_shard": 11948672,
+        "slots_per_shard": 262144,
+        "record_directory_entries": 92,
+        "records_per_shard": 52757,
+        "records_per_set": 1688224,
+        "charged_bytes": 11948544,
+        "next_record_charge": 11952672,
+        "flush_workspace_bytes": 372736
+      },
+      "restored": {
+        "grant_bytes": 428998656,
+        "shards": 32,
+        "logical_bytes_per_shard": 13406208,
+        "resident_limit_per_shard": 13393152,
+        "slots_per_shard": 262144,
+        "record_directory_entries": 103,
+        "records_per_shard": 59536,
+        "records_per_set": 1905152,
+        "charged_bytes": 13392136,
+        "next_record_charge": 13396264,
+        "flush_workspace_bytes": 417792
+      }
+    },
+    "old_pipeline_bytes": 637534208,
+    "pipeline_bytes": 716308480,
+    "old_preferred_per_shard": 11960320,
+    "preferred_per_shard": 13406208,
+    "pipeline_increase_bytes": 78774272,
+    "pipeline_mib": 683.125,
+    "pipeline_increase_percent": 12.356085526315796,
+    "assumptions": [
+      "8-byte key and 134-byte encoded value, unique insert load.",
+      "16 steady load shards; 32 initial shards; five minimum generations.",
+      "Same fixed slots, record blocks, page-rounded arena and snapshot/index accounting as frozen v29.",
+      "Exact common minimum and initial preferred capacities; intermediate dynamic grants depend on run timing."
+    ]
+  },
+  "engine_binary": {
+    "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb": "95fd20d68cd57bcecc39709466242be078773d4236cd8e131588f86a9395e9ae"
+  },
+  "core_library": {
+    "/mnt/ebs-archive/axiom-durability-build/libaxiom_core.a": "c9c9e06626a10e6b3039338f4270d5a9e70628784fe304a907a31fce4f4a4660"
+  }
+}

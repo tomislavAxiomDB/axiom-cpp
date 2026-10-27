@@ -1,0 +1,12 @@
+{
+  "request_utc": "2026-10-23T06:57:47Z",
+  "instruction": "User explicitly directs both total pipeline and preferred per-shard size to double, replacing budget-only experiment",
+  "action": "STOP_EXACT_BUDGET_ONLY_RUN_FOR_REPLACEMENT",
+  "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-budget-2x-v33/a5b/tracked-service.status",
+  "unit": "axiom-ycsb-eval-static-a5b-pipeline-budget-2x-v33.service",
+  "controller_pid": 2628466,
+  "controller_start_ticks": 314895503,
+  "native_pid": 2628512,
+  "native_start_ticks": 314895917,
+  "applies_to_replacement": false
+}

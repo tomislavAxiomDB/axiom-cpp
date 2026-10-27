@@ -1,0 +1,37 @@
+{
+  "utc": "2026-10-22T18:49:24.487688+00:00",
+  "authorization": "User corrected stop scope: kill run does not mean stop work; continue toward solution.",
+  "objective": "Reduce compaction CPU by eliminating intermediate whole-record assembly while preserving exact disk format, sequence/type semantics, snapshots, memory limits and output ownership. Then A healthy, E and synchronous TX, full5B A-F.",
+  "evidence": [
+    "caller-v25-record-copy-review.json",
+    "caller-v25-load-investigation.json"
+  ],
+  "change": "Keep contiguous encoded input path. For re-encoding use stack header and existing key/value owners as slices in existing output-page loop; remove kv_buf_res. Pacing now batches prepaid service into per-writer slots bounded in aggregate by one measured sleep overhead, with local stall counters and exact atomic path for large writes.",
+  "base": "v25 caller timing and v24 geometric policies retained; v25 measured load regression retained explicitly, no claim it was accepted.",
+  "invariants": [
+    "No source advance or merged/filtered owner reuse until emit_version consumes all slices.",
+    "Async I/O owns only output buffers; no source pointer is queued.",
+    "Same total encoded size for alignment and fences; zero-length slices skipped before pointer arithmetic.",
+    "Same validation, sequence rebasing, record types, persisted metadata and publication/drain order.",
+    "No configuration change."
+  ],
+  "acceptance": "Correctness/recovery/sanitizer pass, representative A improvement with healthy E and syncTX, total phase cost and RSS/routing checks; existing baselines only.",
+  "changed_files": [
+    "src/compaction.cpp",
+    "tests/test_compaction_versions.cpp",
+    "include/batched_write_pacer.h",
+    "include/database.h",
+    "src/database.cpp",
+    "tests/test_batched_write_pacer.cpp",
+    "CMakeLists.txt"
+  ],
+  "review_refinement": "Applied: rebased records fitting one page copy all parts directly with a single page/buffer update.",
+  "additional_authorization": "User explicitly requested removing serialization on pacing counter before next run.",
+  "pacing_invariants": [
+    "Every write rechecks pressure and current rate; existing hard gates retained.",
+    "Unused prepaid service <= one measured sleep overhead over ALL writers.",
+    "Global clock includes consumed+unused time; deadline subtracts credit bound to avoid sleeping on unconsumed work; admission error bounded by one overhead.",
+    "No refill lock or shared RMW for prepaid small writes; large charges use exact atomic path while clock is live.",
+    "Thread/engine lifetime ownership and retired diagnostics preserved."
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "utc": "2026-10-23T18:38:02.277646+00:00",
+  "state": "IDENTICAL_METADATA_JSON_REPRESENTATION_MISMATCH",
+  "prior": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/catalog-before.json",
+  "actual_catalog": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/startup-catalog-diagnostic.json",
+  "actual_nodes": 5905,
+  "expected_nodes": 5905,
+  "actual_allocated_bytes": 184707710976,
+  "expected_allocated_bytes": 184707710976,
+  "raw_nodes_equal": false,
+  "json_normalized_nodes_equal": true,
+  "raw_different_nodes": 5883,
+  "raw_differing_fields": [
+    "allocations"
+  ],
+  "semantic_different_nodes": [],
+  "first_example": {
+    "name": "bucket-32-f0000000000000571-1be54.sst",
+    "actual_allocation_type": "tuple",
+    "serialized_allocation_type": "list",
+    "actual_allocation": [
+      448588,
+      115792089237316195423570985008687907853269984665640564039457584007913129639935
+    ],
+    "serialized_allocation": [
+      448588,
+      115792089237316195423570985008687907853269984665640564039457584007913129639935
+    ]
+  },
+  "raw_read_only": true,
+  "no_fields_dropped_or_allocation_order_changed": true
+}

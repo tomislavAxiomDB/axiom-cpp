@@ -1,0 +1,151 @@
+{
+  "state": "PASS",
+  "pid": 2425297,
+  "steps": [
+    {
+      "name": "negative-control",
+      "argv": [
+        "python3",
+        "/mnt/nvme1/axiom-pressure-service.20261020/profiling-v31/journal-candidate/negative_control.py",
+        "--lock-held"
+      ],
+      "returncode": 0,
+      "seconds": 8.529863741248846
+    },
+    {
+      "name": "diff-check",
+      "argv": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 0.0314235701225698
+    },
+    {
+      "name": "regenerate-release",
+      "argv": [
+        "cmake",
+        "-S",
+        "/home/ubuntu/axiom-pressure-service",
+        "-B",
+        "/mnt/ebs-archive/axiom-durability-build"
+      ],
+      "returncode": 0,
+      "seconds": 0.6526709240861237
+    },
+    {
+      "name": "build-release",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-build",
+        "-j4",
+        "--target",
+        "test_compaction_versions",
+        "test_sorted_run_reader_view",
+        "test_compaction_reader_lifetime",
+        "test_compaction_filter",
+        "test_database_merge",
+        "test_database_snapshots",
+        "test_flush_version_groups",
+        "test_flush_compaction_handoff",
+        "test_manual_compaction",
+        "test_transactions",
+        "test_wal_durability",
+        "test_batched_write_pacer",
+        "test_write_pace_sleep",
+        "test_database_write_stalls",
+        "test_io_scheduler_pressure",
+        "test_optional_compaction_io",
+        "test_trl_packed_retire",
+        "test_trl_frontier_multiplicity",
+        "test_streaming_route_journal",
+        "test_streaming_route_journal_overlap",
+        "test_streaming_route_admission",
+        "test_streaming_route_batch_reader",
+        "test_bottom_epoch_crash_recovery",
+        "test_async_page_writer",
+        "test_io_retry_close"
+      ],
+      "returncode": 0,
+      "seconds": 108.04684955114499
+    },
+    {
+      "name": "release-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(compaction_versions|sorted_run_reader_view|compaction_reader_lifetime|compaction_filter.*|database_merge.*|database_snapshots.*|flush_version_groups|flush_compaction_handoff|manual_compaction.*|transactions.*|wal_durability|batched_write_pacer|write_pace_sleep|database_write_stalls.*|io_scheduler_pressure|optional_compaction_io|trl_packed_retire.*|trl_frontier_multiplicity|streaming_route_.*|rolling_streaming_crash_recovery|rolling_finish_crash_recovery|async_page_writer|io_retry_close)$"
+      ],
+      "returncode": 0,
+      "seconds": 22.466493783984333
+    },
+    {
+      "name": "regenerate-sanitizer",
+      "argv": [
+        "cmake",
+        "-S",
+        "/home/ubuntu/axiom-pressure-service",
+        "-B",
+        "/mnt/ebs-archive/axiom-durability-sanitizer"
+      ],
+      "returncode": 0,
+      "seconds": 0.6569368750788271
+    },
+    {
+      "name": "build-sanitizer",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-sanitizer",
+        "-j4",
+        "--target",
+        "test_compaction_versions",
+        "test_sorted_run_reader_view",
+        "test_compaction_reader_lifetime",
+        "test_compaction_filter",
+        "test_database_merge",
+        "test_database_snapshots",
+        "test_flush_version_groups",
+        "test_flush_compaction_handoff",
+        "test_manual_compaction",
+        "test_transactions",
+        "test_wal_durability",
+        "test_batched_write_pacer",
+        "test_write_pace_sleep",
+        "test_database_write_stalls",
+        "test_io_scheduler_pressure",
+        "test_optional_compaction_io",
+        "test_trl_packed_retire",
+        "test_trl_frontier_multiplicity",
+        "test_streaming_route_journal",
+        "test_streaming_route_journal_overlap",
+        "test_streaming_route_admission",
+        "test_streaming_route_batch_reader",
+        "test_bottom_epoch_crash_recovery",
+        "test_async_page_writer",
+        "test_io_retry_close"
+      ],
+      "returncode": 0,
+      "seconds": 164.65532039897516
+    },
+    {
+      "name": "sanitizer-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(compaction_versions|sorted_run_reader_view|compaction_reader_lifetime|compaction_filter.*|database_merge.*|database_snapshots.*|flush_version_groups|flush_compaction_handoff|manual_compaction.*|transactions.*|wal_durability|batched_write_pacer|write_pace_sleep|database_write_stalls.*|io_scheduler_pressure|optional_compaction_io|trl_packed_retire.*|trl_frontier_multiplicity|streaming_route_.*|rolling_streaming_crash_recovery|rolling_finish_crash_recovery|async_page_writer|io_retry_close)$"
+      ],
+      "returncode": 0,
+      "seconds": 83.20826030196622
+    }
+  ],
+  "current": "sanitizer-gates",
+  "utc": "2026-10-23T03:38:40.444376+00:00",
+  "scope": "Correctness only. A, E and synchronous TX performance remain unverified."
+}

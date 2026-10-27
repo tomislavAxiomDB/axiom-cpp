@@ -1,0 +1,52 @@
+{
+  "utc": "2026-10-22T21:02:38.803844+00:00",
+  "state": "QUALIFIED_A5B_RUNNING",
+  "parent": "Recover load/A without regression to E or original synchronous TX, then full 5B A-F.",
+  "user_direction": "Measure pipeline failures and contention, redesign where justified, avoid substituting one shared stall for another. Preserve configuration and load/A then E then original synchronous TX order.",
+  "evidence": "v27 client profile: 1304/11544 samples attributed to acquisition/release of BatchedWritePacer refill mutex, call sites verified. Original independent-progress test covered prepaid debit and large exact charges only.",
+  "rejected_next_step": "try_lock with direct shared-clock charge on contention alone: removes futex waits but can revert to per-write counter contention. Not applied.",
+  "required_progress": "Already registered callers must account small writes with no credits and after idle without waiting for the shared administration mutex. Shared accounting must remain amortized when credits run out; a paused refiller cannot prevent other callers replenishing.",
+  "tests": "Final source: 19/19 release and 19/19 ASan/UBSan integration checks PASS. Old header fails added exhausted-credit progress regression.",
+  "base_test_sha256": "09008a09fbd5f36cb27c4d4eb0763dabfd529c2777f00f81949eba266556fae4",
+  "active_run": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-independent-pacing-v28.service",
+    "controller_pid": 2229682,
+    "started_utc": "2026-10-22T21:01:49Z"
+  },
+  "next": "Measure candidate load/A against retained controls. Targeted early and deep profiles are scheduled in the active load. E and original sync TX wait for healthy load/A.",
+  "change": "Per-writer refill locks; aggregate allowance partitioned at registration; native atomic clock+idle generation reset. Refill uses one atomic pair update. Fast credit spending reads two aligned words and changes only writer-local remaining credit. Large writes retain exact single-word charge. No shared refill mutex, no shared budget RMW per write, no new memory/worker/configuration settings.",
+  "invariants": [
+    "Consumed plus current-generation unused service equals the shared clock between idle resets.",
+    "The sum of writer allowances never exceeds the existing sleep granularity; existing allowances shrink before a new writer is published.",
+    "An idle reset changes clock and generation atomically. Stale credits are ignored and cannot refund a newer generation.",
+    "A paused refill holds only its own writer lock; other registered writers refill and reset idle state independently.",
+    "Registration/retirement keep storage alive through existing shared engine state leases; no slot is freed while another thread may access it."
+  ],
+  "test_result": "Final validated ordinary-read clock snapshot passed full qualification.",
+  "prior_run": {
+    "state": "PASS",
+    "finished_utc": "2026-10-22T20:46:28Z",
+    "load_ops_s": 3088110,
+    "load_seconds": 1619.11,
+    "a_ops_s": 1542290,
+    "a_seconds": 648.385,
+    "cleanup_seconds": 6.75594,
+    "peak_rss_kib": 8706104,
+    "native_exit": 0,
+    "reopen_exit": 0,
+    "namespace_retired": true
+  },
+  "base_sha256": {
+    "include/batched_write_pacer.h": "1c26287240e3ba5fa9d88cdd7027690c237d794fee3743d21bf7b366e9640ccd",
+    "tests/test_batched_write_pacer.cpp": "09008a09fbd5f36cb27c4d4eb0763dabfd529c2777f00f81949eba266556fae4"
+  },
+  "native_atomic_reference": [
+    "https://gcc.gnu.org/onlinedocs/gcc/Extended-Asm.html",
+    "https://gcc.gnu.org/pipermail/gcc/2016-November/222252.html"
+  ],
+  "native": {
+    "native_pid": 2229728,
+    "native_start_ticks": 311331606
+  }
+}

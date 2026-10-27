@@ -1,0 +1,1217 @@
+{
+  "utc": "2026-10-23T04:49:30.373444+00:00",
+  "runs": {
+    "v32": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+      "state": "OBSERVED",
+      "workload_start_unix_seconds_approx": 1792730652.0,
+      "latest_progress_seconds": 310,
+      "points": [
+        {
+          "seconds": 0,
+          "progress_seconds": 0,
+          "operations": 0,
+          "sample": {
+            "scans": 0,
+            "pages": 0,
+            "decoded": 0,
+            "runs": 0,
+            "scan_io_bytes": 0,
+            "cmp_read_bytes": 3416687296512,
+            "cmp_write_bytes": 3280442359808,
+            "errors": 0,
+            "unix_seconds": 1792730652.059312,
+            "time_error_seconds": 0.05931210517883301,
+            "tiers": "25,8,7,3,1,1"
+          },
+          "cumulative_pages_per_scan": null,
+          "cumulative_runs_per_scan": null,
+          "workload_compaction_read_GB": 0.0,
+          "workload_compaction_write_GB": 0.0,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 49,
+              "level": 3,
+              "input_bytes": 45388828672,
+              "plan_phase": "load"
+            }
+          ]
+        },
+        {
+          "seconds": 50,
+          "progress_seconds": 50,
+          "operations": 786182,
+          "sample": {
+            "scans": 741021,
+            "pages": 13156065,
+            "decoded": 12910330,
+            "runs": 13413425,
+            "scan_io_bytes": 39188324352,
+            "cmp_read_bytes": 3539849293824,
+            "cmp_write_bytes": 3402637000704,
+            "errors": 0,
+            "unix_seconds": 1792730702.344065,
+            "time_error_seconds": 0.34406495094299316,
+            "tiers": "3,0,1,4,1,1"
+          },
+          "cumulative_pages_per_scan": 17.75397053524799,
+          "cumulative_runs_per_scan": 18.1012751325536,
+          "workload_compaction_read_GB": 123.161997312,
+          "workload_compaction_write_GB": 122.194640896,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 56,
+              "level": 4,
+              "input_bytes": 186348068864,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 50.28475284576416,
+            "completed_scans": 741021,
+            "scans_per_second": 14736.494823249815,
+            "pages_per_scan": 17.75397053524799,
+            "runs_per_scan": 18.1012751325536
+          }
+        },
+        {
+          "seconds": 100,
+          "progress_seconds": 100,
+          "operations": 2532630,
+          "sample": {
+            "scans": 2347210,
+            "pages": 26268114,
+            "decoded": 25521536,
+            "runs": 27240114,
+            "scan_io_bytes": 75916890112,
+            "cmp_read_bytes": 3668166393856,
+            "cmp_write_bytes": 3529158967296,
+            "errors": 0,
+            "unix_seconds": 1792730751.539272,
+            "time_error_seconds": -0.4607279300689697,
+            "tiers": "0,1,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 11.191207433506163,
+          "cumulative_runs_per_scan": 11.605316098687378,
+          "workload_compaction_read_GB": 251.479097344,
+          "workload_compaction_write_GB": 248.716607488,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 59,
+              "level": 4,
+              "input_bytes": 369032204288,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 49.19520711898804,
+            "completed_scans": 1606189,
+            "scans_per_second": 32649.298459403253,
+            "pages_per_scan": 8.163453366944985,
+            "runs_per_scan": 8.608382326114798
+          }
+        },
+        {
+          "seconds": 150,
+          "progress_seconds": 150,
+          "operations": 4918926,
+          "sample": {
+            "scans": 4625848,
+            "pages": 42017891,
+            "decoded": 40524500,
+            "runs": 38633309,
+            "scan_io_bytes": 116531331072,
+            "cmp_read_bytes": 3799471747072,
+            "cmp_write_bytes": 3661464301568,
+            "errors": 0,
+            "unix_seconds": 1792730801.774221,
+            "time_error_seconds": -0.22577905654907227,
+            "tiers": "0,1,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 9.083283973014245,
+          "cumulative_runs_per_scan": 8.351616611700168,
+          "workload_compaction_read_GB": 382.78445056,
+          "workload_compaction_write_GB": 381.02194176,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 59,
+              "level": 4,
+              "input_bytes": 369032204288,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 50.2349488735199,
+            "completed_scans": 2278638,
+            "scans_per_second": 45359.61618547854,
+            "pages_per_scan": 6.911925896083537,
+            "runs_per_scan": 5.000002194293257
+          }
+        },
+        {
+          "seconds": 200,
+          "progress_seconds": 200,
+          "operations": 7251597,
+          "sample": {
+            "scans": 6869563,
+            "pages": 55851745,
+            "decoded": 53631153,
+            "runs": 49851884,
+            "scan_io_bytes": 152859238400,
+            "cmp_read_bytes": 3934878875648,
+            "cmp_write_bytes": 3796239253504,
+            "errors": 0,
+            "unix_seconds": 1792730852.426123,
+            "time_error_seconds": 0.42612290382385254,
+            "tiers": "0,1,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 8.130319934470359,
+          "cumulative_runs_per_scan": 7.256922165209053,
+          "workload_compaction_read_GB": 518.191579136,
+          "workload_compaction_write_GB": 515.796893696,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 59,
+              "level": 4,
+              "input_bytes": 369032204288,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 50.651901960372925,
+            "completed_scans": 2243715,
+            "scans_per_second": 44296.757143598494,
+            "pages_per_scan": 6.165602137526379,
+            "runs_per_scan": 5.0
+          }
+        },
+        {
+          "seconds": 250,
+          "progress_seconds": 250,
+          "operations": 10754655,
+          "sample": {
+            "scans": 9988463,
+            "pages": 72071682,
+            "decoded": 69402106,
+            "runs": 65001898,
+            "scan_io_bytes": 198593507328,
+            "cmp_read_bytes": 4051509104640,
+            "cmp_write_bytes": 3911780601856,
+            "errors": 0,
+            "unix_seconds": 1792730901.801416,
+            "time_error_seconds": -0.19858407974243164,
+            "tiers": "0,1,0,0,1,1"
+          },
+          "cumulative_pages_per_scan": 7.215492713944077,
+          "cumulative_runs_per_scan": 6.507697730872107,
+          "workload_compaction_read_GB": 634.821808128,
+          "workload_compaction_write_GB": 631.338242048,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 49.375293016433716,
+            "completed_scans": 3118900,
+            "scans_per_second": 63167.220070206524,
+            "pages_per_scan": 5.200531277052807,
+            "runs_per_scan": 4.857486293244413
+          }
+        },
+        {
+          "seconds": 300,
+          "progress_seconds": 300,
+          "operations": 22172145,
+          "sample": {
+            "scans": 20976871,
+            "pages": 128690644,
+            "decoded": 122889811,
+            "runs": 97967116,
+            "scan_io_bytes": 363344166912,
+            "cmp_read_bytes": 4051509104640,
+            "cmp_write_bytes": 3911780601856,
+            "errors": 0,
+            "unix_seconds": 1792730952.457045,
+            "time_error_seconds": 0.4570450782775879,
+            "tiers": "0,1,0,0,1,1"
+          },
+          "cumulative_pages_per_scan": 6.134882747765384,
+          "cumulative_runs_per_scan": 4.670244480218236,
+          "workload_compaction_read_GB": 634.821808128,
+          "workload_compaction_write_GB": 631.338242048,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 50.65562915802002,
+            "completed_scans": 10988408,
+            "scans_per_second": 216923.72955672326,
+            "pages_per_scan": 5.152608275921317,
+            "runs_per_scan": 2.9999994539700383
+          }
+        },
+        {
+          "seconds": 310,
+          "progress_seconds": 310,
+          "operations": 24461137,
+          "sample": {
+            "scans": 23005148,
+            "pages": 139139519,
+            "decoded": 132760302,
+            "runs": 104051953,
+            "scan_io_bytes": 393753665536,
+            "cmp_read_bytes": 4051509104640,
+            "cmp_write_bytes": 3911780601856,
+            "errors": 0,
+            "unix_seconds": 1792730961.78232,
+            "time_error_seconds": -0.2176799774169922,
+            "tiers": "0,1,0,0,1,1"
+          },
+          "cumulative_pages_per_scan": 6.048190561521273,
+          "cumulative_runs_per_scan": 4.522985594354794,
+          "workload_compaction_read_GB": 634.821808128,
+          "workload_compaction_write_GB": 631.338242048,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 9.32527494430542,
+            "completed_scans": 2028277,
+            "scans_per_second": 217503.18485125087,
+            "pages_per_scan": 5.151601581046376,
+            "runs_per_scan": 3.000002958175831
+          }
+        }
+      ],
+      "deep_jobs_overlapping_opening": [
+        {
+          "out": 49,
+          "level": 3,
+          "plan_line": 326767,
+          "plan_phase": "load",
+          "input_bytes": 45388828672,
+          "completion_line": 327785,
+          "completion_phase": "run",
+          "total_seconds": 21.01,
+          "plan_bounds": {
+            "phase": "load"
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 10,
+            "upper_seconds": 20
+          }
+        },
+        {
+          "out": 56,
+          "level": 4,
+          "plan_line": 328024,
+          "plan_phase": "run",
+          "input_bytes": 186348068864,
+          "completion_line": 328609,
+          "completion_phase": "run",
+          "total_seconds": 72.38,
+          "plan_bounds": {
+            "phase": "run",
+            "lower_seconds": 20,
+            "upper_seconds": 30
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 90,
+            "upper_seconds": 100
+          }
+        },
+        {
+          "out": 59,
+          "level": 4,
+          "plan_line": 328713,
+          "plan_phase": "run",
+          "input_bytes": 369032204288,
+          "completion_line": 329515,
+          "completion_phase": "run",
+          "total_seconds": 154.8,
+          "plan_bounds": {
+            "phase": "run",
+            "lower_seconds": 90,
+            "upper_seconds": 100
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 240,
+            "upper_seconds": 250
+          }
+        }
+      ],
+      "coverage": {
+        "repaired_split_records": [
+          {
+            "out": 43,
+            "line": 35960,
+            "phase": "load",
+            "continuation_line": 35961,
+            "input_bytes": 5837438976
+          }
+        ],
+        "unresolved_split_records": [
+          {
+            "out": 34,
+            "line": 29814,
+            "phase": "load"
+          },
+          {
+            "out": 47,
+            "line": 203246,
+            "phase": "load"
+          },
+          {
+            "out": 37,
+            "line": 231207,
+            "phase": "load"
+          }
+        ],
+        "unmatched_jobs_total": 11
+      }
+    },
+    "v24": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b",
+      "state": "OBSERVED",
+      "workload_start_unix_seconds_approx": 1792691384.0,
+      "latest_progress_seconds": 1215,
+      "points": [
+        {
+          "seconds": 0,
+          "progress_seconds": 0,
+          "operations": 0,
+          "sample": {
+            "scans": 2167,
+            "pages": 52863,
+            "decoded": 52088,
+            "runs": 52008,
+            "scan_io_bytes": 217669632,
+            "cmp_read_bytes": 3415413026816,
+            "cmp_write_bytes": 3279078748160,
+            "errors": 0,
+            "unix_seconds": 1792691384.2027,
+            "time_error_seconds": 0.20269989967346191,
+            "tiers": "3,8,7,3,1,1"
+          },
+          "cumulative_pages_per_scan": 24.394554683894786,
+          "cumulative_runs_per_scan": 24.0,
+          "workload_compaction_read_GB": 0.0,
+          "workload_compaction_write_GB": 0.0,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 49,
+              "level": 3,
+              "input_bytes": 46777266176,
+              "plan_phase": "load"
+            }
+          ]
+        },
+        {
+          "seconds": 50,
+          "progress_seconds": 50,
+          "operations": 1008337,
+          "sample": {
+            "scans": 956530,
+            "pages": 10653837,
+            "decoded": 10325847,
+            "runs": 11970058,
+            "scan_io_bytes": 31445958656,
+            "cmp_read_bytes": 3532723564544,
+            "cmp_write_bytes": 3396267106304,
+            "errors": 0,
+            "unix_seconds": 1792691433.982239,
+            "time_error_seconds": -0.0177609920501709,
+            "tiers": "0,1,0,4,1,1"
+          },
+          "cumulative_pages_per_scan": 11.138006126310728,
+          "cumulative_runs_per_scan": 12.51404346962458,
+          "workload_compaction_read_GB": 117.310537728,
+          "workload_compaction_write_GB": 117.188358144,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 56,
+              "level": 4,
+              "input_bytes": 186666827776,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 49.77953910827637,
+            "completed_scans": 954363,
+            "scans_per_second": 19171.792609894357,
+            "pages_per_scan": 11.107905482505085,
+            "runs_per_scan": 12.487963175437438
+          }
+        },
+        {
+          "seconds": 100,
+          "progress_seconds": 100,
+          "operations": 2689871,
+          "sample": {
+            "scans": 2496580,
+            "pages": 20144330,
+            "decoded": 19392521,
+            "runs": 24290442,
+            "scan_io_bytes": 58709999616,
+            "cmp_read_bytes": 3661668081664,
+            "cmp_write_bytes": 3522697990144,
+            "errors": 0,
+            "unix_seconds": 1792691483.728866,
+            "time_error_seconds": -0.2711338996887207,
+            "tiers": "0,1,0,4,1,1"
+          },
+          "cumulative_pages_per_scan": 8.068770077465974,
+          "cumulative_runs_per_scan": 9.729486737857389,
+          "workload_compaction_read_GB": 246.255054848,
+          "workload_compaction_write_GB": 243.619241984,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 56,
+              "level": 4,
+              "input_bytes": 186666827776,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 49.74662709236145,
+            "completed_scans": 1540050,
+            "scans_per_second": 30957.877749996707,
+            "pages_per_scan": 6.162457712411935,
+            "runs_per_scan": 7.999989610726924
+          }
+        },
+        {
+          "seconds": 150,
+          "progress_seconds": 150,
+          "operations": 6243968,
+          "sample": {
+            "scans": 5933061,
+            "pages": 40297211,
+            "decoded": 38282544,
+            "runs": 38129509,
+            "scan_io_bytes": 111027748864,
+            "cmp_read_bytes": 3771105071104,
+            "cmp_write_bytes": 3634076815360,
+            "errors": 0,
+            "unix_seconds": 1792691534.069105,
+            "time_error_seconds": 0.06910490989685059,
+            "tiers": "0,0,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 6.791976519371704,
+          "cumulative_runs_per_scan": 6.4266167160593834,
+          "workload_compaction_read_GB": 355.692044288,
+          "workload_compaction_write_GB": 354.9980672,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 59,
+              "level": 4,
+              "input_bytes": 369096974336,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 50.34023880958557,
+            "completed_scans": 3436481,
+            "scans_per_second": 68265.0913317805,
+            "pages_per_scan": 5.864394710752075,
+            "runs_per_scan": 4.02710418011914
+          }
+        },
+        {
+          "seconds": 200,
+          "progress_seconds": 200,
+          "operations": 9223379,
+          "sample": {
+            "scans": 8735053,
+            "pages": 55468233,
+            "decoded": 52489551,
+            "runs": 49337489,
+            "scan_io_bytes": 149575593984,
+            "cmp_read_bytes": 3889093971968,
+            "cmp_write_bytes": 3751777796096,
+            "errors": 0,
+            "unix_seconds": 1792691583.482346,
+            "time_error_seconds": -0.5176539421081543,
+            "tiers": "0,0,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 6.350074006419881,
+          "cumulative_runs_per_scan": 5.6482186198526785,
+          "workload_compaction_read_GB": 473.680945152,
+          "workload_compaction_write_GB": 472.699047936,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 59,
+              "level": 4,
+              "input_bytes": 369096974336,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 49.413241147994995,
+            "completed_scans": 2801992,
+            "scans_per_second": 56705.286577091785,
+            "pages_per_scan": 5.4143702051968745,
+            "runs_per_scan": 4.000004282667474
+          }
+        },
+        {
+          "seconds": 250,
+          "progress_seconds": 250,
+          "operations": 12216111,
+          "sample": {
+            "scans": 11578095,
+            "pages": 68685049,
+            "decoded": 65014965,
+            "runs": 60709657,
+            "scan_io_bytes": 184900632576,
+            "cmp_read_bytes": 4010031546368,
+            "cmp_write_bytes": 3871719342080,
+            "errors": 0,
+            "unix_seconds": 1792691633.525577,
+            "time_error_seconds": -0.4744229316711426,
+            "tiers": "0,0,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 5.932327295638877,
+          "cumulative_runs_per_scan": 5.243492733476448,
+          "workload_compaction_read_GB": 594.618519552,
+          "workload_compaction_write_GB": 592.64059392,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 59,
+              "level": 4,
+              "input_bytes": 369096974336,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 50.04323101043701,
+            "completed_scans": 2843042,
+            "scans_per_second": 56811.71943927952,
+            "pages_per_scan": 4.6488289655938955,
+            "runs_per_scan": 4.0
+          }
+        },
+        {
+          "seconds": 300,
+          "progress_seconds": 300,
+          "operations": 22243304,
+          "sample": {
+            "scans": 21265499,
+            "pages": 108379289,
+            "decoded": 102367875,
+            "runs": 84391035,
+            "scan_io_bytes": 301374492672,
+            "cmp_read_bytes": 4053298757632,
+            "cmp_write_bytes": 3914049691648,
+            "errors": 0,
+            "unix_seconds": 1792691684.542355,
+            "time_error_seconds": 0.5423550605773926,
+            "tiers": "0,0,0,0,1,1"
+          },
+          "cumulative_pages_per_scan": 5.096484639274159,
+          "cumulative_runs_per_scan": 3.9684483773458594,
+          "workload_compaction_read_GB": 637.885730816,
+          "workload_compaction_write_GB": 634.970943488,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 51.016777992248535,
+            "completed_scans": 9687404,
+            "scans_per_second": 189886.62909037297,
+            "pages_per_scan": 4.09751054049155,
+            "runs_per_scan": 2.444553566672764
+          }
+        },
+        {
+          "seconds": 400,
+          "progress_seconds": 400,
+          "operations": 45059662,
+          "sample": {
+            "scans": 42873962,
+            "pages": 219560278,
+            "decoded": 207357815,
+            "runs": 148153954,
+            "scan_io_bytes": 616888946688,
+            "cmp_read_bytes": 4053298757632,
+            "cmp_write_bytes": 3914049691648,
+            "errors": 0,
+            "unix_seconds": 1792691784.373288,
+            "time_error_seconds": 0.3732879161834717,
+            "tiers": "1,0,0,0,1,1"
+          },
+          "cumulative_pages_per_scan": 5.121063409068656,
+          "cumulative_runs_per_scan": 3.455569466614725,
+          "workload_compaction_read_GB": 637.885730816,
+          "workload_compaction_write_GB": 634.970943488,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 99.83093285560608,
+            "completed_scans": 21608463,
+            "scans_per_second": 216450.57680923556,
+            "pages_per_scan": 5.145252070913142,
+            "runs_per_scan": 2.9508308388245847
+          }
+        },
+        {
+          "seconds": 500,
+          "progress_seconds": 500,
+          "operations": 66104743,
+          "sample": {
+            "scans": 62791528,
+            "pages": 330652127,
+            "decoded": 312737410,
+            "runs": 215984830,
+            "scan_io_bytes": 932704440320,
+            "cmp_read_bytes": 4053698736128,
+            "cmp_write_bytes": 3914424385536,
+            "errors": 0,
+            "unix_seconds": 1792691884.027454,
+            "time_error_seconds": 0.027453899383544922,
+            "tiers": "1,1,0,0,1,1"
+          },
+          "cumulative_pages_per_scan": 5.265871647525444,
+          "cumulative_runs_per_scan": 3.439712917959251,
+          "workload_compaction_read_GB": 638.285709312,
+          "workload_compaction_write_GB": 635.345637376,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 99.65416598320007,
+            "completed_scans": 19917566,
+            "scans_per_second": 199866.86761653045,
+            "pages_per_scan": 5.577581567948614,
+            "runs_per_scan": 3.405580581482697
+          }
+        },
+        {
+          "seconds": 600,
+          "progress_seconds": 600,
+          "operations": 85530996,
+          "sample": {
+            "scans": 81175989,
+            "pages": 441389927,
+            "decoded": 418191391,
+            "runs": 286674624,
+            "scan_io_bytes": 1242273918976,
+            "cmp_read_bytes": 4054662766592,
+            "cmp_write_bytes": 3915356176384,
+            "errors": 0,
+            "unix_seconds": 1792691983.68272,
+            "time_error_seconds": -0.3172800540924072,
+            "tiers": "0,0,1,0,1,1"
+          },
+          "cumulative_pages_per_scan": 5.437444402432843,
+          "cumulative_runs_per_scan": 3.531519942430267,
+          "workload_compaction_read_GB": 639.249739776,
+          "workload_compaction_write_GB": 636.277428224,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 99.65526604652405,
+            "completed_scans": 18384461,
+            "scans_per_second": 184480.57718713247,
+            "pages_per_scan": 6.023445560900589,
+            "runs_per_scan": 3.845083845536728
+          }
+        }
+      ],
+      "deep_jobs_overlapping_opening": [
+        {
+          "out": 49,
+          "level": 3,
+          "plan_line": 326639,
+          "plan_phase": "load",
+          "input_bytes": 46777266176,
+          "completion_line": 327088,
+          "completion_phase": "run",
+          "total_seconds": 22.37,
+          "plan_bounds": {
+            "phase": "load"
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 20,
+            "upper_seconds": 30
+          }
+        },
+        {
+          "out": 56,
+          "level": 4,
+          "plan_line": 327191,
+          "plan_phase": "run",
+          "input_bytes": 186666827776,
+          "completion_line": 327806,
+          "completion_phase": "run",
+          "total_seconds": 79.02,
+          "plan_bounds": {
+            "phase": "run",
+            "lower_seconds": 20,
+            "upper_seconds": 30
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 100,
+            "upper_seconds": 110
+          }
+        },
+        {
+          "out": 59,
+          "level": 4,
+          "plan_line": 327827,
+          "plan_phase": "run",
+          "input_bytes": 369096974336,
+          "completion_line": 328705,
+          "completion_phase": "run",
+          "total_seconds": 171.96,
+          "plan_bounds": {
+            "phase": "run",
+            "lower_seconds": 100,
+            "upper_seconds": 110
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 270,
+            "upper_seconds": 280
+          }
+        }
+      ],
+      "coverage": {
+        "repaired_split_records": [
+          {
+            "out": 39,
+            "line": 74303,
+            "phase": "load",
+            "continuation_line": 74305,
+            "input_bytes": 697106432
+          },
+          {
+            "out": 34,
+            "line": 308981,
+            "phase": "load",
+            "continuation_line": 308982,
+            "input_bytes": 784138240
+          }
+        ],
+        "unresolved_split_records": [],
+        "unmatched_jobs_total": 4
+      }
+    },
+    "september_original": {
+      "packet": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E",
+      "state": "OBSERVED",
+      "workload_start_unix_seconds_approx": 1790185891.0,
+      "latest_progress_seconds": 1182,
+      "points": [
+        {
+          "seconds": 0,
+          "progress_seconds": 0,
+          "operations": 0,
+          "sample": {
+            "scans": 0,
+            "pages": 0,
+            "decoded": 0,
+            "runs": 0,
+            "scan_io_bytes": 0,
+            "cmp_read_bytes": 3181690347520,
+            "cmp_write_bytes": 3060491464704,
+            "errors": 0,
+            "unix_seconds": 1790185891.092149,
+            "time_error_seconds": 0.09214901924133301,
+            "tiers": "4,7,3,2,1,1"
+          },
+          "cumulative_pages_per_scan": null,
+          "cumulative_runs_per_scan": null,
+          "workload_compaction_read_GB": 0.0,
+          "workload_compaction_write_GB": 0.0,
+          "active_jobs_at_progress_report": []
+        },
+        {
+          "seconds": 50,
+          "progress_seconds": 50,
+          "operations": 3055790,
+          "sample": {
+            "scans": 2850088,
+            "pages": 26830808,
+            "decoded": 25968001,
+            "runs": 23230073,
+            "scan_io_bytes": 78222872576,
+            "cmp_read_bytes": 3258748477440,
+            "cmp_write_bytes": 3136415682560,
+            "errors": 0,
+            "unix_seconds": 1790185941.04466,
+            "time_error_seconds": 0.044660091400146484,
+            "tiers": "0,0,0,3,1,1"
+          },
+          "cumulative_pages_per_scan": 9.41402791773447,
+          "cumulative_runs_per_scan": 8.15065113778943,
+          "workload_compaction_read_GB": 77.05812992,
+          "workload_compaction_write_GB": 75.924217856,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 56,
+              "level": 4,
+              "input_bytes": 129422548992,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 49.95251107215881,
+            "completed_scans": 2850088,
+            "scans_per_second": 57055.95051834152,
+            "pages_per_scan": 9.41402791773447,
+            "runs_per_scan": 8.15065113778943
+          }
+        },
+        {
+          "seconds": 100,
+          "progress_seconds": 100,
+          "operations": 7302610,
+          "sample": {
+            "scans": 6897395,
+            "pages": 50959756,
+            "decoded": 48962126,
+            "runs": 45429651,
+            "scan_io_bytes": 145104158720,
+            "cmp_read_bytes": 3352446984192,
+            "cmp_write_bytes": 3229853540352,
+            "errors": 0,
+            "unix_seconds": 1790185991.065539,
+            "time_error_seconds": 0.06553888320922852,
+            "tiers": "0,0,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 7.388261220359281,
+          "cumulative_runs_per_scan": 6.586494031442306,
+          "workload_compaction_read_GB": 170.756636672,
+          "workload_compaction_write_GB": 169.362075648,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 64,
+              "level": 5,
+              "input_bytes": 329425506304,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 50.02087879180908,
+            "completed_scans": 4047307,
+            "scans_per_second": 80912.35295655674,
+            "pages_per_scan": 5.96172912012852,
+            "runs_per_scan": 5.485024486652483
+          }
+        },
+        {
+          "seconds": 150,
+          "progress_seconds": 150,
+          "operations": 11395523,
+          "sample": {
+            "scans": 10725610,
+            "pages": 73275666,
+            "decoded": 70104922,
+            "runs": 60742511,
+            "scan_io_bytes": 200247222272,
+            "cmp_read_bytes": 3460189286400,
+            "cmp_write_bytes": 3337569042432,
+            "errors": 0,
+            "unix_seconds": 1790186040.552071,
+            "time_error_seconds": -0.44792890548706055,
+            "tiers": "0,0,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 6.83184135913948,
+          "cumulative_runs_per_scan": 5.6633152799700905,
+          "workload_compaction_read_GB": 278.49893888,
+          "workload_compaction_write_GB": 277.077577728,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 64,
+              "level": 5,
+              "input_bytes": 329425506304,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 49.48653221130371,
+            "completed_scans": 3828215,
+            "scans_per_second": 77358.72426166001,
+            "pages_per_scan": 5.829325155457569,
+            "runs_per_scan": 4.0
+          }
+        },
+        {
+          "seconds": 200,
+          "progress_seconds": 200,
+          "operations": 14989289,
+          "sample": {
+            "scans": 14221357,
+            "pages": 93776415,
+            "decoded": 89617587,
+            "runs": 77176269,
+            "scan_io_bytes": 254522871808,
+            "cmp_read_bytes": 3570334900224,
+            "cmp_write_bytes": 3447672459264,
+            "errors": 0,
+            "unix_seconds": 1790186091.627167,
+            "time_error_seconds": 0.6271669864654541,
+            "tiers": "1,0,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 6.594055335225745,
+          "cumulative_runs_per_scan": 5.426786557710351,
+          "workload_compaction_read_GB": 388.644552704,
+          "workload_compaction_write_GB": 387.18099456,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 64,
+              "level": 5,
+              "input_bytes": 329425506304,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 51.075095891952515,
+            "completed_scans": 3495747,
+            "scans_per_second": 68443.27825433992,
+            "pages_per_scan": 5.864483041821963,
+            "runs_per_scan": 4.701071902514684
+          }
+        },
+        {
+          "seconds": 250,
+          "progress_seconds": 250,
+          "operations": 18849891,
+          "sample": {
+            "scans": 17780945,
+            "pages": 112859679,
+            "decoded": 108092569,
+            "runs": 94974204,
+            "scan_io_bytes": 307858546688,
+            "cmp_read_bytes": 3671059554304,
+            "cmp_write_bytes": 3548368187392,
+            "errors": 0,
+            "unix_seconds": 1790186140.378014,
+            "time_error_seconds": -0.621985912322998,
+            "tiers": "1,0,0,0,2,1"
+          },
+          "cumulative_pages_per_scan": 6.347226145741972,
+          "cumulative_runs_per_scan": 5.3413473805807286,
+          "workload_compaction_read_GB": 489.369206784,
+          "workload_compaction_write_GB": 487.876722688,
+          "active_jobs_at_progress_report": [
+            {
+              "out": 64,
+              "level": 5,
+              "input_bytes": 329425506304,
+              "plan_phase": "run"
+            }
+          ],
+          "interval": {
+            "sample_seconds": 48.75084710121155,
+            "completed_scans": 3559588,
+            "scans_per_second": 73015.92098717681,
+            "pages_per_scan": 5.361087856235048,
+            "runs_per_scan": 4.999998595343056
+          }
+        },
+        {
+          "seconds": 300,
+          "progress_seconds": 300,
+          "operations": 29113697,
+          "sample": {
+            "scans": 27416405,
+            "pages": 161499270,
+            "decoded": 154608264,
+            "runs": 126734508,
+            "scan_io_bytes": 451248263168,
+            "cmp_read_bytes": 3677975961600,
+            "cmp_write_bytes": 3555303636992,
+            "errors": 0,
+            "unix_seconds": 1790186190.70934,
+            "time_error_seconds": -0.29065990447998047,
+            "tiers": "1,0,0,0,0,2"
+          },
+          "cumulative_pages_per_scan": 5.890607101842856,
+          "cumulative_runs_per_scan": 4.622579364435271,
+          "workload_compaction_read_GB": 496.28561408,
+          "workload_compaction_write_GB": 494.812172288,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 50.33132600784302,
+            "completed_scans": 9635460,
+            "scans_per_second": 191440.61490648048,
+            "pages_per_scan": 5.04797809341744,
+            "runs_per_scan": 3.296189699298217
+          }
+        },
+        {
+          "seconds": 400,
+          "progress_seconds": 400,
+          "operations": 51322064,
+          "sample": {
+            "scans": 48569429,
+            "pages": 269340937,
+            "decoded": 257223446,
+            "runs": 190709734,
+            "scan_io_bytes": 771086311424,
+            "cmp_read_bytes": 3678359904256,
+            "cmp_write_bytes": 3555659022336,
+            "errors": 0,
+            "unix_seconds": 1790186290.982071,
+            "time_error_seconds": -0.0179290771484375,
+            "tiers": "0,1,0,0,0,2"
+          },
+          "cumulative_pages_per_scan": 5.545482879776083,
+          "cumulative_runs_per_scan": 3.926538522822659,
+          "workload_compaction_read_GB": 496.669556736,
+          "workload_compaction_write_GB": 495.167557632,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 100.27273082733154,
+            "completed_scans": 21153024,
+            "scans_per_second": 210954.90095333353,
+            "pages_per_scan": 5.098167855338319,
+            "runs_per_scan": 3.024400955626959
+          }
+        },
+        {
+          "seconds": 500,
+          "progress_seconds": 500,
+          "operations": 72282980,
+          "sample": {
+            "scans": 68532134,
+            "pages": 381854948,
+            "decoded": 364785167,
+            "runs": 261313434,
+            "scan_io_bytes": 1088440668160,
+            "cmp_read_bytes": 3678359904256,
+            "cmp_write_bytes": 3555659022336,
+            "errors": 0,
+            "unix_seconds": 1790186391.115275,
+            "time_error_seconds": 0.11527490615844727,
+            "tiers": "1,1,0,0,0,2"
+          },
+          "cumulative_pages_per_scan": 5.571910952021427,
+          "cumulative_runs_per_scan": 3.813005939666201,
+          "workload_compaction_read_GB": 496.669556736,
+          "workload_compaction_write_GB": 495.167557632,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 100.13320398330688,
+            "completed_scans": 19962705,
+            "scans_per_second": 199361.49255074235,
+            "pages_per_scan": 5.63621067385407,
+            "runs_per_scan": 3.5367802108982724
+          }
+        },
+        {
+          "seconds": 600,
+          "progress_seconds": 600,
+          "operations": 92480374,
+          "sample": {
+            "scans": 87625335,
+            "pages": 493205396,
+            "decoded": 471402377,
+            "runs": 332449455,
+            "scan_io_bytes": 1401636827136,
+            "cmp_read_bytes": 3679293157376,
+            "cmp_write_bytes": 3556553363456,
+            "errors": 0,
+            "unix_seconds": 1790186490.778264,
+            "time_error_seconds": -0.22173595428466797,
+            "tiers": "0,0,1,0,0,2"
+          },
+          "cumulative_pages_per_scan": 5.628570732425731,
+          "cumulative_runs_per_scan": 3.7939878346827434,
+          "workload_compaction_read_GB": 497.602809856,
+          "workload_compaction_write_GB": 496.061898752,
+          "active_jobs_at_progress_report": [],
+          "interval": {
+            "sample_seconds": 99.66298913955688,
+            "completed_scans": 19093201,
+            "scans_per_second": 191577.64747818292,
+            "pages_per_scan": 5.831942375717932,
+            "runs_per_scan": 3.7257252463848256
+          }
+        }
+      ],
+      "deep_jobs_overlapping_opening": [
+        {
+          "out": 49,
+          "level": 3,
+          "plan_line": 280278,
+          "plan_phase": "run",
+          "input_bytes": 27651657728,
+          "completion_line": 280418,
+          "completion_phase": "run",
+          "total_seconds": 14.09,
+          "plan_bounds": {
+            "phase": "run",
+            "lower_seconds": 10,
+            "upper_seconds": 20
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 20,
+            "upper_seconds": 30
+          }
+        },
+        {
+          "out": 56,
+          "level": 4,
+          "plan_line": 280424,
+          "plan_phase": "run",
+          "input_bytes": 129422548992,
+          "completion_line": 280593,
+          "completion_phase": "run",
+          "total_seconds": 63.55,
+          "plan_bounds": {
+            "phase": "run",
+            "lower_seconds": 30,
+            "upper_seconds": 40
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 90,
+            "upper_seconds": 100
+          }
+        },
+        {
+          "out": 64,
+          "level": 5,
+          "plan_line": 280600,
+          "plan_phase": "run",
+          "input_bytes": 329425506304,
+          "completion_line": 280812,
+          "completion_phase": "run",
+          "total_seconds": 163.1,
+          "plan_bounds": {
+            "phase": "run",
+            "lower_seconds": 90,
+            "upper_seconds": 100
+          },
+          "completion_bounds": {
+            "phase": "run",
+            "lower_seconds": 260,
+            "upper_seconds": 270
+          }
+        }
+      ],
+      "coverage": {
+        "repaired_split_records": [
+          {
+            "out": 45,
+            "line": 215503,
+            "phase": "load",
+            "continuation_line": 215504,
+            "input_bytes": 6211338240
+          }
+        ],
+        "unresolved_split_records": [
+          {
+            "out": 33,
+            "line": 36122,
+            "phase": "load"
+          }
+        ],
+        "unmatched_jobs_total": 4
+      }
+    }
+  },
+  "limits": [
+    "Progress reports bracket merge timestamps by up to10s; no per-line timestamps are invented. Active jobs are selected at the nearest progress line, sample topology at nearest scan-counter time.",
+    "Scans, pages and runs are sampled cumulative counters; interval rates use differences and actual sample time. A phase transition can straddle a sample.",
+    "Same elapsed time can have different inserted-record counts, active merges and topology. Early E is not extrapolated to the final workload.",
+    "Unparsed/interleaved plan/completion records are exposed. Job elapsed durations are not summed into CPU or elapsed critical-path time.",
+    "No source/settings/build/profile/run changes; original synchronous TX remains next after E acceptance."
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "started_utc": "2026-10-21T18:09:18.881819+00:00",
+  "controller": {
+    "unit": "axiom-ycsb-eval-waloff-v16-20261021.service",
+    "pid": 982639,
+    "start_ticks": "301656067",
+    "argv": [
+      "systemd-run",
+      "--user",
+      "--quiet",
+      "--collect",
+      "--unit=axiom-ycsb-eval-waloff-v16-20261021.service",
+      "--property=Type=exec",
+      "--property=KillMode=control-group",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/waloff-v16/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/waloff-v16/controller.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/nvme1/axiom-pressure-service.20261020/run_waloff_v16.py"
+    ]
+  },
+  "stop_authorization": null,
+  "observer": {
+    "unit": "axiom-ycsb-observe-waloff-v16-20261021.service",
+    "pid": 982642,
+    "start_ticks": "301656075",
+    "argv": [
+      "systemd-run",
+      "--user",
+      "--quiet",
+      "--collect",
+      "--unit=axiom-ycsb-observe-waloff-v16-20261021.service",
+      "--property=Type=exec",
+      "--property=KillMode=control-group",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/waloff-v16/observer.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/waloff-v16/observer.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/nvme1/axiom-pressure-service.20261020/watch_waloff_resources_v16.py"
+    ]
+  },
+  "plan_sha256": "23e7cc539ad59730d6c7812807fec2ab3f2d779d65ea0ef20de705bf9c91ed32"
+}

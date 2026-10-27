@@ -1,0 +1,9 @@
+{
+  "order": [
+    "e5b"
+  ],
+  "state": "STAGED_EXPLICIT_LAUNCH_ONLY",
+  "automatic_advancement": false,
+  "predecessor": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+  "next": "After accepted E: explicitly build original synchronous TX, then explicitly launch TX."
+}

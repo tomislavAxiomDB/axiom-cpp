@@ -1,0 +1,91 @@
+..............
+----------------------------------------------------------------------
+Ran 14 tests in 0.016s
+
+OK
+{
+  "action": "PAUSE",
+  "coordinator": {
+    "unit": "axiom-ycsb-eval-static-v32-full5b-sequence.service",
+    "pid": 2540390,
+    "start_ticks": 12345,
+    "started_utc": "2026-10-23T10:00:00Z"
+  },
+  "requested_utc": "2026-10-23T10:00:00Z",
+  "recorded_utc": "2026-10-23T10:00:00Z",
+  "active_at_request": {
+    "name": "a5b",
+    "controller_pid": 4321,
+    "native": {
+      "native_pid": 4322,
+      "native_start_ticks": 5678
+    }
+  }
+}
+{
+  "action": "STOP",
+  "coordinator": {
+    "unit": "axiom-ycsb-eval-static-v32-full5b-sequence.service",
+    "pid": 2540390,
+    "start_ticks": 12345,
+    "started_utc": "2026-10-23T10:00:00Z"
+  },
+  "requested_utc": "2026-10-23T10:00:00Z",
+  "recorded_utc": "2026-10-23T10:00:00Z",
+  "active_at_request": {
+    "name": "a5b",
+    "controller_pid": 4321,
+    "native": {
+      "native_pid": 4322,
+      "native_start_ticks": 5678
+    }
+  },
+  "prior_request": {
+    "action": "PAUSE",
+    "coordinator": {
+      "unit": "axiom-ycsb-eval-static-v32-full5b-sequence.service",
+      "pid": 2540390,
+      "start_ticks": 12345,
+      "started_utc": "2026-10-23T10:00:00Z"
+    },
+    "requested_utc": "2026-10-23T10:00:00Z",
+    "recorded_utc": "2026-10-23T10:00:00Z",
+    "active_at_request": {
+      "name": "a5b",
+      "controller_pid": 4321,
+      "native": {
+        "native_pid": 4322,
+        "native_start_ticks": 5678
+      }
+    }
+  },
+  "stop_target": {
+    "name": "a5b",
+    "controller_pid": 4321,
+    "unit": "axiom-ycsb-eval-static-a5b-pipeline-profile-v32-full5b.service"
+  }
+}
+{
+  "action": "STOP",
+  "coordinator": {
+    "unit": "axiom-ycsb-eval-static-v32-full5b-sequence.service",
+    "pid": 2540390,
+    "start_ticks": 12345,
+    "started_utc": "2026-10-23T10:00:00Z"
+  },
+  "requested_utc": "2026-10-23T10:00:00Z",
+  "recorded_utc": "2026-10-23T10:00:00Z",
+  "active_at_request": {
+    "name": "a5b",
+    "controller_pid": 4321,
+    "native": {
+      "native_pid": 4322,
+      "native_start_ticks": 5678
+    }
+  },
+  "stop_target": {
+    "name": "a5b",
+    "controller_pid": 4321,
+    "unit": "axiom-ycsb-eval-static-a5b-pipeline-profile-v32-full5b.service"
+  }
+}

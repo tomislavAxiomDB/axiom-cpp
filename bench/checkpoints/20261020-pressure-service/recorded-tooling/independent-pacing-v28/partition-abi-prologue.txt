@@ -1,0 +1,183 @@
+
+/mnt/ebs-archive/axiom-independent-pacing-v28-bin/ycsb:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+0000000000329870 <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb>:
+  329870:	4c 8d 54 24 08       	lea    0x8(%rsp),%r10
+  329875:	48 83 e4 c0          	and    $0xffffffffffffffc0,%rsp
+  329879:	41 ff 72 f8          	push   -0x8(%r10)
+  32987d:	55                   	push   %rbp
+  32987e:	48 89 e5             	mov    %rsp,%rbp
+  329881:	41 57                	push   %r15
+  329883:	41 56                	push   %r14
+  329885:	41 55                	push   %r13
+  329887:	41 54                	push   %r12
+  329889:	41 52                	push   %r10
+  32988b:	53                   	push   %rbx
+  32988c:	48 81 ec 00 10 00 00 	sub    $0x1000,%rsp
+  329893:	48 83 0c 24 00       	orq    $0x0,(%rsp)
+  329898:	48 81 ec 00 10 00 00 	sub    $0x1000,%rsp
+  32989f:	48 83 0c 24 00       	orq    $0x0,(%rsp)
+  3298a4:	48 81 ec 80 03 00 00 	sub    $0x380,%rsp
+  3298ab:	4c 89 d0             	mov    %r10,%rax
+  3298ae:	48 89 8d 58 e0 ff ff 	mov    %rcx,-0x1fa8(%rbp)
+  3298b5:	48 8b 48 18          	mov    0x18(%rax),%rcx
+  3298b9:	4c 8b 98 b0 00 00 00 	mov    0xb0(%rax),%r11
+  3298c0:	4c 89 95 d8 de ff ff 	mov    %r10,-0x2128(%rbp)
+  3298c7:	49 89 f2             	mov    %rsi,%r10
+  3298ca:	44 8b b0 a8 00 00 00 	mov    0xa8(%rax),%r14d
+  3298d1:	48 8b 58 40          	mov    0x40(%rax),%rbx
+  3298d5:	48 89 bd 60 df ff ff 	mov    %rdi,-0x20a0(%rbp)
+  3298dc:	48 89 8d a0 de ff ff 	mov    %rcx,-0x2160(%rbp)
+  3298e3:	48 8b 48 20          	mov    0x20(%rax),%rcx
+  3298e7:	4c 89 9d 10 df ff ff 	mov    %r11,-0x20f0(%rbp)
+  3298ee:	4c 8b 98 d0 00 00 00 	mov    0xd0(%rax),%r11
+  3298f5:	48 89 8d 38 de ff ff 	mov    %rcx,-0x21c8(%rbp)
+  3298fc:	48 8b 48 30          	mov    0x30(%rax),%rcx
+  329900:	8b 78 28             	mov    0x28(%rax),%edi
+  329903:	48 89 b5 d0 dd ff ff 	mov    %rsi,-0x2230(%rbp)
+  32990a:	48 89 8d 00 df ff ff 	mov    %rcx,-0x2100(%rbp)
+  329911:	48 8b 48 38          	mov    0x38(%rax),%rcx
+  329915:	8b 70 60             	mov    0x60(%rax),%esi
+  329918:	48 89 95 78 de ff ff 	mov    %rdx,-0x2188(%rbp)
+  32991f:	48 89 8d 68 de ff ff 	mov    %rcx,-0x2198(%rbp)
+  329926:	48 8b 48 48          	mov    0x48(%rax),%rcx
+  32992a:	8b 90 a0 00 00 00    	mov    0xa0(%rax),%edx
+  329930:	4c 89 85 50 e0 ff ff 	mov    %r8,-0x1fb0(%rbp)
+  329937:	48 89 8d 40 dd ff ff 	mov    %rcx,-0x22c0(%rbp)
+  32993e:	48 8b 48 68          	mov    0x68(%rax),%rcx
+  329942:	44 8b 40 08          	mov    0x8(%rax),%r8d
+  329946:	4c 89 8d 48 e0 ff ff 	mov    %r9,-0x1fb8(%rbp)
+  32994d:	48 89 8d b0 dd ff ff 	mov    %rcx,-0x2250(%rbp)
+  329954:	8b 48 70             	mov    0x70(%rax),%ecx
+  329957:	4c 89 9d d0 de ff ff 	mov    %r11,-0x2130(%rbp)
+  32995e:	89 8d 9c de ff ff    	mov    %ecx,-0x2164(%rbp)
+  329964:	8b 88 98 00 00 00    	mov    0x98(%rax),%ecx
+  32996a:	44 8b 98 d8 00 00 00 	mov    0xd8(%rax),%r11d
+  329971:	4c 8b 88 08 01 00 00 	mov    0x108(%rax),%r9
+  329978:	44 88 b5 08 df ff ff 	mov    %r14b,-0x20f8(%rbp)
+  32997f:	44 89 9d 78 df ff ff 	mov    %r11d,-0x2088(%rbp)
+  329986:	4c 8b 98 e0 00 00 00 	mov    0xe0(%rax),%r11
+  32998d:	4c 89 9d 70 de ff ff 	mov    %r11,-0x2190(%rbp)
+  329994:	4c 8b 98 f8 00 00 00 	mov    0xf8(%rax),%r11
+  32999b:	4c 89 9d a0 dc ff ff 	mov    %r11,-0x2360(%rbp)
+  3299a2:	4c 8b 98 00 01 00 00 	mov    0x100(%rax),%r11
+  3299a9:	4c 89 9d a8 dd ff ff 	mov    %r11,-0x2258(%rbp)
+  3299b0:	4c 8b 98 10 01 00 00 	mov    0x110(%rax),%r11
+  3299b7:	4c 89 9d 80 de ff ff 	mov    %r11,-0x2180(%rbp)
+  3299be:	4c 8b 98 18 01 00 00 	mov    0x118(%rax),%r11
+  3299c5:	4c 89 9d 10 de ff ff 	mov    %r11,-0x21f0(%rbp)
+  3299cc:	4c 8b 98 20 01 00 00 	mov    0x120(%rax),%r11
+  3299d3:	4c 89 9d 98 dc ff ff 	mov    %r11,-0x2368(%rbp)
+  3299da:	49 89 c3             	mov    %rax,%r11
+  3299dd:	8b 80 30 01 00 00    	mov    0x130(%rax),%eax
+  3299e3:	40 88 b5 34 e0 ff ff 	mov    %sil,-0x1fcc(%rbp)
+  3299ea:	49 8b 73 78          	mov    0x78(%r11),%rsi
+  3299ee:	44 88 85 44 e0 ff ff 	mov    %r8b,-0x1fbc(%rbp)
+  3299f5:	4d 8b 43 10          	mov    0x10(%r11),%r8
+  3299f9:	48 89 b5 28 e0 ff ff 	mov    %rsi,-0x1fd8(%rbp)
+  329a00:	49 8b b3 88 00 00 00 	mov    0x88(%r11),%rsi
+  329a07:	88 95 14 e0 ff ff    	mov    %dl,-0x1fec(%rbp)
+  329a0d:	49 8b 93 b8 00 00 00 	mov    0xb8(%r11),%rdx
+  329a14:	48 89 b5 20 e0 ff ff 	mov    %rsi,-0x1fe0(%rbp)
+  329a1b:	49 8b b3 90 00 00 00 	mov    0x90(%r11),%rsi
+  329a22:	4c 89 85 38 e0 ff ff 	mov    %r8,-0x1fc8(%rbp)
+  329a29:	66 89 bd 40 e0 ff ff 	mov    %di,-0x1fc0(%rbp)
+  329a30:	48 89 b5 18 e0 ff ff 	mov    %rsi,-0x1fe8(%rbp)
+  329a37:	88 8d 30 e0 ff ff    	mov    %cl,-0x1fd0(%rbp)
+  329a3d:	48 89 95 08 e0 ff ff 	mov    %rdx,-0x1ff8(%rbp)
+  329a44:	49 8b 93 c8 00 00 00 	mov    0xc8(%r11),%rdx
+  329a4b:	88 85 10 e0 ff ff    	mov    %al,-0x1ff0(%rbp)
+  329a51:	48 89 95 00 e0 ff ff 	mov    %rdx,-0x2000(%rbp)
+  329a58:	49 8b 93 28 01 00 00 	mov    0x128(%r11),%rdx
+  329a5f:	48 89 95 f8 df ff ff 	mov    %rdx,-0x2008(%rbp)
+  329a66:	64 48 8b 04 25 28 00 	mov    %fs:0x28,%rax
+  329a6d:	00 00 
+  329a6f:	48 89 45 c8          	mov    %rax,-0x38(%rbp)
+  329a73:	31 c0                	xor    %eax,%eax
+  329a75:	4d 85 c9             	test   %r9,%r9
+  329a78:	0f 85 77 34 00 00    	jne    32cef5 <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb+0x3685>
+  329a7e:	49 8b 52 08          	mov    0x8(%r10),%rdx
+  329a82:	49 8b 32             	mov    (%r10),%rsi
+  329a85:	48 8d 85 00 eb ff ff 	lea    -0x1500(%rbp),%rax
+  329a8c:	48 8d bd f0 ea ff ff 	lea    -0x1510(%rbp),%rdi
+  329a93:	48 89 bd 20 de ff ff 	mov    %rdi,-0x21e0(%rbp)
+  329a9a:	48 89 85 10 dd ff ff 	mov    %rax,-0x22f0(%rbp)
+  329aa1:	48 89 85 f0 ea ff ff 	mov    %rax,-0x1510(%rbp)
+  329aa8:	e8 03 a5 d5 ff       	call   83fb0 <_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructILb1EEEvPKcm>
+  329aad:	48 8d b5 d8 e5 ff ff 	lea    -0x1a28(%rbp),%rsi
+  329ab4:	bf 03 00 00 00       	mov    $0x3,%edi
+  329ab9:	c7 85 d0 e5 ff ff 01 	movl   $0x1,-0x1a30(%rbp)
+  329ac0:	00 00 00 
+  329ac3:	48 c7 85 e8 e5 ff ff 	movq   $0x0,-0x1a18(%rbp)
+  329aca:	00 00 00 00 
+  329ace:	e8 7d a2 ce ff       	call   13d50 <clock_gettime@plt>
+  329ad3:	e8 c8 a6 ce ff       	call   141a0 <_ZNSt6chrono3_V212steady_clock3nowEv@plt>
+  329ad8:	48 89 85 e8 e5 ff ff 	mov    %rax,-0x1a18(%rbp)
+  329adf:	e8 bc a6 ce ff       	call   141a0 <_ZNSt6chrono3_V212steady_clock3nowEv@plt>
+  329ae4:	48 8b 8d 78 de ff ff 	mov    -0x2188(%rbp),%rcx
+  329aeb:	c5 f9 ef c0          	vpxor  %xmm0,%xmm0,%xmm0
+  329aef:	48 c7 85 c0 e1 ff ff 	movq   $0x0,-0x1e40(%rbp)
+  329af6:	00 00 00 00 
+  329afa:	48 89 85 58 dc ff ff 	mov    %rax,-0x23a8(%rbp)
+  329b01:	4c 8b 29             	mov    (%rcx),%r13
+  329b04:	48 8b 41 08          	mov    0x8(%rcx),%rax
+  329b08:	c5 f9 7f 85 b0 e1 ff 	vmovdqa %xmm0,-0x1e50(%rbp)
+  329b0f:	ff 
+  329b10:	48 89 85 68 df ff ff 	mov    %rax,-0x2098(%rbp)
+  329b17:	4c 29 e8             	sub    %r13,%rax
+  329b1a:	49 89 c7             	mov    %rax,%r15
+  329b1d:	49 89 c4             	mov    %rax,%r12
+  329b20:	48 b8 f1 f0 f0 f0 f0 	movabs $0xf0f0f0f0f0f0f0f1,%rax
+  329b27:	f0 f0 f0 
+  329b2a:	49 c1 ff 03          	sar    $0x3,%r15
+  329b2e:	4c 0f af f8          	imul   %rax,%r15
+  329b32:	48 b8 60 cc cc cc cc 	movabs $0x6ccccccccccccc60,%rax
+  329b39:	cc cc 6c 
+  329b3c:	4c 39 e0             	cmp    %r12,%rax
+  329b3f:	0f 82 d0 e4 d2 ff    	jb     58015 <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb.cold+0x11e4>
+  329b45:	4d 85 e4             	test   %r12,%r12
+  329b48:	74 33                	je     329b7d <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb+0x30d>
+  329b4a:	4b 8d 14 bf          	lea    (%r15,%r15,4),%rdx
+  329b4e:	48 c1 e2 05          	shl    $0x5,%rdx
+  329b52:	48 89 d7             	mov    %rdx,%rdi
+  329b55:	48 89 95 80 df ff ff 	mov    %rdx,-0x2080(%rbp)
+  329b5c:	e8 cf a2 ce ff       	call   13e30 <_Znwm@plt>
+  329b61:	62 f2 fd 08 7c c0    	vpbroadcastq %rax,%xmm0
+  329b67:	48 03 85 80 df ff ff 	add    -0x2080(%rbp),%rax
+  329b6e:	48 89 85 c0 e1 ff ff 	mov    %rax,-0x1e40(%rbp)
+  329b75:	c5 f9 7f 85 b0 e1 ff 	vmovdqa %xmm0,-0x1e50(%rbp)
+  329b7c:	ff 
+  329b7d:	48 8b 13             	mov    (%rbx),%rdx
+  329b80:	48 8b 43 08          	mov    0x8(%rbx),%rax
+  329b84:	48 29 d0             	sub    %rdx,%rax
+  329b87:	48 83 f8 07          	cmp    $0x7,%rax
+  329b8b:	0f 8f 53 33 00 00    	jg     32cee4 <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb+0x3674>
+  329b91:	48 85 c0             	test   %rax,%rax
+  329b94:	0f 84 51 4a 00 00    	je     32e5eb <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb+0x4d7b>
+  329b9a:	0f b6 0a             	movzbl (%rdx),%ecx
+  329b9d:	48 89 ce             	mov    %rcx,%rsi
+  329ba0:	48 c1 e6 38          	shl    $0x38,%rsi
+  329ba4:	48 89 b5 80 df ff ff 	mov    %rsi,-0x2080(%rbp)
+  329bab:	48 83 f8 01          	cmp    $0x1,%rax
+  329baf:	0f 84 8d 00 00 00    	je     329c42 <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb+0x3d2>
+  329bb5:	0f b6 4a 01          	movzbl 0x1(%rdx),%ecx
+  329bb9:	48 c1 e1 30          	shl    $0x30,%rcx
+  329bbd:	48 09 ce             	or     %rcx,%rsi
+  329bc0:	48 89 b5 80 df ff ff 	mov    %rsi,-0x2080(%rbp)
+  329bc7:	48 83 f8 02          	cmp    $0x2,%rax
+  329bcb:	74 75                	je     329c42 <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb+0x3d2>
+  329bcd:	0f b6 4a 02          	movzbl 0x2(%rdx),%ecx
+  329bd1:	48 c1 e1 28          	shl    $0x28,%rcx
+  329bd5:	48 09 ce             	or     %rcx,%rsi
+  329bd8:	48 89 b5 80 df ff ff 	mov    %rsi,-0x2080(%rbp)
+  329bdf:	48 83 f8 03          	cmp    $0x3,%rax
+  329be3:	74 5d                	je     329c42 <_ZN5axiom12_GLOBAL__N_1L14MergePartitionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_RKSt6vectorINS0_17PartitionInputRunESaISA_EEmmmibPNS_6TRLMapERKS9_ItSaItEERKS9_IhSaIhEEtRNS0_15PartitionOutputERSt10error_codeSO_SO_mibPSJ_iPNS0_10SealSharedEmPKSt8functionIFvNS_14BucketMetadataEEEPKSW_IFvOSX_mRKS9_ImSaImEEbEEbbbPNS_22CompactionReadPipelineEPNS0_19InlineRouteTransferEmPNS0_24BottomEpochRouteTransferEmbPNS_20OptionalCompactionIoEjmmPKNS_19RangeTombstoneIndexEmPKNS_16VersionRetentionEPKNS_21MergeOperatorRegistryEmPKNS_24CompactionFilterRegistryEb+0x3d2>
+  329be5:	0f b6 4a 03          	movzbl 0x3(%rdx),%ecx
+  329be9:	48 c1 e1 20          	shl    $0x20,%rcx
+  329bed:	48 09 ce             	or     %rcx,%rsi
+  329bf0:	48                   	rex.W
+  329bf1:	89                   	.byte 0x89
+  329bf2:	b5 80                	mov    $0x80,%ch

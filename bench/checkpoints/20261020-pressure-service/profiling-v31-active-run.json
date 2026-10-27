@@ -1,0 +1,13 @@
+{
+  "status": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-profiling-v31.service",
+    "controller_pid": 2379891,
+    "started_utc": "2026-10-23T02:51:31Z"
+  },
+  "native": {
+    "native_pid": 2379937,
+    "native_start_ticks": 313429711
+  },
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-profiling-v31/a5b"
+}

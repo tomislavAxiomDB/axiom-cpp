@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "started_utc": "2026-10-22T04:37:30Z",
+  "namespace": "axiom-ycsb-a5b-durable.20261022",
+  "retained_entries": 5905,
+  "retained_allocated_bytes": 184707710976,
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-22T04:37:37Z"
+}

@@ -1,0 +1,37 @@
+{
+  "relational_mixed.cpp": {
+    "same_as_v23": true,
+    "current_sha256": "1b0f811a53cbc88a3ebe47320a94874ad2f0656cfcee8dbcdaa47749cb9bdbdc",
+    "v23_sha256": "1b0f811a53cbc88a3ebe47320a94874ad2f0656cfcee8dbcdaa47749cb9bdbdc"
+  },
+  "relational.cpp": {
+    "same_as_v23": true,
+    "current_sha256": "ab70f6cbb0bacfc3eb74b259c7af365f53c75ec089b23d0a3a7e1cb5d30cab15",
+    "v23_sha256": "ab70f6cbb0bacfc3eb74b259c7af365f53c75ec089b23d0a3a7e1cb5d30cab15"
+  },
+  "relational_operations.h": {
+    "same_as_v23": true,
+    "current_sha256": "1b200ce0c94d91b1f8c0416533b764b9c91db4319aa05daadc1ef3549e9a0f51",
+    "v23_sha256": "1b200ce0c94d91b1f8c0416533b764b9c91db4319aa05daadc1ef3549e9a0f51"
+  },
+  "relational_model.h": {
+    "same_as_v23": true,
+    "current_sha256": "ef21a17cf19ff268ae6d18f6570f0cb90251722ffc6f47c3575253b92809166a",
+    "v23_sha256": "ef21a17cf19ff268ae6d18f6570f0cb90251722ffc6f47c3575253b92809166a"
+  },
+  "semantic_engine.h": {
+    "same_as_v23": true,
+    "current_sha256": "f4d629c0355e77abd9f600aa2f5d396349775f2e819bd1e7b4904a33a9d0d025",
+    "v23_sha256": "f4d629c0355e77abd9f600aa2f5d396349775f2e819bd1e7b4904a33a9d0d025"
+  },
+  "validate_relational_mixed.py": {
+    "same_as_v23": true,
+    "current_sha256": "4060e41943489edab121717dd41535cab9c2a758b1a1a49030ca6fe0c2c14c4d",
+    "v23_sha256": "4060e41943489edab121717dd41535cab9c2a758b1a1a49030ca6fe0c2c14c4d"
+  },
+  "snapshot_profile.py": {
+    "same_as_v23": true,
+    "current_sha256": "6fa08b54cf19d5bb46873397982a73142d619323e59c6d530224c27846efc870",
+    "v23_sha256": "6fa08b54cf19d5bb46873397982a73142d619323e59c6d530224c27846efc870"
+  }
+}

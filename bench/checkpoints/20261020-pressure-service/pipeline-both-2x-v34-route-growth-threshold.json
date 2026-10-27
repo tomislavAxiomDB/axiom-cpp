@@ -1,0 +1,432 @@
+{
+  "utc": "2026-10-23T16:50:52.401619+00:00",
+  "scope": "Read-only source and retainedrun-log extraction. No source/config/build/run changes.",
+  "runs": {
+    "september22_1x": {
+      "packet": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x",
+      "log_sha256": "18caa341465f6805b6bb32916ee40a5f92dd6711241df3677b626ed4517fbdac",
+      "load_complete_line": 273204,
+      "level6_incoming_events": [
+        {
+          "level": 6,
+          "bound": 192852208,
+          "k": 33,
+          "target-bsp": 28,
+          "owner": 22,
+          "fresh-value": 48,
+          "line": 13105,
+          "phase": "load",
+          "preceding_upper_max_seq": null,
+          "raw": "[trl-active-incoming] level=6 bound=192852208 k=33 target-bsp=28 owner=22 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 512684096,
+          "k": 34,
+          "target-bsp": 29,
+          "owner": 61,
+          "fresh-value": 49,
+          "line": 38920,
+          "phase": "load",
+          "preceding_upper_max_seq": 705536312,
+          "raw": "[trl-active-incoming] level=6 bound=512684096 k=34 target-bsp=29 owner=61 fresh-value=49"
+        },
+        {
+          "level": 6,
+          "bound": 852723808,
+          "k": 35,
+          "target-bsp": 30,
+          "owner": 89,
+          "fresh-value": 51,
+          "line": 57550,
+          "phase": "load",
+          "preceding_upper_max_seq": 1045576023,
+          "raw": "[trl-active-incoming] level=6 bound=852723808 k=35 target-bsp=30 owner=89 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1192764896,
+          "k": 35,
+          "target-bsp": 31,
+          "owner": 117,
+          "fresh-value": 50,
+          "line": 76378,
+          "phase": "load",
+          "preceding_upper_max_seq": 1385617112,
+          "raw": "[trl-active-incoming] level=6 bound=1192764896 k=35 target-bsp=31 owner=117 fresh-value=50"
+        },
+        {
+          "level": 6,
+          "bound": 680732528,
+          "k": 36,
+          "target-bsp": 30,
+          "owner": 174,
+          "fresh-value": 51,
+          "line": 114019,
+          "phase": "load",
+          "preceding_upper_max_seq": 20663496422066349642,
+          "raw": "[trl-active-incoming] level=6 bound=680732528 k=36 target-bsp=30 owner=174 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1360815728,
+          "k": 36,
+          "target-bsp": 31,
+          "owner": 229,
+          "fresh-value": 48,
+          "line": 151422,
+          "phase": "load",
+          "preceding_upper_max_seq": 2746432839,
+          "raw": "[trl-active-incoming] level=6 bound=1360815728 k=36 target-bsp=31 owner=229 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 681385984,
+          "k": 37,
+          "target-bsp": 30,
+          "owner": 286,
+          "fresh-value": 49,
+          "line": 188926,
+          "phase": "load",
+          "preceding_upper_max_seq": 3427818824,
+          "raw": "[trl-active-incoming] level=6 bound=681385984 k=37 target-bsp=30 owner=286 fresh-value=49"
+        },
+        {
+          "level": 6,
+          "bound": 1361467264,
+          "k": 37,
+          "target-bsp": 31,
+          "owner": 341,
+          "fresh-value": 50,
+          "line": 226292,
+          "phase": "load",
+          "preceding_upper_max_seq": 4107900104,
+          "raw": "[trl-active-incoming] level=6 bound=1361467264 k=37 target-bsp=31 owner=341 fresh-value=50"
+        },
+        {
+          "level": 6,
+          "bound": 697753072,
+          "k": 37,
+          "target-bsp": 30,
+          "owner": 396,
+          "fresh-value": 51,
+          "line": 263906,
+          "phase": "load",
+          "preceding_upper_max_seq": 4805653173,
+          "raw": "[trl-active-incoming] level=6 bound=697753072 k=37 target-bsp=30 owner=396 fresh-value=51"
+        }
+      ],
+      "final_total_physical_routes": 5174400612,
+      "final_distinct_hash_estimate": 5067126962,
+      "final_tier3_routes": 956577169,
+      "final_tier3_bsp": 30
+    },
+    "v32_gate": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+      "log_sha256": "4ffacbbcbd996e0014a271ef0c23b4633be343a4ec5eb85f2eb65ba436b4eb36",
+      "load_complete_line": 327269,
+      "level6_incoming_events": [
+        {
+          "level": 6,
+          "bound": 169353568,
+          "k": 32,
+          "target-bsp": 28,
+          "owner": 17,
+          "fresh-value": 48,
+          "line": 13632,
+          "phase": "load",
+          "preceding_upper_max_seq": null,
+          "raw": "[trl-active-incoming] level=6 bound=169353568 k=32 target-bsp=28 owner=17 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 318654304,
+          "k": 33,
+          "target-bsp": 29,
+          "owner": 26,
+          "fresh-value": 49,
+          "line": 21537,
+          "phase": "load",
+          "preceding_upper_max_seq": null,
+          "raw": "[trl-active-incoming] level=6 bound=318654304 k=33 target-bsp=29 owner=26 fresh-value=49"
+        },
+        {
+          "level": 6,
+          "bound": 451928464,
+          "k": 34,
+          "target-bsp": 29,
+          "owner": 60,
+          "fresh-value": 48,
+          "line": 50637,
+          "phase": "load",
+          "preceding_upper_max_seq": 770582776,
+          "raw": "[trl-active-incoming] level=6 bound=451928464 k=34 target-bsp=29 owner=60 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 750531312,
+          "k": 35,
+          "target-bsp": 30,
+          "owner": 80,
+          "fresh-value": 51,
+          "line": 70283,
+          "phase": "load",
+          "preceding_upper_max_seq": 1069185623,
+          "raw": "[trl-active-incoming] level=6 bound=750531312 k=35 target-bsp=30 owner=80 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 601233360,
+          "k": 36,
+          "target-bsp": 30,
+          "owner": 140,
+          "fresh-value": 51,
+          "line": 129595,
+          "phase": "load",
+          "preceding_upper_max_seq": 1969026439,
+          "raw": "[trl-active-incoming] level=6 bound=601233360 k=36 target-bsp=30 owner=140 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1198447824,
+          "k": 36,
+          "target-bsp": 31,
+          "owner": 179,
+          "fresh-value": 49,
+          "line": 168938,
+          "phase": "load",
+          "preceding_upper_max_seq": null,
+          "raw": "[trl-active-incoming] level=6 bound=1198447824 k=36 target-bsp=31 owner=179 fresh-value=49"
+        },
+        {
+          "level": 6,
+          "bound": 606989408,
+          "k": 36,
+          "target-bsp": 30,
+          "owner": 217,
+          "fresh-value": 48,
+          "line": 208647,
+          "phase": "load",
+          "preceding_upper_max_seq": 3173230312,
+          "raw": "[trl-active-incoming] level=6 bound=606989408 k=36 target-bsp=30 owner=217 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 905600560,
+          "k": 37,
+          "target-bsp": 30,
+          "owner": 241,
+          "fresh-value": 51,
+          "line": 228804,
+          "phase": "load",
+          "preceding_upper_max_seq": null,
+          "raw": "[trl-active-incoming] level=6 bound=905600560 k=37 target-bsp=30 owner=241 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1207656480,
+          "k": 37,
+          "target-bsp": 31,
+          "owner": 261,
+          "fresh-value": 50,
+          "line": 247918,
+          "phase": "load",
+          "preceding_upper_max_seq": 3773897384,
+          "raw": "[trl-active-incoming] level=6 bound=1207656480 k=37 target-bsp=31 owner=261 fresh-value=50"
+        },
+        {
+          "level": 6,
+          "bound": 615039184,
+          "k": 37,
+          "target-bsp": 30,
+          "owner": 298,
+          "fresh-value": 51,
+          "line": 288352,
+          "phase": "load",
+          "preceding_upper_max_seq": 4388936567,
+          "raw": "[trl-active-incoming] level=6 bound=615039184 k=37 target-bsp=30 owner=298 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1217442968,
+          "k": 37,
+          "target-bsp": 31,
+          "owner": 337,
+          "fresh-value": 49,
+          "line": 326931,
+          "phase": "load",
+          "preceding_upper_max_seq": 4991340343,
+          "raw": "[trl-active-incoming] level=6 bound=1217442968 k=37 target-bsp=31 owner=337 fresh-value=49"
+        }
+      ],
+      "final_total_physical_routes": 5153662831,
+      "final_distinct_hash_estimate": 5067126962,
+      "final_tier3_routes": 1334375109,
+      "final_tier3_bsp": 31
+    },
+    "v32_full5b_a_repeat": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+      "log_sha256": "ce768bd173c5e7d69cf80e32541548338a379075f2feedbc879c8af14e505466",
+      "load_complete_line": 327058,
+      "level6_incoming_events": [
+        {
+          "level": 6,
+          "bound": 169355872,
+          "k": 33,
+          "target-bsp": 28,
+          "owner": 17,
+          "fresh-value": 48,
+          "line": 13679,
+          "phase": "load",
+          "preceding_upper_max_seq": null,
+          "raw": "[trl-active-incoming] level=6 bound=169355872 k=33 target-bsp=28 owner=17 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 318658912,
+          "k": 33,
+          "target-bsp": 29,
+          "owner": 27,
+          "fresh-value": 49,
+          "line": 21622,
+          "phase": "load",
+          "preceding_upper_max_seq": null,
+          "raw": "[trl-active-incoming] level=6 bound=318658912 k=33 target-bsp=29 owner=27 fresh-value=49"
+        },
+        {
+          "level": 6,
+          "bound": 451356640,
+          "k": 34,
+          "target-bsp": 29,
+          "owner": 60,
+          "fresh-value": 48,
+          "line": 50617,
+          "phase": "load",
+          "preceding_upper_max_seq": 770015556,
+          "raw": "[trl-active-incoming] level=6 bound=451356640 k=34 target-bsp=29 owner=60 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 749958112,
+          "k": 35,
+          "target-bsp": 30,
+          "owner": 79,
+          "fresh-value": 51,
+          "line": 70136,
+          "phase": "load",
+          "preceding_upper_max_seq": 1068617033,
+          "raw": "[trl-active-incoming] level=6 bound=749958112 k=35 target-bsp=30 owner=79 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 600656464,
+          "k": 36,
+          "target-bsp": 30,
+          "owner": 138,
+          "fresh-value": 51,
+          "line": 129525,
+          "phase": "load",
+          "preceding_upper_max_seq": 1967874969,
+          "raw": "[trl-active-incoming] level=6 bound=600656464 k=36 target-bsp=30 owner=138 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1197866320,
+          "k": 36,
+          "target-bsp": 31,
+          "owner": 175,
+          "fresh-value": 49,
+          "line": 168618,
+          "phase": "load",
+          "preceding_upper_max_seq": 2565084826,
+          "raw": "[trl-active-incoming] level=6 bound=1197866320 k=36 target-bsp=31 owner=175 fresh-value=49"
+        },
+        {
+          "level": 6,
+          "bound": 605848528,
+          "k": 36,
+          "target-bsp": 30,
+          "owner": 215,
+          "fresh-value": 48,
+          "line": 208408,
+          "phase": "load",
+          "preceding_upper_max_seq": 3170933350,
+          "raw": "[trl-active-incoming] level=6 bound=605848528 k=36 target-bsp=30 owner=215 fresh-value=48"
+        },
+        {
+          "level": 6,
+          "bound": 905610704,
+          "k": 37,
+          "target-bsp": 30,
+          "owner": 237,
+          "fresh-value": 51,
+          "line": 228078,
+          "phase": "load",
+          "preceding_upper_max_seq": 3470695528,
+          "raw": "[trl-active-incoming] level=6 bound=905610704 k=37 target-bsp=30 owner=237 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1205365952,
+          "k": 37,
+          "target-bsp": 31,
+          "owner": 257,
+          "fresh-value": 50,
+          "line": 247576,
+          "phase": "load",
+          "preceding_upper_max_seq": 3770450776,
+          "raw": "[trl-active-incoming] level=6 bound=1205365952 k=37 target-bsp=31 owner=257 fresh-value=50"
+        },
+        {
+          "level": 6,
+          "bound": 614471968,
+          "k": 37,
+          "target-bsp": 30,
+          "owner": 292,
+          "fresh-value": 51,
+          "line": 288008,
+          "phase": "load",
+          "preceding_upper_max_seq": 4384922742,
+          "raw": "[trl-active-incoming] level=6 bound=614471968 k=37 target-bsp=30 owner=292 fresh-value=51"
+        },
+        {
+          "level": 6,
+          "bound": 1217465628,
+          "k": 37,
+          "target-bsp": 31,
+          "owner": 331,
+          "fresh-value": 49,
+          "line": 326631,
+          "phase": "load",
+          "preceding_upper_max_seq": 4987916397,
+          "raw": "[trl-active-incoming] level=6 bound=1217465628 k=37 target-bsp=31 owner=331 fresh-value=49"
+        }
+      ],
+      "final_total_physical_routes": 5150609791,
+      "final_distinct_hash_estimate": 5067126962,
+      "final_tier3_routes": 1333734422,
+      "final_tier3_bsp": 31
+    }
+  },
+  "thresholds": {
+    "b30_to_b31_current_and_september_model_routes": 1149239296,
+    "including_only_24byte_handle_routes": 1350565888,
+    "formula": "AtfixedK, widening30->31savesN/8bytes ofpackedfingerprintbutadds2^20chunks; oldmodelcharges137B/chunk,handle-inclusive161B/chunk. Extra reversemap/allocatorroundingnotincluded.",
+    "current_full_final_excess_bytes_at_b31_after_handle_cost": 2103933.25
+  },
+  "source_refs": [
+    "src/database.cpp:8451 counts resident plusclaimedsource routes;8490 birthusesonlyownedincoming",
+    "src/database.cpp:8535 active_incoming_bound=resident+incoming; sameSept6264",
+    "src/trl_map.cpp:5897 activeincomingtargetMemoryOptimalBitSpacePower, reachablequotientcaponlyrestricts",
+    "src/trl_map.cpp:8106 governorreadsactuallevel_packed_entry_counts",
+    "src/trl_map.cpp:8097 transitionfreeze excludesin-flightcopycounts",
+    "src/trl_map.cpp:7766 costformula; sameSept7089"
+  ],
+  "conclusions": [
+    "Nooverallentryincrease: finalcurrentgate/fulltotalroutesarelowerthanSeptember; same distincthashestimate.",
+    "Repeatabletier3growthlateinload: bothcurrentlastwidenbounds~1.217B at~4.99Bloaded sequence;finalpopulation~1.334B.",
+    "Septemberalso widenedthislevelseveraltimesusing samepolicy,thenitslastloadcycleleftlesstier3population andfinalb30.",
+    "Currentb31isconsistentwithunchangedbutincompletecostmodel; omissionofhandlecostmakesittooearlyrelativeactualfreshdensememory.",
+    "Noevidenceactiveincomingusesfuturefanoutortransientdoubledroutes. Existinglogsstateboundbutdonotpartitionresidentandincomingatcall; underlyingsourceidenticalsum, andnoexacteachsidecaptureclaimed."
+  ]
+}

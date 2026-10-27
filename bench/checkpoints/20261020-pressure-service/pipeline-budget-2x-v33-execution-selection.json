@@ -1,0 +1,13 @@
+{
+  "state": "READY",
+  "reason": "Preparation only. Root owns timing after current full5B A.",
+  "prior_coordinator_pid": 2580305,
+  "prior_coordinator_start_ticks": 314623922,
+  "prior_native_pid": 2580366,
+  "current_full_A_verified_and_archived": true,
+  "parent_sequence_paused_or_finished": true,
+  "selected_utc": "2026-10-23T06:55:47.373189+00:00",
+  "scope": "Only aggregate pipeline608->1216MiB; preferred per-shard11960320 unchanged; no approval for additional setting changes",
+  "root_review": "exact references and fullA lifecycle PASS, parentinactive/paused, design and RSS attribution complete",
+  "source_binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd"
+}

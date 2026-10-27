@@ -1,0 +1,13 @@
+{
+  "utc": "2026-10-23T07:49:45.417546+00:00",
+  "owner": "/root/tx_wal_replay",
+  "unit": "axiom-ycsb-eval-static-e5b-pipeline-both-2x-v34.service",
+  "controller_pid": 2655576,
+  "controller_start_ticks": 315216015,
+  "native_pid": 2655622,
+  "native_start_ticks": 315216432,
+  "native_executable": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+  "native_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "parent_matrix": "PAUSED after a5b; B-F pending",
+  "next_action": "Monitor E through validation, reopen, archive, retirement, permissions; assess then select and launch original sync TX."
+}

@@ -1,0 +1,16 @@
+{
+  "binary": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb",
+  "pie_base": "0x5570cdb23000",
+  "sites": [
+    {
+      "relative_return_minus_one": "0x30f2a2",
+      "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x943 [ycsb]",
+      "source": "__gthread_mutex_lock(pthread_mutex_t*)\n/usr/include/x86_64-linux-gnu/c++/15/bits/gthr-default.h:795\nstd::mutex::lock()\n/usr/include/c++/15/bits/std_mutex.h:115\nstd::unique_lock<std::mutex>::lock()\n/usr/include/c++/15/bits/unique_lock.h:144\noperator()\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1245\nVisitStreamingDomainsReadyFirst<axiom::(anonymous namespace)::ScatterStreamingProducerBlock(InlineRouteTransfer&, size_t, uint8_t*, size_t)::<lambda(size_t, bool)> >\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:576\nScatterStreamingProducerBlock\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1239\n"
+    },
+    {
+      "relative_return_minus_one": "0x30f0f1",
+      "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x792 [ycsb]",
+      "source": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1252\nVisitStreamingDomainsReadyFirst<axiom::(anonymous namespace)::ScatterStreamingProducerBlock(InlineRouteTransfer&, size_t, uint8_t*, size_t)::<lambda(size_t, bool)> >\n/home/ubuntu/axiom-pressure-service/include/streaming_route_journal.h:571\nScatterStreamingProducerBlock\n/home/ubuntu/axiom-pressure-service/src/compaction.cpp:1239\n"
+    }
+  ]
+}

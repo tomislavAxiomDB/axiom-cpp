@@ -1,0 +1,45 @@
+--- qualified-v32-fullA1x
++++ staged-both-2x-v34-A
+@@ -4,7 +4,7 @@
+ -threads
+ 96
+ -P
+-/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/workload.properties
++/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/workload.properties
+ -p
+ loadthreadcount=16
+ -p
+@@ -40,7 +40,7 @@
+ -p
+ axiom.storage_path=/dev/nvme2n1
+ -p
+-axiom.dbpath=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/logical-db
++axiom.dbpath=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db
+ -p
+ axiom.disable_wal=true
+ -p
+@@ -52,19 +52,19 @@
+ -p
+ axiom.trlmap_governor_fpr=0.05
+ -p
+-axiom.memtable_bytes=11960320
++axiom.memtable_bytes=23920640
+ -p
+-axiom.memtable_pipeline_budget_bytes=637534208
++axiom.memtable_pipeline_budget_bytes=1275068416
+ -p
+ axiom.routing_sample_ms=250
+ -p
+-axiom.routing_samples_path=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/routing-samples.tsv
++axiom.routing_samples_path=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/routing-samples.tsv
+ -p
+ axiom.memory_sample_ms=250
+ -p
+-axiom.memory_samples_path=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/memory-samples.tsv
++axiom.memory_samples_path=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/memory-samples.tsv
+ -s
+ -load
+ -run
+ -p
+-axiom.storage_namespace=axiom-ycsb-a5b-pipeline-profile-v32-full.20261023
++axiom.storage_namespace=axiom-ycsb-a5b-pipeline-both-2x-v34.20261023

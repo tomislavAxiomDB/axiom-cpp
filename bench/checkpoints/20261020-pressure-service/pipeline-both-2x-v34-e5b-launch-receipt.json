@@ -1,0 +1,22 @@
+{
+  "utc_started": "2026-10-23T07:49:18.360744+00:00",
+  "utc_returned": "2026-10-23T07:49:18.366087+00:00",
+  "owner": "/root/tx_wal_replay",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-e5b-pipeline-both-2x-v34.service",
+    "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups",
+    "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/controller.log",
+    "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/run_e.py",
+    "e5b"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-ycsb-eval-static-e5b-pipeline-both-2x-v34.service; invocation ID: 19fbc56c67dd4745b5ab9e8f12ec40e9\n",
+  "sealed_manifest_sha256": "15bdbecc982bcce03ad338384ce6064b1a589aeae15544a71f353a9408888224",
+  "review": "../execution-review.json"
+}

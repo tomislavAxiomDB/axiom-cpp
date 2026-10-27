@@ -1,0 +1,19 @@
+{
+  "utc": "2026-10-22T23:13:37.795739+00:00",
+  "incorrect": "Earlier report stated four v30 versus three v29 L4 load merges.",
+  "correct": "Both completed four L4 load merges.",
+  "cause": "v29 cooperative-plan line259428 was split by another thread; its numeric continuation is line259429.",
+  "recovered_input_bytes": 182423334912,
+  "authoritative_file": "memtable-capacity-v30-corrected-merge-work.json",
+  "unaffected": [
+    "sampled CPU",
+    "sampled device I/O",
+    "throughput",
+    "elapsed time",
+    "native RSS"
+  ],
+  "obsolete": [
+    "Earlier load_samples plan counts",
+    "deep-merges-at-4.7b.json per-job timing joins on reused bucket IDs"
+  ]
+}

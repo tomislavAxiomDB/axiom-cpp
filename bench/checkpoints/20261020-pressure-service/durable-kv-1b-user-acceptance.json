@@ -1,0 +1,14 @@
+{
+  "utc": "2026-10-22T04:03:21.817926+00:00",
+  "user_assessment": "A couple percent could be run-to-run variance; neither E nor A had a substantial regression.",
+  "acceptance": "Requested 1B KV regression checks completed and accepted. Do not insert optimization or repeat runs for the small observed differences.",
+  "remaining_order": [
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "active_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/series-status.json"
+}

@@ -1,0 +1,91 @@
+{
+  "state": "PASS",
+  "pid": 2205965,
+  "steps": [
+    {
+      "name": "compile-old-regression",
+      "argv": [
+        "c++",
+        "-std=c++17",
+        "-O3",
+        "-DNDEBUG",
+        "-g",
+        "-fno-omit-frame-pointer",
+        "-march=native",
+        "-pthread",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v27/include",
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/original-representation-regression.cpp",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/old-regression"
+      ],
+      "returncode": 0,
+      "seconds": 2.1689983452670276
+    },
+    {
+      "name": "old-regression",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/old-regression"
+      ],
+      "returncode": 1,
+      "seconds": 0.5148898041807115
+    },
+    {
+      "name": "compile-candidate",
+      "argv": [
+        "c++",
+        "-std=c++17",
+        "-O3",
+        "-DNDEBUG",
+        "-g",
+        "-fno-omit-frame-pointer",
+        "-march=native",
+        "-pthread",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/prepared/include",
+        "-I/home/ubuntu/axiom-pressure-service/include",
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/prepared/tests/test_batched_write_pacer.cpp",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/test-pacer"
+      ],
+      "returncode": 0,
+      "seconds": 3.0713877249509096
+    },
+    {
+      "name": "candidate",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/test-pacer"
+      ],
+      "returncode": 0,
+      "seconds": 0.06429952476173639
+    },
+    {
+      "name": "compile-sanitizer",
+      "argv": [
+        "c++",
+        "-std=c++17",
+        "-O1",
+        "-g",
+        "-fno-omit-frame-pointer",
+        "-march=native",
+        "-pthread",
+        "-fsanitize=address,undefined",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/prepared/include",
+        "-I/home/ubuntu/axiom-pressure-service/include",
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/prepared/tests/test_batched_write_pacer.cpp",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/test-pacer-sanitizer"
+      ],
+      "returncode": 0,
+      "seconds": 5.877324791159481
+    },
+    {
+      "name": "sanitizer",
+      "argv": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/test-pacer-sanitizer"
+      ],
+      "returncode": 0,
+      "seconds": 0.31500009959563613
+    }
+  ],
+  "current": "sanitizer",
+  "utc": "2026-10-22T20:49:08.415609+00:00"
+}

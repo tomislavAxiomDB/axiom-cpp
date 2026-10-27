@@ -1,0 +1,1088 @@
+{
+  "created_utc": "2026-10-23T05:01:49.540455+00:00",
+  "scope": "Read-only bounded diagnosis from existing source/logs/samples. No engine/config edits, build, native test, benchmark, tracing or launch. E then original synchronous TX and the accepted full A-F sequence remain unchanged.",
+  "finding": "The extra run descends from a partial L0 generation closed after, rather than before, the first large E merge. The existing 3-second short-flush guard plus a changed load-end backlog/order explains the split. No complete L1 was skipped by that first deep merge.",
+  "confidence": {
+    "run_lineage": "Direct input/output/timestamp evidence, high confidence; bucket IDs tracked by occurrence, not globally unique IDs.",
+    "quiet_guard": "High-confidence causal inference from unchanged source, exact last-L0 and upper-merge timestamps, and adjacent selection records. The unsuccessful close-plan branch and exact claim timestamp are not independently logged.",
+    "performance": "300-400 second scan-counter differences directly confirmed. This establishes added scan work; it does not assign every throughput difference to this one cause."
+  },
+  "coverage": {
+    "v32": {
+      "log": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/run.log",
+      "through_line": 332337,
+      "prefix_sha256": "c87cbf01494f37b74d9345c44c4af0a3674064658793120796d8d285c38de531",
+      "phase_start_unix_us_second_resolution": 1792730652000000
+    },
+    "v24": {
+      "log": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b/run.log",
+      "through_line": 333009,
+      "prefix_sha256": "dcacf62cd1aea9cc1309891de1c208b68a7056bffdc946af25bca97d7db9c01a",
+      "phase_start_unix_us_second_resolution": 1792691384000000
+    }
+  },
+  "sample_comparison": {
+    "v32": {
+      "window_requested_seconds": [
+        300,
+        400
+      ],
+      "window_actual_seconds": [
+        300.457045,
+        400.097394
+      ],
+      "completed_scans": 18200474,
+      "runs_per_scan": 3.848385816764992,
+      "pages_per_scan": 6.024925175025661,
+      "topology_nearest": {
+        "200": {
+          "relative_seconds": 200.426123,
+          "tiers": "0,1,0,0,2,1"
+        },
+        "300": {
+          "relative_seconds": 300.457045,
+          "tiers": "0,1,0,0,1,1"
+        },
+        "400": {
+          "relative_seconds": 400.097394,
+          "tiers": "1,1,0,0,1,1"
+        },
+        "490": {
+          "relative_seconds": 489.844964,
+          "tiers": "0,0,1,0,1,1"
+        },
+        "620": {
+          "relative_seconds": 619.701797,
+          "tiers": "0,0,0,1,1,1"
+        },
+        "800": {
+          "relative_seconds": 800.470061,
+          "tiers": "0,0,0,0,2,1"
+        }
+      }
+    },
+    "v24": {
+      "window_requested_seconds": [
+        300,
+        400
+      ],
+      "window_actual_seconds": [
+        300.542355,
+        400.373288
+      ],
+      "completed_scans": 21608463,
+      "runs_per_scan": 2.9508308388245847,
+      "pages_per_scan": 5.145252070913142,
+      "topology_nearest": {
+        "200": {
+          "relative_seconds": 199.482346,
+          "tiers": "0,0,0,0,2,1"
+        },
+        "300": {
+          "relative_seconds": 300.542355,
+          "tiers": "0,0,0,0,1,1"
+        },
+        "400": {
+          "relative_seconds": 400.373288,
+          "tiers": "1,0,0,0,1,1"
+        },
+        "490": {
+          "relative_seconds": 489.888298,
+          "tiers": "1,1,0,0,1,1"
+        },
+        "620": {
+          "relative_seconds": 619.563517,
+          "tiers": "0,0,1,0,1,1"
+        },
+        "800": {
+          "relative_seconds": 800.283707,
+          "tiers": "0,0,0,1,1,1"
+        }
+      }
+    }
+  },
+  "policy_source_comparison": [
+    {
+      "file": "include/scan_fold_planner.h",
+      "v32_sha256": "736575820bc10a66b71142da99e55e1f5d6c14f3ca22ab91ee432b3f92de4b35",
+      "v24_sha256": "736575820bc10a66b71142da99e55e1f5d6c14f3ca22ab91ee432b3f92de4b35",
+      "byte_identical": true
+    },
+    {
+      "file": "include/scan_fold_policy.h",
+      "v32_sha256": "a8bd6d3b7808a51450fd66195e271c5f4c436b2ea5fa36a41d75073ddf2b5b27",
+      "v24_sha256": "a8bd6d3b7808a51450fd66195e271c5f4c436b2ea5fa36a41d75073ddf2b5b27",
+      "byte_identical": true
+    },
+    {
+      "file": "include/rolling_fold_policy.h",
+      "v32_sha256": "7798102bb0a6aa16e8c34af20edd7f68c8a85839a45ef18dceb48d1330c1f02b",
+      "v24_sha256": "7798102bb0a6aa16e8c34af20edd7f68c8a85839a45ef18dceb48d1330c1f02b",
+      "byte_identical": true
+    },
+    {
+      "file": "src/rolling_tiers.cpp",
+      "v32_sha256": "79c2d34a0e0d07d51bbd25cbf9703407bd952576715b0474951ba50945c60d33",
+      "v24_sha256": "79c2d34a0e0d07d51bbd25cbf9703407bd952576715b0474951ba50945c60d33",
+      "byte_identical": true
+    }
+  ],
+  "boundary_comparison": {
+    "v32": {
+      "load_seconds": 1460.92,
+      "load_ops_s": 3422500,
+      "pending_l3_input_bytes": 45388828672,
+      "pending_l3_records": 299191056,
+      "l0_required_promotions": [
+        [
+          32,
+          [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          5746120
+        ],
+        [
+          36,
+          [
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          4595312
+        ],
+        [
+          37,
+          [
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ],
+          5169712
+        ]
+      ],
+      "upper_intermediate": {
+        "output": 46,
+        "tier": 2,
+        "inputs": [
+          32,
+          36,
+          37
+        ],
+        "records": 15511144,
+        "input_bytes": 2353139712
+      },
+      "first_deep": {
+        "output": 56,
+        "first_source_tier": 2,
+        "source_tier": 3,
+        "inputs": [
+          50,
+          51,
+          48,
+          49,
+          46
+        ],
+        "input_bytes": 186348068864,
+        "total_seconds": 72.38
+      },
+      "deferred_tail": {
+        "generation": 1063,
+        "l0_inputs": [
+          24,
+          25,
+          26,
+          27
+        ],
+        "output": 37,
+        "tier": 1,
+        "records": 2411541,
+        "input_bytes": 365867008,
+        "producer_begin_unix_us": 1792730745809429
+      },
+      "second_deep": {
+        "output": 59,
+        "same_tier": 4,
+        "inputs": [
+          57,
+          56
+        ],
+        "input_bytes": 369032204288,
+        "total_seconds": 154.8
+      }
+    },
+    "v24": {
+      "load_seconds": 1552.56,
+      "load_ops_s": 3220490,
+      "pending_l3_input_bytes": 46777266176,
+      "pending_l3_records": 308343404,
+      "early_tail": {
+        "generation": 1060,
+        "l0_inputs": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "output": 36,
+        "tier": 1,
+        "records": 2675797,
+        "input_bytes": 405966848,
+        "producer_begin_unix_us": 1792691405285969
+      },
+      "first_deep": {
+        "output": 56,
+        "first_source_tier": 1,
+        "source_tier": 3,
+        "inputs": [
+          50,
+          51,
+          48,
+          49,
+          36
+        ],
+        "input_bytes": 186666827776,
+        "total_seconds": 79.02
+      },
+      "second_deep": {
+        "output": 59,
+        "same_tier": 4,
+        "input_bytes": 369096974336
+      }
+    }
+  },
+  "quiet_guard": {
+    "configuration": {
+      "fold_idle_ms": 3000,
+      "fold_l0_min_runs": 1,
+      "effective_minimum_complete_physical_l0_runs": 2,
+      "note": "PlanIdleL0CloseLocked independently rejects runs.size()<2 even though the established workload property is 1."
+    },
+    "intent": "Closing an active generation creates a short flush. A publication quiet interval and minimum completed-disk-run count prevent a trickle of inserts from repeatedly manufacturing tiny runs. Existing complete disk merges do not wait for this timer.",
+    "locations": {
+      "configuration_comment": "include/database.h:485",
+      "timestamp_store": "src/database.cpp:1463",
+      "general_optional_eligibility": "src/database.cpp:1534",
+      "quiet_guard": "src/database.cpp:1551",
+      "generation_and_active_checks": "src/database.cpp:1569",
+      "flush_and_metadata_checks": "src/database.cpp:1595",
+      "close_claim_revalidation": "src/database.cpp:1636"
+    },
+    "all_refresh_sources": [
+      {
+        "file": "src/database.cpp",
+        "line": 272,
+        "event": "database construction"
+      },
+      {
+        "file": "src/database.cpp",
+        "line": 1695,
+        "event": "successful optional L0 close"
+      },
+      {
+        "file": "src/database.cpp",
+        "line": 9584,
+        "event": "L0 merge or merge incorporating a complete L0 generation; upper disk-only merges do not refresh"
+      },
+      {
+        "file": "src/database.cpp",
+        "line": 11133,
+        "event": "successful flush publication becomes eligible after memory ownership retires"
+      },
+      {
+        "file": "src/database_ingest.cpp",
+        "line": 397,
+        "event": "external ingest publication"
+      }
+    ],
+    "not_refreshed_by": "Ordinary client Put/Insert operations into the active memtable do not call NoteWriteActivity. This is a recent L0-publication clock, not literal time since the latest client write.",
+    "v32_timing": {
+      "last_required_l0_retirement_end_unix_us": 1792730671369957,
+      "upper_l1_l2_retirement_end_unix_us": 1792730672990808,
+      "difference_seconds": 1.620851,
+      "deep_policy_log_line": 328008,
+      "deep_producer_begin_unix_us": 1792730675278820,
+      "producer_begin_after_last_l0_seconds": 3.908863,
+      "explanation": "The deep candidate is selected/claimed following the 1.62-second upper merge, before its producer setup completes. Comparing the later producer-begin time to the 3-second timer would miss the decision point. L0 close is ineligible at that decision; complete disk jobs remain eligible. Once the deep job is in flight, IdleFoldEligible rejects optional closing until it finishes."
+    },
+    "v24_timing": "The pending L3 job finished without any subsequent full L0 generations to drain. Its partial L0 generation had been complete for roughly 20 seconds, so closing won before the deep job; the new L1 was then a valid grouped input."
+  },
+  "input_claim_boundary": {
+    "snapshot": "src/database.cpp:7559 snapshots complete disk levels; grouped first_source_tier must be >=1, so partial L0 cannot be included.",
+    "revalidation": "Under compacting_mutex_ at src/database.cpp:7718, lines7854-7914 validate complete physical membership, IDs, sequence ranges, metadata images and age order. Same-tier+grouped is rejected at7843.",
+    "ownership": "Source tiers are owned at8402; inputs are sorted by age and fixed in compacting_ids_/input_ids at8597-8604; transition state is marked and in_flight_compactions_ incremented at8640. CompactRuns receives the fixed input list at9137.",
+    "consequence": "Producer startup is execution of an already selected job, not another opportunity to add newly closed L0/L1 inputs. Adding a later run would require new metadata/order/ownership, routing-transition and workload-cost validation."
+  },
+  "later_lineage": [
+    {
+      "approx_workload_second": 439,
+      "inputs": "tail bucket37/L1 + new bucket36/L1",
+      "output": "bucket46/L2",
+      "records": 4737554,
+      "input_bytes": 718741504,
+      "evidence_lines": [
+        330452,
+        330496,
+        330501
+      ]
+    },
+    {
+      "approx_workload_second": 613,
+      "inputs": "bucket46/L2 + new bucket36/L1",
+      "output": "bucket49/L3",
+      "records": 6474602,
+      "input_bytes": 982253568,
+      "evidence_lines": [
+        331360,
+        331413,
+        331418
+      ]
+    },
+    {
+      "approx_workload_second": 789,
+      "inputs": "bucket49/L3 + new bucket36/L1",
+      "output": "bucket56/L4",
+      "records": 8211844,
+      "input_bytes": 1245790208,
+      "evidence_lines": [
+        332275,
+        332332,
+        332337
+      ]
+    }
+  ],
+  "eventual_removal": {
+    "partial_l0": "Yes, a partial generation can remain indefinitely if fewer than two physical runs finish, the active set is empty, scan benefit/headroom is absent, or jobs/publications continually prevent eligibility. Low-rate client inserts alone do not reset the timer; once enough disk runs exist and the active set is nonempty, they need not cease for a close to occur.",
+    "singleton_disk_run": "There is no age deadline. ScanFoldHasEnoughInputs at include/scan_fold_planner.h:62 requires at least two inputs for plain promotion; one source is allowed only with an absorbed resident. Grouped plans at189 require a populated deepest source above the bottom and do not jump a lone L1 across empty L2/L3 into L4. A same-tier L4 job cannot absorb L1.",
+    "observed": "The run was consumed into L2 at439s, L3 at613s and L4 at789s as new inserts created peers. That changes its level, but retains a separate run until a legal merge with another existing run can amortize its rewrite cost. At800s v32 is0,0,0,0,2,1.",
+    "tiny_l4": "The resulting roughly1.246GB run is vastly smaller than its roughly369GB L4 peer. Same-tier sibling coalescence requires smaller siblings totaling at least largest/fanout (include/scan_fold_planner.h:82); at L4 fanout4 this is about92GB. The observed tiny run does not meet that inherited guard. Other legal growth/capacity/pressure opportunities remain possible; time alone does not force its removal."
+  },
+  "classification": "Inherited timer/admission-order sensitivity exposed by the changed load-end backlog and faster upper merge. It is not a size-class rejection of an already existing L1 at the first deep job, nor evidence of a new selector-code regression.",
+  "bounded_followup_after_requested_validation": "If optimizing this edge later, establish whether admission should account for an already-near-ready partial L0 closure when choosing a long disk merge, while preserving short-flush suppression and required-write progress. The smallest discriminating evidence is the chosen candidate plus close-plan rejection reason/timer age at the decision. Do not insert an experiment or policy change before E, original synchronous TX and the accepted full A-F sequence.",
+  "evidence": {
+    "v32": [
+      {
+        "line": 327783,
+        "text": "[tiering] free-inputs bucket-44 bucket-42 bucket-43 bucket-41 bucket-40 bucket-47 bucket-46 bucket-33 bucket-34 bucket-35 bucket-39 bucket-38 bucket-37 bucket-36 bucket-32 (out=bucket-49)"
+      },
+      {
+        "line": 327784,
+        "text": "[axiom-phase] begin_unix_us=1792730669332847 end_unix_us=1792730669379283 end_mono_us=3141071171883 elapsed_us=46436 phase=merge-retire-delete subject=bucket-49 bytes=0"
+      },
+      {
+        "line": 327785,
+        "text": "[tiering] merge bucket-49 phases: prep=0.00 body=19.43 endw=1.53 reg=0.00 transfer=0.00 quiesce=0.01 delete=0.03 sweep+del=0.05 total=21.01 P=128"
+      },
+      {
+        "line": 327788,
+        "text": "[gb-ratio] tier=3 gained=299191056 inputs=299191056 r=1.00"
+      },
+      {
+        "line": 327794,
+        "text": "[tiering] cooperative-plan out=bucket-32 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=871772160 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 327797,
+        "text": "[axiom-phase] begin_unix_us=1792730669473042 end_unix_us=1792730669473042 end_mono_us=3141071265643 elapsed_us=0 phase=merge.producers.begin subject=bucket-32 bytes=0"
+      },
+      {
+        "line": 327837,
+        "text": "[tiering] free-inputs bucket-0 bucket-1 bucket-2 bucket-3 bucket-4 bucket-5 bucket-6 bucket-7 (out=bucket-32)"
+      },
+      {
+        "line": 327838,
+        "text": "[axiom-phase] begin_unix_us=1792730670098174 end_unix_us=1792730670217148 end_mono_us=3141072009748 elapsed_us=118974 phase=merge-retire-delete subject=bucket-32 bytes=0"
+      },
+      {
+        "line": 327839,
+        "text": "[tiering] merge bucket-32 phases: prep=0.00 body=0.63 endw=0.03 reg=0.00 transfer=0.09 quiesce=0.01 delete=0.02 sweep+del=0.12 total=0.78 P=8"
+      },
+      {
+        "line": 327841,
+        "text": "[gb-ratio] tier=1 gained=5746120 inputs=5746120 r=1.00"
+      },
+      {
+        "line": 327845,
+        "text": "[tiering] cooperative-plan out=bucket-36 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=697184256 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 327848,
+        "text": "[axiom-phase] begin_unix_us=1792730670262962 end_unix_us=1792730670262962 end_mono_us=3141072055563 elapsed_us=0 phase=merge.producers.begin subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 327890,
+        "text": "[tiering] free-inputs bucket-8 bucket-9 bucket-10 bucket-11 bucket-12 bucket-13 bucket-14 bucket-15 (out=bucket-36)"
+      },
+      {
+        "line": 327891,
+        "text": "[axiom-phase] begin_unix_us=1792730670727756 end_unix_us=1792730670756987 end_mono_us=3141072549587 elapsed_us=29231 phase=merge-retire-delete subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 327892,
+        "text": "[tiering] merge bucket-36 phases: prep=0.00 body=0.47 endw=0.03 reg=0.00 transfer=0.01 quiesce=0.01 delete=0.02 sweep+del=0.03 total=0.53 P=8"
+      },
+      {
+        "line": 327894,
+        "text": "[gb-ratio] tier=1 gained=4595312 inputs=4595312 r=1.00"
+      },
+      {
+        "line": 327901,
+        "text": "[tiering] cooperative-plan out=bucket-37 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=784326656 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 327904,
+        "text": "[axiom-phase] begin_unix_us=1792730670890251 end_unix_us=1792730670890252 end_mono_us=3141072682852 elapsed_us=1 phase=merge.producers.begin subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 327942,
+        "text": "[tiering] free-inputs bucket-16 bucket-17 bucket-18 bucket-19 bucket-20 bucket-21 bucket-22 bucket-23 (out=bucket-37)"
+      },
+      {
+        "line": 327943,
+        "text": "[axiom-phase] begin_unix_us=1792730671351887 end_unix_us=1792730671369957 end_mono_us=3141073162558 elapsed_us=18070 phase=merge-retire-delete subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 327944,
+        "text": "[tiering] merge bucket-37 phases: prep=0.00 body=0.47 endw=0.02 reg=0.00 transfer=0.00 quiesce=0.01 delete=0.01 sweep+del=0.02 total=0.51 P=8"
+      },
+      {
+        "line": 327946,
+        "text": "[gb-ratio] tier=1 gained=5169712 inputs=5169712 r=1.00"
+      },
+      {
+        "line": 327947,
+        "text": "[scan-fold-policy] source-tier=1 first-source-tier=1 estimated-work-pages=1148994 removed-runs=2 bottom-fold=0 same-tier=0 scan-rate=23147.89 get-rate=0.00 scan-read-bytes-per-sec=1285960846.02 avoidable-scan-bytes-per-sec=1461619351.91 point-read-bytes-per-sec=0.00 write-ops-per-sec=1435.48 write-bytes-per-sec=265375.01 repeated-rewrite-bytes-per-sec=530750.03 pressure-funded=0 funded-relief-bytes-per-sec=139600697.77 foreground-scan-byte-share=1.00 relief-per-work-page=0.03 topology-targets=6"
+      },
+      {
+        "line": 327950,
+        "text": "[tiering] cooperative-plan out=bucket-46 tasks=9 workers=8 weighted-boundaries=8 active-ranges=8 input-work-bytes=2353139712 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 327953,
+        "text": "[axiom-phase] begin_unix_us=1792730671410601 end_unix_us=1792730671410601 end_mono_us=3141073203201 elapsed_us=0 phase=merge.producers.begin subject=bucket-46 bytes=0"
+      },
+      {
+        "line": 328002,
+        "text": "[tiering] free-inputs bucket-32 bucket-36 bucket-37 (out=bucket-46)"
+      },
+      {
+        "line": 328003,
+        "text": "[axiom-phase] begin_unix_us=1792730672902480 end_unix_us=1792730672990808 end_mono_us=3141074783409 elapsed_us=88328 phase=merge-retire-delete subject=bucket-46 bytes=0"
+      },
+      {
+        "line": 328004,
+        "text": "[tiering] merge bucket-46 phases: prep=0.00 body=1.50 endw=0.03 reg=0.00 transfer=0.09 quiesce=0.00 delete=0.00 sweep+del=0.09 total=1.62 P=9"
+      },
+      {
+        "line": 328007,
+        "text": "[gb-ratio] tier=2 gained=15511144 inputs=15511144 r=1.00"
+      },
+      {
+        "line": 328008,
+        "text": "[scan-fold-policy] source-tier=3 first-source-tier=2 estimated-work-pages=90990268 removed-runs=4 bottom-fold=0 same-tier=0 scan-rate=38066.16 get-rate=0.00 scan-read-bytes-per-sec=2301442326.00 avoidable-scan-bytes-per-sec=1240685498.96 point-read-bytes-per-sec=0.00 write-ops-per-sec=3050.06 write-bytes-per-sec=433108.98 repeated-rewrite-bytes-per-sec=866217.97 pressure-funded=0 funded-relief-bytes-per-sec=447436693.91 foreground-scan-byte-share=1.00 relief-per-work-page=0.00 topology-targets=5"
+      },
+      {
+        "line": 328024,
+        "text": "[tiering] cooperative-plan out=bucket-56 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=186348068864 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 328027,
+        "text": "[axiom-phase] begin_unix_us=1792730675278820 end_unix_us=1792730675278821 end_mono_us=3141077071421 elapsed_us=1 phase=merge.producers.begin subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 328607,
+        "text": "[tiering] free-inputs bucket-50 bucket-51 bucket-48 bucket-49 bucket-46 (out=bucket-56)"
+      },
+      {
+        "line": 328608,
+        "text": "[axiom-phase] begin_unix_us=1792730745333648 end_unix_us=1792730745370088 end_mono_us=3141147162688 elapsed_us=36440 phase=merge-retire-delete subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 328609,
+        "text": "[tiering] merge bucket-56 phases: prep=0.00 body=70.33 endw=1.99 reg=0.01 transfer=0.00 quiesce=0.01 delete=0.03 sweep+del=0.04 total=72.38 P=128"
+      },
+      {
+        "line": 328616,
+        "text": "[gb-ratio] tier=4 gained=1228361768 inputs=1228361768 r=1.00"
+      },
+      {
+        "line": 328617,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=182193 removed-runs=2 scan-rate=122414.79 get-rate=0.00 scan-read-bytes-per-sec=3011541750.24 avoidable-scan-bytes-per-sec=1683387269.71 point-read-bytes-per-sec=0.00 relief-per-work-page=0.90"
+      },
+      {
+        "line": 328618,
+        "text": "[tiering] idle-l0-close generation=1063 filled=3 sealed_slot=3 span=5"
+      },
+      {
+        "line": 328652,
+        "text": "[tiering] cooperative-plan out=bucket-37 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=365867008 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 328655,
+        "text": "[axiom-phase] begin_unix_us=1792730745809429 end_unix_us=1792730745809430 end_mono_us=3141147602030 elapsed_us=1 phase=merge.producers.begin subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 328693,
+        "text": "[tiering] free-inputs bucket-24 bucket-25 bucket-26 bucket-27 (out=bucket-37)"
+      },
+      {
+        "line": 328694,
+        "text": "[axiom-phase] begin_unix_us=1792730746023074 end_unix_us=1792730746029055 end_mono_us=3141147821655 elapsed_us=5981 phase=merge-retire-delete subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 328695,
+        "text": "[tiering] merge bucket-37 phases: prep=0.00 body=0.21 endw=0.01 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.01 total=0.23 P=8"
+      },
+      {
+        "line": 328697,
+        "text": "[gb-ratio] tier=1 gained=2411541 inputs=2411541 r=1.00"
+      },
+      {
+        "line": 328698,
+        "text": "[scan-fold-policy] source-tier=4 first-source-tier=4 estimated-work-pages=180191506 removed-runs=1 bottom-fold=0 same-tier=1 scan-rate=110132.95 get-rate=0.00 scan-read-bytes-per-sec=1576237448.19 avoidable-scan-bytes-per-sec=1527787920.12 point-read-bytes-per-sec=0.00 write-ops-per-sec=3367.30 write-bytes-per-sec=842018.33 repeated-rewrite-bytes-per-sec=3401834.42 pressure-funded=1 funded-relief-bytes-per-sec=309733839.35 foreground-scan-byte-share=1.00 relief-per-work-page=0.00 topology-targets=1"
+      },
+      {
+        "line": 328713,
+        "text": "[tiering] cooperative-plan out=bucket-59 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=369032204288 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 328716,
+        "text": "[axiom-phase] begin_unix_us=1792730748565236 end_unix_us=1792730748565237 end_mono_us=3141150357837 elapsed_us=1 phase=merge.producers.begin subject=bucket-59 bytes=0"
+      },
+      {
+        "line": 329513,
+        "text": "[tiering] free-inputs bucket-57 bucket-56 (out=bucket-59)"
+      },
+      {
+        "line": 329514,
+        "text": "[axiom-phase] begin_unix_us=1792730900770280 end_unix_us=1792730900828660 end_mono_us=3141302621260 elapsed_us=58380 phase=merge-retire-delete subject=bucket-59 bytes=0"
+      },
+      {
+        "line": 329515,
+        "text": "[tiering] merge bucket-59 phases: prep=0.00 body=151.99 endw=2.72 reg=0.02 transfer=0.00 quiesce=0.02 delete=0.04 sweep+del=0.06 total=154.80 P=128"
+      },
+      {
+        "line": 329522,
+        "text": "[gb-ratio] tier=4 gained=2432581784 inputs=2432581784 r=1.00"
+      },
+      {
+        "line": 330379,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=173120 removed-runs=1 scan-rate=150935.97 get-rate=0.00 scan-read-bytes-per-sec=3105433682.21 avoidable-scan-bytes-per-sec=1703116734.16 point-read-bytes-per-sec=0.00 relief-per-work-page=0.61"
+      },
+      {
+        "line": 330380,
+        "text": "[tiering] idle-l0-close generation=1064 filled=2 sealed_slot=2 span=6"
+      },
+      {
+        "line": 330400,
+        "text": "[tiering] cooperative-plan out=bucket-36 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=352882688 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 330403,
+        "text": "[axiom-phase] begin_unix_us=1792731091074560 end_unix_us=1792731091074561 end_mono_us=3141492867161 elapsed_us=1 phase=merge.producers.begin subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 330445,
+        "text": "[tiering] free-inputs bucket-7 bucket-6 bucket-5 (out=bucket-36)"
+      },
+      {
+        "line": 330446,
+        "text": "[axiom-phase] begin_unix_us=1792731091322416 end_unix_us=1792731091557883 end_mono_us=3141493350483 elapsed_us=235467 phase=merge-retire-delete subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 330447,
+        "text": "[tiering] merge bucket-36 phases: prep=0.00 body=0.24 endw=0.01 reg=0.00 transfer=0.23 quiesce=0.00 delete=0.00 sweep+del=0.24 total=0.49 P=8"
+      },
+      {
+        "line": 330449,
+        "text": "[gb-ratio] tier=1 gained=2326013 inputs=2326013 r=1.00"
+      },
+      {
+        "line": 330452,
+        "text": "[scan-fold-policy] source-tier=1 first-source-tier=1 estimated-work-pages=350948 removed-runs=1 bottom-fold=0 same-tier=0 scan-rate=137381.19 get-rate=0.00 scan-read-bytes-per-sec=3116965528.58 avoidable-scan-bytes-per-sec=1613005904.71 point-read-bytes-per-sec=0.00 write-ops-per-sec=7786.92 write-bytes-per-sec=1105743.26 repeated-rewrite-bytes-per-sec=2211486.53 pressure-funded=0 funded-relief-bytes-per-sec=397143222.25 foreground-scan-byte-share=1.00 relief-per-work-page=0.28 topology-targets=2"
+      },
+      {
+        "line": 330455,
+        "text": "[tiering] cooperative-plan out=bucket-46 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=718741504 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 330458,
+        "text": "[axiom-phase] begin_unix_us=1792731091722690 end_unix_us=1792731091722690 end_mono_us=3141493515290 elapsed_us=0 phase=merge.producers.begin subject=bucket-46 bytes=0"
+      },
+      {
+        "line": 330496,
+        "text": "[tiering] free-inputs bucket-37 bucket-36 (out=bucket-46)"
+      },
+      {
+        "line": 330497,
+        "text": "[axiom-phase] begin_unix_us=1792731092121781 end_unix_us=1792731092126051 end_mono_us=3141493918651 elapsed_us=4270 phase=merge-retire-delete subject=bucket-46 bytes=0"
+      },
+      {
+        "line": 330498,
+        "text": "[tiering] merge bucket-46 phases: prep=0.00 body=0.40 endw=0.01 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.00 total=0.42 P=8"
+      },
+      {
+        "line": 330501,
+        "text": "[gb-ratio] tier=2 gained=4737554 inputs=4737554 r=1.00"
+      },
+      {
+        "line": 331291,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=129505 removed-runs=1 scan-rate=153937.50 get-rate=0.00 scan-read-bytes-per-sec=3114762932.07 avoidable-scan-bytes-per-sec=1715599504.53 point-read-bytes-per-sec=0.00 relief-per-work-page=0.82"
+      },
+      {
+        "line": 331292,
+        "text": "[tiering] idle-l0-close generation=1065 filled=2 sealed_slot=2 span=6"
+      },
+      {
+        "line": 331310,
+        "text": "[tiering] cooperative-plan out=bucket-36 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=263528448 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 331313,
+        "text": "[axiom-phase] begin_unix_us=1792731265537819 end_unix_us=1792731265537819 end_mono_us=3141667330419 elapsed_us=0 phase=merge.producers.begin subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 331355,
+        "text": "[tiering] free-inputs bucket-15 bucket-14 bucket-13 (out=bucket-36)"
+      },
+      {
+        "line": 331356,
+        "text": "[axiom-phase] begin_unix_us=1792731265693689 end_unix_us=1792731265831684 end_mono_us=3141667624284 elapsed_us=137995 phase=merge-retire-delete subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 331357,
+        "text": "[tiering] merge bucket-36 phases: prep=0.00 body=0.15 endw=0.01 reg=0.00 transfer=0.13 quiesce=0.00 delete=0.00 sweep+del=0.14 total=0.30 P=8"
+      },
+      {
+        "line": 331359,
+        "text": "[gb-ratio] tier=1 gained=1737048 inputs=1737048 r=1.00"
+      },
+      {
+        "line": 331360,
+        "text": "[scan-fold-policy] source-tier=2 first-source-tier=1 estimated-work-pages=479616 removed-runs=1 bottom-fold=0 same-tier=0 scan-rate=138725.33 get-rate=0.00 scan-read-bytes-per-sec=2204307124.52 avoidable-scan-bytes-per-sec=1602093809.40 point-read-bytes-per-sec=0.00 write-ops-per-sec=4844.88 write-bytes-per-sec=1063667.60 repeated-rewrite-bytes-per-sec=2127335.19 pressure-funded=0 funded-relief-bytes-per-sec=393796510.56 foreground-scan-byte-share=1.00 relief-per-work-page=0.20 topology-targets=1"
+      },
+      {
+        "line": 331364,
+        "text": "[tiering] cooperative-plan out=bucket-49 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=982253568 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 331367,
+        "text": "[axiom-phase] begin_unix_us=1792731265870612 end_unix_us=1792731265870612 end_mono_us=3141667663212 elapsed_us=0 phase=merge.producers.begin subject=bucket-49 bytes=0"
+      },
+      {
+        "line": 331413,
+        "text": "[tiering] free-inputs bucket-46 bucket-36 (out=bucket-49)"
+      },
+      {
+        "line": 331414,
+        "text": "[axiom-phase] begin_unix_us=1792731266408189 end_unix_us=1792731266412125 end_mono_us=3141668204725 elapsed_us=3936 phase=merge-retire-delete subject=bucket-49 bytes=0"
+      },
+      {
+        "line": 331415,
+        "text": "[tiering] merge bucket-49 phases: prep=0.00 body=0.56 endw=0.01 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.00 total=0.58 P=8"
+      },
+      {
+        "line": 331418,
+        "text": "[gb-ratio] tier=3 gained=6474602 inputs=6474602 r=1.00"
+      },
+      {
+        "line": 332210,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=129528 removed-runs=1 scan-rate=153579.63 get-rate=0.00 scan-read-bytes-per-sec=3111128713.48 avoidable-scan-bytes-per-sec=1701256577.36 point-read-bytes-per-sec=0.00 relief-per-work-page=0.81"
+      },
+      {
+        "line": 332211,
+        "text": "[tiering] idle-l0-close generation=1066 filled=2 sealed_slot=2 span=6"
+      },
+      {
+        "line": 332229,
+        "text": "[tiering] cooperative-plan out=bucket-36 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=263565312 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 332232,
+        "text": "[axiom-phase] begin_unix_us=1792731440094189 end_unix_us=1792731440094189 end_mono_us=3141841886790 elapsed_us=0 phase=merge.producers.begin subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 332270,
+        "text": "[tiering] free-inputs bucket-23 bucket-22 bucket-21 (out=bucket-36)"
+      },
+      {
+        "line": 332271,
+        "text": "[axiom-phase] begin_unix_us=1792731440270171 end_unix_us=1792731440400550 end_mono_us=3141842193150 elapsed_us=130379 phase=merge-retire-delete subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 332272,
+        "text": "[tiering] merge bucket-36 phases: prep=0.00 body=0.24 endw=0.01 reg=0.00 transfer=0.12 quiesce=0.00 delete=0.00 sweep+del=0.13 total=0.38 P=8"
+      },
+      {
+        "line": 332274,
+        "text": "[gb-ratio] tier=1 gained=1737242 inputs=1737242 r=1.00"
+      },
+      {
+        "line": 332275,
+        "text": "[scan-fold-policy] source-tier=3 first-source-tier=1 estimated-work-pages=608296 removed-runs=1 bottom-fold=0 same-tier=0 scan-rate=138561.89 get-rate=0.00 scan-read-bytes-per-sec=1646170411.93 avoidable-scan-bytes-per-sec=1561311224.34 point-read-bytes-per-sec=0.00 write-ops-per-sec=4049.53 write-bytes-per-sec=1062783.63 repeated-rewrite-bytes-per-sec=2125567.26 pressure-funded=0 funded-relief-bytes-per-sec=390698030.50 foreground-scan-byte-share=1.00 relief-per-work-page=0.16 topology-targets=2"
+      },
+      {
+        "line": 332279,
+        "text": "[tiering] cooperative-plan out=bucket-56 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=1245790208 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 332282,
+        "text": "[axiom-phase] begin_unix_us=1792731440425962 end_unix_us=1792731440425962 end_mono_us=3141842218562 elapsed_us=0 phase=merge.producers.begin subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 332332,
+        "text": "[tiering] free-inputs bucket-49 bucket-36 (out=bucket-56)"
+      },
+      {
+        "line": 332333,
+        "text": "[axiom-phase] begin_unix_us=1792731441463541 end_unix_us=1792731441514454 end_mono_us=3141843307055 elapsed_us=50913 phase=merge-retire-delete subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 332334,
+        "text": "[tiering] merge bucket-56 phases: prep=0.00 body=1.03 endw=0.01 reg=0.00 transfer=0.05 quiesce=0.00 delete=0.00 sweep+del=0.05 total=1.10 P=8"
+      },
+      {
+        "line": 332337,
+        "text": "[gb-ratio] tier=4 gained=8211844 inputs=8211844 r=1.00"
+      }
+    ],
+    "v24": [
+      {
+        "line": 327086,
+        "text": "[tiering] free-inputs bucket-44 bucket-42 bucket-43 bucket-41 bucket-40 bucket-47 bucket-46 bucket-32 bucket-33 bucket-34 bucket-35 bucket-39 bucket-38 bucket-37 bucket-36 (out=bucket-49)"
+      },
+      {
+        "line": 327087,
+        "text": "[axiom-phase] begin_unix_us=1792691404780014 end_unix_us=1792691404813376 end_mono_us=3101806605976 elapsed_us=33362 phase=merge-retire-delete subject=bucket-49 bytes=0"
+      },
+      {
+        "line": 327088,
+        "text": "[tiering] merge bucket-49 phases: prep=0.00 body=21.59 endw=0.74 reg=0.00 transfer=0.00 quiesce=0.01 delete=0.02 sweep+del=0.03 total=22.37 P=128"
+      },
+      {
+        "line": 327091,
+        "text": "[gb-ratio] tier=3 gained=308343404 inputs=308343404 r=1.00"
+      },
+      {
+        "line": 327092,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=210114 removed-runs=2 scan-rate=68929.31 get-rate=0.00 scan-read-bytes-per-sec=2764934235.72 avoidable-scan-bytes-per-sec=1623063524.74 point-read-bytes-per-sec=0.00 relief-per-work-page=0.47"
+      },
+      {
+        "line": 327093,
+        "text": "[tiering] idle-l0-close generation=1060 filled=3 sealed_slot=3 span=5"
+      },
+      {
+        "line": 327131,
+        "text": "[tiering] cooperative-plan out=bucket-36 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=405966848 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 327134,
+        "text": "[axiom-phase] begin_unix_us=1792691405285969 end_unix_us=1792691405285969 end_mono_us=3101807078569 elapsed_us=0 phase=merge.producers.begin subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 327172,
+        "text": "[tiering] free-inputs bucket-0 bucket-1 bucket-2 bucket-3 (out=bucket-36)"
+      },
+      {
+        "line": 327173,
+        "text": "[axiom-phase] begin_unix_us=1792691405571224 end_unix_us=1792691405639983 end_mono_us=3101807432584 elapsed_us=68759 phase=merge-retire-delete subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 327174,
+        "text": "[tiering] merge bucket-36 phases: prep=0.00 body=0.32 endw=0.01 reg=0.00 transfer=0.06 quiesce=0.00 delete=0.00 sweep+del=0.07 total=0.40 P=8"
+      },
+      {
+        "line": 327176,
+        "text": "[gb-ratio] tier=1 gained=2675797 inputs=2675797 r=1.00"
+      },
+      {
+        "line": 327177,
+        "text": "[scan-fold-policy] source-tier=3 first-source-tier=1 estimated-work-pages=91145912 removed-runs=4 bottom-fold=0 same-tier=0 scan-rate=62950.15 get-rate=0.00 scan-read-bytes-per-sec=870481133.95 avoidable-scan-bytes-per-sec=1541019952.90 point-read-bytes-per-sec=0.00 write-ops-per-sec=1218.16 write-bytes-per-sec=528586.20 repeated-rewrite-bytes-per-sec=1057172.41 pressure-funded=0 funded-relief-bytes-per-sec=761464593.51 foreground-scan-byte-share=1.00 relief-per-work-page=0.00 topology-targets=4"
+      },
+      {
+        "line": 327191,
+        "text": "[tiering] cooperative-plan out=bucket-56 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=186666827776 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 327194,
+        "text": "[axiom-phase] begin_unix_us=1792691407519328 end_unix_us=1792691407519328 end_mono_us=3101809311928 elapsed_us=0 phase=merge.producers.begin subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 327804,
+        "text": "[tiering] free-inputs bucket-50 bucket-51 bucket-48 bucket-49 bucket-36 (out=bucket-56)"
+      },
+      {
+        "line": 327805,
+        "text": "[axiom-phase] begin_unix_us=1792691484635509 end_unix_us=1792691484668980 end_mono_us=3101886461580 elapsed_us=33471 phase=merge-retire-delete subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 327806,
+        "text": "[tiering] merge bucket-56 phases: prep=0.00 body=77.54 endw=1.43 reg=0.01 transfer=0.00 quiesce=0.01 delete=0.02 sweep+del=0.03 total=79.02 P=128"
+      },
+      {
+        "line": 327813,
+        "text": "[gb-ratio] tier=4 gained=1230462961 inputs=1230462961 r=1.00"
+      },
+      {
+        "line": 327814,
+        "text": "[scan-fold-policy] source-tier=4 first-source-tier=4 estimated-work-pages=180223132 removed-runs=1 bottom-fold=0 same-tier=1 scan-rate=185766.14 get-rate=0.00 scan-read-bytes-per-sec=3235330837.56 avoidable-scan-bytes-per-sec=1095931493.66 point-read-bytes-per-sec=0.00 write-ops-per-sec=10678.38 write-bytes-per-sec=1516330.09 repeated-rewrite-bytes-per-sec=6135723.14 pressure-funded=1 funded-relief-bytes-per-sec=547356789.94 foreground-scan-byte-share=1.00 relief-per-work-page=0.00 topology-targets=1"
+      },
+      {
+        "line": 327827,
+        "text": "[tiering] cooperative-plan out=bucket-59 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=369096974336 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 327830,
+        "text": "[axiom-phase] begin_unix_us=1792691487430795 end_unix_us=1792691487430795 end_mono_us=3101889223395 elapsed_us=0 phase=merge.producers.begin subject=bucket-59 bytes=0"
+      },
+      {
+        "line": 328703,
+        "text": "[tiering] free-inputs bucket-57 bucket-56 (out=bucket-59)"
+      },
+      {
+        "line": 328704,
+        "text": "[axiom-phase] begin_unix_us=1792691657175249 end_unix_us=1792691657232844 end_mono_us=3102059025444 elapsed_us=57595 phase=merge-retire-delete subject=bucket-59 bytes=0"
+      },
+      {
+        "line": 328705,
+        "text": "[tiering] merge bucket-59 phases: prep=0.00 body=169.70 endw=2.19 reg=0.02 transfer=0.00 quiesce=0.02 delete=0.04 sweep+del=0.06 total=171.96 P=128"
+      },
+      {
+        "line": 328708,
+        "text": "[gb-ratio] tier=4 gained=2433009041 inputs=2433009041 r=1.00"
+      },
+      {
+        "line": 329338,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=173788 removed-runs=1 scan-rate=181442.27 get-rate=0.00 scan-read-bytes-per-sec=3170800291.00 avoidable-scan-bytes-per-sec=1507658840.21 point-read-bytes-per-sec=0.00 relief-per-work-page=0.72"
+      },
+      {
+        "line": 329339,
+        "text": "[tiering] idle-l0-close generation=1061 filled=2 sealed_slot=2 span=6"
+      },
+      {
+        "line": 329357,
+        "text": "[tiering] cooperative-plan out=bucket-36 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=353914880 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 329360,
+        "text": "[axiom-phase] begin_unix_us=1792691793037132 end_unix_us=1792691793037132 end_mono_us=3102194829732 elapsed_us=0 phase=merge.producers.begin subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 329402,
+        "text": "[tiering] free-inputs bucket-8 bucket-9 bucket-10 (out=bucket-36)"
+      },
+      {
+        "line": 329403,
+        "text": "[axiom-phase] begin_unix_us=1792691793248422 end_unix_us=1792691793319562 end_mono_us=3102195112162 elapsed_us=71140 phase=merge-retire-delete subject=bucket-36 bytes=0"
+      },
+      {
+        "line": 329404,
+        "text": "[tiering] merge bucket-36 phases: prep=0.00 body=0.21 endw=0.01 reg=0.00 transfer=0.07 quiesce=0.00 delete=0.00 sweep+del=0.07 total=0.29 P=8"
+      },
+      {
+        "line": 329406,
+        "text": "[gb-ratio] tier=1 gained=2332844 inputs=2332844 r=1.00"
+      },
+      {
+        "line": 330191,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=129544 removed-runs=1 scan-rate=154973.00 get-rate=0.00 scan-read-bytes-per-sec=3121563149.54 avoidable-scan-bytes-per-sec=1712612715.88 point-read-bytes-per-sec=0.00 relief-per-work-page=0.82"
+      },
+      {
+        "line": 330192,
+        "text": "[tiering] idle-l0-close generation=1062 filled=2 sealed_slot=2 span=6"
+      },
+      {
+        "line": 330210,
+        "text": "[tiering] cooperative-plan out=bucket-37 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=263589888 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 330213,
+        "text": "[axiom-phase] begin_unix_us=1792691965843253 end_unix_us=1792691965843254 end_mono_us=3102367635854 elapsed_us=1 phase=merge.producers.begin subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 330255,
+        "text": "[tiering] free-inputs bucket-16 bucket-17 bucket-18 (out=bucket-37)"
+      },
+      {
+        "line": 330256,
+        "text": "[axiom-phase] begin_unix_us=1792691966017325 end_unix_us=1792691966298286 end_mono_us=3102368090886 elapsed_us=280961 phase=merge-retire-delete subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 330257,
+        "text": "[tiering] merge bucket-37 phases: prep=0.00 body=0.17 endw=0.01 reg=0.00 transfer=0.28 quiesce=0.00 delete=0.00 sweep+del=0.28 total=0.46 P=8"
+      },
+      {
+        "line": 330259,
+        "text": "[gb-ratio] tier=1 gained=1737387 inputs=1737387 r=1.00"
+      },
+      {
+        "line": 330260,
+        "text": "[scan-fold-policy] source-tier=1 first-source-tier=1 estimated-work-pages=301516 removed-runs=1 bottom-fold=0 same-tier=0 scan-rate=138337.89 get-rate=0.00 scan-read-bytes-per-sec=2678552765.95 avoidable-scan-bytes-per-sec=1603584975.33 point-read-bytes-per-sec=0.00 write-ops-per-sec=6144.81 write-bytes-per-sec=1051495.31 repeated-rewrite-bytes-per-sec=2102990.62 pressure-funded=0 funded-relief-bytes-per-sec=389962636.98 foreground-scan-byte-share=1.00 relief-per-work-page=0.32 topology-targets=2"
+      },
+      {
+        "line": 330263,
+        "text": "[tiering] cooperative-plan out=bucket-46 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=617504768 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 330266,
+        "text": "[axiom-phase] begin_unix_us=1792691966326150 end_unix_us=1792691966326150 end_mono_us=3102368118750 elapsed_us=0 phase=merge.producers.begin subject=bucket-46 bytes=0"
+      },
+      {
+        "line": 330304,
+        "text": "[tiering] free-inputs bucket-36 bucket-37 (out=bucket-46)"
+      },
+      {
+        "line": 330305,
+        "text": "[axiom-phase] begin_unix_us=1792691966735468 end_unix_us=1792691966783120 end_mono_us=3102368575720 elapsed_us=47652 phase=merge-retire-delete subject=bucket-46 bytes=0"
+      },
+      {
+        "line": 330306,
+        "text": "[tiering] merge bucket-46 phases: prep=0.00 body=0.42 endw=0.01 reg=0.00 transfer=0.04 quiesce=0.00 delete=0.00 sweep+del=0.05 total=0.48 P=8"
+      },
+      {
+        "line": 330309,
+        "text": "[gb-ratio] tier=2 gained=4070231 inputs=4070231 r=1.00"
+      },
+      {
+        "line": 331123,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=129606 removed-runs=1 scan-rate=153229.42 get-rate=0.00 scan-read-bytes-per-sec=3062734284.79 avoidable-scan-bytes-per-sec=1698967331.87 point-read-bytes-per-sec=0.00 relief-per-work-page=0.81"
+      },
+      {
+        "line": 331124,
+        "text": "[tiering] idle-l0-close generation=1063 filled=2 sealed_slot=2 span=6"
+      },
+      {
+        "line": 331142,
+        "text": "[tiering] cooperative-plan out=bucket-37 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=263675904 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 331145,
+        "text": "[axiom-phase] begin_unix_us=1792692145544380 end_unix_us=1792692145544381 end_mono_us=3102547336981 elapsed_us=1 phase=merge.producers.begin subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 331183,
+        "text": "[tiering] free-inputs bucket-24 bucket-25 bucket-26 (out=bucket-37)"
+      },
+      {
+        "line": 331184,
+        "text": "[axiom-phase] begin_unix_us=1792692145719016 end_unix_us=1792692145727025 end_mono_us=3102547519625 elapsed_us=8009 phase=merge-retire-delete subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 331185,
+        "text": "[tiering] merge bucket-37 phases: prep=0.00 body=0.17 endw=0.01 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.01 total=0.19 P=8"
+      },
+      {
+        "line": 331187,
+        "text": "[gb-ratio] tier=1 gained=1738005 inputs=1738005 r=1.00"
+      },
+      {
+        "line": 331188,
+        "text": "[scan-fold-policy] source-tier=2 first-source-tier=1 estimated-work-pages=430252 removed-runs=1 bottom-fold=0 same-tier=0 scan-rate=138775.45 get-rate=0.00 scan-read-bytes-per-sec=1665438751.90 avoidable-scan-bytes-per-sec=1552868175.20 point-read-bytes-per-sec=0.00 write-ops-per-sec=4240.45 write-bytes-per-sec=1066392.30 repeated-rewrite-bytes-per-sec=2132784.59 pressure-funded=0 funded-relief-bytes-per-sec=392564518.70 foreground-scan-byte-share=1.00 relief-per-work-page=0.22 topology-targets=1"
+      },
+      {
+        "line": 331192,
+        "text": "[tiering] cooperative-plan out=bucket-49 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=881156096 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 331195,
+        "text": "[axiom-phase] begin_unix_us=1792692145756614 end_unix_us=1792692145756614 end_mono_us=3102547549214 elapsed_us=0 phase=merge.producers.begin subject=bucket-49 bytes=0"
+      },
+      {
+        "line": 331245,
+        "text": "[tiering] free-inputs bucket-46 bucket-37 (out=bucket-49)"
+      },
+      {
+        "line": 331246,
+        "text": "[axiom-phase] begin_unix_us=1792692146272895 end_unix_us=1792692146355478 end_mono_us=3102548148078 elapsed_us=82583 phase=merge-retire-delete subject=bucket-49 bytes=0"
+      },
+      {
+        "line": 331247,
+        "text": "[tiering] merge bucket-49 phases: prep=0.00 body=0.51 endw=0.01 reg=0.00 transfer=0.08 quiesce=0.00 delete=0.00 sweep+del=0.08 total=0.61 P=8"
+      },
+      {
+        "line": 331250,
+        "text": "[gb-ratio] tier=3 gained=5808236 inputs=5808236 r=1.00"
+      },
+      {
+        "line": 332064,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=129534 removed-runs=1 scan-rate=151693.01 get-rate=0.00 scan-read-bytes-per-sec=3097016618.27 avoidable-scan-bytes-per-sec=1681657635.84 point-read-bytes-per-sec=0.00 relief-per-work-page=0.80"
+      },
+      {
+        "line": 332065,
+        "text": "[tiering] idle-l0-close generation=1064 filled=2 sealed_slot=2 span=6"
+      },
+      {
+        "line": 332083,
+        "text": "[tiering] cooperative-plan out=bucket-37 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=263573504 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 332086,
+        "text": "[axiom-phase] begin_unix_us=1792692326118959 end_unix_us=1792692326118959 end_mono_us=3102727911559 elapsed_us=0 phase=merge.producers.begin subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 332128,
+        "text": "[tiering] free-inputs bucket-3 bucket-2 bucket-1 (out=bucket-37)"
+      },
+      {
+        "line": 332129,
+        "text": "[axiom-phase] begin_unix_us=1792692326289379 end_unix_us=1792692326452748 end_mono_us=3102728245348 elapsed_us=163369 phase=merge-retire-delete subject=bucket-37 bytes=0"
+      },
+      {
+        "line": 332130,
+        "text": "[tiering] merge bucket-37 phases: prep=0.00 body=0.17 endw=0.01 reg=0.00 transfer=0.16 quiesce=0.00 delete=0.00 sweep+del=0.16 total=0.34 P=8"
+      },
+      {
+        "line": 332132,
+        "text": "[gb-ratio] tier=1 gained=1737335 inputs=1737335 r=1.00"
+      },
+      {
+        "line": 332133,
+        "text": "[scan-fold-policy] source-tier=3 first-source-tier=1 estimated-work-pages=558950 removed-runs=1 bottom-fold=0 same-tier=0 scan-rate=136441.15 get-rate=0.00 scan-read-bytes-per-sec=2731826748.24 avoidable-scan-bytes-per-sec=1589945197.97 point-read-bytes-per-sec=0.00 write-ops-per-sec=5997.99 write-bytes-per-sec=1063388.06 repeated-rewrite-bytes-per-sec=2126776.13 pressure-funded=0 funded-relief-bytes-per-sec=385641823.42 foreground-scan-byte-share=1.00 relief-per-work-page=0.17 topology-targets=2"
+      },
+      {
+        "line": 332137,
+        "text": "[tiering] cooperative-plan out=bucket-56 tasks=8 workers=8 weighted-boundaries=7 active-ranges=8 input-work-bytes=1144729600 reader-prefetch=uring-shared async-depth=64"
+      },
+      {
+        "line": 332140,
+        "text": "[axiom-phase] begin_unix_us=1792692326497824 end_unix_us=1792692326497825 end_mono_us=3102728290425 elapsed_us=1 phase=merge.producers.begin subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 332190,
+        "text": "[tiering] free-inputs bucket-49 bucket-37 (out=bucket-56)"
+      },
+      {
+        "line": 332191,
+        "text": "[axiom-phase] begin_unix_us=1792692327578756 end_unix_us=1792692327652377 end_mono_us=3102729444977 elapsed_us=73621 phase=merge-retire-delete subject=bucket-56 bytes=0"
+      },
+      {
+        "line": 332192,
+        "text": "[tiering] merge bucket-56 phases: prep=0.00 body=1.11 endw=0.01 reg=0.00 transfer=0.07 quiesce=0.00 delete=0.00 sweep+del=0.07 total=1.20 P=8"
+      },
+      {
+        "line": 332195,
+        "text": "[gb-ratio] tier=4 gained=7545571 inputs=7545571 r=1.00"
+      },
+      {
+        "line": 333009,
+        "text": "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages=129515 removed-runs=1 scan-rate=149528.79 get-rate=0.00 scan-read-bytes-per-sec=3036045346.20 avoidable-scan-bytes-per-sec=1663775818.20 point-read-bytes-per-sec=0.00 relief-per-work-page=0.80"
+      }
+    ]
+  }
+}

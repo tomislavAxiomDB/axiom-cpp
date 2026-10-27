@@ -1,0 +1,6625 @@
+{
+  "scope": "Existing native evidence only; post-bucket56 interval preserved for attribution, no execution changes.",
+  "smoothing": [
+    {
+      "line": 116477,
+      "elapsed_ms": "875300",
+      "ingest_Bps": "45008",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "709173577",
+      "cmp_wr_Bps": "749112712",
+      "amp_cum": "8.2704",
+      "floor_Bps": "372236",
+      "calls_ps": "316",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "0",
+      "reference_pages": "25142920",
+      "cohort_pages": "77645877",
+      "can_grow": "0"
+    },
+    {
+      "line": 116485,
+      "elapsed_ms": "876300",
+      "ingest_Bps": "45428",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "737593712",
+      "cmp_wr_Bps": "607820821",
+      "amp_cum": "8.27312",
+      "floor_Bps": "375833",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "0",
+      "reference_pages": "25142920",
+      "cohort_pages": "77645877",
+      "can_grow": "0"
+    },
+    {
+      "line": 116489,
+      "elapsed_ms": "877300",
+      "ingest_Bps": "45433",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "474482610",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27407",
+      "floor_Bps": "375923",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "0",
+      "reference_pages": "25142920",
+      "cohort_pages": "77645877",
+      "can_grow": "0"
+    },
+    {
+      "line": 116505,
+      "elapsed_ms": "878300",
+      "ingest_Bps": "45006",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "206992718",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27449",
+      "floor_Bps": "372403",
+      "calls_ps": "316",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "0",
+      "reference_pages": "25142920",
+      "cohort_pages": "77645877",
+      "can_grow": "0"
+    },
+    {
+      "line": 116526,
+      "elapsed_ms": "879301",
+      "ingest_Bps": "45292",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27449",
+      "floor_Bps": "374769",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "77645877",
+      "can_grow": "1"
+    },
+    {
+      "line": 116531,
+      "elapsed_ms": "880301",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27449",
+      "floor_Bps": "375945",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "77645877",
+      "can_grow": "1"
+    },
+    {
+      "line": 116536,
+      "elapsed_ms": "881301",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27449",
+      "floor_Bps": "375946",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "77645877",
+      "can_grow": "1"
+    },
+    {
+      "line": 116540,
+      "elapsed_ms": "882301",
+      "ingest_Bps": "45291",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27449",
+      "floor_Bps": "374767",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "77645877",
+      "can_grow": "1"
+    },
+    {
+      "line": 116544,
+      "elapsed_ms": "883301",
+      "ingest_Bps": "45291",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27449",
+      "floor_Bps": "374765",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "77645877",
+      "can_grow": "1"
+    },
+    {
+      "line": 116548,
+      "elapsed_ms": "884301",
+      "ingest_Bps": "45433",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27448",
+      "floor_Bps": "375934",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "77645877",
+      "can_grow": "1"
+    },
+    {
+      "line": 116552,
+      "elapsed_ms": "885301",
+      "ingest_Bps": "45150",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27448",
+      "floor_Bps": "373596",
+      "calls_ps": "317",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "77645877",
+      "can_grow": "1"
+    },
+    {
+      "line": 116567,
+      "elapsed_ms": "886301",
+      "ingest_Bps": "45292",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "0",
+      "cmp_wr_Bps": "0",
+      "amp_cum": "8.27448",
+      "floor_Bps": "374769",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116575,
+      "elapsed_ms": "887302",
+      "ingest_Bps": "45138",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "2819812774",
+      "cmp_wr_Bps": "2881322487",
+      "amp_cum": "8.286",
+      "floor_Bps": "374013",
+      "calls_ps": "317",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116585,
+      "elapsed_ms": "888302",
+      "ingest_Bps": "45433",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3413212217",
+      "cmp_wr_Bps": "3534306580",
+      "amp_cum": "8.30002",
+      "floor_Bps": "377102",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116591,
+      "elapsed_ms": "889302",
+      "ingest_Bps": "45292",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3348975535",
+      "cmp_wr_Bps": "3340571540",
+      "amp_cum": "8.31353",
+      "floor_Bps": "376541",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116604,
+      "elapsed_ms": "890302",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3414127643",
+      "cmp_wr_Bps": "3261837568",
+      "amp_cum": "8.327",
+      "floor_Bps": "378330",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116609,
+      "elapsed_ms": "891302",
+      "ingest_Bps": "45435",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3354617828",
+      "cmp_wr_Bps": "3430595070",
+      "amp_cum": "8.3407",
+      "floor_Bps": "378963",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116621,
+      "elapsed_ms": "892302",
+      "ingest_Bps": "45292",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3427414057",
+      "cmp_wr_Bps": "3202427989",
+      "amp_cum": "8.35408",
+      "floor_Bps": "378376",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116625,
+      "elapsed_ms": "893303",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3365406599",
+      "cmp_wr_Bps": "3525619200",
+      "amp_cum": "8.36799",
+      "floor_Bps": "380196",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116637,
+      "elapsed_ms": "894303",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3390489360",
+      "cmp_wr_Bps": "3055705847",
+      "amp_cum": "8.38101",
+      "floor_Bps": "380782",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116644,
+      "elapsed_ms": "895303",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3426873965",
+      "cmp_wr_Bps": "3597968451",
+      "amp_cum": "8.39519",
+      "floor_Bps": "381432",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116653,
+      "elapsed_ms": "896303",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3237996610",
+      "cmp_wr_Bps": "3023631839",
+      "amp_cum": "8.40783",
+      "floor_Bps": "382001",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116663,
+      "elapsed_ms": "897303",
+      "ingest_Bps": "45286",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3527162435",
+      "cmp_wr_Bps": "3523730857",
+      "amp_cum": "8.42206",
+      "floor_Bps": "381405",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116669,
+      "elapsed_ms": "898303",
+      "ingest_Bps": "45430",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3270229593",
+      "cmp_wr_Bps": "3182409364",
+      "amp_cum": "8.43509",
+      "floor_Bps": "383209",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116680,
+      "elapsed_ms": "899304",
+      "ingest_Bps": "45433",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3438219587",
+      "cmp_wr_Bps": "3344492815",
+      "amp_cum": "8.44878",
+      "floor_Bps": "383854",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116686,
+      "elapsed_ms": "900304",
+      "ingest_Bps": "45009",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3363351829",
+      "cmp_wr_Bps": "3424167098",
+      "amp_cum": "8.46249",
+      "floor_Bps": "380891",
+      "calls_ps": "316",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116699,
+      "elapsed_ms": "901304",
+      "ingest_Bps": "45430",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3367621898",
+      "cmp_wr_Bps": "3136536688",
+      "amp_cum": "8.47562",
+      "floor_Bps": "385052",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116704,
+      "elapsed_ms": "902304",
+      "ingest_Bps": "45285",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3368097685",
+      "cmp_wr_Bps": "3528090771",
+      "amp_cum": "8.48954",
+      "floor_Bps": "384449",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116715,
+      "elapsed_ms": "903304",
+      "ingest_Bps": "45435",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3417423862",
+      "cmp_wr_Bps": "3119222532",
+      "amp_cum": "8.50274",
+      "floor_Bps": "386322",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116721,
+      "elapsed_ms": "904305",
+      "ingest_Bps": "45286",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3377938057",
+      "cmp_wr_Bps": "3548305466",
+      "amp_cum": "8.51672",
+      "floor_Bps": "385694",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116731,
+      "elapsed_ms": "905305",
+      "ingest_Bps": "45435",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3408667970",
+      "cmp_wr_Bps": "3209180059",
+      "amp_cum": "8.53008",
+      "floor_Bps": "387567",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116740,
+      "elapsed_ms": "906305",
+      "ingest_Bps": "45147",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3389703783",
+      "cmp_wr_Bps": "3390289401",
+      "amp_cum": "8.54377",
+      "floor_Bps": "385730",
+      "calls_ps": "317",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116747,
+      "elapsed_ms": "907305",
+      "ingest_Bps": "45285",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3279054228",
+      "cmp_wr_Bps": "3228540084",
+      "amp_cum": "8.55691",
+      "floor_Bps": "387502",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116758,
+      "elapsed_ms": "908305",
+      "ingest_Bps": "45287",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3375687259",
+      "cmp_wr_Bps": "3238074341",
+      "amp_cum": "8.57026",
+      "floor_Bps": "388122",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116763,
+      "elapsed_ms": "909305",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3330376698",
+      "cmp_wr_Bps": "3390769350",
+      "amp_cum": "8.58383",
+      "floor_Bps": "390004",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116776,
+      "elapsed_ms": "910306",
+      "ingest_Bps": "45149",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3305364783",
+      "cmp_wr_Bps": "3083034520",
+      "amp_cum": "8.59672",
+      "floor_Bps": "388135",
+      "calls_ps": "317",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116781,
+      "elapsed_ms": "911306",
+      "ingest_Bps": "45292",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3304266480",
+      "cmp_wr_Bps": "3503883171",
+      "amp_cum": "8.61047",
+      "floor_Bps": "389993",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116793,
+      "elapsed_ms": "912306",
+      "ingest_Bps": "45292",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3341269980",
+      "cmp_wr_Bps": "3092581099",
+      "amp_cum": "8.62346",
+      "floor_Bps": "390580",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116798,
+      "elapsed_ms": "913306",
+      "ingest_Bps": "45150",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3379031745",
+      "cmp_wr_Bps": "3475104291",
+      "amp_cum": "8.63729",
+      "floor_Bps": "389979",
+      "calls_ps": "317",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116809,
+      "elapsed_ms": "914306",
+      "ingest_Bps": "45435",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3341535118",
+      "cmp_wr_Bps": "3179968556",
+      "amp_cum": "8.65046",
+      "floor_Bps": "393036",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116816,
+      "elapsed_ms": "915306",
+      "ingest_Bps": "45428",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3318301405",
+      "cmp_wr_Bps": "3332339083",
+      "amp_cum": "8.66388",
+      "floor_Bps": "393591",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "0",
+      "can_grow": "0"
+    },
+    {
+      "line": 116864,
+      "elapsed_ms": "916306",
+      "ingest_Bps": "45433",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "864506940",
+      "cmp_wr_Bps": "516504911",
+      "amp_cum": "8.66667",
+      "floor_Bps": "393759",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 116876,
+      "elapsed_ms": "917307",
+      "ingest_Bps": "45435",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "3002011312",
+      "cmp_wr_Bps": "2942441095",
+      "amp_cum": "8.67867",
+      "floor_Bps": "394318",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 116888,
+      "elapsed_ms": "918307",
+      "ingest_Bps": "45292",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "2906516515",
+      "cmp_wr_Bps": "2810587295",
+      "amp_cum": "8.69021",
+      "floor_Bps": "393602",
+      "calls_ps": "318",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 116901,
+      "elapsed_ms": "919307",
+      "ingest_Bps": "45434",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "2961044315",
+      "cmp_wr_Bps": "2873990792",
+      "amp_cum": "8.70199",
+      "floor_Bps": "395368",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 116921,
+      "elapsed_ms": "920307",
+      "ingest_Bps": "45425",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "2865371585",
+      "cmp_wr_Bps": "2729531134",
+      "amp_cum": "8.71329",
+      "floor_Bps": "395802",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 116968,
+      "elapsed_ms": "921307",
+      "ingest_Bps": "45428",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "1924649267",
+      "cmp_wr_Bps": "1861017086",
+      "amp_cum": "8.72093",
+      "floor_Bps": "396182",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 117119,
+      "elapsed_ms": "922307",
+      "ingest_Bps": "608744881",
+      "flush_Bps": "348361455",
+      "cmp_rd_Bps": "2082747722",
+      "cmp_wr_Bps": "1886512839",
+      "amp_cum": "8.71823",
+      "floor_Bps": "5307177736",
+      "calls_ps": "4286938",
+      "callers_active": "4",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 117310,
+      "elapsed_ms": "923308",
+      "ingest_Bps": "950941354",
+      "flush_Bps": "1045463045",
+      "cmp_rd_Bps": "1763581255",
+      "cmp_wr_Bps": "1694222288",
+      "amp_cum": "8.7085",
+      "floor_Bps": "8281276765",
+      "calls_ps": "6696771",
+      "callers_active": "8",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 117513,
+      "elapsed_ms": "924308",
+      "ingest_Bps": "1056005472",
+      "flush_Bps": "1045422077",
+      "cmp_rd_Bps": "1557623707",
+      "cmp_wr_Bps": "1609319188",
+      "amp_cum": "8.69639",
+      "floor_Bps": "9183437260",
+      "calls_ps": "7436661",
+      "callers_active": "4",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 117772,
+      "elapsed_ms": "925311",
+      "ingest_Bps": "1032962639",
+      "flush_Bps": "1145979838",
+      "cmp_rd_Bps": "1677223442",
+      "cmp_wr_Bps": "1647270471",
+      "amp_cum": "8.68502",
+      "floor_Bps": "8971299697",
+      "calls_ps": "7274385",
+      "callers_active": "6",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 117999,
+      "elapsed_ms": "926311",
+      "ingest_Bps": "1061353587",
+      "flush_Bps": "1170107227",
+      "cmp_rd_Bps": "1468156498",
+      "cmp_wr_Bps": "1373461692",
+      "amp_cum": "8.67227",
+      "floor_Bps": "9204341271",
+      "calls_ps": "7474319",
+      "callers_active": "9",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 118232,
+      "elapsed_ms": "927314",
+      "ingest_Bps": "1044494475",
+      "flush_Bps": "1148080864",
+      "cmp_rd_Bps": "1446509021",
+      "cmp_wr_Bps": "1362491349",
+      "amp_cum": "8.65976",
+      "floor_Bps": "9045073626",
+      "calls_ps": "7355597",
+      "callers_active": "5",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 118482,
+      "elapsed_ms": "928314",
+      "ingest_Bps": "1080477707",
+      "flush_Bps": "1058445022",
+      "cmp_rd_Bps": "1376741927",
+      "cmp_wr_Bps": "1329684818",
+      "amp_cum": "8.64652",
+      "floor_Bps": "9342371235",
+      "calls_ps": "7608988",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 118683,
+      "elapsed_ms": "929315",
+      "ingest_Bps": "942498950",
+      "flush_Bps": "1031555084",
+      "cmp_rd_Bps": "2044440414",
+      "cmp_wr_Bps": "2014946130",
+      "amp_cum": "8.63838",
+      "floor_Bps": "8141667839",
+      "calls_ps": "6637319",
+      "callers_active": "11",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 118886,
+      "elapsed_ms": "930315",
+      "ingest_Bps": "849512172",
+      "flush_Bps": "906274452",
+      "cmp_rd_Bps": "2203694478",
+      "cmp_wr_Bps": "2065335936",
+      "amp_cum": "8.63229",
+      "floor_Bps": "7333238491",
+      "calls_ps": "5982480",
+      "callers_active": "13",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 119084,
+      "elapsed_ms": "931315",
+      "ingest_Bps": "683644204",
+      "flush_Bps": "983838291",
+      "cmp_rd_Bps": "2534348107",
+      "cmp_wr_Bps": "2446969079",
+      "amp_cum": "8.63047",
+      "floor_Bps": "5900171081",
+      "calls_ps": "4814392",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 119131,
+      "elapsed_ms": "932315",
+      "ingest_Bps": "45434",
+      "flush_Bps": "41061180",
+      "cmp_rd_Bps": "3096310378",
+      "cmp_wr_Bps": "2969305762",
+      "amp_cum": "8.64249",
+      "floor_Bps": "392663",
+      "calls_ps": "319",
+      "callers_active": "16",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 119195,
+      "elapsed_ms": "933316",
+      "ingest_Bps": "132647093",
+      "flush_Bps": "0",
+      "cmp_rd_Bps": "2493022860",
+      "cmp_wr_Bps": "2249502549",
+      "amp_cum": "8.64961",
+      "floor_Bps": "1147346048",
+      "calls_ps": "934135",
+      "callers_active": "14",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    },
+    {
+      "line": 119315,
+      "elapsed_ms": "934316",
+      "ingest_Bps": "871211602",
+      "flush_Bps": "500680734",
+      "cmp_rd_Bps": "2272146666",
+      "cmp_wr_Bps": "2223925290",
+      "amp_cum": "8.6436",
+      "floor_Bps": "7530406494",
+      "calls_ps": "6135297",
+      "callers_active": "3",
+      "caller_timing": "0",
+      "tiers": "5",
+      "hold_settled": "1",
+      "needs_mass": "1",
+      "reference_pages": "102788543",
+      "cohort_pages": "22123755",
+      "can_grow": "0"
+    }
+  ],
+  "phase_events": [
+    {
+      "line": 116559,
+      "begin": 1792739778866824,
+      "end": 1792739785681210,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-56"
+    },
+    {
+      "line": 116574,
+      "begin": 1792739786537864,
+      "end": 1792739786537864,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116826,
+      "begin": 1792739786537869,
+      "end": 1792739815601189,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116827,
+      "begin": 1792739815601194,
+      "end": 1792739815601194,
+      "phase": "route.drain.begin",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116828,
+      "begin": 1792739815601196,
+      "end": 1792739816072252,
+      "phase": "route.drain.complete",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116830,
+      "begin": 1792739816073492,
+      "end": 1792739816076290,
+      "phase": "merge-assembly",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116843,
+      "begin": 1792739816261573,
+      "end": 1792739816261615,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 116845,
+      "begin": 1792739816261619,
+      "end": 1792739816261624,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116850,
+      "begin": 1792739816076299,
+      "end": 1792739816263926,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-50"
+    },
+    {
+      "line": 116851,
+      "begin": 1792739816076298,
+      "end": 1792739816263929,
+      "phase": "merge-metadata",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116852,
+      "begin": 1792739816263931,
+      "end": 1792739816268277,
+      "phase": "merge-register-publish",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116855,
+      "begin": 1792739816268285,
+      "end": 1792739816275839,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-50"
+    },
+    {
+      "line": 116863,
+      "begin": 1792739816340713,
+      "end": 1792739816340713,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116930,
+      "begin": 1792739816340716,
+      "end": 1792739820776272,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116931,
+      "begin": 1792739820776278,
+      "end": 1792739820776278,
+      "phase": "route.drain.begin",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116932,
+      "begin": 1792739820776280,
+      "end": 1792739820934648,
+      "phase": "route.drain.complete",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116934,
+      "begin": 1792739820935182,
+      "end": 1792739820935565,
+      "phase": "merge-assembly",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116947,
+      "begin": 1792739820959284,
+      "end": 1792739820959325,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 116949,
+      "begin": 1792739820959331,
+      "end": 1792739820959336,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116954,
+      "begin": 1792739820935572,
+      "end": 1792739820959681,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-44"
+    },
+    {
+      "line": 116955,
+      "begin": 1792739820935571,
+      "end": 1792739820959683,
+      "phase": "merge-metadata",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116956,
+      "begin": 1792739820959684,
+      "end": 1792739820960385,
+      "phase": "merge-register-publish",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116959,
+      "begin": 1792739820960390,
+      "end": 1792739820966760,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-44"
+    },
+    {
+      "line": 116967,
+      "begin": 1792739820977352,
+      "end": 1792739820977352,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 116981,
+      "begin": 1792739820977359,
+      "end": 1792739821566119,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 116982,
+      "begin": 1792739821566124,
+      "end": 1792739821566125,
+      "phase": "route.drain.begin",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 116983,
+      "begin": 1792739821566126,
+      "end": 1792739821662587,
+      "phase": "route.drain.complete",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 116985,
+      "begin": 1792739821663178,
+      "end": 1792739821663221,
+      "phase": "merge-assembly",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 116998,
+      "begin": 1792739821666564,
+      "end": 1792739821666599,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117000,
+      "begin": 1792739821666603,
+      "end": 1792739821666608,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 117005,
+      "begin": 1792739821663224,
+      "end": 1792739821666733,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-36"
+    },
+    {
+      "line": 117006,
+      "begin": 1792739821663223,
+      "end": 1792739821666735,
+      "phase": "merge-metadata",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 117007,
+      "begin": 1792739821666736,
+      "end": 1792739821666918,
+      "phase": "merge-register-publish",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 117010,
+      "begin": 1792739821666920,
+      "end": 1792739821667992,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-36"
+    },
+    {
+      "line": 117020,
+      "begin": 1792739821674207,
+      "end": 1792739821674207,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117021,
+      "begin": 1792739821788153,
+      "end": 1792739821788155,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117022,
+      "begin": 1792739821788188,
+      "end": 1792739821825546,
+      "phase": "flush.sort",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117024,
+      "begin": 1792739821825566,
+      "end": 1792739821825767,
+      "phase": "flush.prepare",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117026,
+      "begin": 1792739821825769,
+      "end": 1792739822028637,
+      "phase": "flush.produce",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117027,
+      "begin": 1792739822028640,
+      "end": 1792739822028654,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117028,
+      "begin": 1792739822030754,
+      "end": 1792739822055357,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117029,
+      "begin": 1792739822028656,
+      "end": 1792739822063870,
+      "phase": "flush.route",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117042,
+      "begin": 1792739822072308,
+      "end": 1792739822073717,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117044,
+      "begin": 1792739822073724,
+      "end": 1792739822073731,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117049,
+      "begin": 1792739822064387,
+      "end": 1792739822074539,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-7"
+    },
+    {
+      "line": 117050,
+      "begin": 1792739822063884,
+      "end": 1792739822074542,
+      "phase": "flush.commit",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 117058,
+      "begin": 1792739822183795,
+      "end": 1792739822237265,
+      "phase": "flush.sort",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117063,
+      "begin": 1792739821674209,
+      "end": 1792739822248223,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117064,
+      "begin": 1792739822248230,
+      "end": 1792739822248230,
+      "phase": "route.drain.begin",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117065,
+      "begin": 1792739822237282,
+      "end": 1792739822281223,
+      "phase": "flush.prepare",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117066,
+      "begin": 1792739822248232,
+      "end": 1792739822335855,
+      "phase": "route.drain.complete",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117068,
+      "begin": 1792739822336392,
+      "end": 1792739822336463,
+      "phase": "merge-assembly",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117081,
+      "begin": 1792739822339872,
+      "end": 1792739822339932,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117083,
+      "begin": 1792739822339938,
+      "end": 1792739822339944,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117088,
+      "begin": 1792739822336467,
+      "end": 1792739822340142,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-32"
+    },
+    {
+      "line": 117089,
+      "begin": 1792739822336467,
+      "end": 1792739822340145,
+      "phase": "merge-metadata",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117090,
+      "begin": 1792739822340148,
+      "end": 1792739822340419,
+      "phase": "merge-register-publish",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117093,
+      "begin": 1792739822340424,
+      "end": 1792739822341823,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-32"
+    },
+    {
+      "line": 117099,
+      "begin": 1792739822281230,
+      "end": 1792739822373151,
+      "phase": "flush.produce",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117100,
+      "begin": 1792739822373153,
+      "end": 1792739822373164,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117104,
+      "begin": 1792739822374854,
+      "end": 1792739822395771,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117108,
+      "begin": 1792739822398715,
+      "end": 1792739822398715,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117109,
+      "begin": 1792739822373166,
+      "end": 1792739822413334,
+      "phase": "flush.route",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117126,
+      "begin": 1792739822427206,
+      "end": 1792739822430115,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117128,
+      "begin": 1792739822430131,
+      "end": 1792739822430143,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117133,
+      "begin": 1792739822413862,
+      "end": 1792739822431176,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-6"
+    },
+    {
+      "line": 117134,
+      "begin": 1792739822413345,
+      "end": 1792739822431180,
+      "phase": "flush.commit",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 117136,
+      "begin": 1792739822465411,
+      "end": 1792739822554159,
+      "phase": "flush.sort",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117138,
+      "begin": 1792739822595077,
+      "end": 1792739822639140,
+      "phase": "flush.sort",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117140,
+      "begin": 1792739822554191,
+      "end": 1792739822680008,
+      "phase": "flush.prepare",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117141,
+      "begin": 1792739822639166,
+      "end": 1792739822697669,
+      "phase": "flush.prepare",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117143,
+      "begin": 1792739822697685,
+      "end": 1792739822909558,
+      "phase": "flush.produce",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117144,
+      "begin": 1792739822909560,
+      "end": 1792739822909578,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117145,
+      "begin": 1792739822911498,
+      "end": 1792739822936254,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117146,
+      "begin": 1792739822909579,
+      "end": 1792739822955691,
+      "phase": "flush.route",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117156,
+      "begin": 1792739822729194,
+      "end": 1792739822963116,
+      "phase": "flush.sort",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117160,
+      "begin": 1792739822966794,
+      "end": 1792739822967705,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117162,
+      "begin": 1792739822967719,
+      "end": 1792739822967727,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117167,
+      "begin": 1792739822956454,
+      "end": 1792739822968996,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-4"
+    },
+    {
+      "line": 117168,
+      "begin": 1792739822955717,
+      "end": 1792739822969000,
+      "phase": "flush.commit",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 117171,
+      "begin": 1792739822963128,
+      "end": 1792739823011468,
+      "phase": "flush.prepare",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117172,
+      "begin": 1792739822926184,
+      "end": 1792739823033046,
+      "phase": "flush.sort",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117175,
+      "begin": 1792739822680021,
+      "end": 1792739823055307,
+      "phase": "flush.produce",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117176,
+      "begin": 1792739823055310,
+      "end": 1792739823055354,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117180,
+      "begin": 1792739823033063,
+      "end": 1792739823099052,
+      "phase": "flush.prepare",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117181,
+      "begin": 1792739823060292,
+      "end": 1792739823120705,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117188,
+      "begin": 1792739822398718,
+      "end": 1792739823166747,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117189,
+      "begin": 1792739823166752,
+      "end": 1792739823166752,
+      "phase": "route.drain.begin",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117190,
+      "begin": 1792739823055357,
+      "end": 1792739823167291,
+      "phase": "flush.route",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117203,
+      "begin": 1792739823169701,
+      "end": 1792739823169759,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117205,
+      "begin": 1792739823169765,
+      "end": 1792739823169773,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117210,
+      "begin": 1792739823168317,
+      "end": 1792739823169965,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-5"
+    },
+    {
+      "line": 117211,
+      "begin": 1792739823167301,
+      "end": 1792739823169967,
+      "phase": "flush.commit",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 117213,
+      "begin": 1792739823011479,
+      "end": 1792739823192811,
+      "phase": "flush.produce",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117214,
+      "begin": 1792739823192824,
+      "end": 1792739823194634,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117216,
+      "begin": 1792739823196590,
+      "end": 1792739823230004,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117218,
+      "begin": 1792739823099072,
+      "end": 1792739823236935,
+      "phase": "flush.produce",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117219,
+      "begin": 1792739823236938,
+      "end": 1792739823236956,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117220,
+      "begin": 1792739823151327,
+      "end": 1792739823248676,
+      "phase": "flush.sort",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117222,
+      "begin": 1792739823194642,
+      "end": 1792739823257919,
+      "phase": "flush.route",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117235,
+      "begin": 1792739823259255,
+      "end": 1792739823259294,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117237,
+      "begin": 1792739823259301,
+      "end": 1792739823259306,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117242,
+      "begin": 1792739823258418,
+      "end": 1792739823259394,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-3"
+    },
+    {
+      "line": 117243,
+      "begin": 1792739823257931,
+      "end": 1792739823259410,
+      "phase": "flush.commit",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 117244,
+      "begin": 1792739823238916,
+      "end": 1792739823266438,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117246,
+      "begin": 1792739823236958,
+      "end": 1792739823293924,
+      "phase": "flush.route",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117259,
+      "begin": 1792739823295213,
+      "end": 1792739823295250,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117261,
+      "begin": 1792739823295257,
+      "end": 1792739823295262,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117266,
+      "begin": 1792739823294530,
+      "end": 1792739823295348,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-2"
+    },
+    {
+      "line": 117267,
+      "begin": 1792739823293935,
+      "end": 1792739823295352,
+      "phase": "flush.commit",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 117268,
+      "begin": 1792739823248692,
+      "end": 1792739823296257,
+      "phase": "flush.prepare",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117270,
+      "begin": 1792739823166754,
+      "end": 1792739823372541,
+      "phase": "route.drain.complete",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117272,
+      "begin": 1792739823373267,
+      "end": 1792739823373346,
+      "phase": "merge-assembly",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117285,
+      "begin": 1792739823376717,
+      "end": 1792739823376775,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117287,
+      "begin": 1792739823376781,
+      "end": 1792739823376786,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117292,
+      "begin": 1792739823373349,
+      "end": 1792739823376995,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-33"
+    },
+    {
+      "line": 117293,
+      "begin": 1792739823373348,
+      "end": 1792739823376998,
+      "phase": "merge-metadata",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117294,
+      "begin": 1792739823377000,
+      "end": 1792739823377324,
+      "phase": "merge-register-publish",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117297,
+      "begin": 1792739823377326,
+      "end": 1792739823378620,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-33"
+    },
+    {
+      "line": 117307,
+      "begin": 1792739823387253,
+      "end": 1792739823387253,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117308,
+      "begin": 1792739823346712,
+      "end": 1792739823418574,
+      "phase": "flush.sort",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117315,
+      "begin": 1792739823296266,
+      "end": 1792739823427735,
+      "phase": "flush.produce",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117316,
+      "begin": 1792739823427738,
+      "end": 1792739823427756,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117317,
+      "begin": 1792739823418589,
+      "end": 1792739823455263,
+      "phase": "flush.prepare",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117318,
+      "begin": 1792739823429803,
+      "end": 1792739823456063,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117319,
+      "begin": 1792739823480812,
+      "end": 1792739823480813,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117320,
+      "begin": 1792739823427758,
+      "end": 1792739823487881,
+      "phase": "flush.route",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117333,
+      "begin": 1792739823501834,
+      "end": 1792739823501895,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117335,
+      "begin": 1792739823501902,
+      "end": 1792739823501909,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117340,
+      "begin": 1792739823488323,
+      "end": 1792739823504664,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-1"
+    },
+    {
+      "line": 117341,
+      "begin": 1792739823487892,
+      "end": 1792739823504668,
+      "phase": "flush.commit",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 117343,
+      "begin": 1792739823480833,
+      "end": 1792739823562802,
+      "phase": "flush.sort",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117345,
+      "begin": 1792739823562816,
+      "end": 1792739823562907,
+      "phase": "flush.prepare",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117346,
+      "begin": 1792739823612526,
+      "end": 1792739823612528,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117348,
+      "begin": 1792739823455272,
+      "end": 1792739823663227,
+      "phase": "flush.produce",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117349,
+      "begin": 1792739823663230,
+      "end": 1792739823663251,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117350,
+      "begin": 1792739823667998,
+      "end": 1792739823718926,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117351,
+      "begin": 1792739823738102,
+      "end": 1792739823738103,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117352,
+      "begin": 1792739823612558,
+      "end": 1792739823745916,
+      "phase": "flush.sort",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117354,
+      "begin": 1792739823663253,
+      "end": 1792739823753045,
+      "phase": "flush.route",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117367,
+      "begin": 1792739823760082,
+      "end": 1792739823762717,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117369,
+      "begin": 1792739823762729,
+      "end": 1792739823762747,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117374,
+      "begin": 1792739823753723,
+      "end": 1792739823763305,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-0"
+    },
+    {
+      "line": 117375,
+      "begin": 1792739823753055,
+      "end": 1792739823763310,
+      "phase": "flush.commit",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 117377,
+      "begin": 1792739823562909,
+      "end": 1792739823768906,
+      "phase": "flush.produce",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117378,
+      "begin": 1792739823768908,
+      "end": 1792739823768942,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117379,
+      "begin": 1792739823745932,
+      "end": 1792739823786637,
+      "phase": "flush.prepare",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117380,
+      "begin": 1792739823770752,
+      "end": 1792739823804531,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117381,
+      "begin": 1792739823738123,
+      "end": 1792739823807026,
+      "phase": "flush.sort",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117383,
+      "begin": 1792739823768944,
+      "end": 1792739823815122,
+      "phase": "flush.route",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117397,
+      "begin": 1792739823832104,
+      "end": 1792739823832630,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117399,
+      "begin": 1792739823832645,
+      "end": 1792739823832662,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117404,
+      "begin": 1792739823823027,
+      "end": 1792739823832871,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-15"
+    },
+    {
+      "line": 117405,
+      "begin": 1792739823815134,
+      "end": 1792739823832874,
+      "phase": "flush.commit",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 117406,
+      "begin": 1792739823807039,
+      "end": 1792739823867578,
+      "phase": "flush.prepare",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117409,
+      "begin": 1792739823786646,
+      "end": 1792739824018196,
+      "phase": "flush.produce",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117410,
+      "begin": 1792739824018199,
+      "end": 1792739824018248,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117411,
+      "begin": 1792739824020116,
+      "end": 1792739824062797,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117413,
+      "begin": 1792739823867592,
+      "end": 1792739824076045,
+      "phase": "flush.produce",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117414,
+      "begin": 1792739824076048,
+      "end": 1792739824076064,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117415,
+      "begin": 1792739824018250,
+      "end": 1792739824092429,
+      "phase": "flush.route",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117417,
+      "begin": 1792739823960529,
+      "end": 1792739824093518,
+      "phase": "flush.sort",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117429,
+      "begin": 1792739824096573,
+      "end": 1792739824096612,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117431,
+      "begin": 1792739824096620,
+      "end": 1792739824096627,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117436,
+      "begin": 1792739824093158,
+      "end": 1792739824099189,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-14"
+    },
+    {
+      "line": 117437,
+      "begin": 1792739824092445,
+      "end": 1792739824099193,
+      "phase": "flush.commit",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 117439,
+      "begin": 1792739824080666,
+      "end": 1792739824113534,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117441,
+      "begin": 1792739824076067,
+      "end": 1792739824143315,
+      "phase": "flush.route",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117443,
+      "begin": 1792739824093536,
+      "end": 1792739824147084,
+      "phase": "flush.prepare",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117455,
+      "begin": 1792739824149527,
+      "end": 1792739824149570,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117457,
+      "begin": 1792739824149575,
+      "end": 1792739824149582,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117462,
+      "begin": 1792739824144120,
+      "end": 1792739824149719,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-13"
+    },
+    {
+      "line": 117463,
+      "begin": 1792739824143332,
+      "end": 1792739824149722,
+      "phase": "flush.commit",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 117464,
+      "begin": 1792739824106573,
+      "end": 1792739824163785,
+      "phase": "flush.sort",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117468,
+      "begin": 1792739824163803,
+      "end": 1792739824215370,
+      "phase": "flush.prepare",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117477,
+      "begin": 1792739823387257,
+      "end": 1792739824260011,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117478,
+      "begin": 1792739824260017,
+      "end": 1792739824260017,
+      "phase": "route.drain.begin",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117480,
+      "begin": 1792739824147096,
+      "end": 1792739824305282,
+      "phase": "flush.produce",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117481,
+      "begin": 1792739824305285,
+      "end": 1792739824305325,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117482,
+      "begin": 1792739824307527,
+      "end": 1792739824334194,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117484,
+      "begin": 1792739824215380,
+      "end": 1792739824372435,
+      "phase": "flush.produce",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117485,
+      "begin": 1792739824372437,
+      "end": 1792739824372458,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117486,
+      "begin": 1792739824268132,
+      "end": 1792739824373415,
+      "phase": "flush.sort",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117487,
+      "begin": 1792739824305328,
+      "end": 1792739824376815,
+      "phase": "flush.route",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117500,
+      "begin": 1792739824378067,
+      "end": 1792739824378113,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117502,
+      "begin": 1792739824378117,
+      "end": 1792739824378123,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117507,
+      "begin": 1792739824377281,
+      "end": 1792739824378230,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-12"
+    },
+    {
+      "line": 117508,
+      "begin": 1792739824376827,
+      "end": 1792739824378237,
+      "phase": "flush.commit",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 117511,
+      "begin": 1792739824374498,
+      "end": 1792739824403724,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117512,
+      "begin": 1792739824373431,
+      "end": 1792739824420430,
+      "phase": "flush.prepare",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117517,
+      "begin": 1792739824372460,
+      "end": 1792739824429697,
+      "phase": "flush.route",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117530,
+      "begin": 1792739824430903,
+      "end": 1792739824430941,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117532,
+      "begin": 1792739824430946,
+      "end": 1792739824430954,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117537,
+      "begin": 1792739824430150,
+      "end": 1792739824431041,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-11"
+    },
+    {
+      "line": 117538,
+      "begin": 1792739824429708,
+      "end": 1792739824431045,
+      "phase": "flush.commit",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 117540,
+      "begin": 1792739824410925,
+      "end": 1792739824466414,
+      "phase": "flush.sort",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117542,
+      "begin": 1792739824466430,
+      "end": 1792739824519956,
+      "phase": "flush.prepare",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117543,
+      "begin": 1792739824260023,
+      "end": 1792739824535635,
+      "phase": "route.drain.complete",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117545,
+      "begin": 1792739824536357,
+      "end": 1792739824536443,
+      "phase": "merge-assembly",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117558,
+      "begin": 1792739824540281,
+      "end": 1792739824540336,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117560,
+      "begin": 1792739824540343,
+      "end": 1792739824540349,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117565,
+      "begin": 1792739824536449,
+      "end": 1792739824540599,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-34"
+    },
+    {
+      "line": 117566,
+      "begin": 1792739824536448,
+      "end": 1792739824540602,
+      "phase": "merge-metadata",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117567,
+      "begin": 1792739824540604,
+      "end": 1792739824540932,
+      "phase": "merge-register-publish",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117570,
+      "begin": 1792739824540934,
+      "end": 1792739824558251,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-34"
+    },
+    {
+      "line": 117576,
+      "begin": 1792739824420445,
+      "end": 1792739824601359,
+      "phase": "flush.produce",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117577,
+      "begin": 1792739824601361,
+      "end": 1792739824601391,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117584,
+      "begin": 1792739824628000,
+      "end": 1792739824628000,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117585,
+      "begin": 1792739824603292,
+      "end": 1792739824630057,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117587,
+      "begin": 1792739824519968,
+      "end": 1792739824653295,
+      "phase": "flush.produce",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117588,
+      "begin": 1792739824653298,
+      "end": 1792739824653317,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117589,
+      "begin": 1792739824552443,
+      "end": 1792739824655912,
+      "phase": "flush.sort",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117590,
+      "begin": 1792739824601393,
+      "end": 1792739824659780,
+      "phase": "flush.route",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117604,
+      "begin": 1792739824669353,
+      "end": 1792739824669413,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117606,
+      "begin": 1792739824669420,
+      "end": 1792739824669427,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117611,
+      "begin": 1792739824665419,
+      "end": 1792739824669544,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-10"
+    },
+    {
+      "line": 117612,
+      "begin": 1792739824659793,
+      "end": 1792739824669547,
+      "phase": "flush.commit",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 117613,
+      "begin": 1792739824684146,
+      "end": 1792739824684147,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117614,
+      "begin": 1792739824655293,
+      "end": 1792739824693026,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117615,
+      "begin": 1792739824655926,
+      "end": 1792739824705063,
+      "phase": "flush.prepare",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117617,
+      "begin": 1792739824653319,
+      "end": 1792739824730717,
+      "phase": "flush.route",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117630,
+      "begin": 1792739824738753,
+      "end": 1792739824738809,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117632,
+      "begin": 1792739824738816,
+      "end": 1792739824738822,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117637,
+      "begin": 1792739824733239,
+      "end": 1792739824738960,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-9"
+    },
+    {
+      "line": 117638,
+      "begin": 1792739824730731,
+      "end": 1792739824738963,
+      "phase": "flush.commit",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 117639,
+      "begin": 1792739824684166,
+      "end": 1792739824740215,
+      "phase": "flush.sort",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117642,
+      "begin": 1792739824740231,
+      "end": 1792739824789046,
+      "phase": "flush.prepare",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117643,
+      "begin": 1792739824852934,
+      "end": 1792739824852936,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117645,
+      "begin": 1792739824705078,
+      "end": 1792739824955423,
+      "phase": "flush.produce",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117646,
+      "begin": 1792739824955426,
+      "end": 1792739824955481,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117647,
+      "begin": 1792739824983728,
+      "end": 1792739824983730,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117648,
+      "begin": 1792739824957558,
+      "end": 1792739824986102,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117649,
+      "begin": 1792739824852959,
+      "end": 1792739825007296,
+      "phase": "flush.sort",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117651,
+      "begin": 1792739825007312,
+      "end": 1792739825007731,
+      "phase": "flush.prepare",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117653,
+      "begin": 1792739824789057,
+      "end": 1792739825010146,
+      "phase": "flush.produce",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117654,
+      "begin": 1792739825010149,
+      "end": 1792739825010166,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117655,
+      "begin": 1792739824955484,
+      "end": 1792739825013152,
+      "phase": "flush.route",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117668,
+      "begin": 1792739825020248,
+      "end": 1792739825020288,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117670,
+      "begin": 1792739825020294,
+      "end": 1792739825020303,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117675,
+      "begin": 1792739825013882,
+      "end": 1792739825020415,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-8"
+    },
+    {
+      "line": 117676,
+      "begin": 1792739825013166,
+      "end": 1792739825020418,
+      "phase": "flush.commit",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 117677,
+      "begin": 1792739825012062,
+      "end": 1792739825037541,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117679,
+      "begin": 1792739825010171,
+      "end": 1792739825052248,
+      "phase": "flush.route",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117681,
+      "begin": 1792739824983756,
+      "end": 1792739825055415,
+      "phase": "flush.sort",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117693,
+      "begin": 1792739825067222,
+      "end": 1792739825067384,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117695,
+      "begin": 1792739825067391,
+      "end": 1792739825067412,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117700,
+      "begin": 1792739825052983,
+      "end": 1792739825067579,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-23"
+    },
+    {
+      "line": 117701,
+      "begin": 1792739825052264,
+      "end": 1792739825067583,
+      "phase": "flush.commit",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 117704,
+      "begin": 1792739825055431,
+      "end": 1792739825114793,
+      "phase": "flush.prepare",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117706,
+      "begin": 1792739825007739,
+      "end": 1792739825279179,
+      "phase": "flush.produce",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117707,
+      "begin": 1792739825279182,
+      "end": 1792739825279200,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117708,
+      "begin": 1792739825283533,
+      "end": 1792739825322508,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117710,
+      "begin": 1792739825114803,
+      "end": 1792739825332871,
+      "phase": "flush.produce",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117711,
+      "begin": 1792739825332874,
+      "end": 1792739825332890,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117712,
+      "begin": 1792739825185876,
+      "end": 1792739825333442,
+      "phase": "flush.sort",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117713,
+      "begin": 1792739825279207,
+      "end": 1792739825338763,
+      "phase": "flush.route",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117727,
+      "begin": 1792739825345967,
+      "end": 1792739825348250,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117729,
+      "begin": 1792739825348267,
+      "end": 1792739825348287,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117734,
+      "begin": 1792739825339259,
+      "end": 1792739825348805,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-22"
+    },
+    {
+      "line": 117735,
+      "begin": 1792739825338774,
+      "end": 1792739825348808,
+      "phase": "flush.commit",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 117736,
+      "begin": 1792739825335081,
+      "end": 1792739825361943,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117738,
+      "begin": 1792739825332892,
+      "end": 1792739825381135,
+      "phase": "flush.route",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117739,
+      "begin": 1792739825319109,
+      "end": 1792739825381416,
+      "phase": "flush.sort",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117741,
+      "begin": 1792739825381431,
+      "end": 1792739825381885,
+      "phase": "flush.prepare",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117754,
+      "begin": 1792739825384274,
+      "end": 1792739825384358,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117756,
+      "begin": 1792739825384364,
+      "end": 1792739825384370,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117761,
+      "begin": 1792739825381870,
+      "end": 1792739825384528,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-21"
+    },
+    {
+      "line": 117762,
+      "begin": 1792739825381149,
+      "end": 1792739825384532,
+      "phase": "flush.commit",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 117764,
+      "begin": 1792739825333460,
+      "end": 1792739825391436,
+      "phase": "flush.prepare",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117778,
+      "begin": 1792739824628004,
+      "end": 1792739825471601,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117779,
+      "begin": 1792739825471606,
+      "end": 1792739825471606,
+      "phase": "route.drain.begin",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117781,
+      "begin": 1792739825381887,
+      "end": 1792739825571141,
+      "phase": "flush.produce",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117782,
+      "begin": 1792739825571143,
+      "end": 1792739825571175,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117784,
+      "begin": 1792739825391451,
+      "end": 1792739825591503,
+      "phase": "flush.produce",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117785,
+      "begin": 1792739825591505,
+      "end": 1792739825592238,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117786,
+      "begin": 1792739825572913,
+      "end": 1792739825600498,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117787,
+      "begin": 1792739825507155,
+      "end": 1792739825612414,
+      "phase": "flush.sort",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117789,
+      "begin": 1792739825593993,
+      "end": 1792739825620880,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117790,
+      "begin": 1792739825571176,
+      "end": 1792739825632707,
+      "phase": "flush.route",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117803,
+      "begin": 1792739825637128,
+      "end": 1792739825637166,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117805,
+      "begin": 1792739825637171,
+      "end": 1792739825637178,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117810,
+      "begin": 1792739825633363,
+      "end": 1792739825637280,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-19"
+    },
+    {
+      "line": 117811,
+      "begin": 1792739825632721,
+      "end": 1792739825637283,
+      "phase": "flush.commit",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 117812,
+      "begin": 1792739825592240,
+      "end": 1792739825646146,
+      "phase": "flush.route",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117825,
+      "begin": 1792739825647565,
+      "end": 1792739825647607,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117827,
+      "begin": 1792739825647611,
+      "end": 1792739825647619,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117832,
+      "begin": 1792739825646823,
+      "end": 1792739825647713,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-20"
+    },
+    {
+      "line": 117833,
+      "begin": 1792739825646159,
+      "end": 1792739825647715,
+      "phase": "flush.commit",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 117835,
+      "begin": 1792739825612431,
+      "end": 1792739825661297,
+      "phase": "flush.prepare",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117837,
+      "begin": 1792739825639536,
+      "end": 1792739825688992,
+      "phase": "flush.sort",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117839,
+      "begin": 1792739825689007,
+      "end": 1792739825730733,
+      "phase": "flush.prepare",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117840,
+      "begin": 1792739825471609,
+      "end": 1792739825802018,
+      "phase": "route.drain.complete",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117842,
+      "begin": 1792739825802703,
+      "end": 1792739825802799,
+      "phase": "merge-assembly",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117855,
+      "begin": 1792739825806592,
+      "end": 1792739825806685,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117857,
+      "begin": 1792739825806692,
+      "end": 1792739825806698,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117862,
+      "begin": 1792739825802802,
+      "end": 1792739825806977,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-35"
+    },
+    {
+      "line": 117863,
+      "begin": 1792739825802801,
+      "end": 1792739825806980,
+      "phase": "merge-metadata",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117864,
+      "begin": 1792739825806982,
+      "end": 1792739825807438,
+      "phase": "merge-register-publish",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117867,
+      "begin": 1792739825807445,
+      "end": 1792739825809113,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 117875,
+      "begin": 1792739825818836,
+      "end": 1792739825818836,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 117877,
+      "begin": 1792739825661307,
+      "end": 1792739825852808,
+      "phase": "flush.produce",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117878,
+      "begin": 1792739825852810,
+      "end": 1792739825852826,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117879,
+      "begin": 1792739825855380,
+      "end": 1792739825882583,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117881,
+      "begin": 1792739825730754,
+      "end": 1792739825891533,
+      "phase": "flush.produce",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117882,
+      "begin": 1792739825891535,
+      "end": 1792739825891567,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117883,
+      "begin": 1792739825793036,
+      "end": 1792739825893260,
+      "phase": "flush.sort",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117885,
+      "begin": 1792739825852828,
+      "end": 1792739825916395,
+      "phase": "flush.route",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117888,
+      "begin": 1792739825893245,
+      "end": 1792739825920534,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117899,
+      "begin": 1792739825921369,
+      "end": 1792739825921910,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117901,
+      "begin": 1792739825921922,
+      "end": 1792739825921931,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117906,
+      "begin": 1792739825917196,
+      "end": 1792739825922454,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-18"
+    },
+    {
+      "line": 117907,
+      "begin": 1792739825916430,
+      "end": 1792739825922458,
+      "phase": "flush.commit",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 117908,
+      "begin": 1792739825924274,
+      "end": 1792739825924276,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117910,
+      "begin": 1792739825893277,
+      "end": 1792739825944083,
+      "phase": "flush.prepare",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117911,
+      "begin": 1792739825891569,
+      "end": 1792739825948215,
+      "phase": "flush.route",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117924,
+      "begin": 1792739825957095,
+      "end": 1792739825957141,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117926,
+      "begin": 1792739825957146,
+      "end": 1792739825957154,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117931,
+      "begin": 1792739825949064,
+      "end": 1792739825957294,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-17"
+    },
+    {
+      "line": 117932,
+      "begin": 1792739825948228,
+      "end": 1792739825957297,
+      "phase": "flush.commit",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 117933,
+      "begin": 1792739825924293,
+      "end": 1792739825970772,
+      "phase": "flush.sort",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117936,
+      "begin": 1792739825970786,
+      "end": 1792739826016773,
+      "phase": "flush.prepare",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117937,
+      "begin": 1792739826082896,
+      "end": 1792739826082897,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 117939,
+      "begin": 1792739825944102,
+      "end": 1792739826199448,
+      "phase": "flush.produce",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117940,
+      "begin": 1792739826199452,
+      "end": 1792739826199488,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117941,
+      "begin": 1792739826215420,
+      "end": 1792739826215422,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 117942,
+      "begin": 1792739826201480,
+      "end": 1792739826233679,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117944,
+      "begin": 1792739826016794,
+      "end": 1792739826252165,
+      "phase": "flush.produce",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117945,
+      "begin": 1792739826252167,
+      "end": 1792739826252200,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117946,
+      "begin": 1792739826082923,
+      "end": 1792739826252243,
+      "phase": "flush.sort",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 117948,
+      "begin": 1792739826199490,
+      "end": 1792739826265479,
+      "phase": "flush.route",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117961,
+      "begin": 1792739826278290,
+      "end": 1792739826278345,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117963,
+      "begin": 1792739826278350,
+      "end": 1792739826278358,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117968,
+      "begin": 1792739826272819,
+      "end": 1792739826278505,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-16"
+    },
+    {
+      "line": 117969,
+      "begin": 1792739826265492,
+      "end": 1792739826278509,
+      "phase": "flush.commit",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 117970,
+      "begin": 1792739826254343,
+      "end": 1792739826284841,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117971,
+      "begin": 1792739826215446,
+      "end": 1792739826296126,
+      "phase": "flush.sort",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 117972,
+      "begin": 1792739826252253,
+      "end": 1792739826296728,
+      "phase": "flush.prepare",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 117974,
+      "begin": 1792739826252202,
+      "end": 1792739826303427,
+      "phase": "flush.route",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117988,
+      "begin": 1792739826314523,
+      "end": 1792739826314615,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 117990,
+      "begin": 1792739826314622,
+      "end": 1792739826314629,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117995,
+      "begin": 1792739826308700,
+      "end": 1792739826315119,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-31"
+    },
+    {
+      "line": 117996,
+      "begin": 1792739826303439,
+      "end": 1792739826315122,
+      "phase": "flush.commit",
+      "subject": "bucket-31"
+    },
+    {
+      "line": 117998,
+      "begin": 1792739826296140,
+      "end": 1792739826353688,
+      "phase": "flush.prepare",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 118010,
+      "begin": 1792739826296743,
+      "end": 1792739826492591,
+      "phase": "flush.produce",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 118011,
+      "begin": 1792739826492594,
+      "end": 1792739826492615,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 118015,
+      "begin": 1792739825818850,
+      "end": 1792739826520016,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118016,
+      "begin": 1792739826520022,
+      "end": 1792739826520022,
+      "phase": "route.drain.begin",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118017,
+      "begin": 1792739826494569,
+      "end": 1792739826524641,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 118019,
+      "begin": 1792739826353714,
+      "end": 1792739826537986,
+      "phase": "flush.produce",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 118020,
+      "begin": 1792739826537988,
+      "end": 1792739826538005,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 118021,
+      "begin": 1792739826492618,
+      "end": 1792739826545414,
+      "phase": "flush.route",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 118034,
+      "begin": 1792739826547370,
+      "end": 1792739826547417,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118036,
+      "begin": 1792739826547427,
+      "end": 1792739826547433,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 118041,
+      "begin": 1792739826546557,
+      "end": 1792739826547520,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-30"
+    },
+    {
+      "line": 118042,
+      "begin": 1792739826545428,
+      "end": 1792739826547523,
+      "phase": "flush.commit",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 118043,
+      "begin": 1792739826440242,
+      "end": 1792739826555413,
+      "phase": "flush.sort",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118045,
+      "begin": 1792739826540071,
+      "end": 1792739826568112,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 118047,
+      "begin": 1792739826538007,
+      "end": 1792739826585379,
+      "phase": "flush.route",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 118060,
+      "begin": 1792739826592527,
+      "end": 1792739826592567,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118062,
+      "begin": 1792739826592573,
+      "end": 1792739826592580,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 118067,
+      "begin": 1792739826586087,
+      "end": 1792739826592667,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-29"
+    },
+    {
+      "line": 118068,
+      "begin": 1792739826585393,
+      "end": 1792739826592670,
+      "phase": "flush.commit",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 118069,
+      "begin": 1792739826555429,
+      "end": 1792739826611921,
+      "phase": "flush.prepare",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118071,
+      "begin": 1792739826571086,
+      "end": 1792739826630075,
+      "phase": "flush.sort",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118073,
+      "begin": 1792739826630091,
+      "end": 1792739826673623,
+      "phase": "flush.prepare",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118075,
+      "begin": 1792739826611934,
+      "end": 1792739826756517,
+      "phase": "flush.produce",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118076,
+      "begin": 1792739826756520,
+      "end": 1792739826756542,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118077,
+      "begin": 1792739826758473,
+      "end": 1792739826784321,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118079,
+      "begin": 1792739826673631,
+      "end": 1792739826805879,
+      "phase": "flush.produce",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118080,
+      "begin": 1792739826805882,
+      "end": 1792739826805910,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118081,
+      "begin": 1792739826756544,
+      "end": 1792739826809528,
+      "phase": "flush.route",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118094,
+      "begin": 1792739826811264,
+      "end": 1792739826811301,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118096,
+      "begin": 1792739826811309,
+      "end": 1792739826811316,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118101,
+      "begin": 1792739826810209,
+      "end": 1792739826811420,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-28"
+    },
+    {
+      "line": 118102,
+      "begin": 1792739826809540,
+      "end": 1792739826811423,
+      "phase": "flush.commit",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 118103,
+      "begin": 1792739826709503,
+      "end": 1792739826814233,
+      "phase": "flush.sort",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118106,
+      "begin": 1792739826807688,
+      "end": 1792739826830622,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118107,
+      "begin": 1792739826520025,
+      "end": 1792739826839148,
+      "phase": "route.drain.complete",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118109,
+      "begin": 1792739826839685,
+      "end": 1792739826839745,
+      "phase": "merge-assembly",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118122,
+      "begin": 1792739826842669,
+      "end": 1792739826842711,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118124,
+      "begin": 1792739826842715,
+      "end": 1792739826842720,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118129,
+      "begin": 1792739826839748,
+      "end": 1792739826842846,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-39"
+    },
+    {
+      "line": 118130,
+      "begin": 1792739826839747,
+      "end": 1792739826842850,
+      "phase": "merge-metadata",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118131,
+      "begin": 1792739826842851,
+      "end": 1792739826843078,
+      "phase": "merge-register-publish",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118132,
+      "begin": 1792739826805912,
+      "end": 1792739826856249,
+      "phase": "flush.route",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118146,
+      "begin": 1792739826814252,
+      "end": 1792739826857552,
+      "phase": "flush.prepare",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118147,
+      "begin": 1792739826857522,
+      "end": 1792739826857604,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118149,
+      "begin": 1792739826857609,
+      "end": 1792739826857620,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118154,
+      "begin": 1792739826856703,
+      "end": 1792739826857761,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-27"
+    },
+    {
+      "line": 118155,
+      "begin": 1792739826856261,
+      "end": 1792739826857763,
+      "phase": "flush.commit",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 118157,
+      "begin": 1792739826843080,
+      "end": 1792739826857938,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 118166,
+      "begin": 1792739826873035,
+      "end": 1792739826873035,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118167,
+      "begin": 1792739826846649,
+      "end": 1792739826888237,
+      "phase": "flush.sort",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118169,
+      "begin": 1792739826888251,
+      "end": 1792739826936649,
+      "phase": "flush.prepare",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118170,
+      "begin": 1792739827104953,
+      "end": 1792739827104955,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118172,
+      "begin": 1792739826857559,
+      "end": 1792739827158294,
+      "phase": "flush.produce",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118173,
+      "begin": 1792739827158296,
+      "end": 1792739827158315,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118175,
+      "begin": 1792739826936659,
+      "end": 1792739827182324,
+      "phase": "flush.produce",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118176,
+      "begin": 1792739827182326,
+      "end": 1792739827182344,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118177,
+      "begin": 1792739826978072,
+      "end": 1792739827185574,
+      "phase": "flush.sort",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118178,
+      "begin": 1792739827159969,
+      "end": 1792739827186854,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118180,
+      "begin": 1792739827184074,
+      "end": 1792739827215423,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118181,
+      "begin": 1792739827158317,
+      "end": 1792739827216721,
+      "phase": "flush.route",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118194,
+      "begin": 1792739827218924,
+      "end": 1792739827218979,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118196,
+      "begin": 1792739827218984,
+      "end": 1792739827218992,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118201,
+      "begin": 1792739827217270,
+      "end": 1792739827219090,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-26"
+    },
+    {
+      "line": 118202,
+      "begin": 1792739827216734,
+      "end": 1792739827219093,
+      "phase": "flush.commit",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 118203,
+      "begin": 1792739827104977,
+      "end": 1792739827227129,
+      "phase": "flush.sort",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118206,
+      "begin": 1792739827182345,
+      "end": 1792739827241651,
+      "phase": "flush.route",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118208,
+      "begin": 1792739827185592,
+      "end": 1792739827242697,
+      "phase": "flush.prepare",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118220,
+      "begin": 1792739827251325,
+      "end": 1792739827256627,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118222,
+      "begin": 1792739827256641,
+      "end": 1792739827256654,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118227,
+      "begin": 1792739827242328,
+      "end": 1792739827257749,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-25"
+    },
+    {
+      "line": 118228,
+      "begin": 1792739827241664,
+      "end": 1792739827257752,
+      "phase": "flush.commit",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 118230,
+      "begin": 1792739827227144,
+      "end": 1792739827278657,
+      "phase": "flush.prepare",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118231,
+      "begin": 1792739827385040,
+      "end": 1792739827385042,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118237,
+      "begin": 1792739827242708,
+      "end": 1792739827473322,
+      "phase": "flush.produce",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118238,
+      "begin": 1792739827473325,
+      "end": 1792739827473356,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118240,
+      "begin": 1792739827278669,
+      "end": 1792739827493791,
+      "phase": "flush.produce",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118241,
+      "begin": 1792739827493793,
+      "end": 1792739827493816,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118243,
+      "begin": 1792739827385073,
+      "end": 1792739827502971,
+      "phase": "flush.sort",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118245,
+      "begin": 1792739827502986,
+      "end": 1792739827503087,
+      "phase": "flush.prepare",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118246,
+      "begin": 1792739827476519,
+      "end": 1792739827505908,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118249,
+      "begin": 1792739827521790,
+      "end": 1792739827521791,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118250,
+      "begin": 1792739827495772,
+      "end": 1792739827524677,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118252,
+      "begin": 1792739827493819,
+      "end": 1792739827533384,
+      "phase": "flush.route",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118267,
+      "begin": 1792739827537291,
+      "end": 1792739827537350,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118269,
+      "begin": 1792739827537359,
+      "end": 1792739827537372,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118274,
+      "begin": 1792739827534106,
+      "end": 1792739827537898,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-0"
+    },
+    {
+      "line": 118275,
+      "begin": 1792739827533416,
+      "end": 1792739827537901,
+      "phase": "flush.commit",
+      "subject": "bucket-0"
+    },
+    {
+      "line": 118276,
+      "begin": 1792739827474426,
+      "end": 1792739827545298,
+      "phase": "flush.route",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118289,
+      "begin": 1792739827547169,
+      "end": 1792739827547234,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118291,
+      "begin": 1792739827547240,
+      "end": 1792739827547246,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118296,
+      "begin": 1792739827546137,
+      "end": 1792739827547428,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-24"
+    },
+    {
+      "line": 118297,
+      "begin": 1792739827545309,
+      "end": 1792739827547430,
+      "phase": "flush.commit",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 118303,
+      "begin": 1792739826873039,
+      "end": 1792739827582960,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118304,
+      "begin": 1792739827582964,
+      "end": 1792739827582964,
+      "phase": "route.drain.begin",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118305,
+      "begin": 1792739827521813,
+      "end": 1792739827612644,
+      "phase": "flush.sort",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118308,
+      "begin": 1792739827503089,
+      "end": 1792739827621295,
+      "phase": "flush.produce",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118309,
+      "begin": 1792739827621298,
+      "end": 1792739827621315,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118310,
+      "begin": 1792739827623214,
+      "end": 1792739827648504,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118311,
+      "begin": 1792739827612658,
+      "end": 1792739827661046,
+      "phase": "flush.prepare",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118312,
+      "begin": 1792739827621317,
+      "end": 1792739827668891,
+      "phase": "flush.route",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118325,
+      "begin": 1792739827676227,
+      "end": 1792739827676271,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118327,
+      "begin": 1792739827676277,
+      "end": 1792739827676284,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118332,
+      "begin": 1792739827669539,
+      "end": 1792739827676432,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-1"
+    },
+    {
+      "line": 118333,
+      "begin": 1792739827668904,
+      "end": 1792739827676435,
+      "phase": "flush.commit",
+      "subject": "bucket-1"
+    },
+    {
+      "line": 118335,
+      "begin": 1792739827689245,
+      "end": 1792739827773931,
+      "phase": "flush.sort",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118338,
+      "begin": 1792739827661057,
+      "end": 1792739827789880,
+      "phase": "flush.produce",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118339,
+      "begin": 1792739827789883,
+      "end": 1792739827789902,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118340,
+      "begin": 1792739827791843,
+      "end": 1792739827821955,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118341,
+      "begin": 1792739827773961,
+      "end": 1792739827835855,
+      "phase": "flush.prepare",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118342,
+      "begin": 1792739827789904,
+      "end": 1792739827840187,
+      "phase": "flush.route",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118353,
+      "begin": 1792739827582967,
+      "end": 1792739827841637,
+      "phase": "route.drain.complete",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118356,
+      "begin": 1792739827841697,
+      "end": 1792739827841740,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118358,
+      "begin": 1792739827841746,
+      "end": 1792739827841756,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118363,
+      "begin": 1792739827840861,
+      "end": 1792739827841896,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-2"
+    },
+    {
+      "line": 118364,
+      "begin": 1792739827840201,
+      "end": 1792739827841900,
+      "phase": "flush.commit",
+      "subject": "bucket-2"
+    },
+    {
+      "line": 118366,
+      "begin": 1792739827848241,
+      "end": 1792739827848299,
+      "phase": "merge-assembly",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118379,
+      "begin": 1792739827851152,
+      "end": 1792739827851194,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118381,
+      "begin": 1792739827851198,
+      "end": 1792739827851202,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118386,
+      "begin": 1792739827848302,
+      "end": 1792739827851310,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-38"
+    },
+    {
+      "line": 118387,
+      "begin": 1792739827848301,
+      "end": 1792739827851312,
+      "phase": "merge-metadata",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118388,
+      "begin": 1792739827851313,
+      "end": 1792739827851531,
+      "phase": "merge-register-publish",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118390,
+      "begin": 1792739827827367,
+      "end": 1792739827872294,
+      "phase": "flush.sort",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118394,
+      "begin": 1792739827851534,
+      "end": 1792739827901615,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 118408,
+      "begin": 1792739827872304,
+      "end": 1792739827909144,
+      "phase": "flush.prepare",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118411,
+      "begin": 1792739827835873,
+      "end": 1792739828043850,
+      "phase": "flush.produce",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118412,
+      "begin": 1792739828043853,
+      "end": 1792739828043891,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118415,
+      "begin": 1792739828044003,
+      "end": 1792739828044004,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 118425,
+      "begin": 1792739827909153,
+      "end": 1792739828057493,
+      "phase": "flush.produce",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118426,
+      "begin": 1792739828057496,
+      "end": 1792739828057527,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118427,
+      "begin": 1792739827963170,
+      "end": 1792739828071505,
+      "phase": "flush.sort",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118428,
+      "begin": 1792739828045897,
+      "end": 1792739828072375,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118430,
+      "begin": 1792739828059299,
+      "end": 1792739828088918,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118431,
+      "begin": 1792739828043893,
+      "end": 1792739828097991,
+      "phase": "flush.route",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118444,
+      "begin": 1792739828107028,
+      "end": 1792739828107382,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118446,
+      "begin": 1792739828107390,
+      "end": 1792739828107414,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118451,
+      "begin": 1792739828098724,
+      "end": 1792739828110295,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-3"
+    },
+    {
+      "line": 118452,
+      "begin": 1792739828098007,
+      "end": 1792739828110298,
+      "phase": "flush.commit",
+      "subject": "bucket-3"
+    },
+    {
+      "line": 118453,
+      "begin": 1792739828057529,
+      "end": 1792739828118160,
+      "phase": "flush.route",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118455,
+      "begin": 1792739828071519,
+      "end": 1792739828124877,
+      "phase": "flush.prepare",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118467,
+      "begin": 1792739828127354,
+      "end": 1792739828127678,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118469,
+      "begin": 1792739828127694,
+      "end": 1792739828127708,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118474,
+      "begin": 1792739828124851,
+      "end": 1792739828128287,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-4"
+    },
+    {
+      "line": 118475,
+      "begin": 1792739828118175,
+      "end": 1792739828128290,
+      "phase": "flush.commit",
+      "subject": "bucket-4"
+    },
+    {
+      "line": 118477,
+      "begin": 1792739828104960,
+      "end": 1792739828156415,
+      "phase": "flush.sort",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118479,
+      "begin": 1792739828156430,
+      "end": 1792739828156535,
+      "phase": "flush.prepare",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118481,
+      "begin": 1792739828407748,
+      "end": 1792739828407749,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118487,
+      "begin": 1792739828156537,
+      "end": 1792739828436993,
+      "phase": "flush.produce",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118488,
+      "begin": 1792739828436995,
+      "end": 1792739828437014,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118490,
+      "begin": 1792739828124887,
+      "end": 1792739828442024,
+      "phase": "flush.produce",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118491,
+      "begin": 1792739828442027,
+      "end": 1792739828442050,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118492,
+      "begin": 1792739828274659,
+      "end": 1792739828458652,
+      "phase": "flush.sort",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118494,
+      "begin": 1792739828439086,
+      "end": 1792739828466488,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118495,
+      "begin": 1792739828443970,
+      "end": 1792739828471623,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118496,
+      "begin": 1792739828437016,
+      "end": 1792739828494517,
+      "phase": "flush.route",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118498,
+      "begin": 1792739828407784,
+      "end": 1792739828495693,
+      "phase": "flush.sort",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118500,
+      "begin": 1792739828495713,
+      "end": 1792739828495832,
+      "phase": "flush.prepare",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118501,
+      "begin": 1792739828458667,
+      "end": 1792739828499289,
+      "phase": "flush.prepare",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118502,
+      "begin": 1792739828442052,
+      "end": 1792739828500427,
+      "phase": "flush.route",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118526,
+      "begin": 1792739828510817,
+      "end": 1792739828518216,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118528,
+      "begin": 1792739828518231,
+      "end": 1792739828518243,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118531,
+      "begin": 1792739828514257,
+      "end": 1792739828522875,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118533,
+      "begin": 1792739828522903,
+      "end": 1792739828522919,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118538,
+      "begin": 1792739828495195,
+      "end": 1792739828525299,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-6"
+    },
+    {
+      "line": 118539,
+      "begin": 1792739828494531,
+      "end": 1792739828525301,
+      "phase": "flush.commit",
+      "subject": "bucket-6"
+    },
+    {
+      "line": 118542,
+      "begin": 1792739828501121,
+      "end": 1792739828526388,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-5"
+    },
+    {
+      "line": 118543,
+      "begin": 1792739828500437,
+      "end": 1792739828526390,
+      "phase": "flush.commit",
+      "subject": "bucket-5"
+    },
+    {
+      "line": 118546,
+      "begin": 1792739828688378,
+      "end": 1792739828688380,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118548,
+      "begin": 1792739828495834,
+      "end": 1792739828745442,
+      "phase": "flush.produce",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118549,
+      "begin": 1792739828745445,
+      "end": 1792739828745491,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118550,
+      "begin": 1792739828688430,
+      "end": 1792739828774596,
+      "phase": "flush.sort",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118552,
+      "begin": 1792739828499296,
+      "end": 1792739828777291,
+      "phase": "flush.produce",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118553,
+      "begin": 1792739828777294,
+      "end": 1792739828777325,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118554,
+      "begin": 1792739828747505,
+      "end": 1792739828778715,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118556,
+      "begin": 1792739828745493,
+      "end": 1792739828793685,
+      "phase": "flush.route",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118569,
+      "begin": 1792739828806898,
+      "end": 1792739828806975,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118571,
+      "begin": 1792739828806985,
+      "end": 1792739828806992,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118576,
+      "begin": 1792739828794280,
+      "end": 1792739828807123,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-8"
+    },
+    {
+      "line": 118577,
+      "begin": 1792739828793700,
+      "end": 1792739828807126,
+      "phase": "flush.commit",
+      "subject": "bucket-8"
+    },
+    {
+      "line": 118578,
+      "begin": 1792739828779302,
+      "end": 1792739828819462,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118579,
+      "begin": 1792739828774622,
+      "end": 1792739828830245,
+      "phase": "flush.prepare",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118585,
+      "begin": 1792739828777327,
+      "end": 1792739828852388,
+      "phase": "flush.route",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118598,
+      "begin": 1792739828856203,
+      "end": 1792739828856253,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118600,
+      "begin": 1792739828856259,
+      "end": 1792739828856266,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118606,
+      "begin": 1792739828855030,
+      "end": 1792739828856442,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-7"
+    },
+    {
+      "line": 118607,
+      "begin": 1792739828852417,
+      "end": 1792739828856460,
+      "phase": "flush.commit",
+      "subject": "bucket-7"
+    },
+    {
+      "line": 118620,
+      "begin": 1792739828831580,
+      "end": 1792739828929928,
+      "phase": "flush.sort",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118622,
+      "begin": 1792739828929943,
+      "end": 1792739828986767,
+      "phase": "flush.prepare",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118624,
+      "begin": 1792739828830257,
+      "end": 1792739829012440,
+      "phase": "flush.produce",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118625,
+      "begin": 1792739829012442,
+      "end": 1792739829012460,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118626,
+      "begin": 1792739829014537,
+      "end": 1792739829055351,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118627,
+      "begin": 1792739829012462,
+      "end": 1792739829087417,
+      "phase": "flush.route",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118640,
+      "begin": 1792739829098290,
+      "end": 1792739829098329,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118642,
+      "begin": 1792739829098335,
+      "end": 1792739829098342,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118647,
+      "begin": 1792739829088073,
+      "end": 1792739829098490,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-9"
+    },
+    {
+      "line": 118648,
+      "begin": 1792739829087432,
+      "end": 1792739829098493,
+      "phase": "flush.commit",
+      "subject": "bucket-9"
+    },
+    {
+      "line": 118650,
+      "begin": 1792739828990132,
+      "end": 1792739829130589,
+      "phase": "flush.sort",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118652,
+      "begin": 1792739829130605,
+      "end": 1792739829213585,
+      "phase": "flush.prepare",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118654,
+      "begin": 1792739828986783,
+      "end": 1792739829220885,
+      "phase": "flush.produce",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118655,
+      "begin": 1792739829220888,
+      "end": 1792739829220919,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118656,
+      "begin": 1792739829162435,
+      "end": 1792739829240412,
+      "phase": "flush.sort",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118658,
+      "begin": 1792739829240430,
+      "end": 1792739829240538,
+      "phase": "flush.prepare",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118659,
+      "begin": 1792739829222986,
+      "end": 1792739829249927,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118660,
+      "begin": 1792739829220921,
+      "end": 1792739829285342,
+      "phase": "flush.route",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118673,
+      "begin": 1792739829303512,
+      "end": 1792739829303572,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118675,
+      "begin": 1792739829303585,
+      "end": 1792739829303595,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118680,
+      "begin": 1792739829286008,
+      "end": 1792739829303921,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-10"
+    },
+    {
+      "line": 118681,
+      "begin": 1792739829285356,
+      "end": 1792739829303925,
+      "phase": "flush.commit",
+      "subject": "bucket-10"
+    },
+    {
+      "line": 118688,
+      "begin": 1792739829213608,
+      "end": 1792739829457551,
+      "phase": "flush.produce",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118689,
+      "begin": 1792739829457553,
+      "end": 1792739829457570,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118690,
+      "begin": 1792739829459463,
+      "end": 1792739829488949,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118692,
+      "begin": 1792739829240540,
+      "end": 1792739829490901,
+      "phase": "flush.produce",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118693,
+      "begin": 1792739829490903,
+      "end": 1792739829490951,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118694,
+      "begin": 1792739829325897,
+      "end": 1792739829498673,
+      "phase": "flush.sort",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118696,
+      "begin": 1792739829457577,
+      "end": 1792739829513088,
+      "phase": "flush.route",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118706,
+      "begin": 1792739829493091,
+      "end": 1792739829518050,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118710,
+      "begin": 1792739829524825,
+      "end": 1792739829525774,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118712,
+      "begin": 1792739829525786,
+      "end": 1792739829525799,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118717,
+      "begin": 1792739829513809,
+      "end": 1792739829525964,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-11"
+    },
+    {
+      "line": 118718,
+      "begin": 1792739829513100,
+      "end": 1792739829525966,
+      "phase": "flush.commit",
+      "subject": "bucket-11"
+    },
+    {
+      "line": 118719,
+      "begin": 1792739829482617,
+      "end": 1792739829537023,
+      "phase": "flush.sort",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118721,
+      "begin": 1792739829490953,
+      "end": 1792739829548945,
+      "phase": "flush.route",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118725,
+      "begin": 1792739829498687,
+      "end": 1792739829551623,
+      "phase": "flush.prepare",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118736,
+      "begin": 1792739829560531,
+      "end": 1792739829563308,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118738,
+      "begin": 1792739829563326,
+      "end": 1792739829563347,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118743,
+      "begin": 1792739829549626,
+      "end": 1792739829564934,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-12"
+    },
+    {
+      "line": 118744,
+      "begin": 1792739829548958,
+      "end": 1792739829564937,
+      "phase": "flush.commit",
+      "subject": "bucket-12"
+    },
+    {
+      "line": 118745,
+      "begin": 1792739829537037,
+      "end": 1792739829584422,
+      "phase": "flush.prepare",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118748,
+      "begin": 1792739829551644,
+      "end": 1792739829805818,
+      "phase": "flush.produce",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118749,
+      "begin": 1792739829805822,
+      "end": 1792739829805845,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118750,
+      "begin": 1792739829807649,
+      "end": 1792739829841939,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118751,
+      "begin": 1792739829843833,
+      "end": 1792739829843835,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118753,
+      "begin": 1792739829584435,
+      "end": 1792739829848060,
+      "phase": "flush.produce",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118754,
+      "begin": 1792739829848062,
+      "end": 1792739829848099,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118755,
+      "begin": 1792739829703253,
+      "end": 1792739829851804,
+      "phase": "flush.sort",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118757,
+      "begin": 1792739829805847,
+      "end": 1792739829870822,
+      "phase": "flush.route",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118767,
+      "begin": 1792739829850251,
+      "end": 1792739829883985,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118771,
+      "begin": 1792739829884429,
+      "end": 1792739829884503,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118773,
+      "begin": 1792739829884507,
+      "end": 1792739829884513,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118778,
+      "begin": 1792739829876341,
+      "end": 1792739829884720,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-13"
+    },
+    {
+      "line": 118779,
+      "begin": 1792739829870839,
+      "end": 1792739829884721,
+      "phase": "flush.commit",
+      "subject": "bucket-13"
+    },
+    {
+      "line": 118780,
+      "begin": 1792739829851822,
+      "end": 1792739829899129,
+      "phase": "flush.prepare",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118781,
+      "begin": 1792739829843861,
+      "end": 1792739829900749,
+      "phase": "flush.sort",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118783,
+      "begin": 1792739829848101,
+      "end": 1792739829906945,
+      "phase": "flush.route",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118796,
+      "begin": 1792739829917329,
+      "end": 1792739829917383,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118798,
+      "begin": 1792739829917387,
+      "end": 1792739829917394,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118803,
+      "begin": 1792739829915894,
+      "end": 1792739829917591,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-14"
+    },
+    {
+      "line": 118804,
+      "begin": 1792739829906959,
+      "end": 1792739829917592,
+      "phase": "flush.commit",
+      "subject": "bucket-14"
+    },
+    {
+      "line": 118806,
+      "begin": 1792739829900765,
+      "end": 1792739829949338,
+      "phase": "flush.prepare",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118814,
+      "begin": 1792739830096601,
+      "end": 1792739830096603,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118820,
+      "begin": 1792739829899143,
+      "end": 1792739830125990,
+      "phase": "flush.produce",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118821,
+      "begin": 1792739830125993,
+      "end": 1792739830126034,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118827,
+      "begin": 1792739830127957,
+      "end": 1792739830167856,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118829,
+      "begin": 1792739829949357,
+      "end": 1792739830208592,
+      "phase": "flush.produce",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118830,
+      "begin": 1792739830208594,
+      "end": 1792739830208609,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118831,
+      "begin": 1792739830126050,
+      "end": 1792739830210583,
+      "phase": "flush.route",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118832,
+      "begin": 1792739830096631,
+      "end": 1792739830211355,
+      "phase": "flush.sort",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118845,
+      "begin": 1792739830218305,
+      "end": 1792739830218356,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118847,
+      "begin": 1792739830218363,
+      "end": 1792739830218370,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118852,
+      "begin": 1792739830217414,
+      "end": 1792739830219487,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-15"
+    },
+    {
+      "line": 118853,
+      "begin": 1792739830210599,
+      "end": 1792739830219490,
+      "phase": "flush.commit",
+      "subject": "bucket-15"
+    },
+    {
+      "line": 118858,
+      "begin": 1792739830210622,
+      "end": 1792739830247430,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118859,
+      "begin": 1792739830208611,
+      "end": 1792739830261073,
+      "phase": "flush.route",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118861,
+      "begin": 1792739830211366,
+      "end": 1792739830265837,
+      "phase": "flush.prepare",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118873,
+      "begin": 1792739830273497,
+      "end": 1792739830274328,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118875,
+      "begin": 1792739830274338,
+      "end": 1792739830274351,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118880,
+      "begin": 1792739830261590,
+      "end": 1792739830274516,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-16"
+    },
+    {
+      "line": 118881,
+      "begin": 1792739830261084,
+      "end": 1792739830274519,
+      "phase": "flush.commit",
+      "subject": "bucket-16"
+    },
+    {
+      "line": 118883,
+      "begin": 1792739830261918,
+      "end": 1792739830317726,
+      "phase": "flush.sort",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118885,
+      "begin": 1792739830317743,
+      "end": 1792739830372921,
+      "phase": "flush.prepare",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118892,
+      "begin": 1792739830265850,
+      "end": 1792739830543096,
+      "phase": "flush.produce",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118893,
+      "begin": 1792739830543103,
+      "end": 1792739830543124,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118894,
+      "begin": 1792739830545132,
+      "end": 1792739830575951,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118896,
+      "begin": 1792739830372934,
+      "end": 1792739830579663,
+      "phase": "flush.produce",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118897,
+      "begin": 1792739830579665,
+      "end": 1792739830579677,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118898,
+      "begin": 1792739830441886,
+      "end": 1792739830582439,
+      "phase": "flush.sort",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118900,
+      "begin": 1792739830543126,
+      "end": 1792739830590973,
+      "phase": "flush.route",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118913,
+      "begin": 1792739830597690,
+      "end": 1792739830598147,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118915,
+      "begin": 1792739830598151,
+      "end": 1792739830598160,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118920,
+      "begin": 1792739830591598,
+      "end": 1792739830598878,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-17"
+    },
+    {
+      "line": 118921,
+      "begin": 1792739830590990,
+      "end": 1792739830598880,
+      "phase": "flush.commit",
+      "subject": "bucket-17"
+    },
+    {
+      "line": 118922,
+      "begin": 1792739830582440,
+      "end": 1792739830607691,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118924,
+      "begin": 1792739830579679,
+      "end": 1792739830627504,
+      "phase": "flush.route",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118927,
+      "begin": 1792739830582456,
+      "end": 1792739830629136,
+      "phase": "flush.prepare",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118938,
+      "begin": 1792739830639257,
+      "end": 1792739830639369,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118940,
+      "begin": 1792739830639375,
+      "end": 1792739830639383,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118945,
+      "begin": 1792739830628131,
+      "end": 1792739830641635,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-18"
+    },
+    {
+      "line": 118946,
+      "begin": 1792739830627518,
+      "end": 1792739830641639,
+      "phase": "flush.commit",
+      "subject": "bucket-18"
+    },
+    {
+      "line": 118948,
+      "begin": 1792739830634109,
+      "end": 1792739830718393,
+      "phase": "flush.sort",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 118950,
+      "begin": 1792739830718429,
+      "end": 1792739830721282,
+      "phase": "flush.prepare",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 118952,
+      "begin": 1792739830629143,
+      "end": 1792739830852435,
+      "phase": "flush.produce",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118953,
+      "begin": 1792739830852438,
+      "end": 1792739830852452,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118954,
+      "begin": 1792739830854561,
+      "end": 1792739830882497,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118956,
+      "begin": 1792739830721297,
+      "end": 1792739830894342,
+      "phase": "flush.produce",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 118957,
+      "begin": 1792739830894344,
+      "end": 1792739830894381,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 118958,
+      "begin": 1792739830822690,
+      "end": 1792739830905233,
+      "phase": "flush.sort",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 118960,
+      "begin": 1792739830852453,
+      "end": 1792739830913368,
+      "phase": "flush.route",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118973,
+      "begin": 1792739830917527,
+      "end": 1792739830917587,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 118975,
+      "begin": 1792739830917593,
+      "end": 1792739830917601,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118980,
+      "begin": 1792739830915702,
+      "end": 1792739830918152,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-19"
+    },
+    {
+      "line": 118981,
+      "begin": 1792739830913385,
+      "end": 1792739830918156,
+      "phase": "flush.commit",
+      "subject": "bucket-19"
+    },
+    {
+      "line": 118983,
+      "begin": 1792739830896537,
+      "end": 1792739830926729,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 118986,
+      "begin": 1792739830894384,
+      "end": 1792739830952955,
+      "phase": "flush.route",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 118990,
+      "begin": 1792739830905259,
+      "end": 1792739830954125,
+      "phase": "flush.prepare",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 119000,
+      "begin": 1792739830956616,
+      "end": 1792739830958818,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119002,
+      "begin": 1792739830958832,
+      "end": 1792739830958846,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 119007,
+      "begin": 1792739830953647,
+      "end": 1792739830967955,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-20"
+    },
+    {
+      "line": 119008,
+      "begin": 1792739830952970,
+      "end": 1792739830967957,
+      "phase": "flush.commit",
+      "subject": "bucket-20"
+    },
+    {
+      "line": 119014,
+      "begin": 1792739831033209,
+      "end": 1792739831117237,
+      "phase": "flush.sort",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119017,
+      "begin": 1792739830954135,
+      "end": 1792739831139129,
+      "phase": "flush.produce",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 119018,
+      "begin": 1792739831139131,
+      "end": 1792739831139146,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 119025,
+      "begin": 1792739831117253,
+      "end": 1792739831160768,
+      "phase": "flush.prepare",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119028,
+      "begin": 1792739831141170,
+      "end": 1792739831167823,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 119029,
+      "begin": 1792739831139148,
+      "end": 1792739831194311,
+      "phase": "flush.route",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 119042,
+      "begin": 1792739831207748,
+      "end": 1792739831208083,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119044,
+      "begin": 1792739831208104,
+      "end": 1792739831208113,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 119049,
+      "begin": 1792739831195032,
+      "end": 1792739831211800,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-21"
+    },
+    {
+      "line": 119050,
+      "begin": 1792739831194327,
+      "end": 1792739831211803,
+      "phase": "flush.commit",
+      "subject": "bucket-21"
+    },
+    {
+      "line": 119054,
+      "begin": 1792739831241178,
+      "end": 1792739831312417,
+      "phase": "flush.sort",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119056,
+      "begin": 1792739831160780,
+      "end": 1792739831314164,
+      "phase": "flush.produce",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119057,
+      "begin": 1792739831314166,
+      "end": 1792739831314201,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119059,
+      "begin": 1792739831315956,
+      "end": 1792739831338161,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119060,
+      "begin": 1792739831312446,
+      "end": 1792739831348567,
+      "phase": "flush.prepare",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119061,
+      "begin": 1792739831314202,
+      "end": 1792739831364512,
+      "phase": "flush.route",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119074,
+      "begin": 1792739831377183,
+      "end": 1792739831377889,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119076,
+      "begin": 1792739831377898,
+      "end": 1792739831377912,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119081,
+      "begin": 1792739831365239,
+      "end": 1792739831380880,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-22"
+    },
+    {
+      "line": 119082,
+      "begin": 1792739831364525,
+      "end": 1792739831380883,
+      "phase": "flush.commit",
+      "subject": "bucket-22"
+    },
+    {
+      "line": 119089,
+      "begin": 1792739831348576,
+      "end": 1792739831554665,
+      "phase": "flush.produce",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119090,
+      "begin": 1792739831554667,
+      "end": 1792739831554697,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119091,
+      "begin": 1792739831556432,
+      "end": 1792739831584421,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119092,
+      "begin": 1792739831554698,
+      "end": 1792739831609458,
+      "phase": "flush.route",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119105,
+      "begin": 1792739831622281,
+      "end": 1792739831622468,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119107,
+      "begin": 1792739831622477,
+      "end": 1792739831622487,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119112,
+      "begin": 1792739831610496,
+      "end": 1792739831623526,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-23"
+    },
+    {
+      "line": 119113,
+      "begin": 1792739831609473,
+      "end": 1792739831623529,
+      "phase": "flush.commit",
+      "subject": "bucket-23"
+    },
+    {
+      "line": 119154,
+      "begin": 1792739828044009,
+      "end": 1792739833194435,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119155,
+      "begin": 1792739833194442,
+      "end": 1792739833194442,
+      "phase": "route.drain.begin",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119156,
+      "begin": 1792739833194445,
+      "end": 1792739833300863,
+      "phase": "route.drain.complete",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119158,
+      "begin": 1792739833301851,
+      "end": 1792739833302160,
+      "phase": "merge-assembly",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119171,
+      "begin": 1792739833326452,
+      "end": 1792739833326494,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119173,
+      "begin": 1792739833326498,
+      "end": 1792739833326502,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119178,
+      "begin": 1792739833302166,
+      "end": 1792739833326848,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-42"
+    },
+    {
+      "line": 119179,
+      "begin": 1792739833302165,
+      "end": 1792739833326850,
+      "phase": "merge-metadata",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119180,
+      "begin": 1792739833326852,
+      "end": 1792739833327480,
+      "phase": "merge-register-publish",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119183,
+      "begin": 1792739833327486,
+      "end": 1792739833331970,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-42"
+    },
+    {
+      "line": 119192,
+      "begin": 1792739833340187,
+      "end": 1792739833340188,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119199,
+      "begin": 1792739833437662,
+      "end": 1792739833437663,
+      "phase": "flush.birth.already-there",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119200,
+      "begin": 1792739833437688,
+      "end": 1792739833475984,
+      "phase": "flush.sort",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119202,
+      "begin": 1792739833476001,
+      "end": 1792739833506912,
+      "phase": "flush.prepare",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119204,
+      "begin": 1792739833506922,
+      "end": 1792739833729109,
+      "phase": "flush.produce",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119205,
+      "begin": 1792739833729111,
+      "end": 1792739833729138,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119206,
+      "begin": 1792739833731094,
+      "end": 1792739833756229,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119207,
+      "begin": 1792739833729140,
+      "end": 1792739833762328,
+      "phase": "flush.route",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119220,
+      "begin": 1792739833764553,
+      "end": 1792739833765563,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119222,
+      "begin": 1792739833765569,
+      "end": 1792739833765575,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119227,
+      "begin": 1792739833762784,
+      "end": 1792739833768380,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-24"
+    },
+    {
+      "line": 119228,
+      "begin": 1792739833762338,
+      "end": 1792739833768382,
+      "phase": "flush.commit",
+      "subject": "bucket-24"
+    },
+    {
+      "line": 119234,
+      "begin": 1792739833850264,
+      "end": 1792739833905154,
+      "phase": "flush.sort",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119241,
+      "begin": 1792739833340191,
+      "end": 1792739833922840,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119242,
+      "begin": 1792739833922844,
+      "end": 1792739833922844,
+      "phase": "route.drain.begin",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119243,
+      "begin": 1792739833905176,
+      "end": 1792739833948960,
+      "phase": "flush.prepare",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119244,
+      "begin": 1792739833922849,
+      "end": 1792739834003250,
+      "phase": "route.drain.complete",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119246,
+      "begin": 1792739834003761,
+      "end": 1792739834003810,
+      "phase": "merge-assembly",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119259,
+      "begin": 1792739834007013,
+      "end": 1792739834007062,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119261,
+      "begin": 1792739834007068,
+      "end": 1792739834007075,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119266,
+      "begin": 1792739834003813,
+      "end": 1792739834007262,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-38"
+    },
+    {
+      "line": 119267,
+      "begin": 1792739834003812,
+      "end": 1792739834007266,
+      "phase": "merge-metadata",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119268,
+      "begin": 1792739834007271,
+      "end": 1792739834007554,
+      "phase": "merge-register-publish",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119271,
+      "begin": 1792739834007560,
+      "end": 1792739834008865,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-38"
+    },
+    {
+      "line": 119281,
+      "begin": 1792739834017640,
+      "end": 1792739834017640,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119283,
+      "begin": 1792739833948969,
+      "end": 1792739834095885,
+      "phase": "flush.produce",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119284,
+      "begin": 1792739834095887,
+      "end": 1792739834095903,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119285,
+      "begin": 1792739834097926,
+      "end": 1792739834124545,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119286,
+      "begin": 1792739834095905,
+      "end": 1792739834140387,
+      "phase": "flush.route",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119299,
+      "begin": 1792739834146550,
+      "end": 1792739834150316,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119301,
+      "begin": 1792739834150330,
+      "end": 1792739834150345,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119306,
+      "begin": 1792739834141144,
+      "end": 1792739834153794,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-25"
+    },
+    {
+      "line": 119307,
+      "begin": 1792739834140413,
+      "end": 1792739834153797,
+      "phase": "flush.commit",
+      "subject": "bucket-25"
+    },
+    {
+      "line": 119309,
+      "begin": 1792739834108724,
+      "end": 1792739834203415,
+      "phase": "flush.sort",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119311,
+      "begin": 1792739834252069,
+      "end": 1792739834310319,
+      "phase": "flush.sort",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119313,
+      "begin": 1792739834203432,
+      "end": 1792739834333589,
+      "phase": "flush.prepare",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119314,
+      "begin": 1792739834310351,
+      "end": 1792739834357191,
+      "phase": "flush.prepare",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119320,
+      "begin": 1792739834357205,
+      "end": 1792739834601565,
+      "phase": "flush.produce",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119321,
+      "begin": 1792739834601568,
+      "end": 1792739834601586,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119322,
+      "begin": 1792739834603530,
+      "end": 1792739834628031,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119326,
+      "begin": 1792739834601588,
+      "end": 1792739834651219,
+      "phase": "flush.route",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119340,
+      "begin": 1792739834654635,
+      "end": 1792739834654834,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119342,
+      "begin": 1792739834654840,
+      "end": 1792739834654847,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119347,
+      "begin": 1792739834651955,
+      "end": 1792739834655016,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-27"
+    },
+    {
+      "line": 119348,
+      "begin": 1792739834651234,
+      "end": 1792739834655019,
+      "phase": "flush.commit",
+      "subject": "bucket-27"
+    },
+    {
+      "line": 119349,
+      "begin": 1792739834390682,
+      "end": 1792739834660080,
+      "phase": "flush.sort",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119357,
+      "begin": 1792739834017644,
+      "end": 1792739834686362,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119358,
+      "begin": 1792739834686367,
+      "end": 1792739834686368,
+      "phase": "route.drain.begin",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119359,
+      "begin": 1792739834660093,
+      "end": 1792739834701831,
+      "phase": "flush.prepare",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119361,
+      "begin": 1792739834333602,
+      "end": 1792739834717110,
+      "phase": "flush.produce",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119362,
+      "begin": 1792739834719425,
+      "end": 1792739834719473,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119363,
+      "begin": 1792739834521505,
+      "end": 1792739834725140,
+      "phase": "flush.sort",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119365,
+      "begin": 1792739834725156,
+      "end": 1792739834773654,
+      "phase": "flush.prepare",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119366,
+      "begin": 1792739834723632,
+      "end": 1792739834780962,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119367,
+      "begin": 1792739834719489,
+      "end": 1792739834824942,
+      "phase": "flush.route",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119380,
+      "begin": 1792739834827685,
+      "end": 1792739834827751,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119382,
+      "begin": 1792739834827755,
+      "end": 1792739834827762,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119387,
+      "begin": 1792739834826131,
+      "end": 1792739834827954,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-26"
+    },
+    {
+      "line": 119388,
+      "begin": 1792739834824960,
+      "end": 1792739834827957,
+      "phase": "flush.commit",
+      "subject": "bucket-26"
+    },
+    {
+      "line": 119389,
+      "begin": 1792739834686370,
+      "end": 1792739834859413,
+      "phase": "route.drain.complete",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119392,
+      "begin": 1792739834868101,
+      "end": 1792739834868177,
+      "phase": "merge-assembly",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119405,
+      "begin": 1792739834871488,
+      "end": 1792739834871532,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119407,
+      "begin": 1792739834871538,
+      "end": 1792739834871547,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119412,
+      "begin": 1792739834868182,
+      "end": 1792739834871676,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-39"
+    },
+    {
+      "line": 119413,
+      "begin": 1792739834868180,
+      "end": 1792739834871678,
+      "phase": "merge-metadata",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119415,
+      "begin": 1792739834701843,
+      "end": 1792739834871878,
+      "phase": "flush.produce",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119416,
+      "begin": 1792739834871882,
+      "end": 1792739834871940,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119417,
+      "begin": 1792739834871680,
+      "end": 1792739834871983,
+      "phase": "merge-register-publish",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119420,
+      "begin": 1792739834871986,
+      "end": 1792739834875013,
+      "phase": "merge-retire-delete",
+      "subject": "bucket-39"
+    },
+    {
+      "line": 119427,
+      "begin": 1792739834773671,
+      "end": 1792739834892337,
+      "phase": "flush.produce",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119428,
+      "begin": 1792739834892339,
+      "end": 1792739834892358,
+      "phase": "flush.prepare-route",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119429,
+      "begin": 1792739834873605,
+      "end": 1792739834897973,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119430,
+      "begin": 1792739834826306,
+      "end": 1792739834911015,
+      "phase": "flush.sort",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 119432,
+      "begin": 1792739834894222,
+      "end": 1792739834919909,
+      "phase": "flush.hash-sort",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119433,
+      "begin": 1792739834871941,
+      "end": 1792739834924506,
+      "phase": "flush.route",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119446,
+      "begin": 1792739834926214,
+      "end": 1792739834926254,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119448,
+      "begin": 1792739834926260,
+      "end": 1792739834926266,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119453,
+      "begin": 1792739834925486,
+      "end": 1792739834926360,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-28"
+    },
+    {
+      "line": 119454,
+      "begin": 1792739834924518,
+      "end": 1792739834926364,
+      "phase": "flush.commit",
+      "subject": "bucket-28"
+    },
+    {
+      "line": 119460,
+      "begin": 1792739834892360,
+      "end": 1792739834950101,
+      "phase": "flush.route",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119462,
+      "begin": 1792739834911028,
+      "end": 1792739834950862,
+      "phase": "flush.prepare",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 119475,
+      "begin": 1792739834951676,
+      "end": 1792739834951739,
+      "phase": "metadata-directory-sync",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023"
+    },
+    {
+      "line": 119477,
+      "begin": 1792739834951746,
+      "end": 1792739834951752,
+      "phase": "commit-remove-fragments",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119482,
+      "begin": 1792739834950854,
+      "end": 1792739834951926,
+      "phase": "commit-all-metadata",
+      "subject": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-29"
+    },
+    {
+      "line": 119483,
+      "begin": 1792739834950109,
+      "end": 1792739834951930,
+      "phase": "flush.commit",
+      "subject": "bucket-29"
+    },
+    {
+      "line": 119488,
+      "begin": 1792739834976312,
+      "end": 1792739834976312,
+      "phase": "merge.producers.begin",
+      "subject": "bucket-35"
+    },
+    {
+      "line": 119492,
+      "begin": 1792739834950872,
+      "end": 1792739835121630,
+      "phase": "flush.produce",
+      "subject": "bucket-30"
+    },
+    {
+      "line": 119598,
+      "begin": 1792739834976316,
+      "end": 1792739835653598,
+      "phase": "merge.producers.complete",
+      "subject": "bucket-35"
+    }
+  ],
+  "summary": "Bucket56 retirement is followed by a continuing cascade of real merges before new flushing and ingestion recovery. The log does not emit a per-call admission-wait owner, so individual lost seconds are not uniquely assigned to a gate.",
+  "timeline": [
+    {
+      "bucket": "56",
+      "event": "retirement complete",
+      "unix_us": 1792739785681210
+    },
+    {
+      "bucket": "50",
+      "source_tier": 2,
+      "destination_tier": 3,
+      "planned_input_bytes": 90619322368,
+      "producer_begin_unix_us": 1792739786537864,
+      "retire_end_unix_us": 1792739816275839,
+      "native_total_seconds": 30.54
+    },
+    {
+      "bucket": "44",
+      "source_tier": 1,
+      "destination_tier": 2,
+      "planned_input_bytes": 11501875200,
+      "producer_begin_unix_us": 1792739816340713,
+      "retire_end_unix_us": 1792739820966760,
+      "native_total_seconds": 4.67
+    },
+    {
+      "bucket": "36",
+      "producer_begin_unix_us": 1792739820977352,
+      "note": "Followed by bucket32 and fresh flush sorting."
+    },
+    {
+      "event": "new flush.sort begin",
+      "bucket": "6",
+      "unix_us": 1792739822183795
+    },
+    {
+      "event": "bucket32 retirement complete",
+      "unix_us": 1792739822341823
+    },
+    {
+      "event": "ingest rate over 1GB/s again",
+      "elapsed_ms": 925311
+    }
+  ],
+  "flag_interpretation": "hold_settled remains1 through recovery; needs_mass becomes1 around880s; can_grow briefly1 then0 as bucket50 consumes the cohort. These telemetry flags alone do not timestamp the Put admission condition.",
+  "units": "Planned input bytes are not measured device traffic. Native total merge seconds can include work before producers.begin."
+}

@@ -1,0 +1,26 @@
+{
+  "state": "PASS",
+  "checks": [
+    "Python syntax",
+    "a5b: exact September command/environment/properties/counts plus authorized differences",
+    "b5b: exact September command/environment/properties/counts plus authorized differences",
+    "c5b: exact September command/environment/properties/counts plus authorized differences",
+    "d5b: exact September command/environment/properties/counts plus authorized differences",
+    "e5b: exact September command/environment/properties/counts plus authorized differences",
+    "f5b: exact September command/environment/properties/counts plus authorized differences",
+    "reject pipeline-budget drift",
+    "reject allocator drift",
+    "reject C operation-count drift",
+    "reject scheduler drift",
+    "reject weakened capacity guard",
+    "reject mislabeled workload",
+    "all six arms refuse missing A/E acceptance before inspecting TX or previous arm",
+    "refuse unaccepted synchronous TX before touching device or benchmark",
+    "frozen E/TX preparation files unchanged by staging",
+    "active A plan/series unchanged by staging",
+    "a5b: preceding acceptance arm has the same binary/scale/command/configuration semantics",
+    "e5b: preceding acceptance arm has the same binary/scale/command/configuration semantics"
+  ],
+  "count": 19,
+  "scope": "Read-only preparation checks; no benchmark, binary execution, device access, build, or readiness claim."
+}

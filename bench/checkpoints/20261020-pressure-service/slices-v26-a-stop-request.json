@@ -1,0 +1,11 @@
+{
+  "requested_utc": "2026-10-22T19:56:56Z",
+  "request": "ok, kill this run and focus on recovering load with these changes",
+  "status_path": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-record-slices-v26/a5b/tracked-service.status",
+  "unit": "axiom-ycsb-eval-static-a5b-record-slices-v26.service",
+  "controller_pid": 2094560,
+  "native_pid": 2094608,
+  "native_start_ticks": 310747938,
+  "started_utc": "2026-10-22T19:24:33Z",
+  "scope": "Stop only v26; continue authorized load recovery with buffer reuse. Does not apply to replacement."
+}

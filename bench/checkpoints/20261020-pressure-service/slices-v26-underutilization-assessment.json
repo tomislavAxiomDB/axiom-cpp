@@ -1,0 +1,32 @@
+{
+  "utc": "2026-10-22T20:05:20.794000+00:00",
+  "state": "v26 stopped by user; v27 qualification active",
+  "fault_profile": {
+    "partition": 5832,
+    "user_address_fault": 1111,
+    "output_header_fault": 956,
+    "madvise": 178
+  },
+  "profile_samples": 11817,
+  "lost_samples": 0,
+  "profile_time": "2026-10-22T19:46:28.956672Z to19:46:39.802915Z",
+  "decode_seconds": [
+    0.5104,
+    0.5417
+  ],
+  "failed_capture_preserved": "/mnt/nvme1/axiom-pressure-service.20261020/record-slices-v26/load-profile-status.json",
+  "debugger_stops_seconds": [
+    0.315,
+    0.718,
+    1.418,
+    1.819
+  ],
+  "dependency": "Actual L0 capacity32/32, immutable0, flush0, one15-inputmerge. Writers in50ms hardstop. Range gate immediately admits pressure-mode work. Active partition computes; sampled route workers idle. No stale pressure or artificial range-gate delay established.",
+  "version_comparison": "Full5B: v26 load3016490/s1657.56s; v24 3204970/s1560.07s; v25 2964860/s. Sampled v26 CPU32364s vs v24 30540s; device7.6366TBvs7.6464TB. No extra merge-work explanation at this cutoff.",
+  "limits": [
+    "Pacing inclusive207/11817sample counts include waits/interruption; no claim all represent removable work.",
+    "CallerSlack/Database sizes and member offsets unchanged v24->v25. Pressure mode does not consume removed idle timing. Background CPU rise remains unexplained.",
+    "Page discard behavior predates these versions; v27 removes measured fault cost, not a demonstrated cause of the v25 regression.",
+    "Debugging/profiling perturb v26; early2.5Bcomparisons preceded debugger/capture."
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "order": [
+    "a5b",
+    "e5b"
+  ],
+  "parent_order": [
+    "tx",
+    "a5b",
+    "e5b"
+  ],
+  "automatic_advancement": false,
+  "baseline_packets": {
+    "a5b": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-4x-rssmatch-a-v37/a5b",
+    "e5b": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-4x-rssmatch-e-v37/followups/e5b",
+    "tx": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx"
+  },
+  "configuration_changes": {},
+  "objective": "Deletion correctness without performance regression; assess throughput, latency, resources, routing, cleanup and correctness against retained controls"
+}

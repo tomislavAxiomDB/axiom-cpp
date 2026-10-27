@@ -1,0 +1,23 @@
+{
+  "state": "PASS",
+  "created_utc": "2026-10-21T21:40:15.687297+00:00",
+  "release": {
+    "passed": 19,
+    "log": "durability-release-gates.log"
+  },
+  "asan_ubsan": {
+    "passed": 10,
+    "log": "durability-sanitizer-gates.log"
+  },
+  "small_drivers": {
+    "passed": 4,
+    "results": "durability-driver-checks/results.json"
+  },
+  "production_mapping_tests": {
+    "axiom": "PASS",
+    "rocksdb": "PASS"
+  },
+  "verification_scope": "Release and sanitizer tests cover engine algorithms. Later cold WAL telemetry output was compiled in final workload binary and exercised by all four small driver runs; no engine algorithm changed after those gates.",
+  "binary_sha256": "c59cc90fe90f9a893d8469ce43d1d4d59f95dcc7af32b9fd15b421408abf1075",
+  "source_manifest_sha256": "cc929f60618c8aa672ce68acc8d757e335cf4bfa5c7339e338227901507e7b10"
+}

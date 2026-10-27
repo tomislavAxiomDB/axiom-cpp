@@ -1,0 +1,4370 @@
+{
+  "schema": "load-underfeeding-v36-final-E-comparison-v1",
+  "state": "COMPLETED_MEASUREMENTS_NO_PERFORMANCE_ACCEPTANCE",
+  "created_utc": "2026-10-23T21:23:00.727556+00:00",
+  "configuration_changes": {},
+  "candidate_binding": {
+    "state": "QUALIFIED_AND_BOUND",
+    "created_utc": "2026-10-23T19:55:35.810308+00:00",
+    "sha256": {
+      "/mnt/nvme1/axiom-pressure-service.20261020/source-v36-manifest.json": "6f8026a285dabe60591c36a3f440066ecf248fefe10ecf59832915a519d242b8",
+      "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/benchmark-build.json": "750706137678bd5f466c8da57c881d93b7874ae435f44ef119918ff8eb536e67",
+      "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/qualification-status.json": "5cd2640216616ab5a01a5ba92496759d868eaf9bc13200cecca7bb5e3d769926",
+      "/mnt/ebs-archive/axiom-load-underfeeding-v36-bin/ycsb": "65cc356f7b0366e88b457bd15ec860dd16352f9dd2c637bed8bd3ed085cc34ca"
+    },
+    "staging_manifest_sha256": "7565ffe255cb8ba7207915dc46773f9d0777e102723deddd6d3ab58f1357622f",
+    "scope": "A only; successful qualification and build verified. Execution remains unselected."
+  },
+  "workload_manifest_sha256": "e7baf252ace76e71356c3ba96b6a09997538ff03dedc855c1074e0d8dbeb60a1",
+  "control_engine": {
+    "binaries": {
+      "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd"
+    },
+    "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32-manifest.json",
+    "qualification": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/qualification-status.json"
+  },
+  "metrics_candidate_minus_control": {
+    "load_seconds": {
+      "control": 1460.92,
+      "candidate": 1420.99,
+      "delta": -39.930000000000064,
+      "delta_percent": -2.733209210634402
+    },
+    "load_ops_s": {
+      "control": 3422500.0,
+      "candidate": 3518660.0,
+      "delta": 96160.0,
+      "delta_percent": 2.809642074506935
+    },
+    "run_seconds": {
+      "control": 1259.04,
+      "candidate": 1271.76,
+      "delta": 12.720000000000027,
+      "delta_percent": 1.0102935569958005
+    },
+    "run_ops_s": {
+      "control": 158851.0,
+      "candidate": 157262.0,
+      "delta": -1589.0,
+      "delta_percent": -1.000308465165467
+    },
+    "cleanup_seconds": {
+      "control": 5.4477,
+      "candidate": 4.0226,
+      "delta": -1.4251000000000005,
+      "delta_percent": -26.159663711291014
+    },
+    "native_elapsed_seconds": {
+      "control": 2726.001606767997,
+      "candidate": 2697.001018157229,
+      "delta": -29.000588610768318,
+      "delta_percent": -1.063850752646911
+    },
+    "native_user_seconds": {
+      "control": 44754.342556,
+      "candidate": 42520.148137,
+      "delta": -2234.1944190000067,
+      "delta_percent": -4.99212878885309
+    },
+    "native_system_seconds": {
+      "control": 7918.011304,
+      "candidate": 7811.038788,
+      "delta": -106.97251599999981,
+      "delta_percent": -1.3510023147600192
+    },
+    "native_peak_rss_kib": {
+      "control": 8539288,
+      "candidate": 8466540,
+      "delta": -72748,
+      "delta_percent": -0.851921143776857
+    },
+    "reopen_elapsed_seconds": {
+      "control": 165.00114794122055,
+      "candidate": 153.00094348099083,
+      "delta": -12.000204460229725,
+      "delta_percent": -7.272800589547801
+    },
+    "reopen_user_seconds": {
+      "control": 561.447691,
+      "candidate": 515.788182,
+      "delta": -45.65950899999996,
+      "delta_percent": -8.132460019325283
+    },
+    "reopen_system_seconds": {
+      "control": 11.819194,
+      "candidate": 11.429334,
+      "delta": -0.38985999999999876,
+      "delta_percent": -3.2985328779610468
+    },
+    "reopen_peak_rss_kib": {
+      "control": 7656392,
+      "candidate": 7549404,
+      "delta": -106988,
+      "delta_percent": -1.3973683688087046
+    },
+    "E_with_cleanup_ops_s": {
+      "control": 158166.82123519274,
+      "candidate": 156766.52119256055,
+      "delta": -1400.3000426321814,
+      "delta_percent": -0.8853310901089317
+    },
+    "native_cpu_seconds": {
+      "control": 52672.35386,
+      "candidate": 50331.186924999995,
+      "delta": -2341.1669350000084,
+      "delta_percent": -4.444773706568517
+    },
+    "reopen_cpu_seconds": {
+      "control": 573.266885,
+      "candidate": 527.217516,
+      "delta": -46.049368999999956,
+      "delta_percent": -8.03279767328614
+    },
+    "native_plus_reopen_seconds": {
+      "control": 2891.0027547092177,
+      "candidate": 2850.0019616382197,
+      "delta": -41.00079307099804,
+      "delta_percent": -1.4182204774523588
+    },
+    "native_plus_reopen_cpu_seconds": {
+      "control": 53245.620745,
+      "candidate": 50858.404441,
+      "delta": -2387.2163040000014,
+      "delta_percent": -4.483404025718252
+    },
+    "sampled_native_plus_reopen_read_bytes": {
+      "control": 7447375851520,
+      "candidate": 7527285764096,
+      "delta": 79909912576,
+      "delta_percent": 1.0729942219807498
+    },
+    "sampled_native_plus_reopen_write_bytes": {
+      "control": 4879239032832,
+      "candidate": 4884546310144,
+      "delta": 5307277312,
+      "delta_percent": 0.10877264418258648
+    }
+  },
+  "separate_terminal_routing_comparisons": {
+    "native": {
+      "physical_memory_and_population": {
+        "physical_routes": {
+          "control": 5009994943,
+          "candidate": 5009998730,
+          "delta": 3787,
+          "delta_percent": 7.558889865144636e-05
+        },
+        "distinct_hashes": {
+          "control": 5077566606,
+          "candidate": 5077566606,
+          "delta": 0,
+          "delta_percent": 0.0
+        },
+        "bytes_without_fences": {
+          "control": 6632083856,
+          "candidate": 6414447008,
+          "delta": -217636848,
+          "delta_percent": -3.2815756363379744
+        },
+        "bytes_with_fences": {
+          "control": 7176884512,
+          "candidate": 6959277632,
+          "delta": -217606880,
+          "delta_percent": -3.032052133988694
+        },
+        "bpe_without_fences": {
+          "control": 10.590164551,
+          "candidate": 10.242632549,
+          "delta": -0.34753200200000123,
+          "delta_percent": -3.2816487442320685
+        },
+        "fence_bpe_physical": {
+          "control": 0.869942045,
+          "candidate": 0.869989241,
+          "delta": 4.719599999991608e-05,
+          "delta_percent": 0.005425188984853335
+        },
+        "bpe_with_fences": {
+          "control": 11.460106597,
+          "candidate": 11.11262179,
+          "delta": -0.34748480699999895,
+          "delta_percent": -3.0321254349498172
+        },
+        "rinne_rss_bytes": {
+          "control": 5481680896,
+          "candidate": 5838671872,
+          "delta": 356990976,
+          "delta_percent": 6.512436290490697
+        },
+        "topology_allocation_bytes": {
+          "control": 1150402960,
+          "candidate": 575775136,
+          "delta": -574627824,
+          "delta_percent": -49.9501343424916
+        },
+        "buffer_cap_bytes": {
+          "control": 4765271488,
+          "candidate": 5390544928,
+          "delta": 625273440,
+          "delta_percent": 13.12146520034747
+        },
+        "chunk_segment_allocation_bytes": {
+          "control": 1141964800,
+          "candidate": 571539456,
+          "delta": -570425344,
+          "delta_percent": -49.951219512195124
+        }
+      },
+      "query_fpr": {
+        "control": 0.035763,
+        "candidate": 0.035763,
+        "delta": 0.0,
+        "delta_percent": 0.0
+      },
+      "native_gap_filled_by_reopen": false
+    },
+    "reopen": {
+      "physical_memory_and_population": {
+        "physical_routes": {
+          "control": 5009994943,
+          "candidate": 5009998730,
+          "delta": 3787,
+          "delta_percent": 7.558889865144636e-05
+        },
+        "distinct_hashes": {
+          "control": 5077566606,
+          "candidate": 5077566606,
+          "delta": 0,
+          "delta_percent": 0.0
+        },
+        "bytes_without_fences": {
+          "control": 6215516560,
+          "candidate": 6119360912,
+          "delta": -96155648,
+          "delta_percent": -1.5470258517017
+        },
+        "bytes_with_fences": {
+          "control": 6760589696,
+          "candidate": 6664299008,
+          "delta": -96290688,
+          "delta_percent": -1.4242942158872895
+        },
+        "bpe_without_fences": {
+          "control": 9.924986561,
+          "candidate": 9.771437067,
+          "delta": -0.15354949399999995,
+          "delta_percent": -1.5471002711819226
+        },
+        "fence_bpe_physical": {
+          "control": 0.870377144,
+          "candidate": 0.870160853,
+          "delta": -0.00021629099999997958,
+          "delta_percent": -0.024850261922770844
+        },
+        "bpe_with_fences": {
+          "control": 10.795363705,
+          "candidate": 10.64159792,
+          "delta": -0.15376578499999916,
+          "delta_percent": -1.4243687308912123
+        },
+        "rinne_rss_bytes": {
+          "control": 5063020544,
+          "candidate": 5542543360,
+          "delta": 479522816,
+          "delta_percent": 9.471081774856028
+        },
+        "topology_allocation_bytes": {
+          "control": 1152496016,
+          "candidate": 576817552,
+          "delta": -575678464,
+          "delta_percent": -49.95058169467893
+        },
+        "buffer_cap_bytes": {
+          "control": 4765271488,
+          "candidate": 5390544928,
+          "delta": 625273440,
+          "delta_percent": 13.12146520034747
+        },
+        "chunk_segment_allocation_bytes": {
+          "control": 1141964800,
+          "candidate": 571539456,
+          "delta": -570425344,
+          "delta_percent": -49.951219512195124
+        }
+      },
+      "query_fpr": {
+        "control": 0.035763,
+        "candidate": 0.035763,
+        "delta": 0.0,
+        "delta_percent": 0.0
+      },
+      "native_gap_filled_by_reopen": false
+    }
+  },
+  "latency_comparison_us": {
+    "INSERT": {
+      "Avg": {
+        "control": 2.34,
+        "candidate": 2.49,
+        "delta": 0.15000000000000036,
+        "delta_percent": 6.410256410256432
+      },
+      "90": {
+        "control": 3.02,
+        "candidate": 3.02,
+        "delta": 0.0,
+        "delta_percent": 0.0
+      },
+      "99": {
+        "control": 9.54,
+        "candidate": 9.69,
+        "delta": 0.15000000000000036,
+        "delta_percent": 1.572327044025168
+      },
+      "99.9": {
+        "control": 22.51,
+        "candidate": 22.16,
+        "delta": -0.3500000000000014,
+        "delta_percent": -1.5548645046645992
+      },
+      "99.99": {
+        "control": 87.42,
+        "candidate": 91.65,
+        "delta": 4.230000000000004,
+        "delta_percent": 4.8387096774193505
+      },
+      "Max": {
+        "control": 17317.89,
+        "candidate": 25542.65,
+        "delta": 8224.760000000002,
+        "delta_percent": 47.492852766705425
+      }
+    },
+    "SCAN": {
+      "Avg": {
+        "control": 604.53,
+        "candidate": 616.56,
+        "delta": 12.029999999999973,
+        "delta_percent": 1.989975683588896
+      },
+      "90": {
+        "control": 967.68,
+        "candidate": 985.6,
+        "delta": 17.920000000000073,
+        "delta_percent": 1.85185185185186
+      },
+      "99": {
+        "control": 3735.55,
+        "candidate": 3706.88,
+        "delta": -28.670000000000073,
+        "delta_percent": -0.7674907309499268
+      },
+      "99.9": {
+        "control": 13172.74,
+        "candidate": 13205.5,
+        "delta": 32.76000000000022,
+        "delta_percent": 0.24869541188849986
+      },
+      "99.99": {
+        "control": 29917.18,
+        "candidate": 28377.09,
+        "delta": -1540.0900000000001,
+        "delta_percent": -5.147844816924585
+      },
+      "Max": {
+        "control": 215089.15,
+        "candidate": 215482.37,
+        "delta": 393.22000000000116,
+        "delta_percent": 0.18281721788384608
+      }
+    }
+  },
+  "control": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+    "summary": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+      "kind": "kv",
+      "phases": {
+        "load": {
+          "seconds": 1460.92,
+          "operations": 5000000000.0,
+          "ops_s": 3422500.0
+        },
+        "run": {
+          "seconds": 1259.04,
+          "operations": 200000000.0,
+          "ops_s": 158851.0,
+          "cleanup_seconds": 5.4477
+        }
+      },
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap",
+      "final_latency_line": "[INSERT: Count=9994943 Max=17317.89 Min=0.25 Avg=2.34 90=3.02 99=9.54 99.9=22.51 99.99=87.42] [SCAN: Count=190005057 Max=215089.15 Min=6.10 Avg=604.53 90=967.68 99=3735.55 99.9=13172.74 99.99=29917.18]",
+      "peak_rss_kib": 8539288,
+      "exit_status": 0,
+      "axiom-ycsb-read-failures": {
+        "not_found": "0",
+        "get_error": "0",
+        "decode_error": "0"
+      },
+      "axiom-scan": {
+        "phase": "foreground",
+        "scans": "190005057",
+        "items": "9594517900",
+        "adapter_scans": "190005057",
+        "adapter_items": "9594517900",
+        "items_per_scan": "50.50",
+        "pages_per_scan": "6.13",
+        "pages_decoded_per_scan": "5.85",
+        "waves_per_scan": "1.35",
+        "bytes_per_scan": "25117.39",
+        "runs_per_scan": "4.03",
+        "deferred_runs": "15436730",
+        "resumed_runs": "15",
+        "memtable_items_per_scan": "0.00",
+        "disk_items_per_scan": "50.49",
+        "memtable_cursors_per_scan": "57.55",
+        "tail_records_per_scan": "99.70",
+        "index_builds": "21461330",
+        "scan_errors": "0",
+        "db_errors": "0",
+        "decode_errors": "0",
+        "admission_rate": "0",
+        "admission_requests": "0",
+        "admission_wait_ns": "0",
+        "admission_up": "0",
+        "admission_down": "0",
+        "cache_pages_per_scan": "1.86"
+      },
+      "axiom-routing-memory": {
+        "bytes": "6632083856",
+        "bytes_without_fences": "6632083856",
+        "physical_accounting_valid": "1",
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": "5481680896",
+        "topology_allocation_bytes": "1150402960",
+        "topology_malloc_allocation_bytes": "8438160",
+        "route_scratch_reserved_bytes": "0",
+        "route_scratch_reserved_peak_bytes": "278965304",
+        "route_map_debt_reserved_bytes": "0",
+        "route_map_debt_reserved_peak_bytes": "194060926",
+        "route_map_transient_reserved_bytes": "0",
+        "route_map_transient_reserved_peak_bytes": "1268356",
+        "route_gate_reserved_bytes": "0",
+        "route_gate_reserved_peak_bytes": "328867371",
+        "map_reservations_in_numerator": "0",
+        "chunk_segment_requested_bytes": "1141964800",
+        "chunk_segment_allocation_bytes": "1141964800",
+        "chunk_segment_allocator_overhead_bytes": "0",
+        "chunk_directory_requested_bytes": "16448",
+        "chunk_directory_allocation_bytes": "16640",
+        "chunk_directory_allocator_overhead_bytes": "192",
+        "lock_requested_bytes": "8421376",
+        "lock_allocation_bytes": "8421520",
+        "lock_allocator_overhead_bytes": "144",
+        "migration_authority_requested_bytes": "0",
+        "migration_authority_allocation_bytes": "0",
+        "migration_authority_allocator_overhead_bytes": "0",
+        "migration_retirement_requested_bytes": "0",
+        "migration_retirement_allocation_bytes": "0",
+        "migration_retirement_allocator_overhead_bytes": "0",
+        "migration_old_segments_detached": "0",
+        "migration_old_segment_bytes_detached": "0",
+        "logical_route_allocation_bytes": "5915657664",
+        "logical_fence_bytes": "531100446",
+        "fence_encoded_bytes": "499562893",
+        "fence_overhead_bytes": "31537553",
+        "fence_inter_chunk_bytes": "786759",
+        "fence_pointer_bytes": "0",
+        "fence_bitmap_bytes": "23406418",
+        "fence_sstable_id_bytes": "91456",
+        "fence_chunk_struct_bytes": "7252920",
+        "fence_chunks": "181323",
+        "fence_buckets": "6",
+        "bucket_metadata_requested_bytes": "537542001",
+        "bucket_metadata_usable_bytes": "541899288",
+        "bucket_metadata_allocation_bytes": "544800656",
+        "bucket_metadata_allocations": "362671",
+        "bucket_metadata_fence_image_requested_bytes": "501648984",
+        "bucket_metadata_fence_image_usable_bytes": "502409160",
+        "bucket_metadata_fence_image_allocation_bytes": "503859744",
+        "bucket_metadata_unique_fence_images": "181323",
+        "run_metadata_io_allocation_bytes": "0",
+        "bytes_with_fences": "7176884512",
+        "physical_routes": "5009994943",
+        "distinct_hashes": "5077566606",
+        "bpe_physical_route": "10.590164551",
+        "bpe_without_fences": "10.590164551",
+        "fence_bpe_physical": "0.869942045",
+        "logical_fence_bits_per_route": "0.848065440",
+        "bpe_with_fences": "11.460106597",
+        "buffer_used_bytes": "4696833290",
+        "buffer_cap_bytes": "4765271488",
+        "table_bytes": "1141964800",
+        "segment_slack_bytes": "0",
+        "lock_bytes": "8421376",
+        "duplicate_entries": "0",
+        "fences_included": "0",
+        "paired_fence_accounting": "1",
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": "0",
+        "migration_walk_flips": "0"
+      },
+      "axiom-routing-fpr": {
+        "negative_probes": "1000000",
+        "queries_with_candidate": "35763",
+        "false_candidates": "36413",
+        "query_fpr": "0.035763000",
+        "mean_false_candidates": "0.036413000"
+      },
+      "axiom-tiers": {
+        "phase": "foreground",
+        "runs_per_tier": "1,0,1,0,2,1",
+        "total": "5",
+        "idle_folds": "7",
+        "idle_l0_closes": "6"
+      },
+      "axiom-storage": {
+        "phase": "settled",
+        "capacity_bytes": "2199023255552",
+        "usable_bytes": "2198753771520",
+        "allocated_bytes": "981661122560",
+        "peak_allocated_bytes": "1389077987328",
+        "reserved_bytes": "269484032",
+        "peak_occupied_bytes": "1389347471360",
+        "peak_scope": "mount_lifetime",
+        "logical_bytes": "977216281308",
+        "retired_pinned_bytes": "0",
+        "files": "28805",
+        "extent_map_bytes": "38643952",
+        "write_tail_bytes": "0",
+        "catalog_commits": "258532",
+        "catalog_checkpoints": "32"
+      },
+      "axiom-wal-sync": {
+        "requests": "0",
+        "completions": "0",
+        "busy_skips": "0",
+        "errors": "0",
+        "busy": "0"
+      },
+      "errors": [],
+      "sharing_validation": {
+        "state": "PASS",
+        "sampled_memory": {
+          "validation": "PASS",
+          "sharing_exercised": true,
+          "obligatory_floor_bytes": 65536,
+          "pipeline_limit_bytes": 637534208,
+          "foreground": {
+            "phase": "foreground",
+            "budget_mb": "242",
+            "floor_bytes": "65536",
+            "elastic_bytes": "254607360",
+            "elastic_peak_bytes": "318259200",
+            "elastic_control_bytes": "9336",
+            "elastic_grows": "2646",
+            "elastic_shrinks": "2406",
+            "target_bytes": "254803968",
+            "write_headroom_bytes": "0",
+            "fill_bps": "34577",
+            "drain_bps": "0",
+            "slots": "61456",
+            "resident": "61456",
+            "hits": "353967466",
+            "misses": "559774613",
+            "hit_rate": "0.39",
+            "inserts": "1610371759",
+            "evictions": "1610238871",
+            "drops": "71440"
+          },
+          "samples": 3602,
+          "sampled_peak_loan_bytes": 299163648,
+          "charged_peak_loan_bytes": 318259200,
+          "sampled_joint_peak_bytes": 637534208,
+          "write_reclaims": 18,
+          "write_reclaim_ns": 237807783,
+          "terminal_cache_bytes": 0,
+          "terminal_memtable_bytes": 0
+        },
+        "wal_disabled": true,
+        "wal_sync": {
+          "requests": "0",
+          "completions": "0",
+          "busy_skips": "0",
+          "errors": "0",
+          "busy": "0"
+        },
+        "wal_io": [
+          {
+            "class": "wal-wr",
+            "ops": "0",
+            "bytes": "0",
+            "busy_ns": "0",
+            "inflight": "0"
+          },
+          {
+            "class": "wal-fsync",
+            "ops": "0",
+            "bytes": "0",
+            "busy_ns": "0",
+            "inflight": "0"
+          }
+        ],
+        "sharing_enabled": true,
+        "sharing_exercised": true,
+        "configuration": {
+          "floor_bytes": "65536",
+          "elastic_slab_bytes": "1060864",
+          "elastic_control_bytes": "9336",
+          "idle_tail_policy": "drain",
+          "sample_ms": "250",
+          "growth_confirmations": "4"
+        },
+        "memory": {
+          "immutable_sets_peak": "4",
+          "immutable_sets_now": "0",
+          "queued_sets_now": "0",
+          "set_capacity_bytes": "382730240",
+          "pipeline_budget_bytes": "637534208",
+          "resident_pipeline_budget_bytes": "637534208",
+          "compaction_workspace_budget_bytes": "0",
+          "min_set_reservation_bytes": "127401984",
+          "reserved_bytes_now": "0",
+          "reserved_bytes_peak": "637534208",
+          "cache_reserved_bytes": "0",
+          "cache_peak_reserved_bytes": "318259200",
+          "cache_reclaims": "18",
+          "cache_reclaim_ns": "237807783",
+          "live_reservations_now": "0",
+          "live_reservations_peak": "5",
+          "last_set_reservation_bytes": "127401984",
+          "minimum_grant_bytes": "127401984",
+          "maximum_grant_bytes": "382730240",
+          "grant_count": "8530",
+          "shrunk_grant_count": "8529",
+          "reservation_wait_count": "1775",
+          "reservation_wait_ns": "76894634434",
+          "compaction_workspace_reserved_bytes": "0",
+          "compaction_workspace_peak_reserved_bytes": "0",
+          "compaction_workspace_live_reservations": "0",
+          "compaction_workspace_peak_live_reservations": "0",
+          "compaction_workspace_pending_bytes": "0",
+          "compaction_workspace_grant_count": "0",
+          "compaction_workspace_wait_count": "0",
+          "compaction_workspace_wait_ns": "0",
+          "compaction_workspace_cancel_count": "0"
+        },
+        "foreground_cache": {
+          "phase": "foreground",
+          "budget_mb": "242",
+          "floor_bytes": "65536",
+          "elastic_bytes": "254607360",
+          "elastic_peak_bytes": "318259200",
+          "elastic_control_bytes": "9336",
+          "elastic_grows": "2646",
+          "elastic_shrinks": "2406",
+          "target_bytes": "254803968",
+          "write_headroom_bytes": "0",
+          "fill_bps": "34577",
+          "drain_bps": "0",
+          "slots": "61456",
+          "resident": "61456",
+          "hits": "353967466",
+          "misses": "559774613",
+          "hit_rate": "0.39",
+          "inserts": "1610371759",
+          "evictions": "1610238871",
+          "drops": "71440"
+        },
+        "coverage": "Constructor configuration, foreground counters, terminal budget counters and the unchanged September validator over 250 ms memory samples."
+      },
+      "workload": "E",
+      "records": 5000000000,
+      "operation_counts": {
+        "INSERT": 9994943,
+        "SCAN": 190005057
+      },
+      "retained_allocated_bytes": 184707710976,
+      "wal": "off",
+      "acknowledgement": "WAL disabled during load and workload.",
+      "state": "PASS",
+      "reopen": "PASS",
+      "retained_files_unchanged": true
+    },
+    "native": {
+      "returncode": 0,
+      "elapsed_seconds": 2726.001606767997,
+      "user_seconds": 44754.342556,
+      "system_seconds": 7918.011304,
+      "peak_rss_kib": 8539288,
+      "collector": "os.wait4",
+      "minor_faults": 793827975,
+      "major_faults": 0,
+      "voluntary_context_switches": 1058722471,
+      "involuntary_context_switches": 28496859
+    },
+    "reopen": {
+      "returncode": 0,
+      "elapsed_seconds": 165.00114794122055,
+      "user_seconds": 561.447691,
+      "system_seconds": 11.819194,
+      "peak_rss_kib": 7656392,
+      "collector": "os.wait4",
+      "minor_faults": 5709521,
+      "major_faults": 0,
+      "voluntary_context_switches": 143796,
+      "involuntary_context_switches": 1702
+    },
+    "status": {
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-e5b-pipeline-profile-v32.service",
+      "controller_pid": 2509779,
+      "started_utc": "2026-10-23T04:19:47Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-23T05:08:27Z"
+    },
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-pipeline-profile-v32-completed.tar.gz",
+      "sha256": "6e14a11b93a13316d632c232a8a8604cdd7a97a0d5e84e33d1f4a9914312a9fc",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b"
+    },
+    "deletion": {
+      "state": "PASS",
+      "namespace": "axiom-ycsb-e5b-pipeline-profile-v32.20261023",
+      "removed_entries": 22895,
+      "other_files_unchanged": true,
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-pipeline-profile-v32-completed.tar.gz",
+        "sha256": "6e14a11b93a13316d632c232a8a8604cdd7a97a0d5e84e33d1f4a9914312a9fc",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b"
+      }
+    },
+    "configuration": {
+      "wal": "disabled",
+      "storage_backend": "raw",
+      "storage_path": "/dev/nvme2n1",
+      "align_small_records": 1,
+      "wal_max_bytes": 65536,
+      "wal_max_entries": 1000,
+      "memtable_shards": 32,
+      "adaptive_memtable_shards": 1,
+      "memtable_bytes_per_shard": 11960320,
+      "memtable_pipeline_budget_bytes": 637534208,
+      "resident_pipeline_budget_bytes": 0,
+      "expected_entry_bytes": 128,
+      "adaptive_memtable_bytes": 0,
+      "max_immutable_sets": 4,
+      "l0_max_generations": 4,
+      "l0_full_speed_generations": 2,
+      "delayed_write_bps": 33554432,
+      "flush_slowdown_sets": 2,
+      "flush_stop_sets": 4,
+      "flush_threads": 8,
+      "flush_sort_threads": "auto",
+      "compaction_threads": 4,
+      "merge_partitions": 2,
+      "lsm_k": 8,
+      "lsm_k_l0": 8,
+      "lsm_k_general": 8,
+      "rolling_bottom": 1,
+      "fused_l0_promotion": 0,
+      "coalesced_l0_flush": 0,
+      "trl_initial_bsp": 24,
+      "trl_initial_lookahead": 8,
+      "trl_governor_fill": 0.785,
+      "trl_governor_fpr": 0.05,
+      "trl_governor_poll_ms": 100,
+      "malloc_arena_max": 16,
+      "lazy_segments": 1,
+      "memory_sample_ms": 250,
+      "memory_sampler": "pagemap"
+    },
+    "latency_us": {
+      "INSERT": {
+        "Count": 9994943,
+        "Max": 17317.89,
+        "Min": 0.25,
+        "Avg": 2.34,
+        "90": 3.02,
+        "99": 9.54,
+        "99.9": 22.51,
+        "99.99": 87.42
+      },
+      "SCAN": {
+        "Count": 190005057,
+        "Max": 215089.15,
+        "Min": 6.1,
+        "Avg": 604.53,
+        "90": 967.68,
+        "99": 3735.55,
+        "99.9": 13172.74,
+        "99.99": 29917.18
+      }
+    },
+    "resources": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/resources.jsonl",
+      "first_utc": "2026-10-23T04:19:51Z",
+      "last_utc": "2026-10-23T05:05:16Z",
+      "covered_seconds": 2724.999895067,
+      "read_bytes": 7380054913024,
+      "write_bytes": 4879122870272,
+      "cpu_seconds": 52671.8,
+      "scope": "Device-wide counters between retained first/last samples; omit subsecond startup/tail beyond coverage. CPU is sampled, use wait4 for exact whole-process CPU."
+    },
+    "reopen_resources": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/reopen-resources.jsonl",
+      "first_utc": "2026-10-23T05:05:26Z",
+      "last_utc": "2026-10-23T05:08:10Z",
+      "covered_seconds": 164.000319003,
+      "read_bytes": 67320938496,
+      "write_bytes": 116162560,
+      "cpu_seconds": 572.42,
+      "scope": "Device-wide counters between retained first/last samples; omit subsecond startup/tail beyond coverage. CPU is sampled, use wait4 for exact whole-process CPU."
+    },
+    "memory": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/memory-samples.tsv",
+      "terminal": {
+        "sequence": 3603,
+        "unix_ms": 1792731913736,
+        "elapsed_ms": 2721749,
+        "capture_ms": 216,
+        "label": "settled",
+        "vmrss_before_kib": 7430880,
+        "vmrss_after_kib": 7430880,
+        "vmhwm_kib": 8539288,
+        "physical_rss_kib": 7430876,
+        "rinne_total_rss_kib": 5353204,
+        "axiom_named_total_rss_kib": 1115200,
+        "axiom_trl_topology_rss_kib": 1115200,
+        "glibc_arena_total_rss_kib": 928864,
+        "file_backed_rss_kib": 9348,
+        "special_rss_kib": 16,
+        "malloc_arena": 1427451904,
+        "malloc_inuse": 623935456,
+        "malloc_free": 803516448,
+        "malloc_arena_vma_gap_bytes": 0,
+        "malloc_arena_vma_exact": 1,
+        "cache_pipeline_reserved_now": 0,
+        "memtable_reserved_now": 0,
+        "full_details_valid": 1,
+        "routing_buffer_cap_bytes": 4765271488,
+        "routing_chunk_segment_allocation_bytes": 1141964800,
+        "routing_topology_allocation_bytes": 1150402960,
+        "routing_bucket_metadata_allocation_bytes": 544800656,
+        "routing_physical_routes": 5009994943,
+        "routing_entries": 5009994943,
+        "routing_migrating": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "other_disjoint_physical_rss_kib": 24244
+      },
+      "maximum_classified_physical_sample": {
+        "sequence": 2453,
+        "unix_ms": 1792730703192,
+        "elapsed_ms": 1511205,
+        "capture_ms": 378,
+        "label": "periodic",
+        "vmrss_before_kib": 8399396,
+        "vmrss_after_kib": 8381392,
+        "vmhwm_kib": 8539288,
+        "physical_rss_kib": 8434516,
+        "rinne_total_rss_kib": 5561732,
+        "axiom_named_total_rss_kib": 1544596,
+        "axiom_trl_topology_rss_kib": 1395360,
+        "glibc_arena_total_rss_kib": 981912,
+        "file_backed_rss_kib": 9348,
+        "special_rss_kib": 784,
+        "malloc_arena": 1212153856,
+        "malloc_inuse": 910773968,
+        "malloc_free": 301379888,
+        "malloc_arena_vma_gap_bytes": 19132416,
+        "malloc_arena_vma_exact": 0,
+        "cache_pipeline_reserved_now": 254607360,
+        "memtable_reserved_now": 382730240,
+        "full_details_valid": 0,
+        "routing_buffer_cap_bytes": 5012875664,
+        "routing_chunk_segment_allocation_bytes": 1428848640,
+        "routing_topology_allocation_bytes": 1443603952,
+        "routing_bucket_metadata_allocation_bytes": 644374688,
+        "routing_physical_routes": 5011163784,
+        "routing_entries": 5011163784,
+        "routing_migrating": 1,
+        "routing_staging_entries": 1567492128,
+        "routing_retiring_entries": 876268660,
+        "other_disjoint_physical_rss_kib": 336144
+      }
+    },
+    "reopen_memory": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/reopen-memory-samples.tsv",
+      "terminal": {
+        "sequence": 4,
+        "unix_ms": 1792732088179,
+        "elapsed_ms": 1804,
+        "capture_ms": 153,
+        "label": "settled",
+        "vmrss_before_kib": 6680088,
+        "vmrss_after_kib": 6680088,
+        "vmhwm_kib": 7656392,
+        "physical_rss_kib": 6680056,
+        "rinne_total_rss_kib": 4944356,
+        "axiom_named_total_rss_kib": 1115200,
+        "axiom_trl_topology_rss_kib": 1115200,
+        "glibc_arena_total_rss_kib": 605192,
+        "file_backed_rss_kib": 9292,
+        "special_rss_kib": 16,
+        "malloc_arena": 658415616,
+        "malloc_inuse": 614498128,
+        "malloc_free": 43917488,
+        "malloc_arena_vma_gap_bytes": 0,
+        "malloc_arena_vma_exact": 1,
+        "cache_pipeline_reserved_now": 0,
+        "memtable_reserved_now": 0,
+        "full_details_valid": 1,
+        "routing_buffer_cap_bytes": 4765271488,
+        "routing_chunk_segment_allocation_bytes": 1141964800,
+        "routing_topology_allocation_bytes": 1152496016,
+        "routing_bucket_metadata_allocation_bytes": 545073136,
+        "routing_physical_routes": 5009994943,
+        "routing_entries": 5009994943,
+        "routing_migrating": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "other_disjoint_physical_rss_kib": 6000
+      },
+      "maximum_classified_physical_sample": {
+        "sequence": 0,
+        "unix_ms": 1792732086805,
+        "elapsed_ms": 431,
+        "capture_ms": 160,
+        "label": "periodic",
+        "vmrss_before_kib": 6755860,
+        "vmrss_after_kib": 6755860,
+        "vmhwm_kib": 7656392,
+        "physical_rss_kib": 6755860,
+        "rinne_total_rss_kib": 4944356,
+        "axiom_named_total_rss_kib": 1156160,
+        "axiom_trl_topology_rss_kib": 1115200,
+        "glibc_arena_total_rss_kib": 639584,
+        "file_backed_rss_kib": 9292,
+        "special_rss_kib": 16,
+        "malloc_arena": 658546688,
+        "malloc_inuse": 614667584,
+        "malloc_free": 43879104,
+        "malloc_arena_vma_gap_bytes": 0,
+        "malloc_arena_vma_exact": 1,
+        "cache_pipeline_reserved_now": 0,
+        "memtable_reserved_now": 510132224,
+        "full_details_valid": 0,
+        "routing_buffer_cap_bytes": 4765271488,
+        "routing_chunk_segment_allocation_bytes": 1141964800,
+        "routing_topology_allocation_bytes": 1152496016,
+        "routing_bucket_metadata_allocation_bytes": 545073136,
+        "routing_physical_routes": 5009994943,
+        "routing_entries": 5009994943,
+        "routing_migrating": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "other_disjoint_physical_rss_kib": 6452
+      }
+    },
+    "native_routing_memory": [
+      {
+        "line_number": 338340,
+        "bytes": 6632083856,
+        "bytes_without_fences": 6632083856,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 5481680896,
+        "topology_allocation_bytes": 1150402960,
+        "topology_malloc_allocation_bytes": 8438160,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 278965304,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 194060926,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 1268356,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 328867371,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 1141964800,
+        "chunk_segment_allocation_bytes": 1141964800,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 16448,
+        "chunk_directory_allocation_bytes": 16640,
+        "chunk_directory_allocator_overhead_bytes": 192,
+        "lock_requested_bytes": 8421376,
+        "lock_allocation_bytes": 8421520,
+        "lock_allocator_overhead_bytes": 144,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 5915657664,
+        "logical_fence_bytes": 531100446,
+        "fence_encoded_bytes": 499562893,
+        "fence_overhead_bytes": 31537553,
+        "fence_inter_chunk_bytes": 786759,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 23406418,
+        "fence_sstable_id_bytes": 91456,
+        "fence_chunk_struct_bytes": 7252920,
+        "fence_chunks": 181323,
+        "fence_buckets": 6,
+        "bucket_metadata_requested_bytes": 537542001,
+        "bucket_metadata_usable_bytes": 541899288,
+        "bucket_metadata_allocation_bytes": 544800656,
+        "bucket_metadata_allocations": 362671,
+        "bucket_metadata_fence_image_requested_bytes": 501648984,
+        "bucket_metadata_fence_image_usable_bytes": 502409160,
+        "bucket_metadata_fence_image_allocation_bytes": 503859744,
+        "bucket_metadata_unique_fence_images": 181323,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 7176884512,
+        "physical_routes": 5009994943,
+        "distinct_hashes": 5077566606,
+        "bpe_physical_route": 10.590164551,
+        "bpe_without_fences": 10.590164551,
+        "fence_bpe_physical": 0.869942045,
+        "logical_fence_bits_per_route": 0.84806544,
+        "bpe_with_fences": 11.460106597,
+        "buffer_used_bytes": 4696833290,
+        "buffer_cap_bytes": 4765271488,
+        "table_bytes": 1141964800,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 8421376,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    ],
+    "native_routing_fpr": [
+      {
+        "line_number": 338350,
+        "negative_probes": 1000000,
+        "queries_with_candidate": 35763,
+        "false_candidates": 36413,
+        "query_fpr": 0.035763,
+        "mean_false_candidates": 0.036413
+      }
+    ],
+    "native_routing_levels": [
+      {
+        "line_number": 338341,
+        "level": 0,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 338342,
+        "level": 1,
+        "entries": 628773,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 338343,
+        "level": 2,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 338344,
+        "level": 3,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 338345,
+        "level": 4,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 338346,
+        "level": 5,
+        "entries": 3470686,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 338347,
+        "level": 6,
+        "entries": 0,
+        "bsp": 23,
+        "lookahead": 14,
+        "contract_k": 37,
+        "packed_bpe": 18,
+        "value_width_min": 14,
+        "value_width_max": 14,
+        "chunks": 8192
+      },
+      {
+        "line_number": 338348,
+        "level": 7,
+        "entries": 2440793628,
+        "bsp": 32,
+        "lookahead": 5,
+        "contract_k": 37,
+        "packed_bpe": 8,
+        "value_width_min": 5,
+        "value_width_max": 5,
+        "chunks": 4194304
+      },
+      {
+        "line_number": 338349,
+        "level": 8,
+        "entries": 2565101856,
+        "bsp": 32,
+        "lookahead": 5,
+        "contract_k": 37,
+        "packed_bpe": 7,
+        "value_width_min": 5,
+        "value_width_max": 5,
+        "chunks": 4194304
+      }
+    ],
+    "native_routing_final": [],
+    "reopen_routing_memory": [
+      {
+        "line_number": 278,
+        "bytes": 6215516560,
+        "bytes_without_fences": 6215516560,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 5063020544,
+        "topology_allocation_bytes": 1152496016,
+        "topology_malloc_allocation_bytes": 10531216,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 7450024,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 895346,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 14144,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 8358938,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 1141964800,
+        "chunk_segment_allocation_bytes": 1141964800,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 20528,
+        "chunk_directory_allocation_bytes": 20736,
+        "chunk_directory_allocator_overhead_bytes": 208,
+        "lock_requested_bytes": 10510336,
+        "lock_allocation_bytes": 10510480,
+        "lock_allocator_overhead_bytes": 144,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 5917746624,
+        "logical_fence_bytes": 531103372,
+        "fence_encoded_bytes": 499564256,
+        "fence_overhead_bytes": 31539116,
+        "fence_inter_chunk_bytes": 786753,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 23408107,
+        "fence_sstable_id_bytes": 91456,
+        "fence_chunk_struct_bytes": 7252800,
+        "fence_chunks": 181320,
+        "fence_buckets": 5,
+        "bucket_metadata_requested_bytes": 537543068,
+        "bucket_metadata_usable_bytes": 542171848,
+        "bucket_metadata_allocation_bytes": 545073136,
+        "bucket_metadata_allocations": 362661,
+        "bucket_metadata_fence_image_requested_bytes": 501650312,
+        "bucket_metadata_fence_image_usable_bytes": 502598736,
+        "bucket_metadata_fence_image_allocation_bytes": 504049296,
+        "bucket_metadata_unique_fence_images": 181320,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 6760589696,
+        "physical_routes": 5009994943,
+        "distinct_hashes": 5077566606,
+        "bpe_physical_route": 9.924986561,
+        "bpe_without_fences": 9.924986561,
+        "fence_bpe_physical": 0.870377144,
+        "logical_fence_bits_per_route": 0.848070113,
+        "bpe_with_fences": 10.795363705,
+        "buffer_used_bytes": 4696833290,
+        "buffer_cap_bytes": 4765271488,
+        "table_bytes": 1141964800,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 10510336,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    ],
+    "reopen_routing_fpr": [
+      {
+        "line_number": 288,
+        "negative_probes": 1000000,
+        "queries_with_candidate": 35763,
+        "false_candidates": 36413,
+        "query_fpr": 0.035763,
+        "mean_false_candidates": 0.036413
+      }
+    ],
+    "reopen_routing_levels": [
+      {
+        "line_number": 279,
+        "level": 0,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 280,
+        "level": 1,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 281,
+        "level": 2,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 282,
+        "level": 3,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 283,
+        "level": 4,
+        "entries": 628773,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 284,
+        "level": 5,
+        "entries": 3470686,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 285,
+        "level": 6,
+        "entries": 0,
+        "bsp": 31,
+        "lookahead": 6,
+        "contract_k": 37,
+        "packed_bpe": 10,
+        "value_width_min": 6,
+        "value_width_max": 6,
+        "chunks": 2097152
+      },
+      {
+        "line_number": 286,
+        "level": 7,
+        "entries": 2440793628,
+        "bsp": 32,
+        "lookahead": 5,
+        "contract_k": 37,
+        "packed_bpe": 8,
+        "value_width_min": 5,
+        "value_width_max": 5,
+        "chunks": 4194304
+      },
+      {
+        "line_number": 287,
+        "level": 8,
+        "entries": 2565101856,
+        "bsp": 32,
+        "lookahead": 5,
+        "contract_k": 37,
+        "packed_bpe": 7,
+        "value_width_min": 5,
+        "value_width_max": 5,
+        "chunks": 4194304
+      }
+    ],
+    "reopen_tiers": [
+      {
+        "line_number": 210,
+        "phase": "commit-remove-fragments",
+        "runs_per_tier": "2,0,1,0,2,1",
+        "total": 6,
+        "idle_folds": "0[axiom-phase",
+        "begin_unix_us": 1792732086434054,
+        "end_unix_us": 1792732086434058,
+        "end_mono_us": 3142488226658,
+        "elapsed_us": 4,
+        "subject": "bucket-39",
+        "bytes": 0
+      }
+    ],
+    "reopen_read_failures": [
+      {
+        "line_number": 206,
+        "not_found": 0,
+        "get_error": 0,
+        "decode_error": 0
+      }
+    ],
+    "reopen_governor_settle": [
+      {
+        "line_number": 264,
+        "state": "settled",
+        "waited_ms": 400,
+        "timeout_ms": 120000,
+        "routing_requires_reopen": 0
+      }
+    ],
+    "load_producer_counters": {
+      "cutoff_unix_seconds": 1792730651.92,
+      "completed_profiles": 8495,
+      "emitted_records": 4992515128,
+      "producer_cpu_seconds": 1422.055022599,
+      "producer_cpu_ns_per_emitted_record": 284.83739881398714,
+      "invalid_cpu_profiles": 0,
+      "malformed_profiles": 0,
+      "thread_sample_utc": "2026-10-23T04:44:11Z",
+      "sampled_process_cpu_seconds": 27280.73,
+      "sampled_thread_runtime_seconds_by_name": {
+        "ycsb": 10724.628225788001,
+        "axiom-flsort": 2497.533349469,
+        "axiom-cmp-io": 175.44553784,
+        "axiom-route": 6263.311554309,
+        "axiom-part": 5958.306117157988,
+        "axiom-lvload": 4.45087533,
+        "axiom-flush": 580.770274618,
+        "axiom-cmpct": 28.655625406,
+        "axiom-mtprep": 38.560846506,
+        "axiom-cache": 0.158535009,
+        "axiom-smooth": 0.097663978,
+        "axiom-pgwr": 374.018037917,
+        "iou-wrk-2509855": 164.27415541
+      },
+      "sampled_flsort_runtime_seconds": 2497.533349469,
+      "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+    },
+    "foreground_scan": {
+      "phase": "foreground",
+      "scans": 190005057,
+      "items": 9594517900,
+      "adapter_scans": 190005057,
+      "adapter_items": 9594517900,
+      "items_per_scan": 50.5,
+      "pages_per_scan": 6.13,
+      "pages_decoded_per_scan": 5.85,
+      "waves_per_scan": 1.35,
+      "bytes_per_scan": 25117.39,
+      "runs_per_scan": 4.03,
+      "deferred_runs": 15436730,
+      "resumed_runs": 15,
+      "memtable_items_per_scan": 0.0,
+      "disk_items_per_scan": 50.49,
+      "memtable_cursors_per_scan": 57.55,
+      "tail_records_per_scan": 99.7,
+      "index_builds": 21461330,
+      "scan_errors": 0,
+      "db_errors": 0,
+      "decode_errors": 0,
+      "admission_rate": 0,
+      "admission_requests": 0,
+      "admission_wait_ns": 0,
+      "admission_up": 0,
+      "admission_down": 0,
+      "cache_pages_per_scan": 1.86
+    },
+    "foreground_io_classes": {
+      "get-rd": {
+        "line_number": 334659,
+        "class": "get-rd",
+        "ops": 0,
+        "bytes": 0,
+        "busy_ns": 0,
+        "inflight": 0
+      },
+      "cmp-rd": {
+        "line_number": 334660,
+        "class": "cmp-rd",
+        "ops": 8088138,
+        "bytes": 4056843792384,
+        "busy_ns": 12053259751798,
+        "inflight": 0
+      },
+      "cmp-wr": {
+        "line_number": 334661,
+        "class": "cmp-wr",
+        "ops": 7021765,
+        "bytes": 3916941012992,
+        "busy_ns": 6409108218749,
+        "inflight": 0
+      },
+      "flu-wr": {
+        "line_number": 334662,
+        "class": "flu-wr",
+        "ops": 23210768,
+        "bytes": 760092033024,
+        "busy_ns": 11644857005878,
+        "inflight": 0
+      },
+      "wal-wr": {
+        "line_number": 334663,
+        "class": "wal-wr",
+        "ops": 0,
+        "bytes": 0,
+        "busy_ns": 0,
+        "inflight": 0
+      },
+      "wal-fsync": {
+        "line_number": 334664,
+        "class": "wal-fsync",
+        "ops": 0,
+        "bytes": 0,
+        "busy_ns": 0,
+        "inflight": 0
+      },
+      "scan-rd": {
+        "line_number": 334665,
+        "class": "scan-rd",
+        "ops": 196560935,
+        "bytes": 3322580815872,
+        "busy_ns": 86352060656883,
+        "inflight": 0
+      }
+    },
+    "sampled_phase_work": {
+      "load": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792729191.0,
+          1792730651.92
+        ],
+        "covered_unix_seconds": [
+          1792729191.0,
+          1792730651.92
+        ],
+        "covered_seconds": 1460.920000076294,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792729191.0,
+          1792729191.0
+        ],
+        "end_bracket": [
+          1792730651.0,
+          1792730652.0
+        ],
+        "cpu_seconds": 27288.982400684356,
+        "device_read_bytes": 3419866685200.25,
+        "device_write_bytes": 4216160198124.5
+      },
+      "E": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792730652.0,
+          1792731911.04
+        ],
+        "covered_unix_seconds": [
+          1792730652.0,
+          1792731911.04
+        ],
+        "covered_seconds": 1259.039999961853,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792730651.0,
+          1792730652.0
+        ],
+        "end_bracket": [
+          1792731911.0,
+          1792731912.0
+        ],
+        "cpu_seconds": 25377.143999958043,
+        "device_read_bytes": 3959924260864.0,
+        "device_write_bytes": 662650679787.0
+      },
+      "cleanup": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792731911.04,
+          1792731916.4877
+        ],
+        "covered_unix_seconds": [
+          1792731911.04,
+          1792731916.0
+        ],
+        "covered_seconds": 4.960000038146973,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.4876999855041504,
+        "start_bracket": [
+          1792731911.0,
+          1792731912.0
+        ],
+        "end_bracket": [
+          1792731915.0,
+          1792731916.0
+        ],
+        "cpu_seconds": 4.9560000419587595,
+        "device_read_bytes": 0.0,
+        "device_write_bytes": 10432021.0
+      }
+    },
+    "sampled_phase_rss": {
+      "load": {
+        "sample_count": 2401,
+        "max_sampled_physical_rss_kib": 8302756,
+        "max_sampled_vmrss_kib": 8498012,
+        "process_cumulative_hwm_at_last_phase_sample_kib": 8539288
+      },
+      "E": {
+        "sample_count": 1195,
+        "max_sampled_physical_rss_kib": 8434516,
+        "max_sampled_vmrss_kib": 8455516,
+        "process_cumulative_hwm_at_last_phase_sample_kib": 8539288
+      },
+      "cleanup": {
+        "sample_count": 6,
+        "max_sampled_physical_rss_kib": 7723228,
+        "max_sampled_vmrss_kib": 7722664,
+        "process_cumulative_hwm_at_last_phase_sample_kib": 8539288
+      }
+    },
+    "routing_samples_at_phase_end": {
+      "load": {
+        "nearest": {
+          "sequence": 2402,
+          "unix_ms": 1792730651802,
+          "elapsed_ms": 1459815,
+          "exact": 0,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 0,
+          "bucket_metadata_accounting_stable": 0,
+          "entries": 4996536072,
+          "accounting_entries": 4996536072,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 299191056,
+          "migrating": 1,
+          "bytes_without_fences": 7208119344,
+          "bytes_with_fences": 7787476336,
+          "bpe_without_fences": 11.5409863796,
+          "fence_bpe_physical": 0.9276138247,
+          "bpe_with_fences": 12.4686002043,
+          "rinne_rss_bytes": 6142033920,
+          "topology_allocation_bytes": 1055329840,
+          "buffer_cap_bytes": 5468493344,
+          "chunk_segment_allocation_bytes": 1044480000,
+          "attached_segments": 1875,
+          "useful_segments": 1875,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 10.4436425524,
+          "logical_fence_bits_per_route": 0.902673975532,
+          "offset_seconds": -0.11800003051757812
+        },
+        "latest_stable_at_or_before": {
+          "sequence": 2402,
+          "unix_ms": 1792730651802,
+          "elapsed_ms": 1459815,
+          "exact": 0,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 0,
+          "bucket_metadata_accounting_stable": 0,
+          "entries": 4996536072,
+          "accounting_entries": 4996536072,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 299191056,
+          "migrating": 1,
+          "bytes_without_fences": 7208119344,
+          "bytes_with_fences": 7787476336,
+          "bpe_without_fences": 11.5409863796,
+          "fence_bpe_physical": 0.9276138247,
+          "bpe_with_fences": 12.4686002043,
+          "rinne_rss_bytes": 6142033920,
+          "topology_allocation_bytes": 1055329840,
+          "buffer_cap_bytes": 5468493344,
+          "chunk_segment_allocation_bytes": 1044480000,
+          "attached_segments": 1875,
+          "useful_segments": 1875,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 10.4436425524,
+          "logical_fence_bits_per_route": 0.902673975532,
+          "offset_seconds": -0.11800003051757812
+        }
+      },
+      "E": {
+        "nearest": {
+          "sequence": 3598,
+          "unix_ms": 1792731911045,
+          "elapsed_ms": 2719057,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009927354,
+          "accounting_entries": 5009927354,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6630875536,
+          "bytes_with_fences": 7175662576,
+          "bpe_without_fences": 10.5883779424,
+          "fence_bpe_physical": 0.869932039338,
+          "bpe_with_fences": 11.4583099817,
+          "rinne_rss_bytes": 5480472576,
+          "topology_allocation_bytes": 1150402960,
+          "buffer_cap_bytes": 4765108304,
+          "chunk_segment_allocation_bytes": 1141964800,
+          "attached_segments": 2050,
+          "useful_segments": 2050,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.44603633867,
+          "logical_fence_bits_per_route": 0.848056281017,
+          "offset_seconds": 0.005000114440917969
+        },
+        "latest_stable_at_or_before": {
+          "sequence": 3597,
+          "unix_ms": 1792731910195,
+          "elapsed_ms": 2718208,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009927354,
+          "accounting_entries": 5009927354,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6630875536,
+          "bytes_with_fences": 7175662576,
+          "bpe_without_fences": 10.5883779424,
+          "fence_bpe_physical": 0.869932039338,
+          "bpe_with_fences": 11.4583099817,
+          "rinne_rss_bytes": 5480472576,
+          "topology_allocation_bytes": 1150402960,
+          "buffer_cap_bytes": 4765108304,
+          "chunk_segment_allocation_bytes": 1141964800,
+          "attached_segments": 2050,
+          "useful_segments": 2050,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.44603633867,
+          "logical_fence_bits_per_route": 0.848056281017,
+          "offset_seconds": -0.8450000286102295
+        }
+      },
+      "cleanup": {
+        "nearest": {
+          "sequence": 3601,
+          "unix_ms": 1792731913736,
+          "elapsed_ms": 2721749,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009994943,
+          "accounting_entries": 5009994943,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6632083856,
+          "bytes_with_fences": 7176884512,
+          "bpe_without_fences": 10.5901645514,
+          "fence_bpe_physical": 0.869942045369,
+          "bpe_with_fences": 11.4601065968,
+          "rinne_rss_bytes": 5481680896,
+          "topology_allocation_bytes": 1150402960,
+          "buffer_cap_bytes": 4765271488,
+          "chunk_segment_allocation_bytes": 1141964800,
+          "attached_segments": 2050,
+          "useful_segments": 2050,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.4461694773,
+          "logical_fence_bits_per_route": 0.848065440452,
+          "offset_seconds": -2.751699924468994
+        },
+        "latest_stable_at_or_before": {
+          "sequence": 3601,
+          "unix_ms": 1792731913736,
+          "elapsed_ms": 2721749,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009994943,
+          "accounting_entries": 5009994943,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6632083856,
+          "bytes_with_fences": 7176884512,
+          "bpe_without_fences": 10.5901645514,
+          "fence_bpe_physical": 0.869942045369,
+          "bpe_with_fences": 11.4601065968,
+          "rinne_rss_bytes": 5481680896,
+          "topology_allocation_bytes": 1150402960,
+          "buffer_cap_bytes": 4765271488,
+          "chunk_segment_allocation_bytes": 1141964800,
+          "attached_segments": 2050,
+          "useful_segments": 2050,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.4461694773,
+          "logical_fence_bits_per_route": 0.848065440452,
+          "offset_seconds": -2.751699924468994
+        }
+      }
+    },
+    "geometry_events": {
+      "native": {
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/run.log",
+        "begin_counts": [
+          {
+            "phase": "E",
+            "old_q": 22,
+            "new_q": 23,
+            "count": 1
+          },
+          {
+            "phase": "E",
+            "old_q": 23,
+            "new_q": 24,
+            "count": 1
+          },
+          {
+            "phase": "E",
+            "old_q": 31,
+            "new_q": 32,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 23,
+            "new_q": 24,
+            "count": 128
+          },
+          {
+            "phase": "load",
+            "old_q": 24,
+            "new_q": 25,
+            "count": 127
+          },
+          {
+            "phase": "load",
+            "old_q": 25,
+            "new_q": 25,
+            "count": 3
+          },
+          {
+            "phase": "load",
+            "old_q": 25,
+            "new_q": 26,
+            "count": 24
+          },
+          {
+            "phase": "load",
+            "old_q": 26,
+            "new_q": 27,
+            "count": 18
+          },
+          {
+            "phase": "load",
+            "old_q": 26,
+            "new_q": 28,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 27,
+            "new_q": 27,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 27,
+            "new_q": 28,
+            "count": 17
+          },
+          {
+            "phase": "load",
+            "old_q": 28,
+            "new_q": 28,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 28,
+            "new_q": 29,
+            "count": 3
+          },
+          {
+            "phase": "load",
+            "old_q": 29,
+            "new_q": 30,
+            "count": 4
+          },
+          {
+            "phase": "load",
+            "old_q": 29,
+            "new_q": 31,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 30,
+            "new_q": 30,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 30,
+            "new_q": 31,
+            "count": 3
+          },
+          {
+            "phase": "load",
+            "old_q": 31,
+            "new_q": 32,
+            "count": 1
+          }
+        ],
+        "large_geometry_transitions": [
+          {
+            "line": 70172,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 524288,
+            "from": "29/5",
+            "to": "30/5",
+            "old_q": 29,
+            "new_q": 30,
+            "preceding_heartbeat": "2026-10-23 04:23:51 240 sec: 1039461922 operations; [INSERT: Count=1039461922 Max=130547.71 Min=0.17 Avg=2.41 90=1.05 99=5.33 99.9=49.12 99.99=333.31]",
+            "completion": {
+              "line": 71151,
+              "phase": "load",
+              "level": 6,
+              "parents": 524288,
+              "demand": 524288,
+              "tail": 0,
+              "demand_s": 38.7,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 109691,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 7,
+            "parents": 524288,
+            "from": "29/5",
+            "to": "31/4",
+            "old_q": 29,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 04:26:11 380 sec: 1643217733 operations; [INSERT: Count=1643217733 Max=130547.71 Min=0.17 Avg=2.42 90=1.05 99=5.22 99.9=43.52 99.99=300.80]",
+            "completion": {
+              "line": 112936,
+              "phase": "load",
+              "level": 7,
+              "parents": 524288,
+              "demand": 524288,
+              "tail": 0,
+              "demand_s": 41.56,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 129660,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 524288,
+            "from": "29/7",
+            "to": "30/6",
+            "old_q": 29,
+            "new_q": 30,
+            "preceding_heartbeat": "2026-10-23 04:28:31 520 sec: 1921194010 operations; [INSERT: Count=1921194010 Max=206831.61 Min=0.17 Avg=3.05 90=1.06 99=5.48 99.9=226.81 99.99=449.79]",
+            "completion": {
+              "line": 130426,
+              "phase": "load",
+              "level": 6,
+              "parents": 524288,
+              "demand": 524288,
+              "tail": 0,
+              "demand_s": 31.66,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 168847,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 1048576,
+            "from": "30/6",
+            "to": "31/5",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 04:30:51 660 sec: 2517450340 operations; [INSERT: Count=2517450340 Max=206831.61 Min=0.15 Avg=2.92 90=1.05 99=5.36 99.9=183.04 99.99=383.23]",
+            "completion": {
+              "line": 169573,
+              "phase": "load",
+              "level": 6,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 63.06,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 169732,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 7,
+            "parents": 2097152,
+            "from": "31/4",
+            "to": "32/4",
+            "old_q": 31,
+            "new_q": 32,
+            "preceding_heartbeat": "2026-10-23 04:31:11 680 sec: 2583539025 operations; [INSERT: Count=2583539025 Max=206831.61 Min=0.15 Avg=2.94 90=1.05 99=5.33 99.9=130.88 99.99=380.67]",
+            "completion": {
+              "line": 175870,
+              "phase": "load",
+              "level": 7,
+              "parents": 2097152,
+              "demand": 2097152,
+              "tail": 0,
+              "demand_s": 128.94,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 208601,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 524288,
+            "from": "29/7",
+            "to": "30/6",
+            "old_q": 29,
+            "new_q": 30,
+            "preceding_heartbeat": "2026-10-23 04:34:11 860 sec: 3155313868 operations; [INSERT: Count=3155313868 Max=234749.95 Min=0.15 Avg=3.10 90=1.03 99=5.25 99.9=223.74 99.99=422.40]",
+            "completion": {
+              "line": 209270,
+              "phase": "load",
+              "level": 6,
+              "parents": 524288,
+              "demand": 524288,
+              "tail": 0,
+              "demand_s": 26.87,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 247792,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 1048576,
+            "from": "30/7",
+            "to": "31/6",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 04:36:21 990 sec: 3722233920 operations; [INSERT: Count=3722233920 Max=234749.95 Min=0.14 Avg=3.01 90=1.01 99=5.13 99.9=138.11 99.99=387.07]",
+            "completion": {
+              "line": 248467,
+              "phase": "load",
+              "level": 6,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 66.45,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 287980,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 524288,
+            "from": "29/8",
+            "to": "30/7",
+            "old_q": 29,
+            "new_q": 30,
+            "preceding_heartbeat": "2026-10-23 04:41:42 1310 sec: 4333981141 operations; [INSERT: Count=4333981141 Max=241041.41 Min=0.14 Avg=3.60 90=1.01 99=5.50 99.9=233.47 99.99=545.79]",
+            "completion": {
+              "line": 288772,
+              "phase": "load",
+              "level": 6,
+              "parents": 524288,
+              "demand": 524288,
+              "tail": 0,
+              "demand_s": 27.4,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 326726,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 1048576,
+            "from": "30/7",
+            "to": "31/6",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 04:44:02 1450 sec: 4954046385 operations; [INSERT: Count=4954046385 Max=241041.41 Min=0.14 Avg=3.45 90=1.00 99=5.58 99.9=231.55 99.99=489.73]",
+            "completion": {
+              "line": 327798,
+              "phase": "E",
+              "level": 6,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 73.9,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 328010,
+            "phase": "E",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 7,
+            "parents": 2097152,
+            "from": "31/6",
+            "to": "32/5",
+            "old_q": 31,
+            "new_q": 32,
+            "preceding_heartbeat": "2026-10-23 04:44:32 20 sec: 233907 operations; [INSERT: Count=11928 Max=2660.35 Min=0.35 Avg=4.19 90=4.51 99=12.90 99.9=29.44 99.99=1689.60] [SCAN: Count=221979 Max=215089.15 Min=14.57 Avg=8643.26 90=24444.93 99=61702.14 99.9=95289.34 99.99=128974.85]",
+            "completion": {
+              "line": 328627,
+              "phase": "E",
+              "level": 7,
+              "parents": 2097152,
+              "demand": 2097152,
+              "tail": 0,
+              "demand_s": 103.69,
+              "tail_s": 0.0
+            }
+          }
+        ],
+        "q30_to_31": [
+          {
+            "line": 168847,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 1048576,
+            "from": "30/6",
+            "to": "31/5",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 04:30:51 660 sec: 2517450340 operations; [INSERT: Count=2517450340 Max=206831.61 Min=0.15 Avg=2.92 90=1.05 99=5.36 99.9=183.04 99.99=383.23]",
+            "completion": {
+              "line": 169573,
+              "phase": "load",
+              "level": 6,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 63.06,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 247792,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 1048576,
+            "from": "30/7",
+            "to": "31/6",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 04:36:21 990 sec: 3722233920 operations; [INSERT: Count=3722233920 Max=234749.95 Min=0.14 Avg=3.01 90=1.01 99=5.13 99.9=138.11 99.99=387.07]",
+            "completion": {
+              "line": 248467,
+              "phase": "load",
+              "level": 6,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 66.45,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 326726,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 1048576,
+            "from": "30/7",
+            "to": "31/6",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 04:44:02 1450 sec: 4954046385 operations; [INSERT: Count=4954046385 Max=241041.41 Min=0.14 Avg=3.45 90=1.00 99=5.58 99.9=231.55 99.99=489.73]",
+            "completion": {
+              "line": 327798,
+              "phase": "E",
+              "level": 6,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 73.9,
+              "tail_s": 0.0
+            }
+          }
+        ],
+        "deep_incoming_targets": [
+          {
+            "line": 13610,
+            "phase": "load",
+            "level": 6,
+            "bound": 169353104,
+            "k": 32,
+            "target-bsp": 28,
+            "owner": 16,
+            "fresh-value": 48,
+            "preceding_heartbeat": "2026-10-23 04:20:21 30 sec: 164838709 operations; [INSERT: Count=164838709 Max=104071.17 Min=0.18 Avg=1.62 90=1.06 99=5.17 99.9=34.85 99.99=254.21]"
+          },
+          {
+            "line": 21616,
+            "phase": "load",
+            "level": 6,
+            "bound": 318653840,
+            "k": 33,
+            "target-bsp": 29,
+            "owner": 26,
+            "fresh-value": 49,
+            "preceding_heartbeat": "2026-10-23 04:21:01 70 sec: 333029089 operations; [INSERT: Count=333029089 Max=104071.17 Min=0.18 Avg=2.07 90=1.06 99=5.20 99.9=35.77 99.99=261.76]"
+          },
+          {
+            "line": 50707,
+            "phase": "load",
+            "level": 6,
+            "bound": 451360800,
+            "k": 34,
+            "target-bsp": 29,
+            "owner": 59,
+            "fresh-value": 48,
+            "preceding_heartbeat": "2026-10-23 04:22:41 170 sec: 725007749 operations; [INSERT: Count=725007749 Max=130547.71 Min=0.18 Avg=2.47 90=1.05 99=5.47 99.9=59.42 99.99=371.71]"
+          },
+          {
+            "line": 70173,
+            "phase": "load",
+            "level": 6,
+            "bound": 749968720,
+            "k": 35,
+            "target-bsp": 30,
+            "owner": 79,
+            "fresh-value": 51,
+            "preceding_heartbeat": "2026-10-23 04:23:51 240 sec: 1039461922 operations; [INSERT: Count=1039461922 Max=130547.71 Min=0.17 Avg=2.41 90=1.05 99=5.33 99.9=49.12 99.99=333.31]"
+          },
+          {
+            "line": 109692,
+            "phase": "load",
+            "level": 7,
+            "bound": 1367227712,
+            "k": 35,
+            "target-bsp": 31,
+            "owner": 116,
+            "fresh-value": 56,
+            "preceding_heartbeat": "2026-10-23 04:26:11 380 sec: 1643217733 operations; [INSERT: Count=1643217733 Max=130547.71 Min=0.17 Avg=2.42 90=1.05 99=5.22 99.9=43.52 99.99=300.80]"
+          },
+          {
+            "line": 129661,
+            "phase": "load",
+            "level": 6,
+            "bound": 600656912,
+            "k": 36,
+            "target-bsp": 30,
+            "owner": 138,
+            "fresh-value": 51,
+            "preceding_heartbeat": "2026-10-23 04:28:31 520 sec: 1921194010 operations; [INSERT: Count=1921194010 Max=206831.61 Min=0.17 Avg=3.05 90=1.06 99=5.48 99.9=226.81 99.99=449.79]"
+          },
+          {
+            "line": 168848,
+            "phase": "load",
+            "level": 6,
+            "bound": 1197874144,
+            "k": 36,
+            "target-bsp": 31,
+            "owner": 177,
+            "fresh-value": 49,
+            "preceding_heartbeat": "2026-10-23 04:30:51 660 sec: 2517450340 operations; [INSERT: Count=2517450340 Max=206831.61 Min=0.15 Avg=2.92 90=1.05 99=5.36 99.9=183.04 99.99=383.23]"
+          },
+          {
+            "line": 169733,
+            "phase": "load",
+            "level": 7,
+            "bound": 2565101856,
+            "k": 36,
+            "target-bsp": 32,
+            "owner": 179,
+            "fresh-value": 57,
+            "preceding_heartbeat": "2026-10-23 04:31:11 680 sec: 2583539025 operations; [INSERT: Count=2583539025 Max=206831.61 Min=0.15 Avg=2.94 90=1.05 99=5.33 99.9=130.88 99.99=380.67]"
+          },
+          {
+            "line": 208602,
+            "phase": "load",
+            "level": 6,
+            "bound": 606414816,
+            "k": 36,
+            "target-bsp": 30,
+            "owner": 217,
+            "fresh-value": 48,
+            "preceding_heartbeat": "2026-10-23 04:34:11 860 sec: 3155313868 operations; [INSERT: Count=3155313868 Max=234749.95 Min=0.15 Avg=3.10 90=1.03 99=5.25 99.9=223.74 99.99=422.40]"
+          },
+          {
+            "line": 228162,
+            "phase": "load",
+            "level": 6,
+            "bound": 905031968,
+            "k": 37,
+            "target-bsp": 30,
+            "owner": 239,
+            "fresh-value": 51,
+            "preceding_heartbeat": "2026-10-23 04:35:21 930 sec: 3468153864 operations; [INSERT: Count=3468153864 Max=234749.95 Min=0.14 Avg=3.04 90=1.02 99=5.17 99.9=202.88 99.99=397.06]"
+          },
+          {
+            "line": 247793,
+            "phase": "load",
+            "level": 6,
+            "bound": 1204220016,
+            "k": 37,
+            "target-bsp": 31,
+            "owner": 259,
+            "fresh-value": 50,
+            "preceding_heartbeat": "2026-10-23 04:36:21 990 sec: 3722233920 operations; [INSERT: Count=3722233920 Max=234749.95 Min=0.14 Avg=3.01 90=1.01 99=5.13 99.9=138.11 99.99=387.07]"
+          },
+          {
+            "line": 287981,
+            "phase": "load",
+            "level": 6,
+            "bound": 615048880,
+            "k": 37,
+            "target-bsp": 30,
+            "owner": 294,
+            "fresh-value": 51,
+            "preceding_heartbeat": "2026-10-23 04:41:42 1310 sec: 4333981141 operations; [INSERT: Count=4333981141 Max=241041.41 Min=0.14 Avg=3.60 90=1.01 99=5.50 99.9=233.47 99.99=545.79]"
+          },
+          {
+            "line": 326727,
+            "phase": "load",
+            "level": 6,
+            "bound": 1212850624,
+            "k": 37,
+            "target-bsp": 31,
+            "owner": 333,
+            "fresh-value": 49,
+            "preceding_heartbeat": "2026-10-23 04:44:02 1450 sec: 4954046385 operations; [INSERT: Count=4954046385 Max=241041.41 Min=0.14 Avg=3.45 90=1.00 99=5.58 99.9=231.55 99.99=489.73]"
+          },
+          {
+            "line": 328011,
+            "phase": "E",
+            "level": 7,
+            "bound": 2432581784,
+            "k": 37,
+            "target-bsp": 32,
+            "owner": 335,
+            "fresh-value": 56,
+            "preceding_heartbeat": "2026-10-23 04:44:32 20 sec: 233907 operations; [INSERT: Count=11928 Max=2660.35 Min=0.35 Avg=4.19 90=4.51 99=12.90 99.9=29.44 99.99=1689.60] [SCAN: Count=221979 Max=215089.15 Min=14.57 Avg=8643.26 90=24444.93 99=61702.14 99.9=95289.34 99.99=128974.85]"
+          }
+        ],
+        "unparsed_begin_lines": [],
+        "interpretation": "Incoming target-bsp is a requested geometry; begin/complete records establish actual transitions. Only complete anchored records are parsed; interleaved logs may omit evidence."
+      },
+      "reopen": {
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/reopen-run.log",
+        "begin_counts": [],
+        "large_geometry_transitions": [],
+        "q30_to_31": [],
+        "deep_incoming_targets": [],
+        "unparsed_begin_lines": [],
+        "interpretation": "Incoming target-bsp is a requested geometry; begin/complete records establish actual transitions. Only complete anchored records are parsed; interleaved logs may omit evidence."
+      }
+    },
+    "native_tiers": [
+      {
+        "line_number": 334657,
+        "phase": "foreground",
+        "runs_per_tier": "1,0,1,0,2,1",
+        "total": 5,
+        "idle_folds": 7,
+        "idle_l0_closes": 6
+      }
+    ],
+    "derived": {
+      "E_with_cleanup_ops_s": 158166.82123519274,
+      "native_cpu_seconds": 52672.35386,
+      "reopen_cpu_seconds": 573.266885,
+      "native_plus_reopen_seconds": 2891.0027547092177,
+      "native_plus_reopen_cpu_seconds": 53245.620745,
+      "sampled_native_plus_reopen_read_bytes": 7447375851520,
+      "sampled_native_plus_reopen_write_bytes": 4879239032832
+    }
+  },
+  "candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b",
+    "summary": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b",
+      "kind": "kv",
+      "phases": {
+        "load": {
+          "seconds": 1420.99,
+          "operations": 5000000000.0,
+          "ops_s": 3518660.0
+        },
+        "run": {
+          "seconds": 1271.76,
+          "operations": 200000000.0,
+          "ops_s": 157262.0,
+          "cleanup_seconds": 4.0226
+        }
+      },
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap",
+      "final_latency_line": "[INSERT: Count=9998730 Max=25542.65 Min=0.25 Avg=2.49 90=3.02 99=9.69 99.9=22.16 99.99=91.65] [SCAN: Count=190001270 Max=215482.37 Min=5.33 Avg=616.56 90=985.60 99=3706.88 99.9=13205.50 99.99=28377.09]",
+      "peak_rss_kib": 8466540,
+      "exit_status": 0,
+      "axiom-ycsb-read-failures": {
+        "not_found": "0",
+        "get_error": "0",
+        "decode_error": "0"
+      },
+      "axiom-scan": {
+        "phase": "foreground",
+        "scans": "190001270",
+        "items": "9595861175",
+        "adapter_scans": "190001270",
+        "adapter_items": "9595861175",
+        "items_per_scan": "50.50",
+        "pages_per_scan": "6.23",
+        "pages_decoded_per_scan": "5.97",
+        "waves_per_scan": "1.37",
+        "bytes_per_scan": "25509.63",
+        "runs_per_scan": "4.10",
+        "deferred_runs": "15511024",
+        "resumed_runs": "34",
+        "memtable_items_per_scan": "0.00",
+        "disk_items_per_scan": "50.50",
+        "memtable_cursors_per_scan": "60.95",
+        "tail_records_per_scan": "105.95",
+        "index_builds": "21800911",
+        "scan_errors": "0",
+        "db_errors": "0",
+        "decode_errors": "0",
+        "admission_rate": "0",
+        "admission_requests": "0",
+        "admission_wait_ns": "0",
+        "admission_up": "0",
+        "admission_down": "0",
+        "cache_pages_per_scan": "1.86"
+      },
+      "axiom-routing-memory": {
+        "bytes": "6414447008",
+        "bytes_without_fences": "6414447008",
+        "physical_accounting_valid": "1",
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": "5838671872",
+        "topology_allocation_bytes": "575775136",
+        "topology_malloc_allocation_bytes": "4235680",
+        "route_scratch_reserved_bytes": "0",
+        "route_scratch_reserved_peak_bytes": "290160040",
+        "route_map_debt_reserved_bytes": "0",
+        "route_map_debt_reserved_peak_bytes": "107371180",
+        "route_map_transient_reserved_bytes": "0",
+        "route_map_transient_reserved_peak_bytes": "1377544",
+        "route_gate_reserved_bytes": "0",
+        "route_gate_reserved_peak_bytes": "336124986",
+        "map_reservations_in_numerator": "0",
+        "chunk_segment_requested_bytes": "571539456",
+        "chunk_segment_allocation_bytes": "571539456",
+        "chunk_segment_allocator_overhead_bytes": "0",
+        "chunk_directory_requested_bytes": "8256",
+        "chunk_directory_allocation_bytes": "8448",
+        "chunk_directory_allocator_overhead_bytes": "192",
+        "lock_requested_bytes": "4227072",
+        "lock_allocation_bytes": "4227232",
+        "lock_allocator_overhead_bytes": "160",
+        "migration_authority_requested_bytes": "0",
+        "migration_authority_allocation_bytes": "0",
+        "migration_authority_allocator_overhead_bytes": "0",
+        "migration_retirement_requested_bytes": "0",
+        "migration_retirement_allocation_bytes": "0",
+        "migration_retirement_allocator_overhead_bytes": "0",
+        "migration_old_segments_detached": "0",
+        "migration_old_segment_bytes_detached": "0",
+        "logical_route_allocation_bytes": "5966311456",
+        "logical_fence_bytes": "531131714",
+        "fence_encoded_bytes": "499594997",
+        "fence_overhead_bytes": "31536717",
+        "fence_inter_chunk_bytes": "786381",
+        "fence_pointer_bytes": "0",
+        "fence_bitmap_bytes": "23407680",
+        "fence_sstable_id_bytes": "91456",
+        "fence_chunk_struct_bytes": "7251200",
+        "fence_chunks": "181280",
+        "fence_buckets": "6",
+        "bucket_metadata_requested_bytes": "537572029",
+        "bucket_metadata_usable_bytes": "541929944",
+        "bucket_metadata_allocation_bytes": "544830624",
+        "bucket_metadata_allocations": "362585",
+        "bucket_metadata_fence_image_requested_bytes": "501680880",
+        "bucket_metadata_fence_image_usable_bytes": "502440352",
+        "bucket_metadata_fence_image_allocation_bytes": "503890592",
+        "bucket_metadata_unique_fence_images": "181280",
+        "run_metadata_io_allocation_bytes": "0",
+        "bytes_with_fences": "6959277632",
+        "physical_routes": "5009998730",
+        "distinct_hashes": "5077566606",
+        "bpe_physical_route": "10.242632549",
+        "bpe_without_fences": "10.242632549",
+        "fence_bpe_physical": "0.869989241",
+        "logical_fence_bits_per_route": "0.848114728",
+        "bpe_with_fences": "11.112621790",
+        "buffer_used_bytes": "5321281560",
+        "buffer_cap_bytes": "5390544928",
+        "table_bytes": "571539456",
+        "segment_slack_bytes": "0",
+        "lock_bytes": "4227072",
+        "duplicate_entries": "0",
+        "fences_included": "0",
+        "paired_fence_accounting": "1",
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": "0",
+        "migration_walk_flips": "0"
+      },
+      "axiom-routing-fpr": {
+        "negative_probes": "1000000",
+        "queries_with_candidate": "35763",
+        "false_candidates": "36413",
+        "query_fpr": "0.035763000",
+        "mean_false_candidates": "0.036413000"
+      },
+      "axiom-tiers": {
+        "phase": "foreground",
+        "runs_per_tier": "1,0,1,0,2,1",
+        "total": "5",
+        "idle_folds": "6",
+        "idle_l0_closes": "6"
+      },
+      "axiom-storage": {
+        "phase": "settled",
+        "capacity_bytes": "2199023255552",
+        "usable_bytes": "2198753771520",
+        "allocated_bytes": "981756542976",
+        "peak_allocated_bytes": "1388225495040",
+        "reserved_bytes": "269484032",
+        "peak_occupied_bytes": "1388494979072",
+        "peak_scope": "mount_lifetime",
+        "logical_bytes": "977216924387",
+        "retired_pinned_bytes": "0",
+        "files": "28805",
+        "extent_map_bytes": "38658352",
+        "write_tail_bytes": "0",
+        "catalog_commits": "258720",
+        "catalog_checkpoints": "32"
+      },
+      "axiom-wal-sync": {
+        "requests": "0",
+        "completions": "0",
+        "busy_skips": "0",
+        "errors": "0",
+        "busy": "0"
+      },
+      "errors": [],
+      "sharing_validation": {
+        "state": "PASS",
+        "sampled_memory": {
+          "validation": "PASS",
+          "sharing_exercised": true,
+          "obligatory_floor_bytes": 65536,
+          "pipeline_limit_bytes": 637534208,
+          "foreground": {
+            "phase": "foreground",
+            "budget_mb": "242",
+            "floor_bytes": "65536",
+            "elastic_bytes": "254607360",
+            "elastic_peak_bytes": "381911040",
+            "elastic_control_bytes": "9336",
+            "elastic_grows": "2610",
+            "elastic_shrinks": "2370",
+            "target_bytes": "254803968",
+            "write_headroom_bytes": "0",
+            "fill_bps": "156194",
+            "drain_bps": "0",
+            "slots": "61456",
+            "resident": "61456",
+            "hits": "353851134",
+            "misses": "575906156",
+            "hit_rate": "0.38",
+            "inserts": "1649193300",
+            "evictions": "1649080750",
+            "drops": "51102"
+          },
+          "samples": 4377,
+          "sampled_peak_loan_bytes": 381911040,
+          "charged_peak_loan_bytes": 381911040,
+          "sampled_joint_peak_bytes": 637534208,
+          "write_reclaims": 18,
+          "write_reclaim_ns": 215340008,
+          "terminal_cache_bytes": 0,
+          "terminal_memtable_bytes": 0
+        },
+        "wal_disabled": true,
+        "wal_sync": {
+          "requests": "0",
+          "completions": "0",
+          "busy_skips": "0",
+          "errors": "0",
+          "busy": "0"
+        },
+        "wal_io": [
+          {
+            "class": "wal-wr",
+            "ops": "0",
+            "bytes": "0",
+            "busy_ns": "0",
+            "inflight": "0"
+          },
+          {
+            "class": "wal-fsync",
+            "ops": "0",
+            "bytes": "0",
+            "busy_ns": "0",
+            "inflight": "0"
+          }
+        ],
+        "sharing_enabled": true,
+        "sharing_exercised": true,
+        "configuration": {
+          "floor_bytes": "65536",
+          "elastic_slab_bytes": "1060864",
+          "elastic_control_bytes": "9336",
+          "idle_tail_policy": "drain",
+          "sample_ms": "250",
+          "growth_confirmations": "4"
+        },
+        "memory": {
+          "immutable_sets_peak": "4",
+          "immutable_sets_now": "0",
+          "queued_sets_now": "0",
+          "set_capacity_bytes": "382730240",
+          "pipeline_budget_bytes": "637534208",
+          "resident_pipeline_budget_bytes": "637534208",
+          "compaction_workspace_budget_bytes": "0",
+          "min_set_reservation_bytes": "127401984",
+          "reserved_bytes_now": "0",
+          "reserved_bytes_peak": "637534208",
+          "cache_reserved_bytes": "0",
+          "cache_peak_reserved_bytes": "381911040",
+          "cache_reclaims": "18",
+          "cache_reclaim_ns": "215340008",
+          "live_reservations_now": "0",
+          "live_reservations_peak": "5",
+          "last_set_reservation_bytes": "127401984",
+          "minimum_grant_bytes": "127401984",
+          "maximum_grant_bytes": "382730240",
+          "grant_count": "8517",
+          "shrunk_grant_count": "8514",
+          "reservation_wait_count": "1791",
+          "reservation_wait_ns": "82699945835",
+          "compaction_workspace_reserved_bytes": "0",
+          "compaction_workspace_peak_reserved_bytes": "0",
+          "compaction_workspace_live_reservations": "0",
+          "compaction_workspace_peak_live_reservations": "0",
+          "compaction_workspace_pending_bytes": "0",
+          "compaction_workspace_grant_count": "0",
+          "compaction_workspace_wait_count": "0",
+          "compaction_workspace_wait_ns": "0",
+          "compaction_workspace_cancel_count": "0"
+        },
+        "foreground_cache": {
+          "phase": "foreground",
+          "budget_mb": "242",
+          "floor_bytes": "65536",
+          "elastic_bytes": "254607360",
+          "elastic_peak_bytes": "381911040",
+          "elastic_control_bytes": "9336",
+          "elastic_grows": "2610",
+          "elastic_shrinks": "2370",
+          "target_bytes": "254803968",
+          "write_headroom_bytes": "0",
+          "fill_bps": "156194",
+          "drain_bps": "0",
+          "slots": "61456",
+          "resident": "61456",
+          "hits": "353851134",
+          "misses": "575906156",
+          "hit_rate": "0.38",
+          "inserts": "1649193300",
+          "evictions": "1649080750",
+          "drops": "51102"
+        },
+        "coverage": "Constructor configuration, foreground counters, terminal budget counters and the unchanged September validator over 250 ms memory samples."
+      },
+      "workload": "E",
+      "records": 5000000000,
+      "operation_counts": {
+        "INSERT": 9998730,
+        "SCAN": 190001270
+      },
+      "retained_allocated_bytes": 184707710976,
+      "wal": "off",
+      "acknowledgement": "WAL disabled during load and workload.",
+      "state": "PASS",
+      "reopen": "PASS",
+      "retained_files_unchanged": true
+    },
+    "native": {
+      "returncode": 0,
+      "elapsed_seconds": 2697.001018157229,
+      "user_seconds": 42520.148137,
+      "system_seconds": 7811.038788,
+      "peak_rss_kib": 8466540,
+      "collector": "os.wait4",
+      "minor_faults": 794331144,
+      "major_faults": 0,
+      "voluntary_context_switches": 1073291601,
+      "involuntary_context_switches": 24522482
+    },
+    "reopen": {
+      "returncode": 0,
+      "elapsed_seconds": 153.00094348099083,
+      "user_seconds": 515.788182,
+      "system_seconds": 11.429334,
+      "peak_rss_kib": 7549404,
+      "collector": "os.wait4",
+      "minor_faults": 5374675,
+      "major_faults": 0,
+      "voluntary_context_switches": 141676,
+      "involuntary_context_switches": 1584
+    },
+    "status": {
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-e5b-load-underfeeding-v36.service",
+      "controller_pid": 2874394,
+      "started_utc": "2026-10-23T20:34:17Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-23T21:22:16Z"
+    },
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-load-underfeeding-v36-completed.tar.gz",
+      "sha256": "b2c73086722906dba02875e9faa82cbc6babff3c945c3b9eb36fcfb429499808",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b"
+    },
+    "deletion": {
+      "state": "PASS",
+      "namespace": "axiom-ycsb-e5b-load-underfeeding-v36.20261023",
+      "removed_entries": 22895,
+      "other_files_unchanged": true,
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-load-underfeeding-v36-completed.tar.gz",
+        "sha256": "b2c73086722906dba02875e9faa82cbc6babff3c945c3b9eb36fcfb429499808",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b"
+      }
+    },
+    "configuration": {
+      "wal": "disabled",
+      "storage_backend": "raw",
+      "storage_path": "/dev/nvme2n1",
+      "align_small_records": 1,
+      "wal_max_bytes": 65536,
+      "wal_max_entries": 1000,
+      "memtable_shards": 32,
+      "adaptive_memtable_shards": 1,
+      "memtable_bytes_per_shard": 11960320,
+      "memtable_pipeline_budget_bytes": 637534208,
+      "resident_pipeline_budget_bytes": 0,
+      "expected_entry_bytes": 128,
+      "adaptive_memtable_bytes": 0,
+      "max_immutable_sets": 4,
+      "l0_max_generations": 4,
+      "l0_full_speed_generations": 2,
+      "delayed_write_bps": 33554432,
+      "flush_slowdown_sets": 2,
+      "flush_stop_sets": 4,
+      "flush_threads": 8,
+      "flush_sort_threads": "auto",
+      "compaction_threads": 4,
+      "merge_partitions": 2,
+      "lsm_k": 8,
+      "lsm_k_l0": 8,
+      "lsm_k_general": 8,
+      "rolling_bottom": 1,
+      "fused_l0_promotion": 0,
+      "coalesced_l0_flush": 0,
+      "trl_initial_bsp": 24,
+      "trl_initial_lookahead": 8,
+      "trl_governor_fill": 0.785,
+      "trl_governor_fpr": 0.05,
+      "trl_governor_poll_ms": 100,
+      "malloc_arena_max": 16,
+      "lazy_segments": 1,
+      "memory_sample_ms": 250,
+      "memory_sampler": "pagemap"
+    },
+    "latency_us": {
+      "INSERT": {
+        "Count": 9998730,
+        "Max": 25542.65,
+        "Min": 0.25,
+        "Avg": 2.49,
+        "90": 3.02,
+        "99": 9.69,
+        "99.9": 22.16,
+        "99.99": 91.65
+      },
+      "SCAN": {
+        "Count": 190001270,
+        "Max": 215482.37,
+        "Min": 5.33,
+        "Avg": 616.56,
+        "90": 985.6,
+        "99": 3706.88,
+        "99.9": 13205.5,
+        "99.99": 28377.09
+      }
+    },
+    "resources": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/resources.jsonl",
+      "first_utc": "2026-10-23T20:34:21Z",
+      "last_utc": "2026-10-23T21:19:17Z",
+      "covered_seconds": 2696.000078288,
+      "read_bytes": 7459967000576,
+      "write_bytes": 4884422369280,
+      "cpu_seconds": 50330.28,
+      "scope": "Device-wide counters between retained first/last samples; omit subsecond startup/tail beyond coverage. CPU is sampled, use wait4 for exact whole-process CPU."
+    },
+    "reopen_resources": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/reopen-resources.jsonl",
+      "first_utc": "2026-10-23T21:19:27Z",
+      "last_utc": "2026-10-23T21:21:59Z",
+      "covered_seconds": 152.000277945,
+      "read_bytes": 67318763520,
+      "write_bytes": 123940864,
+      "cpu_seconds": 527.08,
+      "scope": "Device-wide counters between retained first/last samples; omit subsecond startup/tail beyond coverage. CPU is sampled, use wait4 for exact whole-process CPU."
+    },
+    "memory": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/memory-samples.tsv",
+      "terminal": {
+        "sequence": 4376,
+        "unix_ms": 1792790355600,
+        "elapsed_ms": 2693879,
+        "capture_ms": 119,
+        "label": "settled",
+        "vmrss_before_kib": 7165280,
+        "vmrss_after_kib": 7165280,
+        "vmhwm_kib": 8466540,
+        "physical_rss_kib": 7165276,
+        "rinne_total_rss_kib": 5701828,
+        "axiom_named_total_rss_kib": 558144,
+        "axiom_trl_topology_rss_kib": 558144,
+        "glibc_arena_total_rss_kib": 888228,
+        "file_backed_rss_kib": 9336,
+        "special_rss_kib": 16,
+        "malloc_arena": 1401282560,
+        "malloc_inuse": 635432880,
+        "malloc_free": 765849680,
+        "malloc_arena_vma_gap_bytes": 7581696,
+        "malloc_arena_vma_exact": 0,
+        "cache_pipeline_reserved_now": 0,
+        "memtable_reserved_now": 0,
+        "full_details_valid": 1,
+        "routing_buffer_cap_bytes": 5390544928,
+        "routing_chunk_segment_allocation_bytes": 571539456,
+        "routing_topology_allocation_bytes": 575775136,
+        "routing_bucket_metadata_allocation_bytes": 544830624,
+        "routing_physical_routes": 5009998730,
+        "routing_entries": 5009998730,
+        "routing_migrating": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "other_disjoint_physical_rss_kib": 7724
+      },
+      "maximum_classified_physical_sample": {
+        "sequence": 2715,
+        "unix_ms": 1792789083411,
+        "elapsed_ms": 1421690,
+        "capture_ms": 134,
+        "label": "periodic",
+        "vmrss_before_kib": 8034820,
+        "vmrss_after_kib": 8006556,
+        "vmhwm_kib": 8466540,
+        "physical_rss_kib": 8449564,
+        "rinne_total_rss_kib": 6206732,
+        "axiom_named_total_rss_kib": 1235056,
+        "axiom_trl_topology_rss_kib": 597312,
+        "glibc_arena_total_rss_kib": 954508,
+        "file_backed_rss_kib": 9336,
+        "special_rss_kib": 784,
+        "malloc_arena": 1256378368,
+        "malloc_inuse": 798853200,
+        "malloc_free": 457525168,
+        "malloc_arena_vma_gap_bytes": -34607104,
+        "malloc_arena_vma_exact": 0,
+        "cache_pipeline_reserved_now": 0,
+        "memtable_reserved_now": 254803968,
+        "full_details_valid": 0,
+        "routing_buffer_cap_bytes": 5934978816,
+        "routing_chunk_segment_allocation_bytes": 611647488,
+        "routing_topology_allocation_bytes": 616162208,
+        "routing_bucket_metadata_allocation_bytes": 582959744,
+        "routing_physical_routes": 4999980624,
+        "routing_entries": 4999980624,
+        "routing_migrating": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 299199128,
+        "other_disjoint_physical_rss_kib": 43148
+      }
+    },
+    "reopen_memory": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/reopen-memory-samples.tsv",
+      "terminal": {
+        "sequence": 4,
+        "unix_ms": 1792790517100,
+        "elapsed_ms": 1191,
+        "capture_ms": 70,
+        "label": "settled",
+        "vmrss_before_kib": 6619252,
+        "vmrss_after_kib": 6619252,
+        "vmhwm_kib": 7549404,
+        "physical_rss_kib": 6619252,
+        "rinne_total_rss_kib": 5412640,
+        "axiom_named_total_rss_kib": 558144,
+        "axiom_trl_topology_rss_kib": 558144,
+        "glibc_arena_total_rss_kib": 633228,
+        "file_backed_rss_kib": 9208,
+        "special_rss_kib": 16,
+        "malloc_arena": 651862016,
+        "malloc_inuse": 609130736,
+        "malloc_free": 42731280,
+        "malloc_arena_vma_gap_bytes": 0,
+        "malloc_arena_vma_exact": 1,
+        "cache_pipeline_reserved_now": 0,
+        "memtable_reserved_now": 0,
+        "full_details_valid": 1,
+        "routing_buffer_cap_bytes": 5390544928,
+        "routing_chunk_segment_allocation_bytes": 571539456,
+        "routing_topology_allocation_bytes": 576817552,
+        "routing_bucket_metadata_allocation_bytes": 544938096,
+        "routing_physical_routes": 5009998730,
+        "routing_entries": 5009998730,
+        "routing_migrating": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "other_disjoint_physical_rss_kib": 6016
+      },
+      "maximum_classified_physical_sample": {
+        "sequence": 0,
+        "unix_ms": 1792790516171,
+        "elapsed_ms": 262,
+        "capture_ms": 73,
+        "label": "periodic",
+        "vmrss_before_kib": 6660672,
+        "vmrss_after_kib": 6660672,
+        "vmhwm_kib": 7549404,
+        "physical_rss_kib": 6660672,
+        "rinne_total_rss_kib": 5412640,
+        "axiom_named_total_rss_kib": 599104,
+        "axiom_trl_topology_rss_kib": 558144,
+        "glibc_arena_total_rss_kib": 633228,
+        "file_backed_rss_kib": 9208,
+        "special_rss_kib": 16,
+        "malloc_arena": 651862016,
+        "malloc_inuse": 609300928,
+        "malloc_free": 42561088,
+        "malloc_arena_vma_gap_bytes": 0,
+        "malloc_arena_vma_exact": 1,
+        "cache_pipeline_reserved_now": 0,
+        "memtable_reserved_now": 510132224,
+        "full_details_valid": 0,
+        "routing_buffer_cap_bytes": 5390544928,
+        "routing_chunk_segment_allocation_bytes": 571539456,
+        "routing_topology_allocation_bytes": 576817552,
+        "routing_bucket_metadata_allocation_bytes": 544938096,
+        "routing_physical_routes": 5009998730,
+        "routing_entries": 5009998730,
+        "routing_migrating": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "other_disjoint_physical_rss_kib": 6476
+      }
+    },
+    "native_routing_memory": [
+      {
+        "line_number": 339298,
+        "bytes": 6414447008,
+        "bytes_without_fences": 6414447008,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 5838671872,
+        "topology_allocation_bytes": 575775136,
+        "topology_malloc_allocation_bytes": 4235680,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 290160040,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 107371180,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 1377544,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 336124986,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 571539456,
+        "chunk_segment_allocation_bytes": 571539456,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 8256,
+        "chunk_directory_allocation_bytes": 8448,
+        "chunk_directory_allocator_overhead_bytes": 192,
+        "lock_requested_bytes": 4227072,
+        "lock_allocation_bytes": 4227232,
+        "lock_allocator_overhead_bytes": 160,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 5966311456,
+        "logical_fence_bytes": 531131714,
+        "fence_encoded_bytes": 499594997,
+        "fence_overhead_bytes": 31536717,
+        "fence_inter_chunk_bytes": 786381,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 23407680,
+        "fence_sstable_id_bytes": 91456,
+        "fence_chunk_struct_bytes": 7251200,
+        "fence_chunks": 181280,
+        "fence_buckets": 6,
+        "bucket_metadata_requested_bytes": 537572029,
+        "bucket_metadata_usable_bytes": 541929944,
+        "bucket_metadata_allocation_bytes": 544830624,
+        "bucket_metadata_allocations": 362585,
+        "bucket_metadata_fence_image_requested_bytes": 501680880,
+        "bucket_metadata_fence_image_usable_bytes": 502440352,
+        "bucket_metadata_fence_image_allocation_bytes": 503890592,
+        "bucket_metadata_unique_fence_images": 181280,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 6959277632,
+        "physical_routes": 5009998730,
+        "distinct_hashes": 5077566606,
+        "bpe_physical_route": 10.242632549,
+        "bpe_without_fences": 10.242632549,
+        "fence_bpe_physical": 0.869989241,
+        "logical_fence_bits_per_route": 0.848114728,
+        "bpe_with_fences": 11.11262179,
+        "buffer_used_bytes": 5321281560,
+        "buffer_cap_bytes": 5390544928,
+        "table_bytes": 571539456,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 4227072,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    ],
+    "native_routing_fpr": [
+      {
+        "line_number": 339308,
+        "negative_probes": 1000000,
+        "queries_with_candidate": 35763,
+        "false_candidates": 36413,
+        "query_fpr": 0.035763,
+        "mean_false_candidates": 0.036413
+      }
+    ],
+    "native_routing_levels": [
+      {
+        "line_number": 339299,
+        "level": 0,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 339300,
+        "level": 1,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 339301,
+        "level": 2,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 339302,
+        "level": 3,
+        "entries": 677591,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 339303,
+        "level": 4,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 339304,
+        "level": 5,
+        "entries": 3470214,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 339305,
+        "level": 6,
+        "entries": 0,
+        "bsp": 23,
+        "lookahead": 14,
+        "contract_k": 37,
+        "packed_bpe": 18,
+        "value_width_min": 14,
+        "value_width_max": 14,
+        "chunks": 8192
+      },
+      {
+        "line_number": 339306,
+        "level": 7,
+        "entries": 2437269677,
+        "bsp": 31,
+        "lookahead": 6,
+        "contract_k": 37,
+        "packed_bpe": 9,
+        "value_width_min": 6,
+        "value_width_max": 6,
+        "chunks": 2097152
+      },
+      {
+        "line_number": 339307,
+        "level": 8,
+        "entries": 2568581248,
+        "bsp": 31,
+        "lookahead": 6,
+        "contract_k": 37,
+        "packed_bpe": 8,
+        "value_width_min": 6,
+        "value_width_max": 6,
+        "chunks": 2097152
+      }
+    ],
+    "native_routing_final": [],
+    "reopen_routing_memory": [
+      {
+        "line_number": 277,
+        "bytes": 6119360912,
+        "bytes_without_fences": 6119360912,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 5542543360,
+        "topology_allocation_bytes": 576817552,
+        "topology_malloc_allocation_bytes": 5278096,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 7167544,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 837857,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 13952,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 8019143,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 571539456,
+        "chunk_segment_allocation_bytes": 571539456,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 10288,
+        "chunk_directory_allocation_bytes": 10480,
+        "chunk_directory_allocator_overhead_bytes": 192,
+        "lock_requested_bytes": 5267456,
+        "lock_allocation_bytes": 5267616,
+        "lock_allocator_overhead_bytes": 160,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 5967351840,
+        "logical_fence_bytes": 531135277,
+        "fence_encoded_bytes": 499596892,
+        "fence_overhead_bytes": 31538385,
+        "fence_inter_chunk_bytes": 786389,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 23409340,
+        "fence_sstable_id_bytes": 91456,
+        "fence_chunk_struct_bytes": 7251200,
+        "fence_chunks": 181280,
+        "fence_buckets": 5,
+        "bucket_metadata_requested_bytes": 537573817,
+        "bucket_metadata_usable_bytes": 542037448,
+        "bucket_metadata_allocation_bytes": 544938096,
+        "bucket_metadata_allocations": 362581,
+        "bucket_metadata_fence_image_requested_bytes": 501682752,
+        "bucket_metadata_fence_image_usable_bytes": 502493680,
+        "bucket_metadata_fence_image_allocation_bytes": 503943920,
+        "bucket_metadata_unique_fence_images": 181280,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 6664299008,
+        "physical_routes": 5009998730,
+        "distinct_hashes": 5077566606,
+        "bpe_physical_route": 9.771437067,
+        "bpe_without_fences": 9.771437067,
+        "fence_bpe_physical": 0.870160853,
+        "logical_fence_bits_per_route": 0.848120418,
+        "bpe_with_fences": 10.64159792,
+        "buffer_used_bytes": 5321281560,
+        "buffer_cap_bytes": 5390544928,
+        "table_bytes": 571539456,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 5267456,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    ],
+    "reopen_routing_fpr": [
+      {
+        "line_number": 287,
+        "negative_probes": 1000000,
+        "queries_with_candidate": 35763,
+        "false_candidates": 36413,
+        "query_fpr": 0.035763,
+        "mean_false_candidates": 0.036413
+      }
+    ],
+    "reopen_routing_levels": [
+      {
+        "line_number": 278,
+        "level": 0,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 279,
+        "level": 1,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 280,
+        "level": 2,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 281,
+        "level": 3,
+        "entries": 0,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 282,
+        "level": 4,
+        "entries": 677591,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 283,
+        "level": 5,
+        "entries": 3470214,
+        "bsp": 22,
+        "lookahead": 15,
+        "contract_k": 37,
+        "packed_bpe": 19,
+        "value_width_min": 15,
+        "value_width_max": 15,
+        "chunks": 4096
+      },
+      {
+        "line_number": 284,
+        "level": 6,
+        "entries": 0,
+        "bsp": 30,
+        "lookahead": 7,
+        "contract_k": 37,
+        "packed_bpe": 11,
+        "value_width_min": 7,
+        "value_width_max": 7,
+        "chunks": 1048576
+      },
+      {
+        "line_number": 285,
+        "level": 7,
+        "entries": 2437269677,
+        "bsp": 31,
+        "lookahead": 6,
+        "contract_k": 37,
+        "packed_bpe": 9,
+        "value_width_min": 6,
+        "value_width_max": 6,
+        "chunks": 2097152
+      },
+      {
+        "line_number": 286,
+        "level": 8,
+        "entries": 2568581248,
+        "bsp": 31,
+        "lookahead": 6,
+        "contract_k": 37,
+        "packed_bpe": 8,
+        "value_width_min": 6,
+        "value_width_max": 6,
+        "chunks": 2097152
+      }
+    ],
+    "reopen_tiers": [
+      {
+        "line_number": 208,
+        "phase": "commit-durable-rmeta",
+        "runs_per_tier": "2,[axiom-phase",
+        "begin_unix_us": 1792790515969664,
+        "end_unix_us": 1792790515970084,
+        "end_mono_us": 3200917762684,
+        "elapsed_us": 420,
+        "subject": "bucket-39",
+        "bytes": 0
+      }
+    ],
+    "reopen_read_failures": [
+      {
+        "line_number": 203,
+        "not_found": 0,
+        "get_error": 0,
+        "decode_error": 0
+      }
+    ],
+    "reopen_governor_settle": [
+      {
+        "line_number": 263,
+        "state": "settled",
+        "waited_ms": 400,
+        "timeout_ms": 120000,
+        "routing_requires_reopen": 0
+      }
+    ],
+    "load_producer_counters": {
+      "cutoff_unix_seconds": 1792789081.99,
+      "completed_profiles": 8489,
+      "emitted_records": 4996568152,
+      "producer_cpu_seconds": 1285.106467613,
+      "producer_cpu_ns_per_emitted_record": 257.19782629175273,
+      "invalid_cpu_profiles": 0,
+      "malformed_profiles": 0,
+      "thread_sample_utc": "2026-10-23T20:58:01Z",
+      "sampled_process_cpu_seconds": 24736.28,
+      "sampled_thread_runtime_seconds_by_name": {
+        "ycsb": 9942.574222730998,
+        "axiom-flsort": 2295.14635224,
+        "axiom-cmp-io": 158.844293235,
+        "axiom-route": 5402.752230192001,
+        "axiom-part": 5397.7143315950125,
+        "axiom-lvload": 3.011213179,
+        "axiom-flush": 530.2601915219999,
+        "axiom-cmpct": 27.093510889999997,
+        "axiom-mtprep": 35.587071358,
+        "axiom-cache": 0.131249592,
+        "axiom-smooth": 0.086077666,
+        "axiom-pgwr": 355.43066549199995,
+        "iou-wrk-2874471": 153.42941337
+      },
+      "sampled_flsort_runtime_seconds": 2295.14635224,
+      "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+    },
+    "foreground_scan": {
+      "phase": "foreground",
+      "scans": 190001270,
+      "items": 9595861175,
+      "adapter_scans": 190001270,
+      "adapter_items": 9595861175,
+      "items_per_scan": 50.5,
+      "pages_per_scan": 6.23,
+      "pages_decoded_per_scan": 5.97,
+      "waves_per_scan": 1.37,
+      "bytes_per_scan": 25509.63,
+      "runs_per_scan": 4.1,
+      "deferred_runs": 15511024,
+      "resumed_runs": 34,
+      "memtable_items_per_scan": 0.0,
+      "disk_items_per_scan": 50.5,
+      "memtable_cursors_per_scan": 60.95,
+      "tail_records_per_scan": 105.95,
+      "index_builds": 21800911,
+      "scan_errors": 0,
+      "db_errors": 0,
+      "decode_errors": 0,
+      "admission_rate": 0,
+      "admission_requests": 0,
+      "admission_wait_ns": 0,
+      "admission_up": 0,
+      "admission_down": 0,
+      "cache_pages_per_scan": 1.86
+    },
+    "foreground_io_classes": {
+      "get-rd": {
+        "line_number": 334849,
+        "class": "get-rd",
+        "ops": 0,
+        "bytes": 0,
+        "busy_ns": 0,
+        "inflight": 0
+      },
+      "cmp-rd": {
+        "line_number": 334850,
+        "class": "cmp-rd",
+        "ops": 8075521,
+        "bytes": 4061848342528,
+        "busy_ns": 12233586420716,
+        "inflight": 0
+      },
+      "cmp-wr": {
+        "line_number": 334851,
+        "class": "cmp-wr",
+        "ops": 7027454,
+        "bytes": 3922025041920,
+        "busy_ns": 6910817795902,
+        "inflight": 0
+      },
+      "flu-wr": {
+        "line_number": 334852,
+        "class": "flu-wr",
+        "ops": 23210548,
+        "bytes": 760084983808,
+        "busy_ns": 12892273752928,
+        "inflight": 0
+      },
+      "wal-wr": {
+        "line_number": 334853,
+        "class": "wal-wr",
+        "ops": 0,
+        "bytes": 0,
+        "busy_ns": 0,
+        "inflight": 0
+      },
+      "wal-fsync": {
+        "line_number": 334854,
+        "class": "wal-fsync",
+        "ops": 0,
+        "bytes": 0,
+        "busy_ns": 0,
+        "inflight": 0
+      },
+      "scan-rd": {
+        "line_number": 334855,
+        "class": "scan-rd",
+        "ops": 198890610,
+        "bytes": 3397488119808,
+        "busy_ns": 88371482359670,
+        "inflight": 0
+      }
+    },
+    "sampled_phase_work": {
+      "load": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792787661.0,
+          1792789081.99
+        ],
+        "covered_unix_seconds": [
+          1792787661.0,
+          1792789081.99
+        ],
+        "covered_seconds": 1420.9900000095367,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792787661.0,
+          1792787661.0
+        ],
+        "end_bracket": [
+          1792789081.0,
+          1792789082.0
+        ],
+        "cpu_seconds": 24743.39810006857,
+        "device_read_bytes": 3426758346251.0,
+        "device_write_bytes": 4223100612642.75
+      },
+      "E": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792789082.0,
+          1792790353.76
+        ],
+        "covered_unix_seconds": [
+          1792789082.0,
+          1792790353.76
+        ],
+        "covered_seconds": 1271.7599999904633,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792789081.0,
+          1792789082.0
+        ],
+        "end_bracket": [
+          1792790353.0,
+          1792790354.0
+        ],
+        "cpu_seconds": 25583.193599975108,
+        "device_read_bytes": 4033094385988.5,
+        "device_write_bytes": 661266681856.0
+      },
+      "cleanup": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792790353.76,
+          1792790357.7826
+        ],
+        "covered_unix_seconds": [
+          1792790353.76,
+          1792790357.0
+        ],
+        "covered_seconds": 3.240000009536743,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.782599925994873,
+        "start_bracket": [
+          1792790353.0,
+          1792790354.0
+        ],
+        "end_bracket": [
+          1792790356.0,
+          1792790357.0
+        ],
+        "cpu_seconds": 3.6164000248900265,
+        "device_read_bytes": 81206971.5,
+        "device_write_bytes": 18575360.0
+      }
+    },
+    "sampled_phase_rss": {
+      "load": {
+        "sample_count": 2714,
+        "max_sampled_physical_rss_kib": 8091524,
+        "max_sampled_vmrss_kib": 8143348,
+        "process_cumulative_hwm_at_last_phase_sample_kib": 8315920
+      },
+      "E": {
+        "sample_count": 1658,
+        "max_sampled_physical_rss_kib": 8449564,
+        "max_sampled_vmrss_kib": 8295704,
+        "process_cumulative_hwm_at_last_phase_sample_kib": 8466540
+      },
+      "cleanup": {
+        "sample_count": 5,
+        "max_sampled_physical_rss_kib": 7458368,
+        "max_sampled_vmrss_kib": 7458504,
+        "process_cumulative_hwm_at_last_phase_sample_kib": 8466540
+      }
+    },
+    "routing_samples_at_phase_end": {
+      "load": {
+        "nearest": {
+          "sequence": 2714,
+          "unix_ms": 1792789082212,
+          "elapsed_ms": 1420490,
+          "exact": 0,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 0,
+          "bucket_metadata_accounting_stable": 0,
+          "entries": 4997715480,
+          "accounting_entries": 4997715480,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 299199128,
+          "migrating": 0,
+          "bytes_without_fences": 6982611360,
+          "bytes_with_fences": 7561084672,
+          "bpe_without_fences": 11.1772851223,
+          "fence_bpe_physical": 0.925980383341,
+          "bpe_with_fences": 12.1032655056,
+          "rinne_rss_bytes": 6355693568,
+          "topology_allocation_bytes": 616162208,
+          "buffer_cap_bytes": 5929527584,
+          "chunk_segment_allocation_bytes": 611647488,
+          "attached_segments": 1098,
+          "useful_segments": 1098,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 10.4778764589,
+          "logical_fence_bits_per_route": 0.901556768094,
+          "offset_seconds": 0.2219998836517334
+        },
+        "latest_stable_at_or_before": {
+          "sequence": 2713,
+          "unix_ms": 1792789081495,
+          "elapsed_ms": 1419774,
+          "exact": 0,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 0,
+          "bucket_metadata_accounting_stable": 0,
+          "entries": 4997141696,
+          "accounting_entries": 4997141696,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 299199128,
+          "migrating": 0,
+          "bytes_without_fences": 6980440480,
+          "bytes_with_fences": 7556694064,
+          "bpe_without_fences": 11.1750931307,
+          "fence_bpe_physical": 0.922533110416,
+          "bpe_with_fences": 12.0976262411,
+          "rinne_rss_bytes": 6353522688,
+          "topology_allocation_bytes": 616162208,
+          "buffer_cap_bytes": 5928144624,
+          "chunk_segment_allocation_bytes": 611647488,
+          "attached_segments": 1098,
+          "useful_segments": 1098,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 10.4768655525,
+          "logical_fence_bits_per_route": 0.898330484323,
+          "offset_seconds": -0.49500012397766113
+        }
+      },
+      "E": {
+        "nearest": {
+          "sequence": 4371,
+          "unix_ms": 1792790353573,
+          "elapsed_ms": 2691852,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009882323,
+          "accounting_entries": 5009882323,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6413107616,
+          "bytes_with_fences": 6957918848,
+          "bpe_without_fences": 10.2407317418,
+          "fence_bpe_physical": 0.869978489513,
+          "bpe_with_fences": 11.1107102313,
+          "rinne_rss_bytes": 5837332480,
+          "topology_allocation_bytes": 575775136,
+          "buffer_cap_bytes": 5390266000,
+          "chunk_segment_allocation_bytes": 571539456,
+          "attached_segments": 1026,
+          "useful_segments": 1026,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.52682261715,
+          "logical_fence_bits_per_route": 0.848105084723,
+          "offset_seconds": -0.18700003623962402
+        },
+        "latest_stable_at_or_before": {
+          "sequence": 4371,
+          "unix_ms": 1792790353573,
+          "elapsed_ms": 2691852,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009882323,
+          "accounting_entries": 5009882323,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6413107616,
+          "bytes_with_fences": 6957918848,
+          "bpe_without_fences": 10.2407317418,
+          "fence_bpe_physical": 0.869978489513,
+          "bpe_with_fences": 11.1107102313,
+          "rinne_rss_bytes": 5837332480,
+          "topology_allocation_bytes": 575775136,
+          "buffer_cap_bytes": 5390266000,
+          "chunk_segment_allocation_bytes": 571539456,
+          "attached_segments": 1026,
+          "useful_segments": 1026,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.52682261715,
+          "logical_fence_bits_per_route": 0.848105084723,
+          "offset_seconds": -0.18700003623962402
+        }
+      },
+      "cleanup": {
+        "nearest": {
+          "sequence": 4374,
+          "unix_ms": 1792790355600,
+          "elapsed_ms": 2693879,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009998730,
+          "accounting_entries": 5009998730,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6414447008,
+          "bytes_with_fences": 6959277632,
+          "bpe_without_fences": 10.2426325493,
+          "fence_bpe_physical": 0.869989240895,
+          "bpe_with_fences": 11.1126217902,
+          "rinne_rss_bytes": 5838671872,
+          "topology_allocation_bytes": 575775136,
+          "buffer_cap_bytes": 5390544928,
+          "chunk_segment_allocation_bytes": 571539456,
+          "attached_segments": 1026,
+          "useful_segments": 1026,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.52704665616,
+          "logical_fence_bits_per_route": 0.848114728364,
+          "offset_seconds": -2.1826000213623047
+        },
+        "latest_stable_at_or_before": {
+          "sequence": 4374,
+          "unix_ms": 1792790355600,
+          "elapsed_ms": 2693879,
+          "exact": 1,
+          "physical_accounting_valid": 1,
+          "route_memory_accounting_stable": 1,
+          "fence_accounting_stable": 1,
+          "bucket_metadata_accounting_stable": 1,
+          "entries": 5009998730,
+          "accounting_entries": 5009998730,
+          "duplicate_entries": 0,
+          "staging_entries": 0,
+          "retiring_entries": 0,
+          "migrating": 0,
+          "bytes_without_fences": 6414447008,
+          "bytes_with_fences": 6959277632,
+          "bpe_without_fences": 10.2426325493,
+          "fence_bpe_physical": 0.869989240895,
+          "bpe_with_fences": 11.1126217902,
+          "rinne_rss_bytes": 5838671872,
+          "topology_allocation_bytes": 575775136,
+          "buffer_cap_bytes": 5390544928,
+          "chunk_segment_allocation_bytes": 571539456,
+          "attached_segments": 1026,
+          "useful_segments": 1026,
+          "segment_bytes": 557056,
+          "logical_capacity_bits_per_route": 9.52704665616,
+          "logical_fence_bits_per_route": 0.848114728364,
+          "offset_seconds": -2.1826000213623047
+        }
+      }
+    },
+    "geometry_events": {
+      "native": {
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/run.log",
+        "begin_counts": [
+          {
+            "phase": "E",
+            "old_q": 22,
+            "new_q": 23,
+            "count": 1
+          },
+          {
+            "phase": "E",
+            "old_q": 30,
+            "new_q": 31,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 22,
+            "new_q": 23,
+            "count": 127
+          },
+          {
+            "phase": "load",
+            "old_q": 22,
+            "new_q": 24,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 23,
+            "new_q": 24,
+            "count": 126
+          },
+          {
+            "phase": "load",
+            "old_q": 24,
+            "new_q": 24,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 24,
+            "new_q": 25,
+            "count": 127
+          },
+          {
+            "phase": "load",
+            "old_q": 24,
+            "new_q": 26,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 25,
+            "new_q": 25,
+            "count": 2
+          },
+          {
+            "phase": "load",
+            "old_q": 25,
+            "new_q": 26,
+            "count": 12
+          },
+          {
+            "phase": "load",
+            "old_q": 25,
+            "new_q": 28,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 26,
+            "new_q": 27,
+            "count": 13
+          },
+          {
+            "phase": "load",
+            "old_q": 27,
+            "new_q": 28,
+            "count": 10
+          },
+          {
+            "phase": "load",
+            "old_q": 27,
+            "new_q": 29,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 28,
+            "new_q": 29,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 28,
+            "new_q": 31,
+            "count": 1
+          },
+          {
+            "phase": "load",
+            "old_q": 29,
+            "new_q": 30,
+            "count": 2
+          },
+          {
+            "phase": "load",
+            "old_q": 31,
+            "new_q": 31,
+            "count": 1
+          }
+        ],
+        "large_geometry_transitions": [
+          {
+            "line": 109965,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 7,
+            "parents": 262144,
+            "from": "28/6",
+            "to": "31/4",
+            "old_q": 28,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 20:40:21 360 sec: 1681991189 operations; [INSERT: Count=1681991189 Max=211812.35 Min=0.14 Avg=2.31 90=0.98 99=4.59 99.9=38.78 99.99=259.84]",
+            "completion": {
+              "line": 113102,
+              "phase": "load",
+              "level": 7,
+              "parents": 262144,
+              "demand": 262144,
+              "tail": 0,
+              "demand_s": 28.65,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 149370,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 524288,
+            "from": "29/7",
+            "to": "30/6",
+            "old_q": 29,
+            "new_q": 30,
+            "preceding_heartbeat": "2026-10-23 20:43:41 560 sec: 2251598544 operations; [INSERT: Count=2251598544 Max=301727.74 Min=0.14 Avg=2.86 90=0.98 99=4.79 99.9=222.34 99.99=314.37]",
+            "completion": {
+              "line": 150219,
+              "phase": "load",
+              "level": 6,
+              "parents": 524288,
+              "demand": 524288,
+              "tail": 0,
+              "demand_s": 41.53,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 228332,
+            "phase": "load",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 6,
+            "parents": 524288,
+            "from": "29/7",
+            "to": "30/7",
+            "old_q": 29,
+            "new_q": 30,
+            "preceding_heartbeat": "2026-10-23 20:49:01 880 sec: 3440712181 operations; [INSERT: Count=3440712181 Max=301727.74 Min=0.14 Avg=2.97 90=0.98 99=4.78 99.9=221.31 99.99=321.54]",
+            "completion": {
+              "line": 229133,
+              "phase": "load",
+              "level": 6,
+              "parents": 524288,
+              "demand": 524288,
+              "tail": 0,
+              "demand_s": 42.76,
+              "tail_s": 0.0
+            }
+          },
+          {
+            "line": 328130,
+            "phase": "E",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 7,
+            "parents": 1048576,
+            "from": "30/7",
+            "to": "31/6",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 20:58:12 10 sec: 54715 operations; [INSERT: Count=2830 Max=2353.15 Min=0.51 Avg=7.16 90=4.95 99=15.13 99.9=1643.52 99.99=2353.15] [SCAN: Count=51885 Max=215482.37 Min=34.85 Avg=18462.96 90=39157.76 99=68288.51 99.9=119603.20 99.99=155582.46]",
+            "completion": {
+              "line": 328775,
+              "phase": "E",
+              "level": 7,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 91.49,
+              "tail_s": 0.0
+            }
+          }
+        ],
+        "q30_to_31": [
+          {
+            "line": 328130,
+            "phase": "E",
+            "tag": "[trl-lazy-widen-begin]",
+            "level": 7,
+            "parents": 1048576,
+            "from": "30/7",
+            "to": "31/6",
+            "old_q": 30,
+            "new_q": 31,
+            "preceding_heartbeat": "2026-10-23 20:58:12 10 sec: 54715 operations; [INSERT: Count=2830 Max=2353.15 Min=0.51 Avg=7.16 90=4.95 99=15.13 99.9=1643.52 99.99=2353.15] [SCAN: Count=51885 Max=215482.37 Min=34.85 Avg=18462.96 90=39157.76 99=68288.51 99.9=119603.20 99.99=155582.46]",
+            "completion": {
+              "line": 328775,
+              "phase": "E",
+              "level": 7,
+              "parents": 1048576,
+              "demand": 1048576,
+              "tail": 0,
+              "demand_s": 91.49,
+              "tail_s": 0.0
+            }
+          }
+        ],
+        "deep_incoming_targets": [
+          {
+            "line": 13712,
+            "phase": "load",
+            "level": 6,
+            "bound": 169358640,
+            "k": 33,
+            "target-bsp": 28,
+            "owner": 19,
+            "fresh-value": 48,
+            "preceding_heartbeat": "2026-10-23 20:34:51 30 sec: 182745200 operations; [INSERT: Count=182745200 Max=101187.58 Min=0.14 Avg=1.49 90=0.98 99=4.58 99.9=29.76 99.99=243.97]"
+          },
+          {
+            "line": 50741,
+            "phase": "load",
+            "level": 6,
+            "bound": 453664688,
+            "k": 34,
+            "target-bsp": 29,
+            "owner": 70,
+            "fresh-value": 48,
+            "preceding_heartbeat": "2026-10-23 20:37:01 160 sec: 740167984 operations; [INSERT: Count=740167984 Max=211812.35 Min=0.14 Avg=2.34 90=0.97 99=4.74 99.9=57.18 99.99=296.96]"
+          },
+          {
+            "line": 109966,
+            "phase": "load",
+            "level": 7,
+            "bound": 1369544992,
+            "k": 35,
+            "target-bsp": 31,
+            "owner": 151,
+            "fresh-value": 56,
+            "preceding_heartbeat": "2026-10-23 20:40:21 360 sec: 1681991189 operations; [INSERT: Count=1681991189 Max=211812.35 Min=0.14 Avg=2.31 90=0.98 99=4.59 99.9=38.78 99.99=259.84]"
+          },
+          {
+            "line": 129725,
+            "phase": "load",
+            "level": 6,
+            "bound": 601820400,
+            "k": 36,
+            "target-bsp": 29,
+            "owner": 180,
+            "fresh-value": 51,
+            "preceding_heartbeat": "2026-10-23 20:42:31 490 sec: 1931089312 operations; [INSERT: Count=1931089312 Max=301727.74 Min=0.14 Avg=2.94 90=0.98 99=4.83 99.9=223.62 99.99=338.69]"
+          },
+          {
+            "line": 149371,
+            "phase": "load",
+            "level": 6,
+            "bound": 900427408,
+            "k": 36,
+            "target-bsp": 30,
+            "owner": 205,
+            "fresh-value": 48,
+            "preceding_heartbeat": "2026-10-23 20:43:41 560 sec: 2251598544 operations; [INSERT: Count=2251598544 Max=301727.74 Min=0.14 Avg=2.86 90=0.98 99=4.79 99.9=222.34 99.99=314.37]"
+          },
+          {
+            "line": 170065,
+            "phase": "load",
+            "level": 7,
+            "bound": 2568581248,
+            "k": 36,
+            "target-bsp": 31,
+            "owner": 235,
+            "fresh-value": 57,
+            "preceding_heartbeat": "2026-10-23 20:45:01 640 sec: 2586966231 operations; [INSERT: Count=2586966231 Max=301727.74 Min=0.14 Avg=2.84 90=0.98 99=4.76 99.9=208.90 99.99=298.24]"
+          },
+          {
+            "line": 208617,
+            "phase": "load",
+            "level": 6,
+            "bound": 607564896,
+            "k": 36,
+            "target-bsp": 29,
+            "owner": 278,
+            "fresh-value": 48,
+            "preceding_heartbeat": "2026-10-23 20:47:51 810 sec: 3122742368 operations; [INSERT: Count=3122742368 Max=301727.74 Min=0.14 Avg=3.03 90=0.98 99=4.80 99.9=222.46 99.99=336.38]"
+          },
+          {
+            "line": 228333,
+            "phase": "load",
+            "level": 6,
+            "bound": 906181120,
+            "k": 37,
+            "target-bsp": 30,
+            "owner": 306,
+            "fresh-value": 51,
+            "preceding_heartbeat": "2026-10-23 20:49:01 880 sec: 3440712181 operations; [INSERT: Count=3440712181 Max=301727.74 Min=0.14 Avg=2.97 90=0.98 99=4.78 99.9=221.31 99.99=321.54]"
+          },
+          {
+            "line": 328131,
+            "phase": "E",
+            "level": 7,
+            "bound": 2426833080,
+            "k": 37,
+            "target-bsp": 31,
+            "owner": 433,
+            "fresh-value": 56,
+            "preceding_heartbeat": "2026-10-23 20:58:12 10 sec: 54715 operations; [INSERT: Count=2830 Max=2353.15 Min=0.51 Avg=7.16 90=4.95 99=15.13 99.9=1643.52 99.99=2353.15] [SCAN: Count=51885 Max=215482.37 Min=34.85 Avg=18462.96 90=39157.76 99=68288.51 99.9=119603.20 99.99=155582.46]"
+          }
+        ],
+        "unparsed_begin_lines": [
+          69189,
+          70310,
+          209639,
+          279484
+        ],
+        "interpretation": "Incoming target-bsp is a requested geometry; begin/complete records establish actual transitions. Only complete anchored records are parsed; interleaved logs may omit evidence."
+      },
+      "reopen": {
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/reopen-run.log",
+        "begin_counts": [],
+        "large_geometry_transitions": [],
+        "q30_to_31": [],
+        "deep_incoming_targets": [],
+        "unparsed_begin_lines": [],
+        "interpretation": "Incoming target-bsp is a requested geometry; begin/complete records establish actual transitions. Only complete anchored records are parsed; interleaved logs may omit evidence."
+      }
+    },
+    "native_tiers": [
+      {
+        "line_number": 334847,
+        "phase": "foreground",
+        "runs_per_tier": "1,0,1,0,2,1",
+        "total": 5,
+        "idle_folds": 6,
+        "idle_l0_closes": 6
+      }
+    ],
+    "derived": {
+      "E_with_cleanup_ops_s": 156766.52119256055,
+      "native_cpu_seconds": 50331.186924999995,
+      "reopen_cpu_seconds": 527.217516,
+      "native_plus_reopen_seconds": 2850.0019616382197,
+      "native_plus_reopen_cpu_seconds": 50858.404441,
+      "sampled_native_plus_reopen_read_bytes": 7527285764096,
+      "sampled_native_plus_reopen_write_bytes": 4884546310144
+    }
+  },
+  "measurement_limits": [
+    "Whole native/reopen CPU and HWM are wait4 measurements. Phase CPU/device work uses existing sampled counters and heartbeat-derived boundaries; omitted startup/tail coverage is explicit.",
+    "Device counters are device-wide. Load, E, and cleanup windows have roughly second-scale boundary uncertainty; whole native and reopen resource endpoints remain separately available.",
+    "Routing samples are non-atomic. Entry/accounting/staging/retiring populations and stability flags are retained. Physical-route BPE and distinct-hash counts are not interchangeable denominators.",
+    "Allocator handles already contribute to measured Rinne residency. No handle bytes are added to RSS, route numerator, or BPE. Allocation capacities and physical residency must not be summed.",
+    "Native terminal routing-memory/FPR records can be absent when shutdown reports rollback-requires-reopen. Empty arrays mean unavailable; independently reconstructed reopen metrics cannot fill the native measurement gap.",
+    "Incoming target-bsp alone is not a completed split. Actual q30-to31 begin/completion records, all large transitions, final level populations, FPR and physical memory must be assessed together.",
+    "No workload-wide FPR history is available: final native/reopen negative probes cover their own reported states. Native live samples carry BPE but do not provide equivalent negative-query FPR probes.",
+    "This compares one new E candidate against the retained original1x E control. It does not establish TX acceptance or repeat-run confidence intervals.",
+    "Physical I/O busy_ns sums concurrent request service times; it is not wall time. Producer profiles cover completed outputs at the cutoff, so their record count can be below 5B even for a complete load."
+  ],
+  "candidate_profiling_intervals": [],
+  "scan_comparison": {
+    "scans": {
+      "control": 190005057,
+      "candidate": 190001270,
+      "delta": -3787,
+      "delta_percent": -0.0019931048466759194
+    },
+    "items": {
+      "control": 9594517900,
+      "candidate": 9595861175,
+      "delta": 1343275,
+      "delta_percent": 0.014000442898742804
+    },
+    "pages_per_scan": {
+      "control": 6.13,
+      "candidate": 6.23,
+      "delta": 0.10000000000000053,
+      "delta_percent": 1.6313213703099683
+    },
+    "pages_decoded_per_scan": {
+      "control": 5.85,
+      "candidate": 5.97,
+      "delta": 0.1200000000000001,
+      "delta_percent": 2.051282051282044
+    },
+    "waves_per_scan": {
+      "control": 1.35,
+      "candidate": 1.37,
+      "delta": 0.020000000000000018,
+      "delta_percent": 1.4814814814814836
+    },
+    "bytes_per_scan": {
+      "control": 25117.39,
+      "candidate": 25509.63,
+      "delta": 392.2400000000016,
+      "delta_percent": 1.5616272232106931
+    },
+    "runs_per_scan": {
+      "control": 4.03,
+      "candidate": 4.1,
+      "delta": 0.0699999999999994,
+      "delta_percent": 1.7369727047146233
+    },
+    "cache_pages_per_scan": {
+      "control": 1.86,
+      "candidate": 1.86,
+      "delta": 0.0,
+      "delta_percent": 0.0
+    },
+    "memtable_cursors_per_scan": {
+      "control": 57.55,
+      "candidate": 60.95,
+      "delta": 3.4000000000000057,
+      "delta_percent": 5.907906168549104
+    },
+    "tail_records_per_scan": {
+      "control": 99.7,
+      "candidate": 105.95,
+      "delta": 6.25,
+      "delta_percent": 6.2688064192577775
+    }
+  },
+  "physical_scan_io_comparison": {
+    "ops": {
+      "control": 196560935,
+      "candidate": 198890610,
+      "delta": 2329675,
+      "delta_percent": 1.1852177036093092
+    },
+    "bytes": {
+      "control": 3322580815872,
+      "candidate": 3397488119808,
+      "delta": 74907303936,
+      "delta_percent": 2.254491556026772
+    },
+    "busy_ns": {
+      "control": 86352060656883,
+      "candidate": 88371482359670,
+      "delta": 2019421702787,
+      "delta_percent": 2.338591213023977
+    }
+  },
+  "load_producer_comparison": {
+    "emitted_records": {
+      "control": 4992515128,
+      "candidate": 4996568152,
+      "delta": 4053024,
+      "delta_percent": 0.08118200738680414
+    },
+    "producer_cpu_seconds": {
+      "control": 1422.055022599,
+      "candidate": 1285.106467613,
+      "delta": -136.9485549860001,
+      "delta_percent": -9.630327435270958
+    },
+    "producer_cpu_ns_per_emitted_record": {
+      "control": 284.83739881398714,
+      "candidate": 257.19782629175273,
+      "delta": -27.639572522234403,
+      "delta_percent": -9.703631839540993
+    },
+    "sampled_flsort_runtime_seconds": {
+      "control": 2497.533349469,
+      "candidate": 2295.14635224,
+      "delta": -202.38699722899992,
+      "delta_percent": -8.10347526578692
+    }
+  },
+  "prior_A_load_producer_context": {
+    "control": {
+      "cutoff_unix_seconds": 1792737249.37,
+      "completed_profiles": 8479,
+      "emitted_records": 4989672808,
+      "producer_cpu_seconds": 1301.43488894,
+      "producer_cpu_ns_per_emitted_record": 260.825697198701,
+      "invalid_cpu_profiles": 0,
+      "malformed_profiles": 0,
+      "thread_sample_utc": "2026-10-23T06:34:09Z",
+      "sampled_process_cpu_seconds": 24319.26,
+      "sampled_thread_runtime_seconds_by_name": {
+        "ycsb": 8910.422124532,
+        "axiom-flsort": 2313.349361289,
+        "axiom-cmp-io": 161.746196937,
+        "axiom-route": 5957.373011184999,
+        "axiom-part": 5441.158632501962,
+        "axiom-lvload": 3.929233521,
+        "axiom-flush": 524.806466605,
+        "axiom-cmpct": 27.312697010999997,
+        "axiom-mtprep": 35.827699759,
+        "axiom-cache": 0.125447222,
+        "axiom-smooth": 0.089686382,
+        "axiom-pgwr": 352.88725782099993,
+        "iou-wrk-2580395": 156.14833745699997
+      },
+      "sampled_flsort_runtime_seconds": 2313.349361289,
+      "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+    },
+    "candidate": {
+      "cutoff_unix_seconds": 1792786761.29,
+      "completed_profiles": 8471,
+      "emitted_records": 4995312470,
+      "producer_cpu_seconds": 1286.510823258,
+      "producer_cpu_ns_per_emitted_record": 257.54361333436265,
+      "invalid_cpu_profiles": 0,
+      "malformed_profiles": 0,
+      "thread_sample_utc": "2026-10-23T20:19:21Z",
+      "sampled_process_cpu_seconds": 23438.49,
+      "sampled_thread_runtime_seconds_by_name": {
+        "ycsb": 8606.593204050001,
+        "axiom-flsort": 2294.190873723,
+        "axiom-cmp-io": 156.753920115,
+        "axiom-route": 5478.70951056,
+        "axiom-part": 5373.864873685976,
+        "axiom-lvload": 3.349552109,
+        "axiom-flush": 520.8601730749996,
+        "axiom-cmpct": 25.924840206999995,
+        "axiom-mtprep": 35.53198049,
+        "axiom-cache": 0.131190828,
+        "axiom-smooth": 0.085060646,
+        "axiom-pgwr": 358.8394281579999,
+        "iou-wrk-2829501": 153.033876009
+      },
+      "sampled_flsort_runtime_seconds": 2294.190873723,
+      "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+    }
+  }
+}

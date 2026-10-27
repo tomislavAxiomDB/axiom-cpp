@@ -1,0 +1,23 @@
+{
+  "state": "PREPARED_NOT_SELECTED",
+  "order": [
+    "e5b"
+  ],
+  "automatic_advancement": false,
+  "records": 5000000000,
+  "operations": {
+    "E": 200000000
+  },
+  "wal": "off",
+  "tx": "Separate explicit launch only after accepted A and E; original sync workload unchanged.",
+  "parameter_changes": {
+    "memtable_pipeline_budget_bytes": [
+      637534208,
+      1275068416
+    ],
+    "memtable_bytes_per_shard": [
+      11960320,
+      23920640
+    ]
+  }
+}

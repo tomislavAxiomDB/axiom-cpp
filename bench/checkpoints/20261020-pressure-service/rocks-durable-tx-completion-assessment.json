@@ -1,0 +1,14 @@
+{
+  "state": "VALIDATED_NATIVE_OUTPUT_EXIT_STATUS_UNKNOWN",
+  "validator": "PASS",
+  "calibration": "PASS",
+  "native_completion_event": "PASS",
+  "native_exit_status": null,
+  "original_controller_state": "FAILED",
+  "native_pid": 1235304,
+  "native_start_ticks": 303928588,
+  "committed_s": 41750.1320901901,
+  "peak_rss_kib": 10113604,
+  "allows_independent_axiom_work": true,
+  "scope": "The original observer failure remains. All native workload/check phases finished; independent Axiom qualification may proceed after process/device idle. No claim of a recovered native exit status."
+}

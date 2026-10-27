@@ -1,0 +1,52 @@
+{
+  "tx": {
+    "unit": "axiom-ycsb-eval-relational-page-checksums-20261027.service",
+    "argv": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-relational-page-checksums-20261027.service",
+      "--property=WorkingDirectory=/mnt/ebs-archive/axiom-page-checksums.20261027",
+      "--property=StandardOutput=append:/mnt/ebs-archive/axiom-page-checksums.20261027/tx/controller.log",
+      "--property=StandardError=append:/mnt/ebs-archive/axiom-page-checksums.20261027/tx/controller.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/ebs-archive/axiom-page-checksums.20261027/run_tx.py"
+    ],
+    "packet": "/mnt/ebs-archive/axiom-page-checksums.20261027/tx",
+    "state": "PREPARED_NOT_LAUNCHED"
+  },
+  "a5b": {
+    "unit": "axiom-ycsb-eval-static-a5b-page-checksums-20261027.service",
+    "argv": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-a5b-page-checksums-20261027.service",
+      "--property=WorkingDirectory=/mnt/ebs-archive/axiom-page-checksums.20261027",
+      "--property=StandardOutput=append:/mnt/ebs-archive/axiom-page-checksums.20261027/a5b/controller.log",
+      "--property=StandardError=append:/mnt/ebs-archive/axiom-page-checksums.20261027/a5b/controller.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/ebs-archive/axiom-page-checksums.20261027/run_arm.py",
+      "a5b"
+    ],
+    "packet": "/mnt/ebs-archive/axiom-page-checksums.20261027/a5b",
+    "state": "PREPARED_NOT_LAUNCHED"
+  },
+  "e5b": {
+    "unit": "axiom-ycsb-eval-static-e5b-page-checksums-20261027.service",
+    "argv": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-e5b-page-checksums-20261027.service",
+      "--property=WorkingDirectory=/mnt/ebs-archive/axiom-page-checksums.20261027",
+      "--property=StandardOutput=append:/mnt/ebs-archive/axiom-page-checksums.20261027/e5b/controller.log",
+      "--property=StandardError=append:/mnt/ebs-archive/axiom-page-checksums.20261027/e5b/controller.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/ebs-archive/axiom-page-checksums.20261027/run_arm.py",
+      "e5b"
+    ],
+    "packet": "/mnt/ebs-archive/axiom-page-checksums.20261027/e5b",
+    "state": "PREPARED_NOT_LAUNCHED"
+  }
+}

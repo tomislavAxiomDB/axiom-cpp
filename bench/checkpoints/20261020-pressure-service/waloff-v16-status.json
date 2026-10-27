@@ -1,0 +1,72 @@
+{
+  "state": "RUNNING_D",
+  "pid": 982639,
+  "stages": {
+    "A": {
+      "started_utc": "2026-10-21T18:09:19.028517+00:00",
+      "predecessor": {
+        "workload": "F",
+        "version": "sharing-f-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-f-v16-completed.tar.gz",
+        "archive_sha256": "7fd72b56cde0266a32a4420071eb3901a882895a52c8eb5b62e893e57711da69",
+        "catalog_sha256": "404ca4df9881e902b06677aecfc7390aee73e07e70ab38d194038c95709c92bf"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_a_v16.py"
+      ],
+      "pid": 982646,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T18:26:29.990759+00:00"
+    },
+    "B": {
+      "started_utc": "2026-10-21T18:26:30.057886+00:00",
+      "predecessor": {
+        "workload": "A",
+        "version": "waloff-a-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-a-v16-completed.tar.gz",
+        "archive_sha256": "af229a5af55f22851e975221f6ffcb80fe16e09aeddbae677484471262b911e9",
+        "catalog_sha256": "281a34d6f952c82f136e3dd16d6316effd7c91356a5bce30add562b086a0455c"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_b_v16.py"
+      ],
+      "pid": 994560,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T18:51:39.183258+00:00"
+    },
+    "D": {
+      "started_utc": "2026-10-21T18:51:39.249614+00:00",
+      "predecessor": {
+        "workload": "B",
+        "version": "waloff-b-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-b-v16-completed.tar.gz",
+        "archive_sha256": "d47657e6c1314865d122944ea0ec96fe859af41cb6bf9e7bb7a07e7f4e4de7fb",
+        "catalog_sha256": "f329cc8a53cc7da72cde6f4c8dcb439ef36164793d9936c21a10f900f094d2ff"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_d_v16.py"
+      ],
+      "pid": 1004281
+    }
+  },
+  "completed": [
+    "A",
+    "B"
+  ],
+  "order": [
+    "A",
+    "B",
+    "D",
+    "E",
+    "F"
+  ],
+  "stop_authorization": null,
+  "updated_utc": "2026-10-21T18:51:39.250141+00:00",
+  "current": "D"
+}

@@ -1,0 +1,86 @@
+{
+  "state": "PASS",
+  "scope": "Read-only plan/guard tests; no engine builds, benchmarks, device access or launches.",
+  "checks": [
+    {
+      "check": "exact inherited plans and Python syntax",
+      "state": "PASS"
+    },
+    {
+      "check": "E rejects recordcount",
+      "state": "PASS",
+      "rejection": "E command differs from exact September command and authorized differences"
+    },
+    {
+      "check": "E rejects operationcount",
+      "state": "PASS",
+      "rejection": "E command differs from exact September command and authorized differences"
+    },
+    {
+      "check": "E rejects loadthreadcount",
+      "state": "PASS",
+      "rejection": "E command differs from exact September command and authorized differences"
+    },
+    {
+      "check": "E rejects axiom.memtable_pipeline_budget_bytes",
+      "state": "PASS",
+      "rejection": "E command differs from exact September command and authorized differences"
+    },
+    {
+      "check": "E rejects axiom.page_cache_share_pipeline",
+      "state": "PASS",
+      "rejection": "E command differs from exact September command and authorized differences"
+    },
+    {
+      "check": "E rejects axiom.disable_wal",
+      "state": "PASS",
+      "rejection": "E command differs from exact September command and authorized differences"
+    },
+    {
+      "check": "E rejects axiom.trlmap_governor_fpr",
+      "state": "PASS",
+      "rejection": "E command differs from exact September command and authorized differences"
+    },
+    {
+      "check": "E rejects scheduler drift",
+      "state": "PASS",
+      "rejection": "E environment drift"
+    },
+    {
+      "check": "TX rejects --durability",
+      "state": "PASS",
+      "rejection": "TX command drift from original synchronous v23 workload"
+    },
+    {
+      "check": "TX rejects --writers",
+      "state": "PASS",
+      "rejection": "TX command drift from original synchronous v23 workload"
+    },
+    {
+      "check": "TX rejects --seconds",
+      "state": "PASS",
+      "rejection": "TX command drift from original synchronous v23 workload"
+    },
+    {
+      "check": "TX rejects --target-records",
+      "state": "PASS",
+      "rejection": "TX command drift from original synchronous v23 workload"
+    },
+    {
+      "check": "TX rejects allocator environment drift",
+      "state": "PASS",
+      "rejection": "TX environment drift"
+    },
+    {
+      "check": "TX rejects changed mixed profile bytes",
+      "state": "PASS",
+      "rejection": "TX profile drift: relational_mixed_profile.json"
+    },
+    {
+      "check": "incomplete A blocks E and TX",
+      "state": "PASS",
+      "rejection": "predecessor is not complete PASS"
+    }
+  ],
+  "active_A_plan_and_series_unchanged": true
+}

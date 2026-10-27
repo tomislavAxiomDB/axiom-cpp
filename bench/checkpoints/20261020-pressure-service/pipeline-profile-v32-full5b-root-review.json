@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "utc": "2026-10-23T06:10:37.423797+00:00",
+  "manifest_sha256": "f1a9347b4a82ae88bba11042416410e91058d6f417b3195f18fb14d3822559af",
+  "prior_root_review": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b-root-review-before-catalog-repair.json",
+  "scope": "Reviewed exact two-line runner integration and local catalog guard. Only precise pre-read in-flight assertion retries within existing30s; all other failures propagate.17 deterministic tests, six exact plans, inherited references and every manifest hash PASS. No engine, workload, configuration or build changes.",
+  "predecessors": "A/E/original synchronous TX accepted for requested full5B A-F; native/reopen/archive/retirement and inactive identities verified. TX tail and reopen-memory findings remain unresolved and recorded.",
+  "launch": "Authorized full fresh A-F sequence using existing qualified YCSB binary; no further optimization."
+}

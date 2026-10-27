@@ -1,0 +1,34 @@
+set pagination off
+set confirm off
+set breakpoint pending off
+python
+import gdb
+try:
+    # '*' is essential: stop at the first machine instruction, before member
+    # initializers can mount storage. A source-line breakpoint is too late.
+    symbol = "'axiom::Database::Database(axiom::DatabaseConfig const&)'"
+    bp = gdb.Breakpoint("*" + symbol)
+    if not bp.is_valid() or len(bp.locations) != 1:
+        raise RuntimeError("constructor entry breakpoint was not resolved uniquely")
+    gdb.execute("run")
+    pc = int(gdb.parse_and_eval("$pc"))
+    if len(bp.locations) != 1 or pc != bp.locations[0].address:
+        raise RuntimeError("inferior did not stop at constructor's first instruction")
+    if gdb.selected_frame().architecture().name() != 'i386:x86-64':
+        raise RuntimeError('configuration argument check requires the qualified x86-64 ABI')
+    config = gdb.parse_and_eval('(axiom::DatabaseConfig*)$rsi').dereference()
+    if not bool(config['page_cache_share_pipeline']):
+        raise RuntimeError('cache sharing is not enabled')
+    if int(config['page_cache_bytes']) != 65536 or int(config['memtable_pipeline_budget_bytes']) != 637534208:
+        raise RuntimeError('cache or pipeline capacity changed')
+    print('CONFIG_PREFLIGHT_SHARING_ENABLED floor_bytes=65536 pipeline_bytes=637534208')
+    if not bool(config['disable_wal']):
+        raise RuntimeError('WAL is not disabled')
+    print('CONFIG_PREFLIGHT_WAL_DISABLED')
+    print("CONFIG_PREFLIGHT_STOPPED_BEFORE_DATABASE_CONSTRUCTION")
+    gdb.execute("kill")
+    gdb.execute("quit 0")
+except BaseException as error:
+    print("CONFIG_PREFLIGHT_FAILED: " + repr(error))
+    gdb.execute("quit 1")
+end

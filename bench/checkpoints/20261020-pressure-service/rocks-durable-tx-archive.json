@@ -1,0 +1,42 @@
+{
+  "state": "VERIFIED",
+  "run_state": "VALIDATED_NATIVE_OUTPUT_EXIT_STATUS_UNKNOWN",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/rocks-durable-tx-completed-with-observer-gap.tar.gz",
+  "sha256": "4af955a71d0ea59412659a1537ecd09a1d22c909793d55882a31a79e24393de8",
+  "files": {
+    "snapshot_production_profile.json": "6ec7b784f6cc247c04c12fff4df0fd9a1552f2b2cf440a8bbefa2affda33a016",
+    "relational_mixed_profile.json": "c1853541ed2ab7c47a58d7b276c03b95a6827df8a4695fef60b373ee12a630ca",
+    "rocksdb-relational-mixed": "19e285136aca0f36acfde239dae7f4a0948ae23760343925216faea37ed0c2bc",
+    "plan.json": "eb78815f127e6909e60835f9d8ea795e7e3fd6b13c00beeec31687ab031d7586",
+    "prepared-config.jsonl": "a29d0003bdb85e478a71884a885633d605bd079cba932f2a8ebdb6e5e1d7429f",
+    "prepared-config.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "prepared-config-corrected.jsonl": "626bf036d0915d665fad35a4adf9f5358029f163eba12716b17ba5dabc07ba6a",
+    "prepared-config-corrected.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "validate_relational_mixed.py": "4060e41943489edab121717dd41535cab9c2a758b1a1a49030ca6fe0c2c14c4d",
+    "validate_relational.py": "06ba6f64ba10432b1f9268e4e2ed52ed4e2f64d97fc49c536606637802d0d3a9",
+    "snapshot_profile.py": "6fa08b54cf19d5bb46873397982a73142d619323e59c6d530224c27846efc870",
+    "fiocal.sh": "81be2b65af3bf6fc95b2dda1f65a981f8f5eeec6f4759bce9a648449a6ac9639",
+    "controller.log": "f9678c18c3663723e13dc72b8961787d444a734e00d0fe36380ac8ef6e96ecdc",
+    "tracked-service.status": "3e0f7f07877406804ff65878a106a1cd6b755cb29439d205a1aab26cda213089",
+    "headroom-before.json": "470e247b5624994016b37c7d8aa941798fa5bf6b7b61676b6a6e44aa34c48f5a",
+    "launch-preflight.jsonl": "626bf036d0915d665fad35a4adf9f5358029f163eba12716b17ba5dabc07ba6a",
+    "launch-preflight.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "run-status.json": "bca88f74e2e40bf23c99957eea19f20fc7e7ba5ae75d5a317bce9d8b255d540d",
+    "calibration-before.log": "480246efe6c63d904791f3a381f7425460732afbcb1bb53deaf524e5f25911f6",
+    "launch-record.json": "140afa52d46ca891a5de6d48baf1565a946f00c99cf93eef2015bb8a6190a76e",
+    "diagnostic.jsonl": "59df9bcba4868c1b9a4bbac767b75599c22d802e21666fd26cbf53e0e35b0075",
+    "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "resources.jsonl": "763eacd9829dc1daac7f7cf0cf549d3e243064764d96ca86e1502667e7505434",
+    "finalizer.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "completion-assessment.json": "b241645a288ca3e4bd52c7c04339a39ba0cf871f3b787cc65c6c6cff0f3779e6",
+    "validation.log": "bb6e16a95c80c7e487571ef946ce85058a0b108b3f37808a465b9eec34df14e4",
+    "calibration-after.log": "f27dded75c94e6b6ed4e63c8436a23e4ec3e89161a7015c2bcf27eed99179428",
+    "observer-original.py": "710f99627097b71d3e1dc70fb204ce02a316bb3d15c430ffb465fceec8e11dfa",
+    "summary.json": "c495872239e9452e15621e7337e8c5484d17615bf6c18e207667a06e2c1aef5d"
+  },
+  "bytes": 6006512,
+  "excluded_disposable_data": [
+    "rocksdb/db",
+    "device-calibration.bin"
+  ]
+}

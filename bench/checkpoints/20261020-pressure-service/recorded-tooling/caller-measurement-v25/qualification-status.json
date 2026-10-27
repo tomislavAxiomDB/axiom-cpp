@@ -1,0 +1,86 @@
+{
+  "state": "PASS",
+  "pid": 1999861,
+  "steps": [
+    {
+      "name": "diff-check",
+      "argv": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 0.018482577987015247
+    },
+    {
+      "name": "build-release",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-build",
+        "-j4",
+        "--target",
+        "test_caller_slack",
+        "test_optional_compaction_io",
+        "test_io_scheduler_pressure",
+        "test_database_write_stalls",
+        "test_transactions",
+        "test_wal_durability"
+      ],
+      "returncode": 0,
+      "seconds": 61.277937069069594
+    },
+    {
+      "name": "release-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(caller_slack|optional_compaction_io|io_scheduler_pressure|database_write_stalls.*|transactions.*|wal_durability)$"
+      ],
+      "returncode": 0,
+      "seconds": 7.061546633951366
+    },
+    {
+      "name": "build-sanitizer",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-sanitizer",
+        "-j4",
+        "--target",
+        "test_caller_slack",
+        "test_optional_compaction_io",
+        "test_io_scheduler_pressure",
+        "test_database_write_stalls",
+        "test_transactions",
+        "test_wal_durability"
+      ],
+      "returncode": 0,
+      "seconds": 76.11406367504969
+    },
+    {
+      "name": "sanitizer-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(caller_slack|optional_compaction_io|io_scheduler_pressure|database_write_stalls.*|transactions.*|wal_durability)$"
+      ],
+      "returncode": 0,
+      "seconds": 14.620569359045476
+    }
+  ],
+  "applied_files": [
+    "include/caller_slack.h",
+    "include/database.h",
+    "src/database.cpp",
+    "tests/test_caller_slack.cpp",
+    "CMakeLists.txt"
+  ],
+  "utc": "2026-10-22T18:16:17.354024+00:00",
+  "current": "sanitizer-gates",
+  "scope": "Correctness only. A, E and synchronous TX performance remain unverified."
+}

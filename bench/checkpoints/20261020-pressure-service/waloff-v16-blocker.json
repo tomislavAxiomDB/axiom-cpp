@@ -1,0 +1,211 @@
+{
+  "state": "D_REOPEN_SHUTDOWN_DEADLOCK",
+  "recorded_utc": "2026-10-21T19:19:19.955934+00:00",
+  "sequence": [
+    "A",
+    "B",
+    "D",
+    "E",
+    "F"
+  ],
+  "validated_completed": [
+    "A",
+    "B"
+  ],
+  "pending": [
+    "D reopen/close validation and archive",
+    "E",
+    "F"
+  ],
+  "benchmark": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-d-v16.78sVmM",
+    "unit": "axiom-ycsb-eval-static-d-waloff-d-v16-78sVmM.service",
+    "main_pid": 1004290,
+    "native_pid": 1004979,
+    "native_start_ticks": "301922662",
+    "exit_status": 0,
+    "logical_operations": 1000000000,
+    "ops_s": 1288830,
+    "cleanup_seconds": 2.16398,
+    "fpr": 0.050914
+  },
+  "reopen": {
+    "state": "RUNNING",
+    "started_utc": "2026-10-21T19:11:03.435148+00:00",
+    "pid": 1014308,
+    "purpose": "10000 known-loaded key read/decode checks after normal close; no throughput comparison",
+    "argv": [
+      "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-d-v16.78sVmM/ycsb",
+      "-db",
+      "axiom",
+      "-threads",
+      "96",
+      "-P",
+      "/mnt/nvme1/axiom-pressure-service.20261020/kv/storage_pool_ycsb.properties",
+      "-p",
+      "loadthreadcount=16",
+      "-p",
+      "runthreadcount=96",
+      "-p",
+      "recordcount=1000000000",
+      "-p",
+      "operationcount=10000",
+      "-p",
+      "requestdistribution=uniform",
+      "-p",
+      "status.interval=10",
+      "-p",
+      "measurementtype=hdrhistogram",
+      "-p",
+      "readproportion=1",
+      "-p",
+      "updateproportion=0",
+      "-p",
+      "insertproportion=0",
+      "-p",
+      "scanproportion=0",
+      "-p",
+      "readmodifywriteproportion=0",
+      "-p",
+      "minscanlength=1",
+      "-p",
+      "maxscanlength=100",
+      "-p",
+      "scanlengthdistribution=uniform",
+      "-p",
+      "axiom.storage_backend=raw",
+      "-p",
+      "axiom.storage_path=/dev/nvme2n1",
+      "-p",
+      "axiom.dbpath=/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-d-v16.78sVmM/logical-db",
+      "-p",
+      "axiom.page_cache_bytes=65536",
+      "-p",
+      "axiom.page_cache_share_pipeline=true",
+      "-p",
+      "axiom.disable_wal=true",
+      "-s",
+      "-run"
+    ],
+    "environment": {
+      "AXIOM_EXACT_COHORT_CARRY": "1",
+      "AXIOM_FUSE_UPPER_COHORTS": "0",
+      "AXIOM_IO_PRESSURE_FLUSH_EXEMPT": "1",
+      "AXIOM_IO_SCHED_MODE": "pressure",
+      "AXIOM_PACE_COALESCE": "1",
+      "AXIOM_PACE_COMPENSATE": "1",
+      "AXIOM_PHASE_TRACE": "1",
+      "AXIOM_PRETERMINAL_FOLD": "1",
+      "AXIOM_PUBLISHED_SORT_SMALL_LEAVES": "1",
+      "AXIOM_ROUTE_INNER_PARALLEL": "1",
+      "AXIOM_ROUTE_STREAMING": "1",
+      "AXIOM_RUNMETA_PRUNE_SYNC": "0",
+      "AXIOM_SCAN_DEFER_COVERED": "1",
+      "AXIOM_SCAN_IO_SCHED": "0",
+      "AXIOM_SCAN_MERGE_ADMISSION": "1",
+      "AXIOM_SCAN_PROGRESS": "1",
+      "AXIOM_TRLMAP_LAZY_SEGS": "1",
+      "AXIOM_TRLMAP_PARALLEL_REMOVE": "1",
+      "AXIOM_WAL_FSYNC_MS": "5",
+      "MALLOC_ARENA_MAX": "16"
+    },
+    "native_pid": 1014343,
+    "native_start_ticks": "302026595"
+  },
+  "controller": {
+    "state": "RUNNING_D",
+    "pid": 982639,
+    "stages": {
+      "A": {
+        "started_utc": "2026-10-21T18:09:19.028517+00:00",
+        "predecessor": {
+          "workload": "F",
+          "version": "sharing-f-v16",
+          "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-f-v16-completed.tar.gz",
+          "archive_sha256": "7fd72b56cde0266a32a4420071eb3901a882895a52c8eb5b62e893e57711da69",
+          "catalog_sha256": "404ca4df9881e902b06677aecfc7390aee73e07e70ab38d194038c95709c92bf"
+        },
+        "argv": [
+          "python3",
+          "-B",
+          "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_a_v16.py"
+        ],
+        "pid": 982646,
+        "returncode": 0,
+        "finished_utc": "2026-10-21T18:26:29.990759+00:00"
+      },
+      "B": {
+        "started_utc": "2026-10-21T18:26:30.057886+00:00",
+        "predecessor": {
+          "workload": "A",
+          "version": "waloff-a-v16",
+          "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-a-v16-completed.tar.gz",
+          "archive_sha256": "af229a5af55f22851e975221f6ffcb80fe16e09aeddbae677484471262b911e9",
+          "catalog_sha256": "281a34d6f952c82f136e3dd16d6316effd7c91356a5bce30add562b086a0455c"
+        },
+        "argv": [
+          "python3",
+          "-B",
+          "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_b_v16.py"
+        ],
+        "pid": 994560,
+        "returncode": 0,
+        "finished_utc": "2026-10-21T18:51:39.183258+00:00"
+      },
+      "D": {
+        "started_utc": "2026-10-21T18:51:39.249614+00:00",
+        "predecessor": {
+          "workload": "B",
+          "version": "waloff-b-v16",
+          "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-b-v16-completed.tar.gz",
+          "archive_sha256": "d47657e6c1314865d122944ea0ec96fe859af41cb6bf9e7bb7a07e7f4e4de7fb",
+          "catalog_sha256": "f329cc8a53cc7da72cde6f4c8dcb439ef36164793d9936c21a10f900f094d2ff"
+        },
+        "argv": [
+          "python3",
+          "-B",
+          "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_d_v16.py"
+        ],
+        "pid": 1004281
+      }
+    },
+    "completed": [
+      "A",
+      "B"
+    ],
+    "order": [
+      "A",
+      "B",
+      "D",
+      "E",
+      "F"
+    ],
+    "stop_authorization": null,
+    "updated_utc": "2026-10-21T18:51:39.250141+00:00",
+    "current": "D"
+  },
+  "evidence": {
+    "completed_read_checks": 10000,
+    "not_found": 0,
+    "get_error": 0,
+    "decode_error": 0,
+    "shutdown_active_compactions": 1,
+    "journal_bytes": 2009772,
+    "journal_limit_bytes": 2009806,
+    "journal_waiters": 2,
+    "producer_slice_records": 55827,
+    "record_bytes": 9,
+    "held_slices": 4,
+    "additional_bytes_per_waiter": [
+      733743,
+      733284
+    ],
+    "routing_workers_idle": true,
+    "cpu_and_io_not_advancing": true,
+    "compaction_source_matches_committed_HEAD": true
+  },
+  "dependency": "Shutdown joins compaction; compaction joins two producer tasks; both wait for redistribution allocation while retaining every byte except34 of journal capacity; routing consumers have no work to release the retained producer storage.",
+  "scope": "Measured workload completed normally; reopen correctness gate has not passed because close cannot complete. Do not mark D validated or advance E/F. No engine edit, test relaxation, process termination, configuration change, or runtime debugger mutation performed.",
+  "next_action": "Correct the producer-to-consumer routing-journal handoff within the existing allocation bound and add a deterministic regression. Preserve original v16 executable, all measurements, and the live raw database. Resume E/F only through an explicit recorded recovery from this failed gate; do not substitute PASS for the original attempt.",
+  "stop_authorization": null
+}

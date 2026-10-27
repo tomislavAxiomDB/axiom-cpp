@@ -1,0 +1,31 @@
+{
+  "identity": {
+    "native_pid": 2229728,
+    "native_start_ticks": 311331606
+  },
+  "argv": [
+    "sudo",
+    "-n",
+    "gdb",
+    "--batch",
+    "--nx",
+    "/mnt/ebs-archive/axiom-independent-pacing-v28-bin/ycsb",
+    "-ex",
+    "set pagination off",
+    "-ex",
+    "set confirm off",
+    "-ex",
+    "set debuginfod enabled off",
+    "-ex",
+    "ptype /o 'axiom::(anonymous namespace)::PartitionOutput'",
+    "-ex",
+    "attach 2229728",
+    "-x",
+    "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/partition_addresses.gdb"
+  ],
+  "question": "Do concurrently executing partition workers write different fields on the same physical cache line in the result array?",
+  "actions": {
+    "shared_lines": "Correlate actual fields with CPU/event samples and review ownership before a layout change.",
+    "no_shared_lines": "Reject this explanation for the observed hot stores."
+  }
+}

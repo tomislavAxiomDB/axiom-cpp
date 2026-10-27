@@ -1,0 +1,35 @@
+{
+  "updated_utc": "2026-10-21T22:27:18.273767+00:00",
+  "parent": "Crash-durable TX without dramatic performance loss; then 1B A/E and 5B A-F in requested order.",
+  "state": "PERFORMANCE_NOT_ACCEPTED",
+  "active_tx": {
+    "unit": "axiom-ycsb-eval-relational-durable-v18.service",
+    "controller_pid": 1089436,
+    "native_pid": 1089446,
+    "start_ticks": 302923339
+  },
+  "measured_wait_us": {
+    "window_seconds": 8,
+    "commits": 533968,
+    "mean_wait_for_wal": 704,
+    "mean_pool_sync": 184,
+    "limitation": "Short uprobes capture perturbs timing; not an uninstrumented latency result."
+  },
+  "submission_dependency": "TryScheduleWalSync refuses while prior barrier is active, leaving next partial WAL block staged despite available WAL writers. The drainer wait predicate also omits ready ring cells.",
+  "prepared_fix": "One active barrier and one pending barrier; copy all active job fields under sync mutex. Next WAL data writes can finish during prior metadata sync. Ready ring cell wakes drainer. No new worker, data buffer, timer or profile setting. Count actual durability wait as active foreground work.",
+  "test": "Hold first barrier, require second partial block to complete device write, hold second barrier, prove first completes and second cannot acknowledge early. Old engine must fail at the intended dependency.",
+  "qualification_unit": "axiom-durability-qualify-v19.service",
+  "qualification_state": "WAITING_FOR_V18",
+  "remaining_issue": "Same 50M commits: v18 886GB writes versus v16 362GB; multiple optional compactions and level growth beyond v16. Initial data were loaded fresh versus restored v16 image. This fix does not establish recovery of all performance.",
+  "next": "Finish v18 native model/reopen checks; apply and qualify targeted fix after lock release; assess full representative candidate before moving to A/E. No new control authorized.",
+  "v18_measurement": {
+    "committed_s": 60575.063856294626,
+    "committed": 109035459,
+    "seconds": 1800.005679873,
+    "vs_v16_pct": -26.003715805101468,
+    "validation_updated": "PASS",
+    "validation_reopened": "PASS",
+    "native_final_exit": "pending"
+  },
+  "additional_integration_error": "WaitForWal ran outside CallerSlack; durable commit wait was counted as idle time between engine calls. Add a nested-safe caller scope during the wait and assert held commits remain active. Ready scheduler logs show zero contested WAL grants, so there is no evidence for a separate WAL admission delay."
+}

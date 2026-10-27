@@ -1,0 +1,35 @@
+{
+  "state": "PASS",
+  "utc": "2026-10-22T16:38:17.103081+00:00",
+  "purpose": "Preserve inactive evidence while leaving root capacity for requested benchmark archives. Original paths remain valid symlinks; no benchmark configuration or database data changed.",
+  "files": [
+    {
+      "original_path": "/home/ubuntu/axiom-pressure-service-results.20261020/qualified-ready-v16.tar.gz",
+      "durable_destination": "/mnt/ebs-archive/axiom-pressure-service-archives.20261022/qualified-ready-v16.tar.gz",
+      "bytes": 440529172,
+      "sha256": "0f84ce56744723e31882559d51fc13c5fa68af1e39599c8939164fbd4edc6adf",
+      "verified": true
+    },
+    {
+      "original_path": "/home/ubuntu/axiom-pressure-service-results.20261020/v6-failed-gates.tar.gz",
+      "durable_destination": "/mnt/ebs-archive/axiom-pressure-service-archives.20261022/v6-failed-gates.tar.gz",
+      "bytes": 284365159,
+      "sha256": "5c2a279e32c7843cc0fd4726da1d7e045e5a72ee1fa5b1b2f4aef60a6dc41394",
+      "verified": true
+    },
+    {
+      "original_path": "/home/ubuntu/axiom-pressure-service-results.20261020/qualified-v9.tar.gz",
+      "durable_destination": "/mnt/ebs-archive/axiom-pressure-service-archives.20261022/qualified-v9.tar.gz",
+      "bytes": 243081452,
+      "sha256": "78c491633bf2309b32e7fae7f453db58af42f883a12a8c81c55f21c26f65cac7",
+      "verified": true
+    },
+    {
+      "original_path": "/home/ubuntu/axiom-pressure-service-results.20261020/qualified-v12.tar.gz",
+      "durable_destination": "/mnt/ebs-archive/axiom-pressure-service-archives.20261022/qualified-v12.tar.gz",
+      "bytes": 232532297,
+      "sha256": "5d1df83b5872e4a962321a7c8b626d6bca0445ac1b3a766e9a2faceaf00fbaa8",
+      "verified": true
+    }
+  ]
+}

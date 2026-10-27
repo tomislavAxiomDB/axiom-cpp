@@ -1,0 +1,9 @@
+{
+  "state": "BUILDING_TX",
+  "utc": "2026-10-23T05:10:08.863587+00:00",
+  "unit": "axiom-pipeline-profile-v32-tx-build.service",
+  "controller_pid": 2552802,
+  "start_ticks": 314258913,
+  "scope": "Original native TX target only; reuse engine qualification, inherited small sync correctness and configuration checks. No performance run yet.",
+  "next": "Launch original synchronous TX after build PASS, then evaluate and full fresh 5B A-F."
+}

@@ -1,0 +1,22 @@
+{
+  "state": "PASS",
+  "release": {
+    "passed": 27,
+    "broad_run_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/release-gates.log",
+    "latest_bottom_groups_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/release-publication-gates.log",
+    "latest_bottom_groups_passed": 2
+  },
+  "asan_ubsan": {
+    "passed": 9,
+    "original_broad_run_passed": 8,
+    "original_broad_run_failed": 1,
+    "original_broad_run_log": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/qualification-attempt-4-publication-window/sanitizer-gates.log",
+    "corrected_growth_result": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/sanitizer-publication-growth.json",
+    "correction": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/publication-test-correction.json"
+  },
+  "previous_engine_dependency_reproduced": true,
+  "final_axiom_sync_driver": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/driver-check/result.json",
+  "binary_sha256": "81bc7dae7de9b3d98797a7e9650e8373a94bb7c3a00493a357f1ae09cd28355d",
+  "source_manifest_sha256": "f72e00c3d33853e2f12c8c2a3d0518ac8a12f9d7a87c5fd43342914dd2f73d7c",
+  "scope": "Correctness qualification; performance remains to be measured."
+}

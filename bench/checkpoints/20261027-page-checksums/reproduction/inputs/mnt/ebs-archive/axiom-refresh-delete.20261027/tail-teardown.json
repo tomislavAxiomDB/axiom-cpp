@@ -1,0 +1,91 @@
+{
+  "state": "PASS",
+  "utc": "2026-10-27T06:56:14.965458+00:00",
+  "completed_turtle_unit": "axiom-ycsb-native-calibration-turtle-5b-threadsweep-20261027.service",
+  "unit_state": {
+    "ActiveState": "active",
+    "SubState": "exited",
+    "RemainAfterExit": "yes",
+    "MainPID": "0",
+    "Result": "success",
+    "ExecMainStatus": "0"
+  },
+  "identities": [
+    {
+      "pid": 3465923,
+      "start_ticks": 347960654,
+      "gone": true
+    },
+    {
+      "pid": 3465932,
+      "start_ticks": 347960671,
+      "gone": true
+    },
+    {
+      "pid": 3474214,
+      "start_ticks": 348290649,
+      "gone": true
+    },
+    {
+      "pid": 3475032,
+      "start_ticks": 348347907,
+      "gone": true
+    },
+    {
+      "pid": 3476114,
+      "start_ticks": 348388603,
+      "gone": true
+    },
+    {
+      "pid": 3477254,
+      "start_ticks": 348429815,
+      "gone": true
+    },
+    {
+      "pid": 3478238,
+      "start_ticks": 348476447,
+      "gone": true
+    },
+    {
+      "pid": 3478958,
+      "start_ticks": 348527449,
+      "gone": true
+    },
+    {
+      "pid": 3479516,
+      "start_ticks": 348582290,
+      "gone": true
+    },
+    {
+      "pid": 3479926,
+      "start_ticks": 348631274,
+      "gone": true
+    },
+    {
+      "pid": 3480348,
+      "start_ticks": 348693161,
+      "gone": true
+    }
+  ],
+  "verified_tables": {
+    "turtle5b-changelog": "0 2097152 linear 259:5 4297064448",
+    "turtle5b-checkpoint": "0 2097152 linear 259:5 4299161600",
+    "turtle5b-node": "0 4194304 linear 259:5 4301258752",
+    "turtle5b-filter": "0 44040192 linear 259:5 4305453056",
+    "turtle5b-leaf": "0 2686451712 linear 259:5 4349493248"
+  },
+  "teardown": {
+    "state": "UNMAPPED",
+    "utc": "2026-10-27T06:56:14Z",
+    "holders": [],
+    "axiom_pool_superblock": {
+      "magic": "0x314c4f4f504d5841",
+      "version": 2,
+      "capacity_bytes": 2199023255552,
+      "bank_bytes": 134217728,
+      "data_start": 269484032,
+      "unit": 1048576
+    }
+  },
+  "data_preservation": "Only mappings removed; Turtle tail data untouched outside the Axiom pool."
+}

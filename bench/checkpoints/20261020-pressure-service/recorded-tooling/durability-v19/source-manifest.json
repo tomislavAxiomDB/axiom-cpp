@@ -1,0 +1,14 @@
+{
+  "src/database.cpp": {
+    "before": "678905a6505b4b2314591eea711afaf5fa398e66c984b0f84f15b505bea0e8f3",
+    "after": "eea187b9e9c6bf7898bafa586b64fac2dee09d2da44432a425743ae234f99b52"
+  },
+  "src/database_wal.cpp": {
+    "before": "d5d9cb50c66889afb1f7a93ae3f91d37c3cbea171625450c120f4f734e7ecea7",
+    "after": "ec192ca336a2dee3a402f8d60b7bf1afa85747e123cba8c73429a8a3f9927b3f"
+  },
+  "tests/test_wal_durability.cpp": {
+    "before": "b3042d98c2d96cea7a344e438dc6f9b9f4d5adbb0342adf394539d892ba8ec38",
+    "after": "506cf0286893f724c1e1a647700e132f1b19657cbb25a208265237e946875b77"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "utc": "2026-10-23T03:21:57.124104+00:00",
+  "native_pid": 2379937,
+  "native_start_ticks": 313429711,
+  "state": "PROFILING_COMPLETE_NATIVE_A_CONTINUES",
+  "captures_active": false,
+  "conclusions": [
+    "Shallow load21.85CPU/4.66runnable equivalents versusL5body8.60/.59; measureddevice4.008vs6.540GB/s withdifferentI/Oshapes.",
+    "A96callers:137.43CPU+593.54blocked+38.03runnablethread-seconds in8.011s. Sample-expandedpoint-readIO589.24s;admission.0649s;journalwrites.205s;no sampledwritebackpressure.",
+    "Aforeground3,549,528device reads/~443k/s,mean162.7us;totalmeanissuedconcurrency73.98.",
+    "L5journalSeal observedbelowminimumadmissionthresholdinall20,383completecalls;explicitbufferownershipprotocolstillrequired."
+  ],
+  "reports": {
+    "kernel-phase-comparison.json": "profiling-v31-kernel-phase-comparison.json",
+    "kernel-findings.json": "profiling-v31-kernel-findings.json",
+    "device-existing-envelope.json": "profiling-v31-device-existing-envelope.json",
+    "scheduler-tail-correction.json": "profiling-v31-scheduler-tail-correction.json",
+    "workload-kernel-watcher-status.json": "profiling-v31-workload-kernel-status.json"
+  },
+  "tooling": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/recorded-tooling/profiling-v31/kernel",
+  "raw_profiles": "Remain onNVMe underR/profiling-v31; rootwillarchiveafterbenchmarkcompletion.",
+  "parent_objective": "Load/A/E/originalsyncTX recovery andfull5BYCSBA-F remainunfinished; profilingdoesnotestablishspeedup.",
+  "next_action": "Independently review staged journal overlap patch; no further capture or engine mutation."
+}

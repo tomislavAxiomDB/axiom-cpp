@@ -1,0 +1,8 @@
+{
+  "utc": "2026-10-22T21:09:58.823933+00:00",
+  "old_trigger": 3881471827,
+  "new_trigger": 1728000000,
+  "reason": "First observed near-zero-insert interval at1.728B. Early profile already isolates hot stores at boundaries of independent partition results. Measure this actual active stall now instead of waiting for an arbitrary later count. Same single deep capture plus single address capture; no additional benchmark or configuration change.",
+  "old_watcher_pid": 2238076,
+  "benchmark_native_unchanged": 2229728
+}

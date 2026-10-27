@@ -1,0 +1,5 @@
+{
+  "returncode": 0,
+  "total_debugger_seconds": 2.472132882103324,
+  "note": "Total includes symbol loading before attach. Capture is read-only and detaches."
+}

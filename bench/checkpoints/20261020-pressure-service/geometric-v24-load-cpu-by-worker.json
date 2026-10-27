@@ -1,0 +1,156 @@
+{
+  "runs": {
+    "geometric_v24": {
+      "cutoff_utc": "2026-10-22T17:09:15Z",
+      "process_cpu_seconds": 30540.22,
+      "sampled_thread_cpu_seconds": 30012.216373946947,
+      "unattributed_seconds": 528.0036260530542,
+      "by_name": {
+        "ycsb": {
+          "threads": 20,
+          "cpu_seconds": 12911.363680063,
+          "runnable_wait_seconds": 397.472930033
+        },
+        "axiom-part": {
+          "threads": 7453,
+          "cpu_seconds": 7543.146707239947,
+          "runnable_wait_seconds": 720.5706460030037
+        },
+        "axiom-route": {
+          "threads": 24,
+          "cpu_seconds": 5957.549381378999,
+          "runnable_wait_seconds": 1209.224756512
+        },
+        "axiom-flsort": {
+          "threads": 8,
+          "cpu_seconds": 2325.1975774700004,
+          "runnable_wait_seconds": 357.31671621800007
+        },
+        "axiom-flush": {
+          "threads": 190,
+          "cpu_seconds": 545.3500778300005,
+          "runnable_wait_seconds": 182.45142017400002
+        },
+        "axiom-pgwr": {
+          "threads": 48,
+          "cpu_seconds": 335.771286521,
+          "runnable_wait_seconds": 2057.6357013560005
+        },
+        "axiom-cmp-io": {
+          "threads": 1,
+          "cpu_seconds": 171.798413686,
+          "runnable_wait_seconds": 139.524124441
+        },
+        "iou-wrk-1913950": {
+          "threads": 53,
+          "cpu_seconds": 151.59427974699992,
+          "runnable_wait_seconds": 68.675368844
+        },
+        "axiom-mtprep": {
+          "threads": 1,
+          "cpu_seconds": 35.960046555,
+          "runnable_wait_seconds": 3.499351413
+        },
+        "axiom-cmpct": {
+          "threads": 4,
+          "cpu_seconds": 26.459006432000002,
+          "runnable_wait_seconds": 15.211316413
+        },
+        "axiom-lvload": {
+          "threads": 1,
+          "cpu_seconds": 7.113494848,
+          "runnable_wait_seconds": 7.343087154
+        },
+        "axiom-rela": {
+          "threads": 31,
+          "cpu_seconds": 0.665500588,
+          "runnable_wait_seconds": 0.001317469
+        },
+        "axiom-cache": {
+          "threads": 1,
+          "cpu_seconds": 0.140836387,
+          "runnable_wait_seconds": 0.941579381
+        },
+        "axiom-smooth": {
+          "threads": 1,
+          "cpu_seconds": 0.106085201,
+          "runnable_wait_seconds": 0.219767817
+        }
+      }
+    },
+    "september_rerun": {
+      "cutoff_utc": "2026-10-22T16:16:17Z",
+      "process_cpu_seconds": 25785.76,
+      "sampled_thread_cpu_seconds": 25311.085137644965,
+      "unattributed_seconds": 474.67486235503384,
+      "by_name": {
+        "ycsb": {
+          "threads": 117,
+          "cpu_seconds": 10465.644158599998,
+          "runnable_wait_seconds": 250.60773970099993
+        },
+        "axiom-route": {
+          "threads": 24,
+          "cpu_seconds": 6336.080070529999,
+          "runnable_wait_seconds": 817.851725465
+        },
+        "axiom-part": {
+          "threads": 6469,
+          "cpu_seconds": 5196.502571552968,
+          "runnable_wait_seconds": 548.448824916002
+        },
+        "axiom-flsort": {
+          "threads": 8,
+          "cpu_seconds": 2226.918367076,
+          "runnable_wait_seconds": 237.54901408799998
+        },
+        "axiom-flush": {
+          "threads": 164,
+          "cpu_seconds": 388.93033879,
+          "runnable_wait_seconds": 134.24366676699995
+        },
+        "axiom-pgwr": {
+          "threads": 48,
+          "cpu_seconds": 322.52686889700004,
+          "runnable_wait_seconds": 2091.98184025
+        },
+        "axiom-cmp-io": {
+          "threads": 1,
+          "cpu_seconds": 162.888717383,
+          "runnable_wait_seconds": 87.529063877
+        },
+        "iou-wrk-1849335": {
+          "threads": 50,
+          "cpu_seconds": 152.13770278,
+          "runnable_wait_seconds": 54.852947908
+        },
+        "axiom-mtprep": {
+          "threads": 1,
+          "cpu_seconds": 30.936302291,
+          "runnable_wait_seconds": 2.087943939
+        },
+        "axiom-cmpct": {
+          "threads": 4,
+          "cpu_seconds": 23.442197608,
+          "runnable_wait_seconds": 9.508778757
+        },
+        "axiom-lvload": {
+          "threads": 1,
+          "cpu_seconds": 4.95817081,
+          "runnable_wait_seconds": 7.238152333
+        },
+        "axiom-cache": {
+          "threads": 1,
+          "cpu_seconds": 0.119671327,
+          "runnable_wait_seconds": 0.734851817
+        }
+      }
+    }
+  },
+  "limitations": [
+    "One-second thread samples miss threads that start and exit between samples and their final CPU tail.",
+    "Each thread contributes its largest observed cumulative counter before the recorded load cutoff.",
+    "The ycsb thread name includes unnamed engine and client threads; it is not a foreground attribution.",
+    "Scheduler waiting is runnable-but-unscheduled time, not an I/O or dependency wait."
+  ]
+}

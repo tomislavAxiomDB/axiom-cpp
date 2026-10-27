@@ -1,0 +1,254 @@
+{
+  "created_utc": "2026-10-23T04:08:59.063480+00:00",
+  "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/pipeline-profile-v32/kernel",
+  "exclusions": [
+    "__pycache__"
+  ],
+  "files": [
+    {
+      "path": "analyze_producer_waits.py",
+      "bytes": 5222,
+      "sha256": "ace9106d8f661babc86e1c0cb2af25543df1c1891dfd5ffaf783fc4f6784d39e",
+      "source_uid": 1000
+    },
+    {
+      "path": "baseline-l5-producer-waits.json",
+      "bytes": 49861,
+      "sha256": "b44fefe5e0bb368696f608701b9fc004247c135c70d8fb3c3f635318a1bc5108",
+      "source_uid": 1000
+    },
+    {
+      "path": "capture_kernel.py",
+      "bytes": 20904,
+      "sha256": "961b839692d310a45fffb334763d6fc75b05ed88331024864a84d37bf5a2ebc0",
+      "source_uid": 1000
+    },
+    {
+      "path": "compare_l5_whole_merge.py",
+      "bytes": 10063,
+      "sha256": "2da710bed54357424878579a2061e8715a02b89bc98c74c8a70f0abecb6420e2",
+      "source_uid": 1000
+    },
+    {
+      "path": "deep-capture-trigger.json",
+      "bytes": 4535,
+      "sha256": "d8ed00eb0a2ca4065bcbb1249520e5bb6f33cbbd2ac0ea7f16ba72afd1bf8c26",
+      "source_uid": 1000
+    },
+    {
+      "path": "deep-watcher-status.json",
+      "bytes": 2918,
+      "sha256": "5ced821a11bdd1069ae8924844b88a7c64b91832208a2cfcaaa0fe08e73e33c5",
+      "source_uid": 1000
+    },
+    {
+      "path": "journal-probe-preparation.json",
+      "bytes": 1081,
+      "sha256": "ec6edff620970aac30e580caa07d3d980d9cab91e7b6d093e7de4fe1c4ef3ecc",
+      "source_uid": 1000
+    },
+    {
+      "path": "l5-evidence-review.json",
+      "bytes": 29879,
+      "sha256": "e373bc7b572603168a45506632197f65bb01a6c70a11923510d5e7ac020c883a",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/device.json",
+      "bytes": 51045,
+      "sha256": "c8325ee09abd1538daa435e592706fd0499193dc3b136fac2c07856f0aa99741",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/journal-writes.json",
+      "bytes": 2481,
+      "sha256": "00ee511d407a9fc466807dc8072fc60595efc0c1ff67271e0854e56eaa90c57e",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/maps",
+      "bytes": 109123,
+      "sha256": "424f095ca9280596009e8e3fc22d2186c12628504dcf95455a64775c44f55424",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/metadata.json",
+      "bytes": 3014,
+      "sha256": "a7bfc14a072d6431a918005810378350e914db1c9ff002a7bff6bcaa8a7516e6",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/producer-wait-attribution.json",
+      "bytes": 64076,
+      "sha256": "42ba994f872caddb0f540171d96faae96c373639a933a092b140c23ced2e1989",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/program.c",
+      "bytes": 9254,
+      "sha256": "71339eff136946bfb3fa32791579c85a02a01ed388e5bd24a727dbb65029ff1c",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/scheduler.json",
+      "bytes": 3293934,
+      "sha256": "848c66d1bf8d3973546e1504136fb85a920dae1d92975bec5891142ed0bf8a26",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/selected-merge.json",
+      "bytes": 3421,
+      "sha256": "75a4e420b7347c861194f633ccdd01827be5531000ffa68dd4f917b1dc82c089",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/summary.json",
+      "bytes": 129195,
+      "sha256": "df5292f7873b69fa5a56a7fc5011c0637ddcd0e2b93e1f780327f599b5703b61",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/threads-after.json",
+      "bytes": 66721,
+      "sha256": "d56971543caffb0ec322857f58d676175bf90d89ac22f24e59cd5564a23425a7",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel/threads-before.json",
+      "bytes": 66995,
+      "sha256": "136e149689920b03cc9328fd9967c3d25934c1ed63ee194b7eed0e3701c24d2f",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel-summary.stdout",
+      "bytes": 987,
+      "sha256": "35000c4ac4eb4a6ea7cd8d257b6feabb86bcb83f0b4ec5766e3d6481a30469be",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel.stderr",
+      "bytes": 488,
+      "sha256": "980402eec1458237cc25237b6b92ebdde89d0ac4526d8649e12a209d82138365",
+      "source_uid": 1000
+    },
+    {
+      "path": "load-deep-kernel.stdout",
+      "bytes": 378,
+      "sha256": "fbcb55654d04323e05f3ad6f3bd80bc68711d70e8fc02d91f72dea11063bba5d",
+      "source_uid": 1000
+    },
+    {
+      "path": "preparation.json",
+      "bytes": 2979,
+      "sha256": "1524aabc835e9263823932765e2023a77ad5a45e15441132f0272795e5520b76",
+      "source_uid": 1000
+    },
+    {
+      "path": "summarize_kernel.py",
+      "bytes": 3232,
+      "sha256": "b6df266aa9e6fc8281ffa8a33e9fb5f28f993a15af36428591172ab3000d5730",
+      "source_uid": 1000
+    },
+    {
+      "path": "superseded-l4-selection/deep-watcher-status.json",
+      "bytes": 578,
+      "sha256": "135ea5045d7fbff96d657433314d5b768d54a59bfcbbb2751f2f33f4cc80eb33",
+      "source_uid": 1000
+    },
+    {
+      "path": "superseded-l4-selection/preparation.json",
+      "bytes": 3012,
+      "sha256": "fa3a61901c54c681352aa45ea385741f5fe3b0097000ac62b6ebb04e5f6c62d4",
+      "source_uid": 1000
+    },
+    {
+      "path": "superseded-l4-selection/stop-receipt.json",
+      "bytes": 1486,
+      "sha256": "2faa6ec22734b98af204e818a06ad35d00a4e0a62fd0144b5800dcb45c062727",
+      "source_uid": 1000
+    },
+    {
+      "path": "superseded-l4-selection/watch_deep_merge.py",
+      "bytes": 9936,
+      "sha256": "4dfd650640e46d672d0614f33454ec53aa91e664084dfd4a71c70b14c5507441",
+      "source_uid": 1000
+    },
+    {
+      "path": "superseded-l4-selection/watcher-launch.json",
+      "bytes": 1506,
+      "sha256": "ce539bc54ef5ea4eb59ec357548cc4029ad4b0a13737c77bcabe9244eefabde4",
+      "source_uid": 1000
+    },
+    {
+      "path": "superseded-l4-selection/watcher.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_uid": 1000
+    },
+    {
+      "path": "v31-journal-wait-callsites.json",
+      "bytes": 1875,
+      "sha256": "3dfe7688cf45f49de562311ad2bdc4ef86d47f611fb8878c899b46867ff1c375",
+      "source_uid": 1000
+    },
+    {
+      "path": "v32-journal-wait-callsites.json",
+      "bytes": 5571,
+      "sha256": "0efb965608813d6b533e5f71ba34b484a9178f2f1fb579e47a59909c72313c18",
+      "source_uid": 1000
+    },
+    {
+      "path": "verified-allocation-layout.json",
+      "bytes": 371,
+      "sha256": "86b8164a001a7f8fbfc70d612e86ad8c9b5965d58438237b078a7c7906a55180",
+      "source_uid": 1000
+    },
+    {
+      "path": "verified-journal-callsite-disassembly.txt",
+      "bytes": 1729,
+      "sha256": "dd9b160da6d4746474763f9e4c4f9d2feed55750e0a5bd449ace47fdb8340bcc",
+      "source_uid": 1000
+    },
+    {
+      "path": "verified-journal-callsite-lines.txt",
+      "bytes": 1274,
+      "sha256": "16e9b70ccf980bfba91882efa65e80b3c08afb834633802895e84d2f24d6f86e",
+      "source_uid": 1000
+    },
+    {
+      "path": "watch_deep_merge.py",
+      "bytes": 13815,
+      "sha256": "65d93b27ac535e72e8f3b268a9af0808f7f802f114f1489163006f44824b2bed",
+      "source_uid": 1000
+    },
+    {
+      "path": "watcher-l5.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_uid": 1000
+    },
+    {
+      "path": "watcher-launch.json",
+      "bytes": 1522,
+      "sha256": "448a53c0a383a2be9b5378362a80fab00eb434e67c7535bc33af8dfff5587054",
+      "source_uid": 1000
+    },
+    {
+      "path": "watcher.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_uid": 1000
+    },
+    {
+      "path": "whole-l5-comparison.json",
+      "bytes": 270947,
+      "sha256": "b73ed60ca9eca875df5a2621e620a202053dae51210a923ca227b5e9ebb241a1",
+      "source_uid": 1000
+    }
+  ],
+  "total_bytes": 4245408,
+  "ownership_changes": [],
+  "native_or_device_modified": false,
+  "hash_verification": "Every archived file matches the source before and after copy"
+}

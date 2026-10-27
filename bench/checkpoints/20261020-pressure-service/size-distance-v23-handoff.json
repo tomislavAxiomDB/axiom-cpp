@@ -1,0 +1,155 @@
+{
+  "utc": "2026-10-22T15:54:01.133635+00:00",
+  "objective": "Implement user incoming-size midpoint rule; get A healthy before E and synchronous TX; rerun all YCSB A-F at5B only on success.",
+  "stage": "September A control RUNNING first, by user priority",
+  "source_head": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+  "candidate": "size-distance-v23",
+  "qualification": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23/qualification-status.json",
+  "prior_stop": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/b5b",
+    "request_utc": "2026-10-22T06:13:46Z",
+    "controller": 1495136,
+    "native": 1495183,
+    "queue": 1442363,
+    "state": "STOPPED_INCOMPLETE; archived; child deleted; permissions restored",
+    "consumed": true
+  },
+  "unresolved": "A/E/TX checks accepted. Full-matrix completion=['a5b', 'b5b', 'c5b']. A load is5-6% slower than the matched pre-change run and about10% belowSeptember. Existing phase samples show repeat loadI/O+734GB, workloadI/O-1412GB, whole-runI/O-677GB; load bandwidth4.76->4.96GB/s. Evidence points to compaction moving earlier plus less total work; further load scheduling improvement remains open. No source/configuration change during ordered matrix. Exact merge lineage and integrated compaction counters now substantiate the early rewrites and earlier count-triggered deepening; see load_merge_diagnosis.",
+  "configuration": "KV pressureON,FPR5%,rollingON,WALOFF,sharingON; all other actualSeptember settings preserved. TX original synchronous durable profile.",
+  "next": "Finish the fresh September A load/workload, original correctness/memory checks, reopen and archive. Report I/O comparison. Remaining current D,E,F still required; D must restart fresh after user-prioritized control.",
+  "scope": "Free-slot mandatory size comparison; preserve full-bottom small-sibling progress and scan-funded merging.",
+  "active_run": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+    "status": {
+      "state": "RUNNING",
+      "unit": "axiom-ycsb-eval-static-a5b-september-control.service",
+      "controller_pid": 1849259,
+      "started_utc": "2026-10-22T15:52:11Z"
+    },
+    "native_identity": {
+      "native_pid": 1849309,
+      "native_start_ticks": 309473743
+    },
+    "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b/tracked-service.status"
+  },
+  "qualification_state": "PASS",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+  "binary": {
+    "/mnt/ebs-archive/axiom-size-distance-v23-bin/ycsb": "22d3922dad05b84db90e37db17cc12034fba15c866b459dc084cdf8be45f9dd7"
+  },
+  "a_measurement": {
+    "load_ops_s": 3104210,
+    "workload_ops_s": 1585220,
+    "cleanup_seconds": 5.75894,
+    "native_peak_rss_kib": 8596004,
+    "native_exit": 0,
+    "read_errors": 0,
+    "sharing_validation": "PASS",
+    "relative_previous_workload_pct": 31.436815441889763,
+    "relative_previous_full_phase_seconds_pct": -4.298018780858226,
+    "relative_september_workload_pct": -2.2308019662141687,
+    "load_vs_previous_pct": -6.003954591838278
+  },
+  "a_acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/a5b/acceptance.json",
+  "prepared_tx": {
+    "plan": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/plan.json",
+    "independent_config_validator": "/mnt/nvme1/axiom-pressure-service.20261020/validate_size_distance_v23_tx_plan.py",
+    "build_after_E_acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23/build_native.py",
+    "runner": "/mnt/nvme1/axiom-pressure-service.20261020/run_relational_durable_v23.py",
+    "finish_after_native_PASS": "/mnt/nvme1/axiom-pressure-service.20261020/finish_relational_durable_v23.py",
+    "state": "COMPLETE_ACCEPTED; native/model/reopen exit0, archive verified, child retired and permissions restored. See tx_acceptance.",
+    "cleanup": "finish_relational_durable_v23.py archives/hashes and deletes only v23 child after exact unit/PID exit proof; original5905 root entries remain. Uses existing idle catalog guard and qualified namespace helper."
+  },
+  "full_matrix": {
+    "state": "INTERRUPTED_BY_USER_FOR_SEPTEMBER_CONTROL",
+    "series": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b",
+    "queue_script": "/mnt/nvme1/axiom-pressure-service.20261020/run_ordered_ycsb_size_distance_v23_full.py",
+    "runner": "/mnt/nvme1/axiom-pressure-service.20261020/run_ycsb_size_distance_v23_full.py",
+    "validator": "/mnt/nvme1/axiom-pressure-service.20261020/validate_size_distance_v23_full_plan.py",
+    "status_script": "/mnt/nvme1/axiom-pressure-service.20261020/status_ycsb_size_distance_v23_full.py",
+    "order": [
+      "a5b",
+      "b5b",
+      "c5b",
+      "d5b",
+      "e5b",
+      "f5b"
+    ],
+    "settings": "Independent comparison to September argv/environment passed for all six. Same frozen v23 YCSB binary; pressureON,FPR5%,rollingON,WALOFF,sharingON. Fresh5B each; A/B/D/F1B operations,C500M,E200M. No new control. F retained by existing lifecycle; other children retired after verified archival.",
+    "launch_after_TX": "Launched 2026-10-22T13:07:34Z after accepted A/E/TX; exact queue identity in queue field.",
+    "completed": [
+      "a5b",
+      "b5b",
+      "c5b"
+    ],
+    "remaining": [
+      "d5b",
+      "e5b",
+      "f5b"
+    ]
+  },
+  "e_assessment": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23-e-assessment.json",
+  "native_build": {
+    "state": "PASS",
+    "steps": [
+      {
+        "name": "build-native",
+        "argv": [
+          "cmake",
+          "--build",
+          "/mnt/ebs-archive/axiom-durability-workload",
+          "-j4",
+          "--target",
+          "axiom-relational-mixed"
+        ],
+        "returncode": 0,
+        "seconds": 47.9727449757047
+      },
+      {
+        "name": "validate-native-driver",
+        "argv": [
+          "python3",
+          "/home/ubuntu/axiom-pressure-service/bench/workloads/validate_relational_mixed.py",
+          "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23/native-driver-check/diagnostic.jsonl",
+          "--durable-transactions"
+        ],
+        "returncode": 0,
+        "seconds": 0.03591981017962098
+      }
+    ],
+    "utc": "2026-10-22T08:16:10.029605+00:00",
+    "current": "validate-native-driver",
+    "binary": "/mnt/ebs-archive/axiom-size-distance-v23-bin/axiom-relational-mixed",
+    "binary_sha256": "72052124877f002d4ccca7bdb19724452f80c3505d50b4fa87812561cd38baf1",
+    "core_sha256": "5f8fa62d23b3844af3593a4ae4777f7cc352c4d5df7534a5c89a2bcbac64762c",
+    "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+    "qualification": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23/qualification-status.json"
+  },
+  "tx_status_script": "/mnt/nvme1/axiom-pressure-service.20261020/status_relational_durable_v23.py",
+  "queue": {
+    "unit": "axiom-ycsb-size-distance-v23-full5b-sequence.service",
+    "pid": 1682608,
+    "start_ticks": 308485572,
+    "state": "STOPPED_FOR_USER_PRIORITY",
+    "series_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/series-status.json"
+  },
+  "tx_acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/acceptance.json",
+  "report_script": "/mnt/nvme1/axiom-pressure-service.20261020/report_size_distance_v23_full.py",
+  "tx_assessment_script": "/mnt/nvme1/axiom-pressure-service.20261020/assess_size_distance_v23_tx.py",
+  "recorded_tooling": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/recorded-tooling/size-distance-v23",
+  "pending_patch": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/size-distance-v23-pending.patch",
+  "refresh_script": "/mnt/nvme1/axiom-pressure-service.20261020/refresh_size_distance_v23_checkpoint.py",
+  "load_phase_evidence": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23-a-phase-io-comparison.json",
+  "latest_user_request": "Run the September engine first. Current D/queue stopped; compare total I/O and performance against September and current versions.",
+  "load_merge_diagnosis": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23-load-merge-diagnosis.json",
+  "diagnosis_state": "Complete from existing logs; no engine or configuration change. New resident rewrites begin at18.36s. Four smaller L3 runs fill their slots sooner, moving L4-to-L5 promotion from4.96B loaded records to4.08B. The bottom merge and following L3-to-L4 merge now finish during loading. Approximate compaction-class load I/O rises713GB; whole-run compaction I/O falls666GB. The load regression remains unresolved.",
+  "september_control": {
+    "plan": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b/plan.json",
+    "build": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/build-result.json",
+    "original_source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/restored-source-manifest.json",
+    "namespace_qualification": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/namespace-checks/result.json",
+    "monitor": "/mnt/nvme1/axiom-pressure-service.20261020/status_september_control.py",
+    "configuration": "Exact September23:5B load/1B A,rollingON,WALOFF,sharingON,FPR2.5%,schedulerOFF,other settings and compile flags unchanged. Engine source restored from base plus archived patch/additions; only wrapper isolates database filenames.",
+    "retention": "Original5905 entries/184707710976B preserved. D child retired after verified archive. September child will be archived before retirement."
+  }
+}

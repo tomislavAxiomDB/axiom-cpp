@@ -1,0 +1,20 @@
+{
+  "candidate": {
+    "jobs_checked": 276,
+    "bits_per_entry": [
+      1
+    ],
+    "peak_job_bytes": 613406622,
+    "max_budget_fraction": 0.9999968932478169,
+    "all_jobs_within_population_bound": true
+  },
+  "reference": {
+    "jobs_checked": 272,
+    "bits_per_entry": [
+      1
+    ],
+    "peak_job_bytes": 611786319,
+    "max_budget_fraction": 0.9999999680587544,
+    "all_jobs_within_population_bound": true
+  }
+}

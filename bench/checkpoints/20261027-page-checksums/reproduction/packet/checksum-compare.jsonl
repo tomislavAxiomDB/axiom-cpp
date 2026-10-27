@@ -1,0 +1,12 @@
+{"algorithm":"xxh3_low32","pages":8,"round":0,"ns_per_page":56.742,"GiB_per_s":67.164,"digest_sum":1459402225483776}
+{"algorithm":"absl_crc32c","pages":8,"round":0,"ns_per_page":142.823,"GiB_per_s":26.683,"digest_sum":2680139441897472}
+{"algorithm":"absl_crc32c","pages":8,"round":1,"ns_per_page":142.786,"GiB_per_s":26.690,"digest_sum":2680139441897472}
+{"algorithm":"xxh3_low32","pages":8,"round":1,"ns_per_page":56.697,"GiB_per_s":67.217,"digest_sum":1459402225483776}
+{"algorithm":"xxh3_low32","pages":8,"round":2,"ns_per_page":56.673,"GiB_per_s":67.245,"digest_sum":1459402225483776}
+{"algorithm":"absl_crc32c","pages":8,"round":2,"ns_per_page":142.878,"GiB_per_s":26.673,"digest_sum":2680139441897472}
+{"algorithm":"xxh3_low32","pages":16384,"round":0,"ns_per_page":124.822,"GiB_per_s":30.531,"digest_sum":2244433880878592}
+{"algorithm":"absl_crc32c","pages":16384,"round":0,"ns_per_page":168.659,"GiB_per_s":22.596,"digest_sum":2251532653925504}
+{"algorithm":"absl_crc32c","pages":16384,"round":1,"ns_per_page":168.701,"GiB_per_s":22.590,"digest_sum":2251532653925504}
+{"algorithm":"xxh3_low32","pages":16384,"round":1,"ns_per_page":116.291,"GiB_per_s":32.771,"digest_sum":2244433880878592}
+{"algorithm":"xxh3_low32","pages":16384,"round":2,"ns_per_page":116.052,"GiB_per_s":32.839,"digest_sum":2244433880878592}
+{"algorithm":"absl_crc32c","pages":16384,"round":2,"ns_per_page":168.671,"GiB_per_s":22.594,"digest_sum":2251532653925504}

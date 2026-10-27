@@ -1,0 +1,15 @@
+{
+  "order": [
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "records": 5000000000,
+  "wal": "off",
+  "current_wal_on_run": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a5b",
+  "authorization": "/mnt/nvme1/axiom-pressure-service.20261020/durability-5b-waloff-direction.json",
+  "prerequisite": "Current WAL-on A full completion, model/reopen checks, archive, deletion and permissions restored. Same qualified engine binary."
+}

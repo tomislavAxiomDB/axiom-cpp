@@ -1,0 +1,156 @@
+{
+  "utc": "2026-10-23T16:03:00.562599+00:00",
+  "state": "DIAGNOSIS_COMPLETE_NO_IMPLEMENTATION",
+  "question": "Why smaller pipeline budget has more routing memory; distinguish new changes from inherited waste and report TRLMap/fence bits per route.",
+  "input_artifacts": [
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/routing-investigation/geometry-model.json",
+      "sha256": "b18cfb99781de441c8325e0ff7778043681a331524684d8ac8eb042b0cdde490"
+    },
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/routing-investigation/routing-history-audit.json",
+      "sha256": "b7051adc180b127269d36b39936575c09611924478b7e1d512bce33321fcd639"
+    },
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/routing-investigation/fence-bpe-audit.json",
+      "sha256": "d5e53bf97f8f2c7a7782d3dc904aa24355e629e1f49515555db76857682bdbea"
+    },
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/final-a-comparison.json",
+      "sha256": "8e6c72fa8c6cb156e1d23642fea0d9190f72429094f36672381436fa67454a31"
+    }
+  ],
+  "bpe_rows": [
+    {
+      "run": "control",
+      "phase": "settled reopen",
+      "physical_routes": 5150556353,
+      "trl_bits_per_route": 10.727485935,
+      "logical_fence_bits_per_route": 0.897895095,
+      "fence_and_metadata_bits_per_route": 0.92017854,
+      "total_bits_per_route": 11.647664474,
+      "query_fpr": 0.035683
+    },
+    {
+      "run": "candidate",
+      "phase": "settled reopen",
+      "physical_routes": 5165254258,
+      "trl_bits_per_route": 9.899446343,
+      "logical_fence_bits_per_route": 0.917930787,
+      "fence_and_metadata_bits_per_route": 0.940438748,
+      "total_bits_per_route": 10.839885091,
+      "query_fpr": 0.035683
+    }
+  ],
+  "exact_reopened_1x_minus_2x_bytes": {
+    "packed_used": 162900843,
+    "buffer_capacity_slack": 5045301,
+    "rinne_rss_above_buffer_capacity": 63031392,
+    "topology": 283942896,
+    "sum": 514920432
+  },
+  "allocator_retention": {
+    "September_1x_native": {
+      "source": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x/memory-samples.tsv",
+      "sha256": "7c0373b3294e1e03e7a2ff8709c352190e37d06f52414fe8818e28dc08c0b577",
+      "sample_sequence": 3043,
+      "label": "settled",
+      "components_bytes": {
+        "packed_buffer_used": 5446883091,
+        "capacity_above_used": 74490445,
+        "recycled_slab_link_pages": 258166784,
+        "remaining_slab_residency_above_capacity_and_link_pages": 97072800,
+        "handle_table_rss": 287469568,
+        "slab_metadata_rss": 11583488
+      },
+      "recycled_slab_nodes": 63029,
+      "live_handles": 7475200,
+      "handle_rss_above_live_cell_bytes": 108064768,
+      "interpretation": "Link-page bytes derived from one distinct 4KiB page touched per currently unused slab; source independently checked. No per-page capture was made. Remaining slab residency is not all waste: it includes reverse-map/bitmap metadata and packing/page occupancy. Current swaps list empty. Candidate native logical routing is not accepted because terminal cancellation requires reopen; its physical allocator counters remain observations."
+    },
+    "control_native": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/memory-samples.tsv",
+      "sha256": "3ea81d98a063417cc18175fbe2678ca64cc47ff797fff337c934cce98360cd9b",
+      "sample_sequence": 3013,
+      "label": "settled",
+      "components_bytes": {
+        "packed_buffer_used": 5361012101,
+        "capacity_above_used": 76395451,
+        "recycled_slab_link_pages": 264540160,
+        "remaining_slab_residency_above_capacity_and_link_pages": 113516224,
+        "handle_table_rss": 288043008,
+        "slab_metadata_rss": 11862016
+      },
+      "recycled_slab_nodes": 64585,
+      "live_handles": 8466432,
+      "handle_rss_above_live_cell_bytes": 84848640,
+      "interpretation": "Link-page bytes derived from one distinct 4KiB page touched per currently unused slab; source independently checked. No per-page capture was made. Remaining slab residency is not all waste: it includes reverse-map/bitmap metadata and packing/page occupancy. Current swaps list empty. Candidate native logical routing is not accepted because terminal cancellation requires reopen; its physical allocator counters remain observations."
+    },
+    "control_reopened": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/reopen-memory-samples.tsv",
+      "sha256": "fb70b5f8a693e267d64e5c8512716ccd618f7be88f53228578a48a7269ff5dd4",
+      "sample_sequence": 4,
+      "label": "settled",
+      "components_bytes": {
+        "packed_buffer_used": 5360792695,
+        "capacity_above_used": 76363849,
+        "recycled_slab_link_pages": 24825856,
+        "remaining_slab_residency_above_capacity_and_link_pages": 81462080,
+        "handle_table_rss": 203243520,
+        "slab_metadata_rss": 503808
+      },
+      "recycled_slab_nodes": 6061,
+      "live_handles": 8462336,
+      "handle_rss_above_live_cell_bytes": 147456,
+      "interpretation": "Link-page bytes derived from one distinct 4KiB page touched per currently unused slab; source independently checked. No per-page capture was made. Remaining slab residency is not all waste: it includes reverse-map/bitmap metadata and packing/page occupancy. Current swaps list empty. Candidate native logical routing is not accepted because terminal cancellation requires reopen; its physical allocator counters remain observations."
+    },
+    "candidate_native": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/memory-samples.tsv",
+      "sha256": "89faa1a0e753b84f3ab2fbde14bd868d51b4ce42eddc6065d237f5a23556d4b8",
+      "sample_sequence": 2797,
+      "label": "settled",
+      "components_bytes": {
+        "packed_buffer_used": 5201409911,
+        "capacity_above_used": 71473417,
+        "recycled_slab_link_pages": 212860928,
+        "remaining_slab_residency_above_capacity_and_link_pages": 96202624,
+        "handle_table_rss": 234250240,
+        "slab_metadata_rss": 10690560
+      },
+      "recycled_slab_nodes": 51968,
+      "live_handles": 6397952,
+      "handle_rss_above_live_cell_bytes": 80699392,
+      "interpretation": "Link-page bytes derived from one distinct 4KiB page touched per currently unused slab; source independently checked. No per-page capture was made. Remaining slab residency is not all waste: it includes reverse-map/bitmap metadata and packing/page occupancy. Current swaps list empty. Candidate native logical routing is not accepted because terminal cancellation requires reopen; its physical allocator counters remain observations."
+    },
+    "candidate_reopened": {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/reopen-memory-samples.tsv",
+      "sha256": "c4e7618437e8940da4fa1e309b9b67756356682d974b2b956aff32bd039d75e3",
+      "sample_sequence": 4,
+      "label": "settled",
+      "components_bytes": {
+        "packed_buffer_used": 5197891852,
+        "capacity_above_used": 71318548,
+        "recycled_slab_link_pages": 17981440,
+        "remaining_slab_residency_above_capacity_and_link_pages": 74959584,
+        "handle_table_rss": 153604096,
+        "slab_metadata_rss": 458752
+      },
+      "recycled_slab_nodes": 4390,
+      "live_handles": 6389760,
+      "handle_rss_above_live_cell_bytes": 249856,
+      "interpretation": "Link-page bytes derived from one distinct 4KiB page touched per currently unused slab; source independently checked. No per-page capture was made. Remaining slab residency is not all waste: it includes reverse-map/bitmap metadata and packing/page occupancy. Current swaps list empty. Candidate native logical routing is not accepted because terminal cancellation requires reopen; its physical allocator counters remain observations."
+    }
+  },
+  "findings": [
+    "1x/2x use identical frozen engine. No changed persistent record representation between those two runs. Extra routing is mainly level populations and configured per-level run-ID widths, with unchangedK37 and measured3.5683%FPR.",
+    "Settled reopened1x has five populated disk routing maps versus four at2x. Earlier six-vs-five count refers to foreground tier snapshots, not nonempty settled routing maps.",
+    "No settled migration/staging/retiring duplicate map, empty-table allocation, or segment slack accounts for this delta.",
+    "Inherited definite waste: full-slabMADV_DONTNEED followed by storing intrusive free-list pointer refaults first4KiB page. Current1xnative252.285MiB; Sept1x246.207MiB. This is part of RinneRSS, not additional to it.",
+    "Inherited handle-table highwater retention: current1xnative80.918MiB above bytes of live handle cells; Sept1x103.059MiB. Cells can be intermixed with live cells; not all excess can be discarded immediately.",
+    "Inherited sizing model omits24Bhandle/chunk and reverse-map/allocatorcosts. Adding handlecostalone changes four1x quotient choices, modeled35.870MiB saving in freshly dense tables, not verified immediate runtimeRSS benefit.",
+    "Configured runID widths reserve namespace headroom. Idealactive-IDencoding bound603.386MiB1x/347.762MiB2x before dictionary/concurrency/migration costs. This requires a representation design, not dropping bits in place.",
+    "Newer order-index reservations reserve24B/record and reduce common steady flushcapacity652576->573664records(-12.09%) at fixedgrant. This changes runsize and mergehistory; does not introduce wider Chunk/HandleEntry/fence layouts. No isolated attribution of all population differences to one scheduler change.",
+    "Fences slightlylarger at2x; not responsible for1xextra routing. Septemberalreadyhad smallerbudgetroutingpenalty0.585bits/route in comparable native-to-native snapshots."
+  ],
+  "scope": "Retained logs/counters and source inspection only; no engine/config/build/benchmark changes. No peakRSS decomposition inferred from settled snapshots. Parent benchmark/performance objective remains unfinished: E regression unresolved, TX not run, original B-F paused."
+}

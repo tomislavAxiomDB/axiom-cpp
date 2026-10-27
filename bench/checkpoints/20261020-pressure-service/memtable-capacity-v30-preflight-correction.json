@@ -1,0 +1,18 @@
+{
+  "utc": "2026-10-22T22:27:59.590504+00:00",
+  "state": "REJECTED_BEFORE_DATABASE_CONSTRUCTION",
+  "cause": "Inherited GDB constructor-entry guard still required608MiB; updated isolated trial guard to authorized683.125MiB and checked preferred size as well.",
+  "engine_tests": "Native capacity exact checks PASS; existing19release/19sanitizer reused for unchangedbinary.",
+  "native_benchmark_started": false,
+  "original_status": {
+    "state": "FAILED",
+    "unit": "axiom-ycsb-eval-static-a5b-memtable-capacity-v30.service",
+    "controller_pid": 2338681,
+    "started_utc": "2026-10-22T22:27:06Z",
+    "error": "AssertionError()",
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-22T22:27:09Z"
+  },
+  "retained_evidence": "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/preflight-attempt1",
+  "next_launch_unit": "axiom-ycsb-eval-static-a5b-memtable-capacity-v30-r2.service"
+}

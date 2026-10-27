@@ -1,0 +1,27 @@
+{
+  "utc": "2026-10-22T19:24:53.210551+00:00",
+  "parent": "Restore load/A performance without regressing E or original synchronous TX, then full 5B A-F.",
+  "state": "A5B_RUNNING",
+  "benchmark_running": true,
+  "v25_stop_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/caller-v25-a-stop-receipt.json",
+  "v25_namespace": "Retired after archive verification; original5905 nodes/184707710976 bytes unchanged; permissions restored.",
+  "changes": [
+    "Compaction emits re-encoded metadata and borrowed payload directly to owned output pages; same format, lifetime, drain and publication.",
+    "Pacing prepayment bounded by one measured sleep overhead across all writers; local debit and per-writer stall diagnostics avoid shared per-write RMW. Direct atomic charge for large writes. Existing pressure/stop/rate/sleep settings preserved."
+  ],
+  "rejected": [
+    "Waiting on unused prepaid time underfed deterministic rate test by15.1%; subtract global prepayment bound for deadlines, retaining exact aggregate service accounting and at most one overhead admission lead."
+  ],
+  "first_slice_qualification": "/mnt/nvme1/axiom-pressure-service.20261020/record-slices-v26/qualification-record-slices-first-pass/qualification-status.json",
+  "pacer_review": "Standalone accounting/concurrency/rate/idle/lifetime tests PASS after deadline fix; not an end-to-end performance claim.",
+  "next": "Monitor A load/workload/reopen/memory; accept before E. Original synchronous TX after E, then full5B A-F on success. No current stop request.",
+  "active": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-record-slices-v26.service",
+    "controller_pid": 2094560,
+    "started_utc": "2026-10-22T19:24:33Z"
+  },
+  "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-record-slices-v26/a5b/tracked-service.status",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v26-manifest.json",
+  "qualification": "release19/19 and ASan/UBSan19/19 PASS"
+}

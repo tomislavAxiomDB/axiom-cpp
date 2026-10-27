@@ -1,0 +1,490 @@
+{
+  "utc": "2026-10-22T15:32:02.419321+00:00",
+  "question": "Where and why did the size-distance change increase loading merge work?",
+  "scope": "Read-only analysis of existing matched pre-change A and both candidate A logs; no engine, configuration, or run changes.",
+  "conclusion": "Additional early resident rewrites start at about 18 seconds. The dominant loading change follows the removal of later L3 growth: four smaller L3 runs fill their slots sooner, demanding the L4-to-L5 promotion at about 4.08B inserted records rather than 4.96B. That promotion and the following L3-to-L4 merge finish during loading instead of extending into or executing during A.",
+  "source": {
+    "free_slot_size_rule": "/home/ubuntu/axiom-pressure-service/src/database.cpp:1919",
+    "size_predicate": "/home/ubuntu/axiom-pressure-service/include/rolling_fold_policy.h:12",
+    "required_promotion": "/home/ubuntu/axiom-pressure-service/src/database.cpp:1960",
+    "exact_carry_and_growth_selection": "/home/ubuntu/axiom-pressure-service/src/database.cpp:7203",
+    "new_bottom": "/home/ubuntu/axiom-pressure-service/src/rolling_tiers.cpp:228"
+  },
+  "method": [
+    "cooperative-plan input-work-bytes counts actual planned input payload pages once, not physical read-plus-write traffic.",
+    "Merge start/end come from producers.begin and merge-retire-delete timestamps. Actual inputs come from free-inputs, linked to earlier output generations; output counts come from route-flip sweep.",
+    "Integrate each one-second IoAccount class rate over its logged elapsed_ms delta. Loading stops at the last sample emitted before Load throughput. Rates and milliseconds are rounded, and this cutoff differs from the true phase boundary by about a second. These are approximate accounted compaction bytes, not exact per-job device attribution.",
+    "Separate device samples independently establish load +734GB, workload -1411GB, whole run -677GB in the repeat. They include all I/O classes and metadata."
+  ],
+  "runs": {
+    "before": {
+      "log": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b/run.log",
+      "load_boundary_seconds": 1514.0,
+      "load_class_counters": {
+        "through_elapsed_ms": 1513420,
+        "samples": 1513,
+        "integrated_GB": {
+          "ingest_Bps": 709.932972081241,
+          "flush_Bps": 758.4517572982461,
+          "cmp_rd_Bps": 3206.1355052709146,
+          "cmp_wr_Bps": 3070.4837356025027
+        }
+      },
+      "whole_class_counters_GB": {
+        "ingest_Bps": 780.9783866708801,
+        "flush_Bps": 802.3252485464054,
+        "cmp_rd_Bps": 4049.309193901166,
+        "cmp_wr_Bps": 3882.011482967911
+      },
+      "maximum_sample_gap_ms": 1009,
+      "claims": [
+        {
+          "claim_line": 80692,
+          "text": "[tiering] rolling-oversized-fold-claim source-tier=3 destination-tier=4 resident=57 incoming-runs=4 resident-pages=6294250 incoming-pages=38925198 exact-carry=0 existing-id-window=2 incoming-intermediate=0",
+          "merge_index": 272,
+          "start_seconds": 296.627581,
+          "resident_GB": 25.781248,
+          "incoming_GB": 159.437611008
+        },
+        {
+          "claim_line": 138794,
+          "text": "[tiering] preterminal-fold-claim source-tier=2 destination-tier=3 resident=51 incoming-runs=7 resident-pages=11060416 incoming-pages=9678055 bottom-pages=45219228 reference-tier=4 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 464,
+          "start_seconds": 557.165379,
+          "resident_GB": 45.303463936,
+          "incoming_GB": 39.64131328
+        },
+        {
+          "claim_line": 175487,
+          "text": "[tiering] preterminal-fold-claim source-tier=2 destination-tier=3 resident=51 incoming-runs=7 resident-pages=11060697 incoming-pages=9678122 bottom-pages=45219228 reference-tier=4 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 587,
+          "start_seconds": 713.283646,
+          "resident_GB": 45.304614912,
+          "incoming_GB": 39.641587712
+        },
+        {
+          "claim_line": 232492,
+          "text": "[tiering] preterminal-fold-claim source-tier=2 destination-tier=3 resident=51 incoming-runs=7 resident-pages=11507508 incoming-pages=9699062 bottom-pages=63981017 reference-tier=4 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 776,
+          "start_seconds": 1035.843464,
+          "resident_GB": 47.134752768,
+          "incoming_GB": 39.727357952
+        },
+        {
+          "claim_line": 269378,
+          "text": "[tiering] preterminal-fold-claim source-tier=2 destination-tier=3 resident=51 incoming-runs=7 resident-pages=11060467 incoming-pages=9677943 bottom-pages=63981017 reference-tier=4 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 899,
+          "start_seconds": 1195.733477,
+          "resident_GB": 45.303672832,
+          "incoming_GB": 39.640854528
+        },
+        {
+          "claim_line": 306217,
+          "text": "[tiering] preterminal-fold-claim source-tier=2 destination-tier=3 resident=51 incoming-runs=7 resident-pages=11059972 incoming-pages=9677881 bottom-pages=63981017 reference-tier=4 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 1021,
+          "start_seconds": 1364.902673,
+          "resident_GB": 45.301645312,
+          "incoming_GB": 39.640600576
+        }
+      ],
+      "promotion_to_L5": {
+        "index": 1083,
+        "out": 65,
+        "out_tier": 5,
+        "input_bytes": 447284203520,
+        "plan_line": 324509,
+        "plan_phase": "load",
+        "plan_progress": 4960717938,
+        "approx_plan_us": 1792648094673067,
+        "start_us": 1792648094780288,
+        "producers_complete_us": 1792648295764443,
+        "output_records": 2948403344,
+        "inputs": [
+          56,
+          57
+        ],
+        "input_tiers": [
+          4,
+          4
+        ],
+        "input_jobs": [
+          272,
+          650
+        ],
+        "free_line": 329542,
+        "completion_phase": "workload",
+        "completion_progress": 81308766,
+        "end_us": 1792648298494222,
+        "start_seconds": 1483.780288,
+        "end_seconds": 1687.494222,
+        "input_records": [
+          1220917552,
+          1727485792
+        ]
+      },
+      "following_promotion_to_L4": {
+        "index": 1113,
+        "out": 57,
+        "out_tier": 4,
+        "input_bytes": 302138802176,
+        "plan_line": 334515,
+        "plan_phase": "workload",
+        "plan_progress": 256473654,
+        "approx_plan_us": 1792648412590518,
+        "start_us": 1792648413463870,
+        "producers_complete_us": 1792648554739467,
+        "output_records": 1991631008,
+        "inputs": [
+          48,
+          49,
+          50,
+          51
+        ],
+        "input_tiers": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "input_jobs": [
+          776,
+          899,
+          1021,
+          1079
+        ],
+        "free_line": 337581,
+        "completion_phase": "workload",
+        "completion_progress": 363105947,
+        "end_us": 1792648558245329,
+        "start_seconds": 1802.46387,
+        "end_seconds": 1947.245329,
+        "input_records": [
+          572573728,
+          559933232,
+          559918464,
+          299205584
+        ]
+      },
+      "input_payload_GB_by_output_tier": {
+        "1": 714.966409216,
+        "2": 729.188589568,
+        "3": 1007.141924864,
+        "4": 775.205945344,
+        "5": 447.28420352
+      },
+      "input_payload_GB_in_merges_fully_completed_during_load_by_output_tier": {
+        "1": 673.507241984,
+        "2": 687.062552576,
+        "3": 977.77635328,
+        "4": 473.067143168,
+        "5": 0.0
+      }
+    },
+    "first_after": {
+      "log": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/a5b/run.log",
+      "load_boundary_seconds": 1610.0,
+      "load_class_counters": {
+        "through_elapsed_ms": 1610456,
+        "samples": 1610,
+        "integrated_GB": {
+          "ingest_Bps": 709.9728142966732,
+          "flush_Bps": 758.4643581338396,
+          "cmp_rd_Bps": 3561.356186341237,
+          "cmp_wr_Bps": 3424.6546319234976
+        }
+      },
+      "whole_class_counters_GB": {
+        "ingest_Bps": 780.9946942399613,
+        "flush_Bps": 802.3033540788857,
+        "cmp_rd_Bps": 3713.9693760895448,
+        "cmp_wr_Bps": 3545.8138358214073
+      },
+      "maximum_sample_gap_ms": 1010,
+      "claims": [
+        {
+          "claim_line": 6041,
+          "text": "[tiering] preterminal-fold-claim source-tier=1 destination-tier=2 resident=40 incoming-runs=7 resident-pages=701988 incoming-pages=1212426 bottom-pages=1423426 reference-tier=3 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 21,
+          "start_seconds": 17.739828,
+          "resident_GB": 2.875342848,
+          "incoming_GB": 4.966096896
+        },
+        {
+          "claim_line": 15671,
+          "text": "[tiering] bottom-resident-fold-claim source-tier=2 destination-tier=3 resident=49 incoming-runs=4 resident-pages=1423426 incoming-pages=6062278 reference-pages=0 reference-tier=3 stable-value=0 optional=0 existing-id-window=2 rolling=1 older-sibling-untouched=1",
+          "merge_index": 54,
+          "start_seconds": 46.237145,
+          "resident_GB": 5.830352896,
+          "incoming_GB": 24.831090688
+        },
+        {
+          "claim_line": 52635,
+          "text": "[tiering] preterminal-fold-claim source-tier=2 destination-tier=3 resident=49 incoming-runs=7 resident-pages=5636835 incoming-pages=9720881 bottom-pages=13016043 reference-tier=4 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 180,
+          "start_seconds": 194.198264,
+          "resident_GB": 23.08847616,
+          "incoming_GB": 39.816728576
+        },
+        {
+          "claim_line": 128885,
+          "text": "[tiering] bottom-resident-fold-claim source-tier=3 destination-tier=4 resident=57 incoming-runs=4 resident-pages=13016043 incoming-pages=48539184 reference-pages=0 reference-tier=4 stable-value=0 optional=0 existing-id-window=2 rolling=1 older-sibling-untouched=1",
+          "merge_index": 434,
+          "start_seconds": 482.97455,
+          "resident_GB": 53.313712128,
+          "incoming_GB": 198.816497664
+        }
+      ],
+      "promotion_to_L5": {
+        "index": 894,
+        "out": 65,
+        "out_tier": 5,
+        "input_bytes": 433955708928,
+        "plan_line": 267734,
+        "plan_phase": "load",
+        "plan_progress": 4086180241,
+        "approx_plan_us": 1792652475211333,
+        "start_us": 1792652475301962,
+        "producers_complete_us": 1792652642241436,
+        "output_records": 2860544624,
+        "inputs": [
+          56,
+          57
+        ],
+        "input_tiers": [
+          4,
+          4
+        ],
+        "input_jobs": [
+          434,
+          632
+        ],
+        "free_line": 276618,
+        "completion_phase": "load",
+        "completion_progress": 4206748651,
+        "end_us": 1792652645693946,
+        "start_seconds": 1182.301962,
+        "end_seconds": 1352.693946,
+        "input_records": [
+          1661982848,
+          1198561776
+        ]
+      },
+      "following_promotion_to_L4": {
+        "index": 923,
+        "out": 57,
+        "out_tier": 4,
+        "input_bytes": 183133933568,
+        "plan_line": 277000,
+        "plan_phase": "load",
+        "plan_progress": 4206748651,
+        "approx_plan_us": 1792652646785196,
+        "start_us": 1792652646843881,
+        "producers_complete_us": 1792652731854143,
+        "output_records": 1207175072,
+        "inputs": [
+          48,
+          49,
+          51,
+          50
+        ],
+        "input_tiers": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "input_jobs": [
+          694,
+          762,
+          826,
+          891
+        ],
+        "free_line": 285702,
+        "completion_phase": "load",
+        "completion_progress": 4363798323,
+        "end_us": 1792652733822504,
+        "start_seconds": 1353.843881,
+        "end_seconds": 1440.822504,
+        "input_records": [
+          306679392,
+          298636064,
+          302078064,
+          299781552
+        ]
+      },
+      "input_payload_GB_by_output_tier": {
+        "1": 716.3608064,
+        "2": 720.460017664,
+        "3": 811.380396032,
+        "4": 670.40530432,
+        "5": 433.955708928
+      },
+      "input_payload_GB_in_merges_fully_completed_during_load_by_output_tier": {
+        "1": 676.824870912,
+        "2": 685.76366592,
+        "3": 739.932839936,
+        "4": 670.40530432,
+        "5": 433.955708928
+      }
+    },
+    "repeat_after": {
+      "log": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b/run.log",
+      "load_boundary_seconds": 1601.0,
+      "load_class_counters": {
+        "through_elapsed_ms": 1599520,
+        "samples": 1599,
+        "integrated_GB": {
+          "ingest_Bps": 709.8935079936218,
+          "flush_Bps": 758.4462122665558,
+          "cmp_rd_Bps": 3563.450416445793,
+          "cmp_wr_Bps": 3426.273509505926
+        }
+      },
+      "whole_class_counters_GB": {
+        "ingest_Bps": 780.9996838603245,
+        "flush_Bps": 802.3336745283997,
+        "cmp_rd_Bps": 3713.004721631015,
+        "cmp_wr_Bps": 3552.7053015661504
+      },
+      "maximum_sample_gap_ms": 1017,
+      "claims": [
+        {
+          "claim_line": 6042,
+          "text": "[tiering] preterminal-fold-claim source-tier=1 destination-tier=2 resident=40 incoming-runs=7 resident-pages=701973 incoming-pages=1212444 bottom-pages=1423322 reference-tier=3 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 21,
+          "start_seconds": 18.36135,
+          "resident_GB": 2.875281408,
+          "incoming_GB": 4.966170624
+        },
+        {
+          "claim_line": 15716,
+          "text": "[tiering] bottom-resident-fold-claim source-tier=2 destination-tier=3 resident=49 incoming-runs=4 resident-pages=1423322 incoming-pages=6062207 reference-pages=0 reference-tier=3 stable-value=0 optional=0 existing-id-window=2 rolling=1 older-sibling-untouched=1",
+          "merge_index": 54,
+          "start_seconds": 46.676865,
+          "resident_GB": 5.829926912,
+          "incoming_GB": 24.830799872
+        },
+        {
+          "claim_line": 52696,
+          "text": "[tiering] preterminal-fold-claim source-tier=2 destination-tier=3 resident=49 incoming-runs=7 resident-pages=5636657 incoming-pages=9763199 bottom-pages=13015998 reference-tier=4 stable-value=0 optional=0 existing-id-window=4 rolling=1 bottom-untouched=1",
+          "merge_index": 181,
+          "start_seconds": 194.563306,
+          "resident_GB": 23.087747072,
+          "incoming_GB": 39.990063104
+        },
+        {
+          "claim_line": 128890,
+          "text": "[tiering] bottom-resident-fold-claim source-tier=3 destination-tier=4 resident=57 incoming-runs=4 resident-pages=13015998 incoming-pages=48580649 reference-pages=0 reference-tier=4 stable-value=0 optional=0 existing-id-window=2 rolling=1 older-sibling-untouched=1",
+          "merge_index": 436,
+          "start_seconds": 480.510639,
+          "resident_GB": 53.313527808,
+          "incoming_GB": 198.986338304
+        }
+      ],
+      "promotion_to_L5": {
+        "index": 893,
+        "out": 65,
+        "out_tier": 5,
+        "input_bytes": 434120835072,
+        "plan_line": 267547,
+        "plan_phase": "load",
+        "plan_progress": 4084119478,
+        "approx_plan_us": 1792675626844000,
+        "start_us": 1792675627165156,
+        "producers_complete_us": 1792675804040479,
+        "output_records": 2861632896,
+        "inputs": [
+          56,
+          57
+        ],
+        "input_tiers": [
+          4,
+          4
+        ],
+        "input_jobs": [
+          436,
+          635
+        ],
+        "free_line": 279389,
+        "completion_phase": "load",
+        "completion_progress": 4255456152,
+        "end_us": 1792675807855024,
+        "start_seconds": 1171.165156,
+        "end_seconds": 1351.855024,
+        "input_records": [
+          1663101104,
+          1198531792
+        ]
+      },
+      "following_promotion_to_L4": {
+        "index": 930,
+        "out": 57,
+        "out_tier": 4,
+        "input_bytes": 182609129472,
+        "plan_line": 279803,
+        "plan_phase": "load",
+        "plan_progress": 4255456152,
+        "approx_plan_us": 1792675808820006,
+        "start_us": 1792675808850078,
+        "producers_complete_us": 1792675896403079,
+        "output_records": 1203715536,
+        "inputs": [
+          48,
+          49,
+          51,
+          50
+        ],
+        "input_tiers": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "input_jobs": [
+          696,
+          761,
+          825,
+          889
+        ],
+        "free_line": 289289,
+        "completion_phase": "load",
+        "completion_progress": 4411051514,
+        "end_us": 1792675898608983,
+        "start_seconds": 1352.850078,
+        "end_seconds": 1442.608983,
+        "input_records": [
+          307828112,
+          298630064,
+          298632368,
+          298624992
+        ]
+      },
+      "input_payload_GB_by_output_tier": {
+        "1": 715.035738112,
+        "2": 726.211612672,
+        "3": 811.0522368,
+        "4": 670.045356032,
+        "5": 434.120835072
+      },
+      "input_payload_GB_in_merges_fully_completed_during_load_by_output_tier": {
+        "1": 674.6309632,
+        "2": 691.153027072,
+        "3": 739.831873536,
+        "4": 670.045356032,
+        "5": 434.120835072
+      }
+    }
+  },
+  "limitations": [
+    "A few interleaved L1 log lines omit parseable input lists or output counts. All L3-L5 input lists and output counts, all cooperative-plan sizes, and all merge start/end timestamps in the parsed histories are present.",
+    "There are no per-job cumulative device counters at the exact load boundary. Do not assign exact fractions of the old crossing merge to loading based on elapsed-time ratios.",
+    "Whole-run savings do not establish identical final layouts or eliminate the measured load regression.",
+    "The predicate compares the resident against a full K-run output estimated from the N currently available runs. For N=K-1 this is not the sum of those N inputs; the alternative independent path can combine upstream inputs to produce the missing Kth contribution. Do not call this extrapolation an implementation error without evaluating that actual alternative."
+  ],
+  "remaining_issue": "The local resident-size decision and the count-based promotion/deepening decision jointly change when expensive lower-level passes become required. Preserve the useful elimination of repeated L3 rewrites while addressing that interaction; postponing the same work into A alone would not establish an improvement.",
+  "repeat_minus_before": {
+    "load_accounted_compaction_GB": 713.1046850783018,
+    "whole_accounted_compaction_GB": -665.6106536719117,
+    "whole_planned_input_payload_GB": -317.32129382400035
+  }
+}

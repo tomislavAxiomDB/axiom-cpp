@@ -1,0 +1,12 @@
+{
+  "utc": "2026-10-23T06:55:16.453656+00:00",
+  "status": "ATTRIBUTION_REVIEWED_WITH_EXPLICIT_LIMITS",
+  "report": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/pipeline-budget-2x-v33-RSS-ATTRIBUTION.md",
+  "report_sha256": "9308c41afffbf5f6bd00c98c0c9ed11d1f562e797221f5a1a9ea56e03d950630",
+  "measured_native_delta_mib": 467.56640625,
+  "sampled_physical_delta_mib": 483.0,
+  "settled_physical_delta_mib": 151.6796875,
+  "unassigned_allocated_chunk_delta_bytes": 15275184,
+  "changes": "No engine or setting changes, no new capture or benchmark",
+  "next": "Authorized aggregate-budget-only experiment; preferred per-shard remains unchanged without explicit approval"
+}

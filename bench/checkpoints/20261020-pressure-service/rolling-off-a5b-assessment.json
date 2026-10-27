@@ -1,0 +1,63 @@
+{
+  "state": "COMPLETED_AT_ROLLING_OFF_SETTINGS_EXCLUDED_FROM_CORRECTED_MATRIX",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/a5b",
+  "validation": "PASS",
+  "load_ops_s": 3520930,
+  "load_seconds": 1420.08,
+  "workload_ops_s": 1371490,
+  "workload_seconds": 729.135,
+  "operations": 1000000000,
+  "peak_rss_kib": 8731576,
+  "reopen": "PASS",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-durability-waloff-final-completed.tar.gz",
+    "sha256": "792c60fd7ff593fd0455bdec87a3cd0f624b158028b7061824ac65b827469b62",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/a5b"
+  },
+  "september_workload_ops_s": 1621390,
+  "workload_change_percent": -15.412701447523425,
+  "intervals": [
+    {
+      "start_s": 0,
+      "end_s": 200,
+      "operations": 322459704,
+      "ops_s": 1612298.52
+    },
+    {
+      "start_s": 200,
+      "end_s": 400,
+      "operations": 141711510,
+      "ops_s": 708557.55
+    },
+    {
+      "start_s": 400,
+      "end_s": 729.135,
+      "operations": 535828786,
+      "ops_s": 1627990.9034286842
+    }
+  ],
+  "large_merge": {
+    "source_level": 3,
+    "destination_level": 4,
+    "input_runs": 8,
+    "input_records": 2288167645,
+    "input_bytes": 347125526528,
+    "seconds": 172.48,
+    "load_end_existing_inputs": 7,
+    "workload_new_input_records": 247085261
+  },
+  "september": {
+    "load_end_level3_runs": 2,
+    "largest_workload_merge_seconds": 17.83,
+    "rolling_bottom": true,
+    "fpr": 0.025,
+    "io_scheduler": "off"
+  },
+  "recorded_current_settings": {
+    "rolling_bottom": false,
+    "fpr": 0.05,
+    "io_scheduler": "pressure"
+  },
+  "user_correction": "Repeat A-F with rolling bottom ON, pressure scheduler ON, FPR 5%, WAL OFF and sharing ON; remaining September settings matched."
+}

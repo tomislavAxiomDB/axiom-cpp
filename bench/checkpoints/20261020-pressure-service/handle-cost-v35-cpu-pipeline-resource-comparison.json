@@ -1,0 +1,668 @@
+{
+  "utc": "2026-10-23T19:15:10.230212+00:00",
+  "method": "Existing resource samples only. Adjacent surviving-thread schedstat deltas give executing and queued-for-CPU time; sampled state/wchan counts are occupancy samples, not exact durations. Startup20s and final5s excluded. IO weighted-time/write-time fields deliberately unused. Device throughput bins are descriptive, not saturation thresholds.",
+  "runs": {
+    "v32_early_A": {
+      "interval": "load seconds20 through5seconds before final5B progress",
+      "duration_seconds": 1485.000052439,
+      "samples": 1485,
+      "mean_execution_equivalents": {
+        "ycsb": 7.268140097742777,
+        "axiom-flsort": 1.8049152143097988,
+        "axiom-cmp-io": 0.1293432782386318,
+        "axiom-route": 4.690456400587982,
+        "axiom-part": 4.367420796562168,
+        "other": 0.37981240742425415,
+        "axiom-flush": 0.41967974422115456,
+        "axiom-cmpct": 0.020780750464160405,
+        "axiom-mtprep": 0.027417286044622905
+      },
+      "mean_runqueue_equivalents": {
+        "ycsb": 0.35303984895619084,
+        "axiom-flsort": 0.21478982934722968,
+        "axiom-cmp-io": 0.08083407449908553,
+        "axiom-route": 0.6502330719504563,
+        "axiom-part": 0.41309730093575103,
+        "other": 1.8061125250163395,
+        "axiom-flush": 0.12595463907681137,
+        "axiom-cmpct": 0.010851199434325902,
+        "axiom-mtprep": 0.002368770831504395
+      },
+      "mean_threads_by_sampled_state": {
+        "ycsb": {
+          "S": 11.993939393939394,
+          "R": 7.705050505050505,
+          "D": 0.23030303030303031
+        },
+        "axiom-flsort": {
+          "S": 5.833670033670034,
+          "R": 1.9966329966329965,
+          "D": 0.1696969696969697
+        },
+        "axiom-cmp-io": {
+          "R": 0.301010101010101,
+          "S": 0.6989898989898989
+        },
+        "axiom-route": {
+          "S": 17.104377104377104,
+          "D": 1.2417508417508418,
+          "R": 5.653872053872054
+        },
+        "axiom-part": {
+          "D": 3.2026936026936026,
+          "R": 5.2444444444444445,
+          "S": 5.600673400673401
+        },
+        "other": {
+          "S": 47.25319865319865,
+          "D": 5.686195286195286,
+          "R": 2.3737373737373737
+        },
+        "axiom-flush": {
+          "S": 7.238383838383839,
+          "R": 0.7158249158249158,
+          "D": 0.18249158249158248
+        },
+        "axiom-cmpct": {
+          "S": 3.946127946127946,
+          "R": 0.037037037037037035,
+          "D": 0.016835016835016835
+        },
+        "axiom-mtprep": {
+          "S": 0.9676767676767677,
+          "R": 0.024242424242424242,
+          "D": 0.00808080808080808
+        }
+      },
+      "top_wait_channels_by_role": {
+        "ycsb": {
+          "futex_do_wait": 14219,
+          "0": 11539,
+          "hrtimer_nanosleep": 3494,
+          "vm_mmap_pgoff": 187,
+          "lock_mm_and_find_vma": 53
+        },
+        "axiom-flsort": {
+          "futex_do_wait": 8624,
+          "0": 3010,
+          "vm_mmap_pgoff": 145,
+          "lock_mm_and_find_vma": 36,
+          "madvise_lock": 28
+        },
+        "axiom-cmp-io": {
+          "poll_schedule_timeout.constprop.0": 1024,
+          "0": 455,
+          "futex_do_wait": 6
+        },
+        "axiom-route": {
+          "futex_do_wait": 25344,
+          "0": 8508,
+          "submit_bio_wait": 1408,
+          "__vm_munmap": 183,
+          "vm_mmap_pgoff": 144
+        },
+        "axiom-part": {
+          "futex_do_wait": 8267,
+          "0": 7925,
+          "submit_bio_wait": 4176,
+          "vm_mmap_pgoff": 217,
+          "__vm_munmap": 164
+        },
+        "other": {
+          "futex_do_wait": 62619,
+          "submit_bio_wait": 8357,
+          "io_wq_worker": 6062,
+          "0": 3695,
+          "hrtimer_nanosleep": 1395
+        },
+        "axiom-flush": {
+          "futex_do_wait": 10745,
+          "0": 1078,
+          "submit_bio_wait": 150,
+          "__vm_munmap": 54,
+          "vm_mmap_pgoff": 38
+        },
+        "axiom-cmpct": {
+          "futex_do_wait": 5859,
+          "0": 58,
+          "submit_bio_wait": 16,
+          "vm_mmap_pgoff": 5,
+          "__vm_munmap": 2
+        },
+        "axiom-mtprep": {
+          "futex_do_wait": 1438,
+          "0": 36,
+          "vm_mmap_pgoff": 8,
+          "madvise_lock": 2,
+          "lock_mm_and_find_vma": 1
+        }
+      },
+      "device_io_busy_fraction": 0.8477413842055835,
+      "throughput_bins": {
+        ">=3GB/s": {
+          "seconds": 1380.0261841190002,
+          "device_bytes": 7284490915840,
+          "process_cpu_seconds": 26729.939999999973,
+          "route_cpu_seconds": 6541.636784144993,
+          "part_cpu_seconds": 6171.895153221003,
+          "flsort_cpu_seconds": 2420.0686708539997,
+          "runqueue_seconds": 4985.077454555004
+        },
+        "1-3GB/s": {
+          "seconds": 97.97402331699996,
+          "device_bytes": 254429536256,
+          "process_cpu_seconds": 2137.2599999999998,
+          "route_cpu_seconds": 367.6238986030001,
+          "part_cpu_seconds": 292.49532121300007,
+          "flsort_cpu_seconds": 257.225118722,
+          "runqueue_seconds": 417.5388292569999
+        },
+        "<1GB/s": {
+          "seconds": 6.999845003000001,
+          "device_bytes": 2550558720,
+          "process_cpu_seconds": 100.28,
+          "route_cpu_seconds": 56.06731808800001,
+          "part_cpu_seconds": 21.229637484,
+          "flsort_cpu_seconds": 3.005398322,
+          "runqueue_seconds": 28.446579143
+        }
+      }
+    },
+    "v32_later_A": {
+      "interval": "load seconds20 through5seconds before final5B progress",
+      "duration_seconds": 1386.000024514002,
+      "samples": 1386,
+      "mean_execution_equivalents": {
+        "ycsb": 6.286948013353357,
+        "axiom-flsort": 1.6286023281532747,
+        "axiom-cmp-io": 0.11488547336558239,
+        "axiom-route": 4.25579109939648,
+        "axiom-part": 3.8126817835179816,
+        "other": 0.36219188657303547,
+        "axiom-flush": 0.36873681881153325,
+        "axiom-cmpct": 0.019398138590529582,
+        "axiom-mtprep": 0.025214662121131076
+      },
+      "mean_runqueue_equivalents": {
+        "ycsb": 0.29731793783012056,
+        "axiom-flsort": 0.1595907865164439,
+        "axiom-cmp-io": 0.05973444495286404,
+        "axiom-route": 0.48826708852930695,
+        "axiom-part": 0.2984013959170189,
+        "other": 1.511007408965484,
+        "axiom-flush": 0.09606681736942134,
+        "axiom-cmpct": 0.008542450876327826,
+        "axiom-mtprep": 0.001745735570855005
+      },
+      "mean_threads_by_sampled_state": {
+        "ycsb": {
+          "S": 12.992063492063492,
+          "D": 0.18398268398268397,
+          "R": 6.683982683982684
+        },
+        "axiom-flsort": {
+          "R": 1.8506493506493507,
+          "D": 0.15656565656565657,
+          "S": 5.992784992784993
+        },
+        "axiom-cmp-io": {
+          "S": 0.7178932178932179,
+          "R": 0.2821067821067821
+        },
+        "axiom-route": {
+          "S": 17.87734487734488,
+          "D": 1.3282828282828283,
+          "R": 4.794372294372295
+        },
+        "axiom-part": {
+          "D": 4.490620490620491,
+          "S": 5.195526695526696,
+          "R": 4.447330447330447
+        },
+        "other": {
+          "S": 45.394660894660895,
+          "D": 8.056998556998558,
+          "R": 2.002164502164502
+        },
+        "axiom-flush": {
+          "S": 7.3059163059163055,
+          "D": 0.25036075036075034,
+          "R": 0.5974025974025974
+        },
+        "axiom-cmpct": {
+          "S": 3.9531024531024532,
+          "D": 0.01875901875901876,
+          "R": 0.02813852813852814
+        },
+        "axiom-mtprep": {
+          "D": 0.00937950937950938,
+          "S": 0.9675324675324676,
+          "R": 0.023088023088023088
+        }
+      },
+      "top_wait_channels_by_role": {
+        "ycsb": {
+          "futex_do_wait": 14048,
+          "0": 9363,
+          "hrtimer_nanosleep": 3861,
+          "vm_mmap_pgoff": 131,
+          "lock_mm_and_find_vma": 46
+        },
+        "axiom-flsort": {
+          "futex_do_wait": 8282,
+          "0": 2592,
+          "vm_mmap_pgoff": 130,
+          "madvise_lock": 29,
+          "lock_mm_and_find_vma": 23
+        },
+        "axiom-cmp-io": {
+          "poll_schedule_timeout.constprop.0": 1012,
+          "0": 371,
+          "futex_do_wait": 3
+        },
+        "axiom-route": {
+          "futex_do_wait": 24746,
+          "0": 6701,
+          "submit_bio_wait": 1381,
+          "__vm_munmap": 206,
+          "vm_mmap_pgoff": 128
+        },
+        "axiom-part": {
+          "futex_do_wait": 7173,
+          "0": 6256,
+          "submit_bio_wait": 5692,
+          "vm_mmap_pgoff": 192,
+          "__vm_munmap": 172
+        },
+        "other": {
+          "futex_do_wait": 55677,
+          "submit_bio_wait": 11061,
+          "io_wq_worker": 5889,
+          "0": 2891,
+          "hrtimer_nanosleep": 1332
+        },
+        "axiom-flush": {
+          "futex_do_wait": 10116,
+          "0": 847,
+          "submit_bio_wait": 215,
+          "__vm_munmap": 55,
+          "vm_mmap_pgoff": 36
+        },
+        "axiom-cmpct": {
+          "futex_do_wait": 5478,
+          "0": 44,
+          "submit_bio_wait": 16,
+          "vm_mmap_pgoff": 4,
+          "__vm_munmap": 2
+        },
+        "axiom-mtprep": {
+          "futex_do_wait": 1341,
+          "0": 32,
+          "vm_mmap_pgoff": 7,
+          "madvise_lock": 3,
+          "lock_mm_and_find_vma": 2
+        }
+      },
+      "device_io_busy_fraction": 0.8716478922311851,
+      "throughput_bins": {
+        ">=3GB/s": {
+          "seconds": 1334.0024344500018,
+          "device_bytes": 7394622689280,
+          "process_cpu_seconds": 22976.560000000027,
+          "route_cpu_seconds": 5648.438242626993,
+          "part_cpu_seconds": 5138.089673849011,
+          "flsort_cpu_seconds": 2165.2388762759983,
+          "runqueue_seconds": 3912.6917501529892
+        },
+        "1-3GB/s": {
+          "seconds": 45.997455093,
+          "device_bytes": 119547998208,
+          "process_cpu_seconds": 872.24,
+          "route_cpu_seconds": 229.869122776,
+          "part_cpu_seconds": 138.99369911700003,
+          "flsort_cpu_seconds": 90.22053316399999,
+          "runqueue_seconds": 134.93707302200002
+        },
+        "<1GB/s": {
+          "seconds": 6.000134971,
+          "device_bytes": 1992925184,
+          "process_cpu_seconds": 40.900000000000006,
+          "route_cpu_seconds": 20.219202687,
+          "part_cpu_seconds": 7.293672454,
+          "flsort_cpu_seconds": 1.7834573040000001,
+          "runqueue_seconds": 0.42550462999999994
+        }
+      }
+    },
+    "v32_E_load": {
+      "interval": "load seconds20 through5seconds before final5B progress",
+      "duration_seconds": 1436.9998093920017,
+      "samples": 1437,
+      "mean_execution_equivalents": {
+        "ycsb": 7.292178600837563,
+        "axiom-flsort": 1.6935180132067384,
+        "axiom-cmp-io": 0.12030110179286854,
+        "axiom-route": 4.318584062773604,
+        "axiom-part": 4.030285105667076,
+        "other": 0.3694094236411909,
+        "axiom-flush": 0.3930798258393598,
+        "axiom-cmpct": 0.019616553076598396,
+        "axiom-mtprep": 0.026150064325964794
+      },
+      "mean_runqueue_equivalents": {
+        "ycsb": 0.31557959244884753,
+        "axiom-flsort": 0.2092589014561036,
+        "axiom-cmp-io": 0.07522494555287143,
+        "axiom-route": 0.6354387344096764,
+        "axiom-part": 0.3867202478204401,
+        "other": 1.7460948166030863,
+        "axiom-flush": 0.11926750501833001,
+        "axiom-cmpct": 0.010047776030749127,
+        "axiom-mtprep": 0.002092638047232808
+      },
+      "mean_threads_by_sampled_state": {
+        "ycsb": {
+          "S": 12.205288796102993,
+          "R": 7.551844119693807,
+          "D": 0.19624217118997914
+        },
+        "axiom-flsort": {
+          "S": 5.874739039665971,
+          "R": 1.9324982602644398,
+          "D": 0.19276270006958943
+        },
+        "axiom-cmp-io": {
+          "R": 0.26931106471816285,
+          "S": 0.7306889352818372
+        },
+        "axiom-route": {
+          "S": 17.49269311064718,
+          "R": 5.219902574808629,
+          "D": 1.2874043145441894
+        },
+        "axiom-part": {
+          "S": 5.270702853166319,
+          "R": 4.799582463465553,
+          "D": 4.017397355601949
+        },
+        "other": {
+          "S": 46.610995128740434,
+          "D": 6.729297146833681,
+          "R": 2.2011134307585247
+        },
+        "axiom-flush": {
+          "S": 7.256089074460682,
+          "R": 0.6583159359777314,
+          "D": 0.20668058455114824
+        },
+        "axiom-cmpct": {
+          "S": 3.9485038274182322,
+          "R": 0.038274182324286705,
+          "D": 0.013221990257480862
+        },
+        "axiom-mtprep": {
+          "S": 0.9714683368128044,
+          "R": 0.022268615170494086,
+          "D": 0.006263048016701462
+        }
+      },
+      "top_wait_channels_by_role": {
+        "ycsb": {
+          "futex_do_wait": 13697,
+          "0": 10971,
+          "hrtimer_nanosleep": 3718,
+          "vm_mmap_pgoff": 176,
+          "do_pagemap_scan": 52
+        },
+        "axiom-flsort": {
+          "futex_do_wait": 8422,
+          "0": 2800,
+          "vm_mmap_pgoff": 146,
+          "madvise_lock": 47,
+          "lock_mm_and_find_vma": 33
+        },
+        "axiom-cmp-io": {
+          "poll_schedule_timeout.constprop.0": 1026,
+          "0": 402,
+          "futex_do_wait": 9
+        },
+        "axiom-route": {
+          "futex_do_wait": 25096,
+          "0": 7546,
+          "submit_bio_wait": 1432,
+          "__vm_munmap": 209,
+          "vm_mmap_pgoff": 114
+        },
+        "axiom-part": {
+          "futex_do_wait": 7552,
+          "0": 6966,
+          "submit_bio_wait": 5138,
+          "vm_mmap_pgoff": 218,
+          "__vm_munmap": 198
+        },
+        "other": {
+          "futex_do_wait": 59305,
+          "submit_bio_wait": 9531,
+          "io_wq_worker": 6213,
+          "0": 3383,
+          "hrtimer_nanosleep": 1371
+        },
+        "axiom-flush": {
+          "futex_do_wait": 10417,
+          "0": 959,
+          "submit_bio_wait": 173,
+          "__vm_munmap": 55,
+          "vm_mmap_pgoff": 40
+        },
+        "axiom-cmpct": {
+          "futex_do_wait": 5671,
+          "0": 57,
+          "submit_bio_wait": 15,
+          "vm_mmap_pgoff": 4,
+          "__vm_munmap": 1
+        },
+        "axiom-mtprep": {
+          "futex_do_wait": 1396,
+          "0": 32,
+          "vm_mmap_pgoff": 8,
+          "madvise_lock": 1
+        }
+      },
+      "device_io_busy_fraction": 0.8599284369584127,
+      "throughput_bins": {
+        ">=3GB/s": {
+          "seconds": 1375.0195828030012,
+          "device_bytes": 7376770072576,
+          "process_cpu_seconds": 25496.62000000004,
+          "route_cpu_seconds": 5942.304351283003,
+          "part_cpu_seconds": 5616.06479922401,
+          "flsort_cpu_seconds": 2293.2838335710035,
+          "runqueue_seconds": 4772.9196310729985
+        },
+        "1-3GB/s": {
+          "seconds": 54.98143141799999,
+          "device_bytes": 143883997184,
+          "process_cpu_seconds": 1202.1799999999998,
+          "route_cpu_seconds": 210.88376986999998,
+          "part_cpu_seconds": 156.98445908600007,
+          "flsort_cpu_seconds": 138.18465980400003,
+          "runqueue_seconds": 237.13152857600008
+        },
+        "<1GB/s": {
+          "seconds": 6.998795170999999,
+          "device_bytes": 2689265664,
+          "process_cpu_seconds": 88.36000000000001,
+          "route_cpu_seconds": 52.616353896,
+          "part_cpu_seconds": 18.469670329,
+          "flsort_cpu_seconds": 2.116568805,
+          "runqueue_seconds": 19.053224440999998
+        }
+      }
+    },
+    "v35": {
+      "interval": "load seconds20 through5seconds before final5B progress",
+      "duration_seconds": 1473.9990362860028,
+      "samples": 1474,
+      "mean_execution_equivalents": {
+        "ycsb": 7.210563754867165,
+        "axiom-flsort": 1.9736789662123775,
+        "axiom-cmp-io": 0.11993872321141527,
+        "axiom-route": 3.8154606086090896,
+        "axiom-part": 3.849050482174918,
+        "other": 0.35639785392578066,
+        "axiom-flush": 0.4275202371731579,
+        "axiom-cmpct": 0.01861956511053968,
+        "axiom-mtprep": 0.026726191040979917
+      },
+      "mean_runqueue_equivalents": {
+        "ycsb": 0.34561847008436714,
+        "axiom-flsort": 0.1732253638654735,
+        "axiom-cmp-io": 0.07213115702564825,
+        "axiom-route": 0.5793981796215308,
+        "axiom-part": 0.3572276891596504,
+        "other": 1.6441842897831846,
+        "axiom-flush": 0.1071156180351562,
+        "axiom-cmpct": 0.009678268555008742,
+        "axiom-mtprep": 0.0022784205513879125
+      },
+      "mean_threads_by_sampled_state": {
+        "ycsb": {
+          "S": 12.159430122116689,
+          "R": 7.465400271370421,
+          "D": 0.24694708276797828
+        },
+        "axiom-flsort": {
+          "R": 2.2157394843962006,
+          "S": 5.586160108548168,
+          "D": 0.19810040705563092
+        },
+        "axiom-cmp-io": {
+          "S": 0.7360922659430122,
+          "R": 0.2639077340569878
+        },
+        "axiom-route": {
+          "S": 18.26729986431479,
+          "R": 4.491180461329715,
+          "D": 1.2415196743554953
+        },
+        "axiom-part": {
+          "S": 5.51831750339213,
+          "R": 4.5176390773405695,
+          "D": 3.860922659430122
+        },
+        "other": {
+          "S": 46.443690637720486,
+          "R": 1.9294436906377206,
+          "D": 7.010854816824966
+        },
+        "axiom-flush": {
+          "S": 7.234056987788331,
+          "R": 0.6594301221166893,
+          "D": 0.22048846675712347
+        },
+        "axiom-cmpct": {
+          "S": 3.9491180461329716,
+          "R": 0.035278154681139755,
+          "D": 0.015603799185888738
+        },
+        "axiom-mtprep": {
+          "S": 0.9620081411126187,
+          "R": 0.032564450474898234,
+          "D": 0.005427408412483039
+        }
+      },
+      "top_wait_channels_by_role": {
+        "ycsb": {
+          "futex_do_wait": 13689,
+          "0": 11123,
+          "hrtimer_nanosleep": 4124,
+          "vm_mmap_pgoff": 217,
+          "do_pagemap_scan": 56
+        },
+        "axiom-flsort": {
+          "futex_do_wait": 8198,
+          "0": 3301,
+          "vm_mmap_pgoff": 169,
+          "lock_mm_and_find_vma": 37,
+          "madvise_lock": 36
+        },
+        "axiom-cmp-io": {
+          "poll_schedule_timeout.constprop.0": 1075,
+          "0": 396,
+          "futex_do_wait": 3
+        },
+        "axiom-route": {
+          "futex_do_wait": 26883,
+          "0": 6671,
+          "submit_bio_wait": 1286,
+          "__vm_munmap": 257,
+          "vm_mmap_pgoff": 209
+        },
+        "axiom-part": {
+          "futex_do_wait": 8077,
+          "0": 6797,
+          "submit_bio_wait": 4909,
+          "vm_mmap_pgoff": 312,
+          "__vm_munmap": 244
+        },
+        "other": {
+          "futex_do_wait": 60864,
+          "submit_bio_wait": 10192,
+          "io_wq_worker": 6172,
+          "0": 2990,
+          "hrtimer_nanosleep": 1407
+        },
+        "axiom-flush": {
+          "futex_do_wait": 10656,
+          "0": 971,
+          "submit_bio_wait": 178,
+          "__vm_munmap": 71,
+          "vm_mmap_pgoff": 48
+        },
+        "axiom-cmpct": {
+          "futex_do_wait": 5819,
+          "0": 51,
+          "submit_bio_wait": 17,
+          "vm_mmap_pgoff": 8,
+          "__vm_munmap": 1
+        },
+        "axiom-mtprep": {
+          "futex_do_wait": 1418,
+          "0": 48,
+          "vm_mmap_pgoff": 5,
+          "lock_mm_and_find_vma": 3
+        }
+      },
+      "device_io_busy_fraction": 0.8489591710677314,
+      "throughput_bins": {
+        "1-3GB/s": {
+          "seconds": 120.97407920400005,
+          "device_bytes": 317224148992,
+          "process_cpu_seconds": 2660.900000000001,
+          "route_cpu_seconds": 262.32908723299994,
+          "part_cpu_seconds": 307.35075483,
+          "flsort_cpu_seconds": 459.25572268400026,
+          "runqueue_seconds": 498.0601276180002
+        },
+        ">=3GB/s": {
+          "seconds": 1345.0258841410016,
+          "device_bytes": 7260395905024,
+          "process_cpu_seconds": 24061.410000000025,
+          "route_cpu_seconds": 5340.4274823520045,
+          "part_cpu_seconds": 5358.132468397002,
+          "flsort_cpu_seconds": 2442.5090126099985,
+          "runqueue_seconds": 4350.309164938995
+        },
+        "<1GB/s": {
+          "seconds": 7.999072941000001,
+          "device_bytes": 2855886848,
+          "process_cpu_seconds": 67.62,
+          "route_cpu_seconds": 21.228690492,
+          "part_cpu_seconds": 8.013478115000002,
+          "flsort_cpu_seconds": 7.436158841,
+          "runqueue_seconds": 2.351427146
+        }
+      }
+    }
+  }
+}

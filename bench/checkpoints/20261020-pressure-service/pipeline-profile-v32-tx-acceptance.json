@@ -1,0 +1,172 @@
+{
+  "state": "ACCEPTED",
+  "utc": "2026-10-23T06:06:03.123551+00:00",
+  "scope": "Original synchronous TX throughput/correctness acceptance for the user-ordered full fresh 5B A-F validation. This does not declare uniform performance improvement or resolve the recorded tail/memory issues.",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx",
+  "native_identity": {
+    "native_pid": 2553351,
+    "native_start_ticks": 314272177
+  },
+  "binary_sha256": "a18bcaec80000e3213c5bdfdb8e301de643a78cdeb2d2c2f15e10011ff969405",
+  "committed_s": 62992.033075308434,
+  "peak_rss_kib": 5551284,
+  "comparison": {
+    "normalized_plan_equal": true,
+    "profile_hashes_equal": {
+      "snapshot_production_profile.json": true,
+      "relational_mixed_profile.json": true
+    },
+    "changes": {
+      "committed_s": {
+        "candidate": 62992.033075308434,
+        "baseline": 62379.10970320848,
+        "change_percent": 0.9825779415835845
+      },
+      "conflicts_s": {
+        "candidate": 209.87143655882204,
+        "baseline": 209.96900773352138,
+        "change_percent": -0.046469322188336104
+      },
+      "conflict_attempt_percent": {
+        "candidate": 0.3320650511717017,
+        "baseline": 0.33547227736524265,
+        "change_percent": -1.0156505987024889
+      },
+      "extra_attempts_per_commit": {
+        "candidate": 0.0033317139694144515,
+        "baseline": 0.0033660148202263596,
+        "change_percent": -1.0190344559921294
+      },
+      "peak_rss_kib": {
+        "candidate": 5551284,
+        "baseline": 5177920,
+        "change_percent": 7.210694641863924
+      },
+      "controller_start_to_native_exit_seconds": {
+        "candidate": 2801.0,
+        "baseline": 2814.0,
+        "change_percent": -0.46197583511016216
+      }
+    },
+    "latency_changes_percent": {
+      "max_us": 31.713159018858317,
+      "mean_us": -0.9686504610364244,
+      "p50_upper_us": -2.9411791105195095,
+      "p95_upper_us": 2.9411771305706047,
+      "p999_upper_us": 20.689656533185797,
+      "p99_upper_us": 15.789475797616493
+    },
+    "sampled_resource_changes_percent": {
+      "warmup": {
+        "process_cpu_cores": -3.1613330895143177,
+        "sampled_peak_rss_kib": -1.4316688315467396,
+        "read_MB_s": 0.6694631289981157,
+        "write_MB_s": 0.5605536572995673,
+        "read_requests_s": 0.5109867577044458,
+        "write_requests_s": -0.10719221463754147
+      },
+      "measurement": {
+        "process_cpu_cores": -2.688537605668706,
+        "sampled_peak_rss_kib": -0.5767656189122561,
+        "read_MB_s": 0.28098846299811076,
+        "write_MB_s": 0.966531715184149,
+        "read_requests_s": -0.16862122577963046,
+        "write_requests_s": 0.42641941140204587
+      }
+    },
+    "runtime_engine_config_equal": true,
+    "runtime_workload_equal": {
+      "records": true,
+      "transaction_callers": true,
+      "mixed_profile": true,
+      "isolation": true
+    },
+    "phase_duration_changes_percent": {
+      "mixed-warmup": 0.0002499338586980926,
+      "mixed-measurement": 0.00016636598731967212,
+      "validation/reopened": 75.2039778700174,
+      "maintenance/reopen": -2.804750802738498,
+      "validation/loaded": -23.715602135064607,
+      "load": -10.116731866002526,
+      "maintenance/open": 1.2327840949201363,
+      "maintenance/load-flush": 9.969726622860374,
+      "maintenance/close": 10.109398838107552,
+      "maintenance/final-close": 0.5553871070632654,
+      "validation/updated": 100.27414425307501
+    },
+    "routing_snapshot_changes_percent": {
+      "before": {
+        "routing_bytes_without_fences": 0.6083395833934357,
+        "routing_bpe_without_fences": 0.6083395833934357,
+        "physical_route_entries": 0.0
+      },
+      "after": {
+        "routing_bytes_without_fences": 4.491409850760886,
+        "routing_bpe_without_fences": 4.484325824041413,
+        "physical_route_entries": 0.0124234003179291
+      }
+    }
+  },
+  "assessment": "Original synchronous TX throughput is preserved (+0.983%), with slightly lower conflict fraction and measured-phase RSS. Execute the requested full A-F sequence without another engine optimization. Retain worse tail latency and increased reopen HWM as unresolved findings, not as an unavoidable tradeoff.",
+  "memory_detail": {
+    "measured_phase_hwm_kib": 4734876,
+    "v23_measured_phase_hwm_kib": 4770536,
+    "whole_process_hwm_kib": 5551284,
+    "v23_whole_process_hwm_kib": 5177920,
+    "routing_end_bytes": 2343555392,
+    "v23_routing_end_bytes": 2242821104,
+    "routing_end_bpe_without_fences": 9.094174335790143,
+    "v23_routing_end_bpe_without_fences": 8.703864684072652,
+    "run_counts_at_mixed_end": [
+      8,
+      0,
+      1,
+      0,
+      2,
+      4,
+      2
+    ],
+    "v23_run_counts_at_mixed_end": [
+      5,
+      0,
+      0,
+      1,
+      0,
+      2,
+      2
+    ],
+    "attribution_limit": "Reopen causes most added HWM. Mixed-end routing capacity is also higher; no post-reopen component accounting exists. Do not assign the entire RSS delta to routing or widening."
+  },
+  "latency_detail": "Pooled attempt p99 8.651ms vs7.471ms (+15.79%); p99.9 18.350ms vs15.204ms (+20.69%). Means slightly lower; single-run comparison does not establish statistical significance.",
+  "correctness": "Native exit0, loaded/updated/reopened model validation and durable output validator PASS; source and configuration preserved. Archive hash verified. Deletion helper PASS; its read-only verification first hit an in-flight guard race, failure preserved. Independent read-only verification proved the original5905 nodes unchanged, without repeating deletion.",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v32-completed.tar.gz",
+    "sha256": "25f1844d40ace00c34316580aaf74f8e250039edfd46310e30c4b7c57759579e",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx"
+  },
+  "cleanup": {
+    "state": "PASS",
+    "namespace": "axiom-durable-tx-v32.20261023",
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v32-completed.tar.gz",
+      "sha256": "25f1844d40ace00c34316580aaf74f8e250039edfd46310e30c4b7c57759579e",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx"
+    },
+    "retained_entries": 5905,
+    "retained_allocated_bytes": 184707710976,
+    "other_files_unchanged": true,
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-23T06:01:47.816865+00:00",
+    "verification_recovery": "Independent read-only catalog verification after successful helper; no deletion repeated.",
+    "first_attempt": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/cleanup-first-attempt.json"
+  },
+  "evidence": [
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/tx-analysis/completed-comparison.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/cleanup-first-attempt.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/catalog-retired-verified.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/tx-analysis/final-review.json"
+  ],
+  "next": "Launch the reviewed full5B A-F coordinator after its narrow catalog-entry race repair and tests; no engine or configuration changes."
+}

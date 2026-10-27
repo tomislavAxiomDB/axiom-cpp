@@ -1,0 +1,12 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-ycsb-e5b-handle-cost-v35.20261023",
+  "removed_entries": 8624,
+  "other_files_unchanged": true,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-handle-cost-v35-user-stopped-incomplete.tar.gz",
+    "sha256": "39fccf3148939decd510a7536663c63512fb94f2fcc6e715a4556e79393acf8d",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/followups/e5b"
+  }
+}

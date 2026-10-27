@@ -1,0 +1,57 @@
+{
+  "state": "ACCEPTED_FOR_NEXT_GATE",
+  "utc": "2026-10-27T07:44:55.067469+00:00",
+  "next_gate": "a5b",
+  "correctness": "PASS including initial, post-measurement and post-close validation",
+  "performance_acceptance": "PENDING_A_E_AND_FINAL_REVIEW",
+  "reason": "Complete valid TX run permits the planned exact-v37 A/E comparisons. This does not declare performance equivalence or waive measured slowdowns.",
+  "metrics": {
+    "peak_rss_kib": {
+      "candidate": 5482468.0,
+      "reference": 5551284.0,
+      "change_percent": -1.2396411352760928
+    },
+    "committed_s": {
+      "candidate": 62441.378690211226,
+      "reference": 62992.033075308434,
+      "change_percent": -0.8741651256737315
+    },
+    "committed_latency_mean_us": {
+      "candidate": 1535.0649914128217,
+      "reference": 1521.5760243408354,
+      "change_percent": 0.8865128561571511
+    },
+    "committed_latency_p50_upper_us": {
+      "candidate": 1081.343,
+      "reference": 1081.343,
+      "change_percent": 0.0
+    },
+    "committed_latency_p95_upper_us": {
+      "candidate": 4718.591,
+      "reference": 4587.519,
+      "change_percent": 2.857143479950719
+    },
+    "committed_latency_p99_upper_us": {
+      "candidate": 8650.751,
+      "reference": 8650.751,
+      "change_percent": 0.0
+    },
+    "committed_latency_p999_upper_us": {
+      "candidate": 18350.079,
+      "reference": 18350.079,
+      "change_percent": 0.0
+    },
+    "committed_latency_max_us": {
+      "candidate": 97930.216,
+      "reference": 172797.798,
+      "change_percent": -43.32669910527448
+    },
+    "load_records_s": {
+      "candidate": 3501712.7741165454,
+      "reference": 3615478.4904442723,
+      "change_percent": -3.146629599053352
+    }
+  },
+  "caveat": "Same validated synchronous transaction workload and configuration. Candidate is current v37 plus the routing correctness fix; retained TX control uses v32, so intervening changes prevent isolating deletion-fix cost from this arm alone. Exact v37 controls are used for A/E. Independent random streams and single-run variation apply.",
+  "retained_catalog_unchanged": true
+}

@@ -1,0 +1,12 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-ycsb-e5b-refresh-delete.20261027",
+  "removed_entries": 22872,
+  "other_files_unchanged": true,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/mnt/ebs-archive/axiom-refresh-delete.20261027/archives/kv-e5b-refresh-delete-20261027-completed.tar.gz",
+    "sha256": "1559931331bedd586e6440c4190a49b3019520e133d1947a81e48379d6bcb277",
+    "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b"
+  }
+}

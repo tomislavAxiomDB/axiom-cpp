@@ -1,0 +1,44 @@
+{
+  "state": "FAILED",
+  "pid": 3727992,
+  "steps": [
+    {
+      "name": "baseline-configure",
+      "argv": [
+        "cmake",
+        "-S",
+        "/home/ubuntu/axiom-pressure-service",
+        "-B",
+        "/mnt/nvme1/axiom-durability-hardening.20261027/build-release",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src"
+      ],
+      "returncode": 0,
+      "seconds": 2.1630014455877244
+    },
+    {
+      "name": "baseline-build",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-durability-hardening.20261027/build-release",
+        "-j8",
+        "--target",
+        "test_wal_tail_recovery",
+        "test_column_families",
+        "test_wal_replay_order"
+      ],
+      "returncode": 2,
+      "seconds": 69.58883688598871
+    }
+  ],
+  "current": "baseline-build",
+  "utc": "2026-10-27T17:12:46.114144+00:00"
+}

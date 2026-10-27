@@ -1,0 +1,84 @@
+{
+  "state": "PREPARED_NOT_LAUNCHED",
+  "scope": "A only: 5B fresh load plus 1B A operations, qualified v32 binary; aggregate budget only; root execution selection pending.",
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "parameter_diff": {
+    "memtable_pipeline_budget_bytes": [
+      637534208,
+      1275068416
+    ]
+  },
+  "unchanged": {
+    "preferred_memtable_bytes_per_shard": 11960320,
+    "preferred_set_bytes": 382730240,
+    "initial_shards": 32,
+    "max_immutable_sets": 4,
+    "allocator": "MALLOC_ARENA_MAX=16; no allocator setting change",
+    "fpr": 0.05,
+    "wal": "off",
+    "workers_cache_sharing_pressure_storage": "Exact frozen plan/environment/properties; only per-run paths and namespace differ."
+  },
+  "properties": "Byte-identical qualified properties retained; the explicit CLI argument supplies the authorized total budget override.",
+  "decision": "A is the first discriminating same-binary test against completed current full5B A. No E, TX or full matrix is staged. Later work requires root direction based on A evidence.",
+  "historical_comparison_limit": "September 2x reportedly changed both aggregate and preferred per-shard size. This staged budget-only candidate is a distinct experiment; per-shard authorization is pending with root.",
+  "preflight_proof": {
+    "status": "FAKE_ONLY_PASS; actual constructor preflight remains pending execution selection",
+    "breakpoint": "First machine instruction of unique Database constructor; qualified x86-64 argument ABI; no continue",
+    "constructor_checks": "sharing=true, cache floor65536, budget1275068416, preferred per-shard11960320, resident configured0",
+    "exact_configuration": "Inherited lifecycle requires exact AXIOM_CONFIG line and unchanged read-only catalog before native start; fake worker drift rejected. Exact plan/env/properties and frozen binary constrain all remaining settings."
+  },
+  "runtime_validation": "Terminal budget assertion and sample PIPELINE constant alone change from637534208 to1275068416 in hash-pinned source. Function defaults bind1275068416. Existing joint memtable/cache bounds, charge granularity, fold/total checks, monotonic telemetry, terminal drain and error checks remain intact.",
+  "reuse": "Counted substitutions reuse full5b runner, local qualified catalog guard, measured/reopen/archive/namespace retirement lifecycle, terminal and sampled memory validators. No inherited file is edited.",
+  "checks": {
+    "focused_methods": 11,
+    "inherited_cache_methods": 2,
+    "fake_plan_constructor_memory_checks": "PASS",
+    "actual_native_or_device_checks": "NOT_RUN",
+    "original_full5B_static_packet": "UNCHANGED"
+  },
+  "code_evidence": [
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32/src/database.cpp",
+      "lines": [
+        316,
+        333,
+        338,
+        10215,
+        10286
+      ],
+      "finding": "Total reservation budget and budget/5 aligned minimum change; resident configured0 inherits total; preferred set remains initial shards times configured per-shard target; AllocateMemtableSet uses actual grant."
+    },
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32/include/memtable_budget.h",
+      "lines": [
+        304,
+        337,
+        514
+      ],
+      "finding": "Reserve preserves successor minimum, grants within aggregate headroom, and reclaims cache loans without shrinking memtable grant. Existing rounding/admission algorithms remain unchanged."
+    },
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32/src/rolling_tiers.cpp",
+      "lines": [
+        99
+      ],
+      "finding": "Total budget also feeds TRL replayPipelineBytes."
+    },
+    {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32/src/trl_map.cpp",
+      "lines": [
+        3085,
+        3267
+      ],
+      "finding": "Reopen replay validation/workspace can change with this budget. Separate steady routing and transient replay/RSS measurements."
+    }
+  ],
+  "predicted_reservation_geometry_not_measured": {
+    "alignment_bytes": 131072,
+    "old_minimum_set_bytes": 127401984,
+    "new_minimum_set_bytes": 254935040,
+    "preferred_set_bytes_unchanged": 382730240
+  },
+  "memory_interpretation": "1216MiB bounds joint charged memtable plus elastic cache reservations; it does not bound whole-process RSS or routing memory. Do not infer a measured RSS delta or performance win.",
+  "launch_gate": "execution-selection.json is NOT_SELECTED. Root controls sequencing; adapter requires completed verified/archived/retired full5B A, parent PAUSED/PASS, shared benchmark lock and inherited no-open-device check."
+}

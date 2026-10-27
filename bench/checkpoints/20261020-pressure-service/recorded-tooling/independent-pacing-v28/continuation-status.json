@@ -1,0 +1,39 @@
+{
+  "state": "A5B_RUNNING",
+  "pid": 2229635,
+  "steps": [
+    {
+      "name": "validate-plans",
+      "returncode": 0,
+      "seconds": 0.062010630033910275
+    },
+    {
+      "name": "build-benchmark",
+      "returncode": 0,
+      "seconds": 11.49657478183508
+    },
+    {
+      "name": "launch-a",
+      "returncode": 0,
+      "seconds": 0.006753374822437763
+    },
+    {
+      "name": "launch-profile",
+      "returncode": 0,
+      "seconds": 0.007052734959870577
+    }
+  ],
+  "utc": "2026-10-22T21:01:54.942614+00:00",
+  "current": "launch-profile",
+  "active": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-independent-pacing-v28.service",
+    "controller_pid": 2229682,
+    "started_utc": "2026-10-22T21:01:49Z"
+  },
+  "native": {
+    "native_pid": 2229728,
+    "native_start_ticks": 311331606
+  },
+  "next": "Measure original-profile5Bload recovery first. No E/TX automatically launched."
+}

@@ -1,0 +1,15 @@
+{
+  "recorded_utc": "2026-10-21T00:38:48.283106+00:00",
+  "error": "Interim F commentary mislabeled Read+Update histogram call count/rate as logical workload operations. Values around1.21M/s were call rates; actual logical rate about0.81M/s.",
+  "correction": "Use READ histogram count for live logical F progress, since every F operation performs one Read. Final Run operations/throughput already derive completed logical client iterations and were never modified.",
+  "source_evidence": [
+    "source-v16/third_party/YCSB-cpp/core/measurements.cc:85-110 sums per-operation histograms",
+    "source-v16/third_party/YCSB-cpp/core/core_workload.cc:343-364 RMW calls Read then Update",
+    "source-v16/third_party/YCSB-cpp/core/ycsbc.cc:292-309 sums completed client iterations for final results"
+  ],
+  "reporter": "bcdf_status_v16.py",
+  "raw_call_progress_preserved": true,
+  "engine_or_harness_changed": false,
+  "benchmark_restart": false,
+  "completion_tool_changed": false
+}

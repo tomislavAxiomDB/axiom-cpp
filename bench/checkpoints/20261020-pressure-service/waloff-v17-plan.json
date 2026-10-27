@@ -1,0 +1,71 @@
+{
+  "state": "PREPARED_NOT_LAUNCHED",
+  "created_utc": "2026-10-21T19:47:52.804687+00:00",
+  "authorization": "User: now try turning the WAL off for today's runs for things that aren't read-only workloads",
+  "order": [
+    "e",
+    "f"
+  ],
+  "records": 1000000000,
+  "operations": {
+    "e": 30000000,
+    "f": 1000000000
+  },
+  "configuration_changes": {
+    "axiom.disable_wal": [
+      false,
+      true
+    ]
+  },
+  "sharing_enabled": true,
+  "engine_changes": "v17 compaction ownership fallback fixes reproduced bounded-journal deadlock. Same memory limits and engine configuration.",
+  "comparison_caveat": "A/B/D measured with v16; E/F use v17. Retained WAL-on controls use v16, so E/F differences cannot be attributed solely to the WAL toggle.",
+  "retained_readonly_workload": {
+    "workload": "C",
+    "summary": "kv-sharing-c-v16-summary.json",
+    "wal_disabled": false,
+    "rerun": false
+  },
+  "binary_sha256": "f0056e74c632ee4d7d76b970fdcc8240568f51500f289c20ca44c05b4a6509dc",
+  "source_manifest_sha256": "50f1f0ab6ea7fd378909a6bc7a294a9e5b8ff23cdc5d5fb460cf01f77e3c4725",
+  "tools": {
+    "waloff_v17_common.py": "6fc36b13d9d26234d5a9e2f76755785381d0cc6955d6103c22c326291d0fc730",
+    "preflight-waloff-constructor-v17.gdb": "03776a6d82e72baa274e56549e715cc8de8df54a92cf84cd7d4f83804f4d685b",
+    "kv/run-waloff-e-v17.sh": "4199179e69fce2c58dc759613b4f98598e46248a812616de4eaeede966aef47d",
+    "kv_preflight_waloff_e_v17.py": "1a93ecebd20f05c273b3223ee7bb3990d205ffb40af774f51368367519ed48f7",
+    "kv_candidate_guard_waloff_e_v17.py": "868fa826e24c1b3d9d630d8691760b12189b4606f1e079dfdb8cee7589139771",
+    "complete_kv_waloff_e_v17.py": "0121a8582d06e362ac09bac5ab1a79ed8e7315293b38e1d56c36e714b8b3e0cc",
+    "reopen_kv_waloff_e_v17.py": "c0f5e0b31f82b9f764d936a8d223b7bcd9582eb9841e87a005ed3edf606406af",
+    "preserve_completed_kv_waloff_e_v17.py": "0af297fe803c36d8202088c8f353b0e3a6631fb9a428fd15fed05d7d9a6f581d",
+    "monitor_kv_waloff_e_v17.py": "08fe4e12cfdd1940a60c0771e3a3f0a7fea23dab9e0843e6a7866a058fc8288d",
+    "launch_waloff_e_v17.py": "f9216131aa8457ce3739d4f24e1608f9b8451db1b0245decf4cc6281c2d4307a",
+    "kv/run-waloff-f-v17.sh": "6827d8912cc70098e80ef692b4e4fdd76818f0ff1d4d17ac47db0fb080bfc5aa",
+    "kv_preflight_waloff_f_v17.py": "6ee8e02a22861c54a47dd76fe912128e1574e00dcc5908de3acc6e599929e726",
+    "kv_candidate_guard_waloff_f_v17.py": "359d2abf64da28cdadd5144ec3b86ff16881937d77319a073b4a49b9670798a5",
+    "complete_kv_waloff_f_v17.py": "1a23ae0e5f22c00ae68787ab1f435666e5484ecd6a6129330ddae02a69a608bd",
+    "reopen_kv_waloff_f_v17.py": "d0f0da2de9a0bf0e7b59d9824bec1b9f613222f003c8ac1d991304bfb4ad05f6",
+    "preserve_completed_kv_waloff_f_v17.py": "5fd6dbb33bde3d6d5e082953afddb8d3928cb1db2fd3ffa68d0bc038e37f8b56",
+    "monitor_kv_waloff_f_v17.py": "551d4342f9060ea520d03a2c27e15f10d5174bfd5c49b73f8557f8300d4df330",
+    "launch_waloff_f_v17.py": "ebe317794bdf2d8b01117582bd157d1502abf1be699a275daede2704b4616f7a",
+    "run_waloff_v17.py": "3795f82c78cf156abdd5d8c15165cea467a1e69ccd0ce58792ea50707ab08633",
+    "watch_waloff_resources_v17.py": "39f99fe8d1ef497c4ee3c5d80dd9ef91b63978e46004c9ed00921cf8209d22b9",
+    "measure_kv_waloff_v17.py": "8d4de12824935b05474bdbe1a978569b14e69e6c91c4cd112b443e59991b8797",
+    "waloff_status_v17.py": "8a4f061f8eea571dde57405945738d48ebb2e8f34b42ae02d087bb3b3936de2f",
+    "prepare_waloff_v17.py": "7bc58b3852b50f87d514882b38cb23acadc9cc05139c27126e2cd133dc699ea4",
+    "summarize_results.py": "1172cbaa42f948bebdb0b7909bf6e95fc810990f6d4cfc8668cae1a50ff8f5aa",
+    "whole_pool_image.py": "1c1b6b4692b55ce31379751f45a4b9fb0bb903dd607d5a4ee1fa7cf780ef9da9",
+    "preflight-constructor.gdb": "af0ef07b8aa5d5694f8c428dc15a85906ee6f9600166f152f8020d31e24585c6",
+    "kv/storage_pool_ycsb.properties": "ba19cb9c4636e8c0101e8156825c686231106ea0c93e18362b56dca1b41da268",
+    "source-v17.patch": "0ee6bfbaec65b1fef0a12cafd23b70a4179b15d713fc7b82a84fb22e7bde9cb0"
+  },
+  "control_summaries": {
+    "kv-sharing-a-v16-summary.json": "f49981cab47061fc1022e8bc554f36143550a3354d881d6824e2c444c933fd98",
+    "kv-sharing-b-v16-summary.json": "d018e185c003a6348d32b85d97954567345af0eb55e04da9d4a4b379d6b7485e",
+    "kv-sharing-c-v16-summary.json": "2ac64b490507c65ab85c69eeddcfac86d43746f031bb3fbead70f5c69e7262aa",
+    "kv-sharing-d-v16-summary.json": "7011d9687d0c80158450d1591dfea004ee99c8c571d42698620e2bc0af31b3af",
+    "kv-sharing-e-v16-summary.json": "2b0dad571932cc1debf3ab502cd2b7724e096183c9349d14d790863e4de20c13",
+    "kv-sharing-f-v16-summary.json": "e7d629985009f32f5b07640c033968841955f0e0cf3b9522ee1a093dfe604455"
+  },
+  "predecessor": "Original D v16 failure preserved; same retained database recovered and normally closed with qualified v17; archive verified.",
+  "stop_authorization": null
+}

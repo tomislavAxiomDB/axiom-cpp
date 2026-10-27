@@ -1,0 +1,12 @@
+[
+  "systemd-run",
+  "--user",
+  "--unit=axiom-ycsb-eval-static-a5b-pipeline-both-2x-v34.service",
+  "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34",
+  "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/controller.log",
+  "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/controller.log",
+  "/usr/bin/python3",
+  "-B",
+  "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/run_arm.py",
+  "a5b"
+]

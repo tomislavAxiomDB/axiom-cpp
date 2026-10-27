@@ -1,0 +1,8 @@
+{
+  "state": "READY",
+  "utc": "2026-10-27T06:54:28.423537+00:00",
+  "authorization": "User requested fixing deletion without performance regressions; reuse the recorded representative profiles and existing controls. No settings changes or new performance controls.",
+  "build_sha256": "e316db085dfabb3987584b5c37fab34c8cec034e4667afb610b83d649b0956c5",
+  "configuration_preflight": "PASS",
+  "automatic_advancement": false
+}

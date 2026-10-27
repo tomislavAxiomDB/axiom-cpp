@@ -1,0 +1,13 @@
+{
+  "state": "PASS",
+  "argv": [
+    "python3",
+    "-B",
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/test_staging.py"
+  ],
+  "returncode": 0,
+  "tests": 13,
+  "utc": "2026-10-23T18:39:17.911015+00:00",
+  "staging_revision": 3,
+  "scope": "Runner-only correction: live tuple allocations versus JSON list allocations. Accepts identical metadata and rejects changed mask, physical unit, allocation order, inode id, size, type, or name. No engine qualification or benchmark retry."
+}

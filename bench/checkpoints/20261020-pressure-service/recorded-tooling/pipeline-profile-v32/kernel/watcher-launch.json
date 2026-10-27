@@ -1,0 +1,38 @@
+{
+  "utc": "2026-10-23T03:48:31.482688+00:00",
+  "unit": "axiom-profile-l5-v32.service",
+  "scope": "user",
+  "identity": {
+    "native_pid": 2465916,
+    "native_start_ticks": 313716791
+  },
+  "command": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-profile-l5-v32.service",
+    "--property=Type=exec",
+    "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel",
+    "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/watcher-l5.log",
+    "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/watcher-l5.log",
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/watch_deep_merge.py",
+    "--packet",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+    "--build-manifest",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+    "--binary",
+    "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+    "--pid",
+    "2465916",
+    "--start-ticks",
+    "313716791",
+    "--destination-tier",
+    "5",
+    "--input-count",
+    "2"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-profile-l5-v32.service; invocation ID: d4d7622a155b4e37a93269e1ac603308\n",
+  "previous_helper_stopped_without_capture": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/superseded-l4-selection/stop-receipt.json"
+}

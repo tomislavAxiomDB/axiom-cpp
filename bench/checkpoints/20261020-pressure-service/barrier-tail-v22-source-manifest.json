@@ -1,0 +1,18 @@
+{
+  "src/database.cpp": {
+    "before": "b9090da32eb9d272be7488987dc15acb9eefaed3056ebbb1dffddf2b577c66f1",
+    "after": "c84501707f9afdeee9504c9f7b66f77d7b3af16873643e2cd7a7f631a6f36643"
+  },
+  "include/database.h": {
+    "before": "23b165f9d868181005ec34b86c9a4709ec436579d10a203f823d73e270587be6",
+    "after": "cc2894b614405c84c8ac34fee4e55ad7e569caf03cb4843de3f0f7683ed60a09"
+  },
+  "tests/test_wal_durability.cpp": {
+    "before": "ec5bd1de3e7ce62c3c35a088a2f47b6a6c1e5f3e9e150cc488a0136c55d6e5be",
+    "after": "a6ff18da9d72f566d2e335274996a21671664cac61ac94ab54fbf312a851fd5b"
+  },
+  "docs/wal_design.md": {
+    "before": "f9f93c8ab653f847e7a829d1afa4ae7aa5dd15af940c732a77dfbe205a291f6e",
+    "after": "45e32e6a53ab7424e535b688bfa96ac8b6b11fb721f56af986dcd22b4cc1d874"
+  }
+}

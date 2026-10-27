@@ -1,0 +1,25 @@
+{
+  "cases": {
+    "point_reads": {
+      "sampled_events": 222314,
+      "sampled_blocked_seconds": 36.8276656,
+      "expanded_blocked_seconds": 589.2426496
+    },
+    "io_admission": {
+      "sampled_events": 36,
+      "sampled_blocked_seconds": 0.004054601,
+      "expanded_blocked_seconds": 0.064873616
+    },
+    "backpressure": {
+      "sampled_events": 0,
+      "sampled_blocked_seconds": 0.0,
+      "expanded_blocked_seconds": 0.0
+    },
+    "journal_writes": {
+      "sampled_events": 26,
+      "sampled_blocked_seconds": 0.012792565,
+      "expanded_blocked_seconds": 0.20468104
+    }
+  },
+  "note": "Random1/16samples; expanded blocked seconds are estimates and exclude unsampled/pending waits. ycsb comm also contains unnamed engine/observer threads."
+}

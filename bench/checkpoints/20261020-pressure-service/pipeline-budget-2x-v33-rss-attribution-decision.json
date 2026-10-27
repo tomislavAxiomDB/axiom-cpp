@@ -1,0 +1,30 @@
+{
+  "utc": "2026-10-23T06:46:37.502932+00:00",
+  "objective": "Explain higher current 5B 5%FPR RSS versus September with component and phase evidence",
+  "observation": {
+    "gate_hwm_delta_kib": 521480,
+    "repeat_native_hwm_kib": 8753500,
+    "settled_delta_kib": 171312
+  },
+  "known": {
+    "settled_topology_delta_kib": 131104,
+    "exact_live_segment_delta": 241,
+    "segment_bytes": 557056,
+    "settled_rinne_delta_kib": -34916,
+    "settled_glibc_delta_kib": 74212
+  },
+  "competing_explanations": [
+    "Different live level geometry and bucket index size",
+    "Shared cache live pages and bookkeeping",
+    "Live allocation versus allocator retained free pages",
+    "Different coexistence of memtables, compaction work, stacks and routing during peak"
+  ],
+  "next_checks": [
+    "Source-derived geometry decision and per-level occupancy",
+    "Phase-aligned old/gate/repeat physical category measurements",
+    "Cache allocation and accounting source ownership"
+  ],
+  "acceptance": "Identify measured categories and mechanisms with defensible uncertainty; no attribution from summed independent maxima or cache charges alone",
+  "experiment_state": "Larger-budget launch deferred; pending per-shard clarification; existing A finish+pause; B-F pending",
+  "no_engine_or_settings_change": true
+}

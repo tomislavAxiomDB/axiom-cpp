@@ -1,0 +1,371 @@
+{
+  "utc": "2026-10-22T21:12:00.422721+00:00",
+  "workers": [
+    {
+      "tid": 2229789,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704767504,
+        "keys_consumed": 137196704772896,
+        "point_max_seq": 137196704772936,
+        "last_key": 137196704772872
+      },
+      "lines": {
+        "keys_flipped": 2143698511992,
+        "keys_consumed": 2143698512076,
+        "point_max_seq": 2143698512077,
+        "last_key": 2143698512076
+      }
+    },
+    {
+      "tid": 2229788,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704794704,
+        "keys_consumed": 137196704800096,
+        "point_max_seq": 137196704800136,
+        "last_key": 137196704800072
+      },
+      "lines": {
+        "keys_flipped": 2143698512417,
+        "keys_consumed": 2143698512501,
+        "point_max_seq": 2143698512502,
+        "last_key": 2143698512501
+      }
+    },
+    {
+      "tid": 2229787,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704778384,
+        "keys_consumed": 137196704783776,
+        "point_max_seq": 137196704783816,
+        "last_key": 137196704783752
+      },
+      "lines": {
+        "keys_flipped": 2143698512162,
+        "keys_consumed": 2143698512246,
+        "point_max_seq": 2143698512247,
+        "last_key": 2143698512246
+      }
+    },
+    {
+      "tid": 2229786,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704789264,
+        "keys_consumed": 137196704794656,
+        "point_max_seq": 137196704794696,
+        "last_key": 137196704794632
+      },
+      "lines": {
+        "keys_flipped": 2143698512332,
+        "keys_consumed": 2143698512416,
+        "point_max_seq": 2143698512417,
+        "last_key": 2143698512416
+      }
+    },
+    {
+      "tid": 2229785,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704783824,
+        "keys_consumed": 137196704789216,
+        "point_max_seq": 137196704789256,
+        "last_key": 137196704789192
+      },
+      "lines": {
+        "keys_flipped": 2143698512247,
+        "keys_consumed": 2143698512331,
+        "point_max_seq": 2143698512332,
+        "last_key": 2143698512331
+      }
+    },
+    {
+      "tid": 2229784,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704800144,
+        "keys_consumed": 137196704805536,
+        "point_max_seq": 137196704805576,
+        "last_key": 137196704805512
+      },
+      "lines": {
+        "keys_flipped": 2143698512502,
+        "keys_consumed": 2143698512586,
+        "point_max_seq": 2143698512587,
+        "last_key": 2143698512586
+      }
+    },
+    {
+      "tid": 2229783,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704772944,
+        "keys_consumed": 137196704778336,
+        "point_max_seq": 137196704778376,
+        "last_key": 137196704778312
+      },
+      "lines": {
+        "keys_flipped": 2143698512077,
+        "keys_consumed": 2143698512161,
+        "point_max_seq": 2143698512162,
+        "last_key": 2143698512161
+      }
+    },
+    {
+      "tid": 2229782,
+      "name": "axiom-part",
+      "fields": {
+        "keys_flipped": 137196704805584,
+        "keys_consumed": 137196704810976,
+        "point_max_seq": 137196704811016,
+        "last_key": 137196704810952
+      },
+      "lines": {
+        "keys_flipped": 2143698512587,
+        "keys_consumed": 2143698512671,
+        "point_max_seq": 2143698512672,
+        "last_key": 2143698512671
+      }
+    }
+  ],
+  "errors": [],
+  "partition_frame_names": [
+    {
+      "tid": 2246999,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2246998,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2246997,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229789,
+      "frames": [
+        "axiom::WriteRecordPageHeader",
+        "operator()",
+        "operator()",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229788,
+      "frames": [
+        "axiom::(anonymous namespace)::CompareCursorKeys",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229787,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::CompactionReadPipeline::Wait(Token)::<lambda()> >",
+        "axiom::CompactionReadPipeline::Wait",
+        "axiom::SortedRunReader::CollectPrefetch",
+        "axiom::SortedRunReader::RefillBuffer",
+        "axiom::SortedRunReader::EnsurePayload"
+      ]
+    },
+    {
+      "tid": 2229786,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::CompactionReadPipeline::Wait(Token)::<lambda()> >",
+        "axiom::CompactionReadPipeline::Wait",
+        "axiom::SortedRunReader::CollectPrefetch",
+        "axiom::SortedRunReader::RefillBuffer",
+        "axiom::SortedRunReader::EnsurePayload"
+      ]
+    },
+    {
+      "tid": 2229785,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::CompactionReadPipeline::Wait(Token)::<lambda()> >",
+        "axiom::CompactionReadPipeline::Wait",
+        "axiom::SortedRunReader::CollectPrefetch",
+        "axiom::SortedRunReader::RefillBuffer",
+        "axiom::SortedRunReader::EnsurePayload"
+      ]
+    },
+    {
+      "tid": 2229784,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::CompactionReadPipeline::Wait(Token)::<lambda()> >",
+        "axiom::CompactionReadPipeline::Wait",
+        "axiom::SortedRunReader::CollectPrefetch",
+        "axiom::SortedRunReader::RefillBuffer",
+        "axiom::SortedRunReader::EnsurePayload"
+      ]
+    },
+    {
+      "tid": 2229783,
+      "frames": [
+        "operator()",
+        "operator()",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229782,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::CompactionReadPipeline::Wait(Token)::<lambda()> >",
+        "axiom::CompactionReadPipeline::Wait",
+        "axiom::SortedRunReader::CollectPrefetch",
+        "axiom::SortedRunReader::RefillBuffer",
+        "axiom::SortedRunReader::EnsurePayload"
+      ]
+    }
+  ],
+  "cache_line_bytes": 64,
+  "shared_lines": [
+    {
+      "first_tid": 2229789,
+      "first_field": "point_max_seq",
+      "second_tid": 2229783,
+      "second_field": "keys_flipped",
+      "cache_line": 2143698512077
+    },
+    {
+      "first_tid": 2229788,
+      "first_field": "keys_flipped",
+      "second_tid": 2229786,
+      "second_field": "point_max_seq",
+      "cache_line": 2143698512417
+    },
+    {
+      "first_tid": 2229788,
+      "first_field": "point_max_seq",
+      "second_tid": 2229784,
+      "second_field": "keys_flipped",
+      "cache_line": 2143698512502
+    },
+    {
+      "first_tid": 2229787,
+      "first_field": "point_max_seq",
+      "second_tid": 2229785,
+      "second_field": "keys_flipped",
+      "cache_line": 2143698512247
+    },
+    {
+      "first_tid": 2229787,
+      "first_field": "keys_flipped",
+      "second_tid": 2229783,
+      "second_field": "point_max_seq",
+      "cache_line": 2143698512162
+    },
+    {
+      "first_tid": 2229786,
+      "first_field": "keys_flipped",
+      "second_tid": 2229785,
+      "second_field": "point_max_seq",
+      "cache_line": 2143698512332
+    },
+    {
+      "first_tid": 2229784,
+      "first_field": "point_max_seq",
+      "second_tid": 2229782,
+      "second_field": "keys_flipped",
+      "cache_line": 2143698512587
+    }
+  ],
+  "state": "CAPTURED",
+  "python_capture_seconds": 1.0505157820880413
+}

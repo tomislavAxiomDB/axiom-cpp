@@ -1,0 +1,12 @@
+{
+  "state": "QUALIFIED_AND_BOUND",
+  "created_utc": "2026-10-23T18:39:59.671167+00:00",
+  "sha256": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/source-v35-manifest.json": "6d676773b95d3eaf7b5c546bec65a58f0d26dc041879ed50241a4946950228e7",
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/benchmark-build.json": "ff63cf93bb7957c7b6386b24795f74f1b8f371654152343d28ed5f780c21d95e",
+    "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/qualification-status.json": "adf68b58d8278f1f3727fd4a63446070d3f75f934e5adfd4c1cf6bff743caf42",
+    "/mnt/ebs-archive/axiom-handle-cost-v35-bin/ycsb": "a79d3e34453ee7b794e36136bd83b2b779776f17cb6c038bb80cdb8ff4e601ee"
+  },
+  "staging_manifest_sha256": "78d43ff0f974b43941db471b16b37ec539eb5542627408dbb2849f691b6315f9",
+  "scope": "A only; successful qualification and build verified. Execution remains unselected."
+}

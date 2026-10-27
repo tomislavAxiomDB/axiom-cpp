@@ -1,0 +1,26 @@
+{
+  "utc": "2026-10-22T15:33:33.231189+00:00",
+  "scope": "Read-only saved-run analysis and report refresh; no benchmark or engine changes.",
+  "files": [
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/trace_size_distance_v23_merges.py",
+      "recorded": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/recorded-tooling/size-distance-v23/trace_size_distance_v23_merges.py",
+      "sha256": "484c42198ef4859f84b905122529c316c33e8d2ac1f6abb6266359dccd95ff4b"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/analyze_size_distance_v23_load_merges.py",
+      "recorded": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/recorded-tooling/size-distance-v23/analyze_size_distance_v23_load_merges.py",
+      "sha256": "64383cdfb47dbe20462e835e56bc7068555f81aef7d2e8545a0166c99b88a55a"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/refresh_size_distance_v23_checkpoint.py",
+      "recorded": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/recorded-tooling/size-distance-v23/refresh_size_distance_v23_checkpoint.py",
+      "sha256": "12ad9230c9c449aa5cbe7e4b4e1208b5ed02833cd3ee97b96f360002327a93bb"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/report_size_distance_v23_full.py",
+      "recorded": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/recorded-tooling/size-distance-v23/report_size_distance_v23_full.py",
+      "sha256": "96d8a1c5f4e20e364cf6922bc62325c0498ab208e699d98e92ea6bd100ce407a"
+    }
+  ]
+}

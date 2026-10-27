@@ -1,0 +1,17 @@
+{
+  "state": "PASS",
+  "checks": 6,
+  "log": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/preservation-tests.log",
+  "verified": [
+    "All six completed-arm snapshots and final PASS copy the four comparison files byte-for-byte and preserve terminal state.",
+    "Final FAILED, PAUSED and STOPPED states export outside scratch.",
+    "Late refused stop-control receipts export independently after the exact stop guard returns; this uses the same export path as successful stop receipts.",
+    "Export failure or missing completed comparison file blocks the successor.",
+    "Export code does not invoke archive hashing; only small copied bytes are hashed."
+  ],
+  "benchmark_changes": "None; run_arm.py, all six plans/properties, source and binary unchanged.",
+  "prior_manifest_sha256": "131afe32c93ad316e81bb11566ac6fa522b66756a40eaa01acfa2d91a494d7ba",
+  "commands_executed": [
+    "python3 -B -m unittest (six focused preservation/state cases; fake arms and services, temporary output directory)"
+  ]
+}

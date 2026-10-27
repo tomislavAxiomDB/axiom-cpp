@@ -1,0 +1,27 @@
+{
+  "state": "STAGED_COORDINATOR_NOT_LAUNCHED",
+  "order": [
+    "a5b",
+    "b5b",
+    "c5b",
+    "d5b",
+    "e5b",
+    "f5b"
+  ],
+  "records": 5000000000,
+  "operations": {
+    "A": 1000000000,
+    "B": 1000000000,
+    "C": 500000000,
+    "D": 1000000000,
+    "E": 200000000,
+    "F": 1000000000
+  },
+  "wal": "off",
+  "automatic_advancement": true,
+  "fresh_dataset_each_arm": true,
+  "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+  "prerequisite": "Explicitly accepted v32 A, E and original synchronous TX; completed/inactive/archived/retired predecessors.",
+  "purpose": "Explicit requested A-F rerun after acceptance checks, not new control engines or a tuning sweep.",
+  "advancement_mode": "Only a root-launched tracked coordinator after accepted A/E/TX; fail closed, no retries, pause/stop prevents successors."
+}

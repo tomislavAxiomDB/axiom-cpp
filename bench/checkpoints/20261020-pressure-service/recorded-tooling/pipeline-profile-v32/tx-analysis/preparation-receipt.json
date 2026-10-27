@@ -1,0 +1,34 @@
+{
+  "state": "PREPARED_AND_CHECKED",
+  "utc": "2026-10-23T05:06:13.111713+00:00",
+  "inputs_unchanged": true,
+  "no_run_or_capture_launched": true,
+  "checked": [
+    "v23 native outcome/summary equality",
+    "v23 self-comparison zero deltas",
+    "staged normalized configuration and profile hashes equal",
+    "invalid device time counters suppressed independently of byte/request counters"
+  ],
+  "files": {
+    "analyze_tx.py": {
+      "sha256": "e1a0bb50737a06d2c3b84489b6184e922d15522346312e3bb8cffe6bc25d3fb3",
+      "bytes": 25947
+    },
+    "baseline-v23.json": {
+      "sha256": "296e41bf847a653e05e7dd7696f23bc1bf841384a9c86328633662b76a8f94ac",
+      "bytes": 82418
+    },
+    "prepared-status.json": {
+      "sha256": "9e523e0d786e5f103d8bf49c980b7438c617b4500bde9e1a3bf933145966859c",
+      "bytes": 96343
+    },
+    "validation-v23-self-comparison.json": {
+      "sha256": "7e79cdd1dad4bc61e59cbb607819a53f664ccc6bc166a26b909799677c8c2f4c",
+      "bytes": 180674
+    },
+    "USAGE.txt": {
+      "sha256": "2e9e346329ad35a3f210f9073b47710bbcaa6162c5eede374049ded2523827b9",
+      "bytes": 2050
+    }
+  }
+}

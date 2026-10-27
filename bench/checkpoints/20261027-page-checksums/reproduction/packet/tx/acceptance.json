@@ -1,0 +1,56 @@
+{
+  "state": "ACCEPTED_FOR_NEXT_GATE",
+  "utc": "2026-10-27T19:33:24.248657+00:00",
+  "next_gate": "a5b",
+  "correctness": "PASS initial, post-measurement and post-close validation; retained catalog unchanged; own namespace retired; permissions restored",
+  "performance_acceptance": "PENDING_FULL_TX_A_E_REVIEW",
+  "reason": "The completed valid TX lifecycle permits the explicitly requested A5B then E5B sequence. This records lifecycle readiness, not zero-overhead proof.",
+  "comparison": "comparison-accepted.json",
+  "metrics": {
+    "peak_rss_kib": {
+      "candidate": 5436068.0,
+      "reference": 5482468.0,
+      "change_percent": -0.846334169209928
+    },
+    "committed_s": {
+      "candidate": 62494.75276373151,
+      "reference": 62441.378690211226,
+      "change_percent": 0.08547869159822863
+    },
+    "committed_latency_mean_us": {
+      "candidate": 1533.7483589551653,
+      "reference": 1535.0649914128217,
+      "change_percent": -0.08577046998150539
+    },
+    "committed_latency_p50_upper_us": {
+      "candidate": 1081.343,
+      "reference": 1081.343,
+      "change_percent": 0.0
+    },
+    "committed_latency_p95_upper_us": {
+      "candidate": 4587.519,
+      "reference": 4718.591,
+      "change_percent": -2.777778366465755
+    },
+    "committed_latency_p99_upper_us": {
+      "candidate": 8650.751,
+      "reference": 8650.751,
+      "change_percent": 0.0
+    },
+    "committed_latency_p999_upper_us": {
+      "candidate": 18350.079,
+      "reference": 18350.079,
+      "change_percent": 0.0
+    },
+    "committed_latency_max_us": {
+      "candidate": 150441.412,
+      "reference": 97930.216,
+      "change_percent": 53.62103561581036
+    },
+    "load_records_s": {
+      "candidate": 3574927.882296782,
+      "reference": 3501712.7741165454,
+      "change_percent": 2.090837053267691
+    }
+  }
+}

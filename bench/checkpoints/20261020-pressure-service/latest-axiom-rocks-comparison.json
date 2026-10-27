@@ -2,11 +2,14 @@
   "ycsb_comparison_scope": "Historical; Axiom 1B initial records, RocksDB 5B. C uses 1B operations for Axiom and 500M for RocksDB; E uses 30M for Axiom and 200M for RocksDB. No matched speed or memory ratios. WAL ON here is asynchronous acknowledgement, not synchronous durable commit.",
   "axiom_wal_on": {
     "A": {
-      "ops_s": 1578190.0,
-      "peak_rss_kib": 2327064,
-      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-a-v16.hdgtbW",
+      "ops_s": 1542420.0,
+      "peak_rss_kib": 2346548,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a1b",
       "records": 1000000000,
-      "operations": 1000000000
+      "operations": 1000000000,
+      "engine_commit": "46a8c5ac6af58ac3ebd8bbcbaf73b5c4ff6e4f87",
+      "correctness": "PASS",
+      "reopen": "PASS"
     },
     "B": {
       "ops_s": 901515.0,
@@ -30,11 +33,14 @@
       "operations": 1000000000
     },
     "E": {
-      "ops_s": 180910.0,
-      "peak_rss_kib": 2144508,
-      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-e-v16.uYwCaQ",
+      "ops_s": 178329.0,
+      "peak_rss_kib": 2256332,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/e1b",
       "records": 1000000000,
-      "operations": 30000000
+      "operations": 30000000,
+      "engine_commit": "46a8c5ac6af58ac3ebd8bbcbaf73b5c4ff6e4f87",
+      "correctness": "PASS",
+      "reopen": "PASS"
     },
     "F": {
       "ops_s": 815836.0,
@@ -150,17 +156,21 @@
       "source": "/home/ubuntu/axiom-rocks-wal-off-5b.20260921.fvi6h1c2/runs/rocks-A.Y8E3XO74/summary.json"
     }
   },
-  "updated_utc": "2026-10-22T03:33:17.609572+00:00",
+  "updated_utc": "2026-10-22T15:33:33.254628+00:00",
   "transactions_synchronous": {
     "scope": "999561142 initial entries, 96 callers, 600s warmup and 1800s measurement. WAL ON, synchronous transaction acknowledgement; preserved engine-specific profiles. TPC-C-style, not compliant TPC-C. Axiom raw pool, RocksDB directory/direct I/O. Read the recorded Rocks observer gap and calibration change.",
     "axiom": {
-      "version": "v22",
-      "committed_s": 62981.87942179881,
-      "peak_rss_kib": 5297416,
+      "version": "size-distance-v23",
+      "committed_s": 62379.10970320848,
+      "peak_rss_kib": 5177920,
       "correctness": "PASS",
-      "selection": "Best completed synchronous candidate selected for commit per user direction; not a claim of WAL-off throughput recovery.",
-      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22",
-      "comparison_caveat": "Qualified v17 ownership correction, WAL durability, bounded barrier pipeline, bottom sibling growth and pending-tail preparation at barrier claim relative to retained v16. Same fresh-load lifecycle as v18/v19/v20/v21; retained v16 restored a post-load image."
+      "native_exit_status": 0,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23",
+      "base_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+      "uncommitted_candidate": "size-distance-v23",
+      "acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/acceptance.json",
+      "comparison_caveat": "Independent runs; no statistical equivalence claim. TX load307.585s versus275.189s, 32.396s longer; load improvement is not claimed."
     },
     "rocksdb": {
       "state": "VALIDATED_NATIVE_OUTPUT_EXIT_STATUS_UNKNOWN",
@@ -190,6 +200,214 @@
       "performance_requirement": "UNMET",
       "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v21",
       "comparison_caveat": "Qualified v17 ownership correction, WAL durability, bounded barrier pipeline, bottom sibling growth and pending WAL barrier coalescing relative to retained v16. Same fresh-load lifecycle as v18/v19/v20; retained v16 restored a post-load image."
+    },
+    "axiom_previous_v22": {
+      "version": "v22",
+      "committed_s": 62981.87942179881,
+      "peak_rss_kib": 5297416,
+      "correctness": "PASS",
+      "selection": "Best completed synchronous candidate selected for commit per user direction; not a claim of WAL-off throughput recovery.",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22",
+      "comparison_caveat": "Qualified v17 ownership correction, WAL durability, bounded barrier pipeline, bottom sibling growth and pending-tail preparation at barrier claim relative to retained v16. Same fresh-load lifecycle as v18/v19/v20/v21; retained v16 restored a post-load image."
+    }
+  },
+  "axiom_wal_on_previous_v16": {
+    "E": {
+      "ops_s": 180910.0,
+      "peak_rss_kib": 2144508,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-e-v16.uYwCaQ",
+      "records": 1000000000,
+      "operations": 30000000
+    },
+    "A": {
+      "ops_s": 1578190.0,
+      "peak_rss_kib": 2327064,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-a-v16.hdgtbW",
+      "records": 1000000000,
+      "operations": 1000000000
+    }
+  },
+  "axiom_5b_wal_off_current": {
+    "A": {
+      "ops_s": 1578440.0,
+      "peak_rss_kib": 8628504,
+      "records": 5000000000,
+      "operations": 1000000000.0,
+      "load_ops_s": 3123920.0,
+      "cleanup_seconds": 5.55254,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-size-distance-v23-full5b-completed.tar.gz",
+        "sha256": "7ef5366e404538362194c60ef7940a1f548f21cc982c5817f5efc06982664e5d",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b"
+      },
+      "state": "COMPLETE_VALIDATED_ARCHIVED_ACCEPTED",
+      "reopen": "PASS",
+      "base_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+      "uncommitted_candidate": "size-distance-v23",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+      "rolling_bottom": true,
+      "scheduler": "pressure",
+      "target_fpr": 0.05,
+      "wal": "off",
+      "sharing": true,
+      "acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b/acceptance.json"
+    },
+    "E": {
+      "ops_s": 168973,
+      "peak_rss_kib": 8438016,
+      "records": 5000000000,
+      "operations": 200000000,
+      "load_ops_s": 3113210,
+      "cleanup_seconds": 4.81029,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b",
+      "state": "COMPLETE_VALIDATED_ARCHIVED_ACCEPTED",
+      "reopen": "PASS",
+      "base_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+      "uncommitted_candidate": "size-distance-v23",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+      "rolling_bottom": true,
+      "scheduler": "pressure",
+      "target_fpr": 0.05,
+      "wal": "off",
+      "sharing": true,
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-size-distance-v23-completed.tar.gz",
+        "sha256": "c483226223f7312f2dca466e903a67d72f37d324a45fb7fd671fbdb6bfc7c2a1",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b"
+      }
+    },
+    "B": {
+      "ops_s": 900973.0,
+      "peak_rss_kib": 8374640,
+      "records": 5000000000,
+      "operations": 1000000000.0,
+      "load_ops_s": 3104490.0,
+      "cleanup_seconds": 5.82274,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/b5b",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-b5b-size-distance-v23-full5b-completed.tar.gz",
+        "sha256": "6b37c5c8b8bcc46f8b56080d433b73607b8eb6c2b2b3a6078613b897c2da3002",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/b5b"
+      },
+      "state": "COMPLETE_VALIDATED_ARCHIVED_ACCEPTED",
+      "reopen": "PASS",
+      "base_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+      "uncommitted_candidate": "size-distance-v23",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+      "rolling_bottom": true,
+      "scheduler": "pressure",
+      "target_fpr": 0.05,
+      "wal": "off",
+      "sharing": true,
+      "acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/b5b/acceptance.json"
+    },
+    "C": {
+      "ops_s": 772444.0,
+      "peak_rss_kib": 8519168,
+      "records": 5000000000,
+      "operations": 500000000.0,
+      "load_ops_s": 3116520.0,
+      "cleanup_seconds": 5.42932,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/c5b",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-c5b-size-distance-v23-full5b-completed.tar.gz",
+        "sha256": "683f70afd92cc64aaf04e63c06e13e486f9c3ac7ca3fb57d267005ae7123e088",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/c5b"
+      },
+      "state": "COMPLETE_VALIDATED_ARCHIVED_ACCEPTED",
+      "reopen": "PASS",
+      "base_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+      "uncommitted_candidate": "size-distance-v23",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+      "rolling_bottom": true,
+      "scheduler": "pressure",
+      "target_fpr": 0.05,
+      "wal": "off",
+      "sharing": true,
+      "acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/c5b/acceptance.json"
+    }
+  },
+  "axiom_5b_wal_off_current_scope": "Latest completed5B results. Full A-F rerun supersedes each earlier A/E gate only after that arm completes validation. See each packet path; uncompleted letters remain pending in full-matrix comparison. PressureON,FPR5%,rollingON,WALOFF,sharingON; other September settings preserved.",
+  "axiom_5b_wal_off_previous_v22": {
+    "A": {
+      "ops_s": 1206070.0,
+      "peak_rss_kib": 8945336,
+      "records": 5000000000,
+      "operations": 1000000000,
+      "cleanup_seconds": 5.08541,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b",
+      "state": "COMPLETE_VALIDATED_ARCHIVED",
+      "reopen": "PASS",
+      "engine_commit": "46a8c5ac6af58ac3ebd8bbcbaf73b5c4ff6e4f87",
+      "rolling_bottom": true,
+      "scheduler": "pressure",
+      "target_fpr": 0.05,
+      "wal": "off",
+      "sharing": true,
+      "september_source": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/summary.json",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-rolling-pressure-5b-completed.tar.gz",
+        "sha256": "8acaf4839f9cc5b1616c1156574059d00dd0d9464fcd564a1bc05641f8d571cc",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b"
+      }
+    }
+  },
+  "axiom_5b_wal_off_v23_gates": {
+    "A": {
+      "ops_s": 1585220.0,
+      "peak_rss_kib": 8596004,
+      "records": 5000000000,
+      "operations": 1000000000,
+      "load_ops_s": 3104210.0,
+      "cleanup_seconds": 5.75894,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/a5b",
+      "state": "COMPLETE_VALIDATED_ARCHIVED_ACCEPTED",
+      "reopen": "PASS",
+      "base_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+      "uncommitted_candidate": "size-distance-v23",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+      "rolling_bottom": true,
+      "scheduler": "pressure",
+      "target_fpr": 0.05,
+      "wal": "off",
+      "sharing": true,
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-size-distance-v23-completed.tar.gz",
+        "sha256": "89b2c1d92508a8dca805830a8836632b907e1e0ca20e10100d4d977971224a1b",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/a5b"
+      }
+    },
+    "E": {
+      "ops_s": 168973,
+      "peak_rss_kib": 8438016,
+      "records": 5000000000,
+      "operations": 200000000,
+      "load_ops_s": 3113210,
+      "cleanup_seconds": 4.81029,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b",
+      "state": "COMPLETE_VALIDATED_ARCHIVED_ACCEPTED",
+      "reopen": "PASS",
+      "base_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+      "uncommitted_candidate": "size-distance-v23",
+      "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+      "rolling_bottom": true,
+      "scheduler": "pressure",
+      "target_fpr": 0.05,
+      "wal": "off",
+      "sharing": true,
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-size-distance-v23-completed.tar.gz",
+        "sha256": "c483226223f7312f2dca466e903a67d72f37d324a45fb7fd671fbdb6bfc7c2a1",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b"
+      }
     }
   }
 }

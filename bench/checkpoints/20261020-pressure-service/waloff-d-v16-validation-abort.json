@@ -1,0 +1,36 @@
+{
+  "recorded_utc": "2026-10-21T19:35:03.684461+00:00",
+  "action": "terminate confirmed-deadlocked standalone post-run correctness check",
+  "reason": "No CPU/I/O progress; two producers own the whole journal and wait for consumers that have no work. Exact regression fails on original v16 and passes with correction, including ASan/UBSan.",
+  "native_pid": 1014343,
+  "native_start_ticks": "302026595",
+  "wrapper_pid": 1014308,
+  "controller_pid": 982639,
+  "reopen_status_path": "/mnt/nvme1/axiom-pressure-service.20261020/kv-waloff-d-v16-reopen/status.json",
+  "measured_benchmark_status": {
+    "state": "EXITED",
+    "unit": "axiom-ycsb-eval-static-d-waloff-d-v16-78sVmM.service",
+    "started_utc": "2026-10-21T18:51:39Z",
+    "service_pid": "1004290",
+    "exit": "0",
+    "fatal_lines": "0",
+    "finished_utc": "2026-10-21T19:11:00Z",
+    "Load_runtime(sec)": "248.833",
+    "Load_throughput(ops/sec)": "4.01876e+06",
+    "Run_runtime(sec)": "775.9",
+    "Run_throughput(ops/sec)": "1.28883e+06",
+    "[axiom-ycsb-read-failures] not_found": "0 get_error=0 decode_error=0",
+    "[axiom-scan] phase": "foreground scans=0 items=0 adapter_scans=0 adapter_items=0 items_per_scan=0.00 pages_per_scan=0.00 pages_decoded_per_scan=0.00 waves_per_scan=0.00 bytes_per_scan=0.00 runs_per_scan=0.00 deferred_runs=0 resumed_runs=0 memtable_items_per_scan=0.00 disk_items_per_scan=0.00 memtable_cursors_per_scan=0.00 tail_records_per_scan=0.00 index_builds=0 scan_errors=0 db_errors=0 decode_errors=0 admission_rate=0 admission_requests=0 admission_wait_ns=0 admission_up=0 admission_down=0 cache_pages_per_scan=0.00",
+    "permission_restore": "PASS"
+  },
+  "user_stop_request": null,
+  "scope": "Measured run already exited0. Preserve failed reopen status and live raw database; do not mark original validation PASS or start E/F.",
+  "signals": [
+    {
+      "signal": "SIGTERM",
+      "utc": "2026-10-21T19:35:03.684846+00:00"
+    }
+  ],
+  "native_exited": true,
+  "finished_utc": "2026-10-21T19:35:03.785199+00:00"
+}

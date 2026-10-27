@@ -1,0 +1,453 @@
+{
+  "state": "CORRECTNESS_PASS_PERFORMANCE_NOT_ACCEPTED",
+  "utc": "2026-10-27T09:15:53.487649+00:00",
+  "objective": "Fix refresh-related deletion without performance regressions",
+  "objective_complete": false,
+  "candidate_worktree": "/home/ubuntu/axiom-refresh-delete",
+  "patch": "/mnt/ebs-archive/axiom-refresh-delete.20261027/candidate-only.patch",
+  "original_worktree_unchanged": true,
+  "correctness": {
+    "baseline_directed_cases": {
+      "pass": 25,
+      "fail": 23
+    },
+    "candidate_directed_cases": 48,
+    "release_registered_tests": 54,
+    "asan_ubsan_registered_tests": 54,
+    "all_candidate_tests": "PASS"
+  },
+  "benchmarks": {
+    "tx": {
+      "correctness": "PASS",
+      "comparison": "/mnt/ebs-archive/axiom-refresh-delete.20261027/tx/comparison.json",
+      "metrics": {
+        "peak_rss_kib": {
+          "candidate": 5482468.0,
+          "reference": 5551284.0,
+          "change_percent": -1.2396411352760928
+        },
+        "committed_s": {
+          "candidate": 62441.378690211226,
+          "reference": 62992.033075308434,
+          "change_percent": -0.8741651256737315
+        },
+        "committed_latency_mean_us": {
+          "candidate": 1535.0649914128217,
+          "reference": 1521.5760243408354,
+          "change_percent": 0.8865128561571511
+        },
+        "committed_latency_p50_upper_us": {
+          "candidate": 1081.343,
+          "reference": 1081.343,
+          "change_percent": 0.0
+        },
+        "committed_latency_p95_upper_us": {
+          "candidate": 4718.591,
+          "reference": 4587.519,
+          "change_percent": 2.857143479950719
+        },
+        "committed_latency_p99_upper_us": {
+          "candidate": 8650.751,
+          "reference": 8650.751,
+          "change_percent": 0.0
+        },
+        "committed_latency_p999_upper_us": {
+          "candidate": 18350.079,
+          "reference": 18350.079,
+          "change_percent": 0.0
+        },
+        "committed_latency_max_us": {
+          "candidate": 97930.216,
+          "reference": 172797.798,
+          "change_percent": -43.32669910527448
+        },
+        "load_records_s": {
+          "candidate": 3501712.7741165454,
+          "reference": 3615478.4904442723,
+          "change_percent": -3.146629599053352
+        }
+      },
+      "caveat": "Same validated synchronous transaction workload and configuration. Candidate is current v37 plus the routing correctness fix; retained TX control uses v32, so intervening changes prevent isolating deletion-fix cost from this arm alone. Exact v37 controls are used for A/E. Independent random streams and single-run variation apply."
+    },
+    "a5b": {
+      "correctness": "PASS",
+      "comparison": "/mnt/ebs-archive/axiom-refresh-delete.20261027/a5b/comparison.json",
+      "metrics": {
+        "peak_rss_kib": {
+          "candidate": 82396408.0,
+          "reference": 82647840.0,
+          "change_percent": -0.3042208967590665
+        },
+        "load_ops_s": {
+          "candidate": 4267560.0,
+          "reference": 4324020.0,
+          "change_percent": -1.3057293907058676
+        },
+        "run_ops_s": {
+          "candidate": 2273650.0,
+          "reference": 2056460.0,
+          "change_percent": 10.561353004677931
+        },
+        "cleanup_seconds": {
+          "candidate": 19.1769,
+          "reference": 19.1539,
+          "change_percent": 0.12007998371088568
+        },
+        "workload_including_cleanup_ops_s": {
+          "candidate": 2178654.4586490295,
+          "reference": 1978529.394714438,
+          "change_percent": 10.114839055169856
+        },
+        "routing_bytes_without_fences": {
+          "candidate": 6937920944.0,
+          "reference": 7027366320.0,
+          "change_percent": -1.2728150480136091
+        },
+        "routing_bpe_without_fences": {
+          "candidate": 10.736619398,
+          "reference": 10.883184463,
+          "change_percent": -1.3467112084544985
+        },
+        "routing_physical_routes": {
+          "candidate": 5169538520.0,
+          "reference": 5165669180.0,
+          "change_percent": 0.07490491290036427
+        },
+        "routing_route_scratch_reserved_peak_bytes": {
+          "candidate": 343178624.0,
+          "reference": 304129920.0,
+          "change_percent": 12.839481232231286
+        },
+        "routing_route_map_transient_reserved_peak_bytes": {
+          "candidate": 1300440.0,
+          "reference": 1564596.0,
+          "change_percent": -16.883336017732375
+        },
+        "routing_route_gate_reserved_peak_bytes": {
+          "candidate": 395604365.0,
+          "reference": 375215746.0,
+          "change_percent": 5.43383885600579
+        },
+        "routing_query_fpr": {
+          "candidate": 0.051318,
+          "reference": 0.058189,
+          "change_percent": -11.808073690903775
+        },
+        "routing_mean_false_candidates": {
+          "candidate": 0.053837,
+          "reference": 0.061016,
+          "change_percent": -11.765766356365537
+        },
+        "READ_latency_us_Avg": {
+          "candidate": 77.65,
+          "reference": 84.37,
+          "change_percent": -7.9649164394927086
+        },
+        "READ_latency_us_99": {
+          "candidate": 351.74,
+          "reference": 397.06,
+          "change_percent": -11.413892106986346
+        },
+        "READ_latency_us_99.9": {
+          "candidate": 2308.09,
+          "reference": 2985.98,
+          "change_percent": -22.702429353177177
+        },
+        "READ_latency_us_99.99": {
+          "candidate": 10125.31,
+          "reference": 10919.93,
+          "change_percent": -7.276786572807703
+        },
+        "READ_latency_us_Max": {
+          "candidate": 145883.14,
+          "reference": 186253.31,
+          "change_percent": -21.674873858617595
+        },
+        "UPDATE_latency_us_Avg": {
+          "candidate": 4.16,
+          "reference": 5.35,
+          "change_percent": -22.242990654205595
+        },
+        "UPDATE_latency_us_99": {
+          "candidate": 39.65,
+          "reference": 61.66,
+          "change_percent": -35.69575089198832
+        },
+        "UPDATE_latency_us_99.9": {
+          "candidate": 251.65,
+          "reference": 333.57,
+          "change_percent": -24.55856341997181
+        },
+        "UPDATE_latency_us_99.99": {
+          "candidate": 5767.17,
+          "reference": 6385.66,
+          "change_percent": -9.685608065571916
+        },
+        "UPDATE_latency_us_Max": {
+          "candidate": 80281.6,
+          "reference": 70320.13,
+          "change_percent": 14.16588678092603
+        },
+        "process_elapsed_seconds": {
+          "candidate": 1631.000895678997,
+          "reference": 1663.0011614169925,
+          "change_percent": -1.9242479488546516
+        },
+        "process_user_seconds": {
+          "candidate": 30804.923832,
+          "reference": 31502.363344,
+          "change_percent": -2.213927585000819
+        },
+        "process_system_seconds": {
+          "candidate": 4089.070211,
+          "reference": 4841.620937,
+          "change_percent": -15.54336317923931
+        },
+        "process_peak_rss_kib": {
+          "candidate": 82396408.0,
+          "reference": 82647840.0,
+          "change_percent": -0.3042208967590665
+        },
+        "reopen-process_elapsed_seconds": {
+          "candidate": 135.0013067261316,
+          "reference": 144.00141166243702,
+          "change_percent": -6.250011602249539
+        },
+        "reopen-process_user_seconds": {
+          "candidate": 439.263393,
+          "reference": 458.493178,
+          "change_percent": -4.194126744455073
+        },
+        "reopen-process_system_seconds": {
+          "candidate": 12.302879,
+          "reference": 14.256996000000001,
+          "change_percent": -13.706372646804422
+        },
+        "reopen-process_peak_rss_kib": {
+          "candidate": 10635156.0,
+          "reference": 10709852.0,
+          "change_percent": -0.6974512813062161
+        }
+      },
+      "caveat": "Independent single runs; compare full lifecycle and resources, not throughput alone."
+    },
+    "e5b": {
+      "correctness": "PASS",
+      "comparison": "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b/comparison.json",
+      "metrics": {
+        "peak_rss_kib": {
+          "candidate": 95667792.0,
+          "reference": 95782852.0,
+          "change_percent": -0.12012588641650002
+        },
+        "load_ops_s": {
+          "candidate": 4350860.0,
+          "reference": 4381380.0,
+          "change_percent": -0.6965841812397011
+        },
+        "run_ops_s": {
+          "candidate": 165777.0,
+          "reference": 182686.0,
+          "change_percent": -9.255772199292778
+        },
+        "cleanup_seconds": {
+          "candidate": 18.8023,
+          "reference": 20.9374,
+          "change_percent": -10.197541241988029
+        },
+        "workload_including_cleanup_ops_s": {
+          "candidate": 163233.01929748914,
+          "reference": 179256.86199749148,
+          "change_percent": -8.939040057627789
+        },
+        "routing_bytes_without_fences": {
+          "candidate": 5603726736.0,
+          "reference": 5605758320.0,
+          "change_percent": -0.03624102010876262
+        },
+        "routing_bpe_without_fences": {
+          "candidate": 8.948066703,
+          "reference": 8.951309569,
+          "change_percent": -0.03622783878718394
+        },
+        "routing_physical_routes": {
+          "candidate": 5009999967.0,
+          "reference": 5010000628.0,
+          "change_percent": -1.3193611125839055e-05
+        },
+        "routing_route_scratch_reserved_peak_bytes": {
+          "candidate": 505220736.0,
+          "reference": 485633664.0,
+          "change_percent": 4.033301941769829
+        },
+        "routing_route_map_transient_reserved_peak_bytes": {
+          "candidate": 1150336.0,
+          "reference": 1063968.0,
+          "change_percent": 8.117537369544948
+        },
+        "routing_route_gate_reserved_peak_bytes": {
+          "candidate": 613406622.0,
+          "reference": 611786319.0,
+          "change_percent": 0.26484786430800433
+        },
+        "routing_query_fpr": {
+          "candidate": 0.045486,
+          "reference": 0.045851,
+          "change_percent": -0.7960567926544759
+        },
+        "routing_mean_false_candidates": {
+          "candidate": 0.046543,
+          "reference": 0.046921,
+          "change_percent": -0.8056094286140403
+        },
+        "INSERT_latency_us_Avg": {
+          "candidate": 2.61,
+          "reference": 2.69,
+          "change_percent": -2.9739776951672847
+        },
+        "INSERT_latency_us_99": {
+          "candidate": 10.86,
+          "reference": 10.68,
+          "change_percent": 1.6853932584269593
+        },
+        "INSERT_latency_us_99.9": {
+          "candidate": 84.48,
+          "reference": 84.99,
+          "change_percent": -0.6000705965407582
+        },
+        "INSERT_latency_us_99.99": {
+          "candidate": 180.35,
+          "reference": 185.85,
+          "change_percent": -2.9593758407317705
+        },
+        "INSERT_latency_us_Max": {
+          "candidate": 151257.09,
+          "reference": 192020.48,
+          "change_percent": -21.228667900423957
+        },
+        "SCAN_latency_us_Avg": {
+          "candidate": 521.94,
+          "reference": 495.83,
+          "change_percent": 5.2659177540689495
+        },
+        "SCAN_latency_us_99": {
+          "candidate": 8994.82,
+          "reference": 7696.38,
+          "change_percent": 16.870788604512764
+        },
+        "SCAN_latency_us_99.9": {
+          "candidate": 24920.06,
+          "reference": 17530.88,
+          "change_percent": 42.14950989339954
+        },
+        "SCAN_latency_us_99.99": {
+          "candidate": 43614.21,
+          "reference": 33685.5,
+          "change_percent": 29.474729483011973
+        },
+        "SCAN_latency_us_Max": {
+          "candidate": 1101004.8,
+          "reference": 685768.7,
+          "change_percent": 60.55045965206638
+        },
+        "process_elapsed_seconds": {
+          "candidate": 2375.0011161877774,
+          "reference": 2258.001207461115,
+          "change_percent": 5.181569803419928
+        },
+        "process_user_seconds": {
+          "candidate": 40865.764028,
+          "reference": 40510.162474,
+          "change_percent": 0.8778082641071494
+        },
+        "process_system_seconds": {
+          "candidate": 8892.873889,
+          "reference": 8615.286244,
+          "change_percent": 3.2220362404478564
+        },
+        "process_peak_rss_kib": {
+          "candidate": 95667792.0,
+          "reference": 95782852.0,
+          "change_percent": -0.12012588641650002
+        },
+        "reopen-process_elapsed_seconds": {
+          "candidate": 148.00120120542124,
+          "reference": 149.00096844509244,
+          "change_percent": -0.6709803634864397
+        },
+        "reopen-process_user_seconds": {
+          "candidate": 503.817022,
+          "reference": 503.134361,
+          "change_percent": 0.1356816494590296
+        },
+        "reopen-process_system_seconds": {
+          "candidate": 12.675142,
+          "reference": 12.681331,
+          "change_percent": -0.04880402538188777
+        },
+        "reopen-process_peak_rss_kib": {
+          "candidate": 9486456.0,
+          "reference": 9483220.0,
+          "change_percent": 0.03412343064908008
+        }
+      },
+      "caveat": "Independent single runs; compare full lifecycle and resources, not throughput alone."
+    }
+  },
+  "unresolved": "E throughput and scan tail latency decline; candidate remains isolated until explained and resolved.",
+  "diagnostics": [
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b/phase-diagnostic.json",
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b/resource-diagnostic.json",
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b/engine-counter-diagnostic.json",
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b/transient-bound-review.json"
+  ],
+  "bounded_conclusions": [
+    "Configuration and shared harness match the retained controls.",
+    "E pages, cache misses, scan I/O busy time, routing BPE, FPR and RSS decreased; aggregate workload CPU grew about 2.17%.",
+    "Existing aggregate counters do not identify the blocked owner or establish causation. No speculative source optimization or performance waiver was made."
+  ],
+  "completed_runs": [
+    {
+      "packet": "tx",
+      "started_utc": "2026-10-27T06:56:38Z",
+      "unit": "axiom-ycsb-eval-relational-refresh-delete-20261027.service",
+      "controller_pid": 3633912,
+      "controller_start_ticks": 349459995,
+      "native_pid": 3633929,
+      "native_start_ticks": 349460545,
+      "state": "PASS",
+      "returncode": 0,
+      "native_finished_utc": "2026-10-27T07:43:13Z",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T07:43:15Z"
+    },
+    {
+      "packet": "a5b",
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-a5b-refresh-delete-20261027.service",
+      "controller_pid": 3659437,
+      "started_utc": "2026-10-27T07:44:55Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T08:14:38Z"
+    },
+    {
+      "packet": "e5b",
+      "state": "PASS",
+      "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-20261027.service",
+      "controller_pid": 3675382,
+      "started_utc": "2026-10-27T08:17:26Z",
+      "native_and_reopen": "PASS",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-27T08:59:52Z"
+    }
+  ],
+  "active_benchmark": null,
+  "retained_catalog_entries": 5905,
+  "retained_allocated_bytes": 184707710976,
+  "device_permissions_restored": true,
+  "control_proposal": "/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/proposal.json",
+  "control_launched": false,
+  "approval_required_by": "/home/ubuntu/axiom-refresh-delete/AGENTS.md:150",
+  "next_executable_action": "After explicit user approval, bind it to the proposal hash and launch the single frozen-v37 E control via the prepared tracked service; otherwise preserve candidate and evidence."
+}

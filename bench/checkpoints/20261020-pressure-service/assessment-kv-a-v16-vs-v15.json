@@ -1,0 +1,87 @@
+{
+  "state": "A_COMPLETE_COMPARED_TO_V15_TX_PENDING",
+  "created_utc": "2026-10-20T21:54:05.329884+00:00",
+  "same_effective_configuration_and_environment": true,
+  "comparison": {
+    "load_ops_s": {
+      "v15": 3817470.0,
+      "v16": 3472000.0,
+      "change_pct": -9.049710934205113
+    },
+    "throughput_ops_s": {
+      "v15": 1551420.0,
+      "v16": 1513350.0,
+      "change_pct": -2.4538809606682865
+    },
+    "cleanup_seconds": {
+      "v15": 2.30513,
+      "v16": 2.59734,
+      "change_pct": 12.676508483252569
+    },
+    "peak_rss_kib": {
+      "v15": 2162936,
+      "v16": 2123464,
+      "change_pct": -1.8249268586772782
+    },
+    "read_mean_us": {
+      "v15": 120.06,
+      "v16": 121.85,
+      "change_pct": 1.4909212060636223
+    },
+    "read_p99_us": {
+      "v15": 421.63,
+      "v16": 457.21,
+      "change_pct": 8.438678462158755
+    },
+    "read_p999_us": {
+      "v15": 1340.41,
+      "v16": 1218.56,
+      "change_pct": -9.09050215978694
+    },
+    "update_mean_us": {
+      "v15": 2.25,
+      "v16": 2.99,
+      "change_pct": 32.8888888888889
+    },
+    "update_p99_us": {
+      "v15": 13.21,
+      "v16": 18.69,
+      "change_pct": 41.483724451173366
+    },
+    "update_p999_us": {
+      "v15": 67.07,
+      "v16": 109.89,
+      "change_pct": 63.84374534068884
+    },
+    "routing_bytes": {
+      "v15": 1472245264,
+      "v16": 1479589280,
+      "change_pct": 0.4988310154278697
+    },
+    "routing_bpe": {
+      "v15": 10.247827934,
+      "v16": 10.252307186,
+      "change_pct": 0.043709281897075236
+    },
+    "query_fpr": {
+      "v15": 0.047438,
+      "v16": 0.066892,
+      "change_pct": 41.00931742484926
+    }
+  },
+  "reopen": "10000 read/decode checks PASS",
+  "source_manifest_sha256": "d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4",
+  "fpr_observation": {
+    "v14": 0.066753,
+    "v15": 0.047438,
+    "v16": 0.066892,
+    "configured_target": 0.05,
+    "evidence": "V16 terminal route level has 342262176 entries at 33 bits; v15 has 388209760 at 34 bits. Current global target is 35. V14 also ended at 33 bits. Governor intentionally skips stable-value levels; only replacement merge re-witnesses them. FPR change is not statistical noise. No change to engine/config or order during E/A/TX checks.",
+    "claim_limit": "These logs identify differing stored precision and a pre-existing mechanism; they do not isolate how much of the throughput change this causes."
+  },
+  "limitations": [
+    "Independent fresh loads and request streams; not paired traces.",
+    "FPR is above configured target; do not claim every quality criterion is satisfied.",
+    "Full same-revision TX still required."
+  ]
+}

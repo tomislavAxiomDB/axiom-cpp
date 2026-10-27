@@ -1,0 +1,27 @@
+{
+  "utc": "2026-10-23T02:50:16.221384+00:00",
+  "state": "PREPARING",
+  "user_direction": "Continue investigating current implementation versus previous; start by doing a lot of profiling of all kinds, then find a solution.",
+  "observations": [
+    "v29 load3206670/s versus September3467860/s, CPU+19.5%; v30 capacity restoration did not recover load.",
+    "Current SSTbytes/record+3.704% constant across disk levels; v29 deep record passes lower than September."
+  ],
+  "question": "Which per-record CPU, lock/dependency, admission or I/O feeding costs account for the remaining gap?",
+  "capture_plan": [
+    "CPU call stacks and instruction/cycle/branch counters at several load/geometry phases",
+    "Blocked vs runnable time with code/worker attribution",
+    "Actual block issue/completion concurrency, sizes, service time and idle periods",
+    "Page faults, context switches, per-thread utilization and memory samples",
+    "Existing merge logs normalized by records and input bytes"
+  ],
+  "config": "Exactly v29 original608MiB profile, frozen qualified v29 binary; v30 larger capacity was an isolated experiment. No allocator/workers/cache/FPR/geometry/storage/WAL changes.",
+  "run": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-profiling-v31/a5b",
+  "baseline": "Existing completed September/v24/v29/v30 evidence; this repetition supplies missing profiles, not a new clean paired control.",
+  "actions": "Use measured dominant critical paths to choose a principled fix. Preserve snapshot/transaction/durability/visibility/memory contracts; check replacement dependencies before representative evaluation.",
+  "acceptance": "Healthy original-profile load/A, then E and original synchronous TX before all5B A-F. No profiler overhead hidden in performance claims.",
+  "rejected": [
+    "Record-size overhead does not exponentiate by level.",
+    "Capacity loss alone does not explain load gap."
+  ],
+  "engine_edits": false
+}

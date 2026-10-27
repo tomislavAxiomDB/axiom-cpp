@@ -1,0 +1,38 @@
+{
+  "utc": "2026-10-21T22:51:50.026329+00:00",
+  "parent": "Crash durable transactions without dramatic performance loss; 1B TX,A,E then all5B A-F with September counts.",
+  "state": "V19_REPRESENTATIVE_RUNNING",
+  "active": {
+    "started_utc": "2026-10-21T22:31:28Z",
+    "unit": "axiom-ycsb-eval-relational-durable-v19.service",
+    "controller_pid": 1132215,
+    "native_pid": 1132230,
+    "native_start_ticks": 303229170,
+    "state": "RUNNING"
+  },
+  "v18_result": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v18/summary.json",
+  "v18_performance": "FAILED",
+  "v18_archive": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v18-archive.json",
+  "qualification": "/mnt/nvme1/axiom-pressure-service.20261020/validation-durability-v19.json",
+  "diagnostic_decision": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-pipeline-v19/decision.json",
+  "unresolved": [
+    "V19 full performance and correctness outcome",
+    "V18 excessive compaction and growth from5to9tiers, not fully attributed",
+    "Ordered A/E then5B A-F not run",
+    "YCSB namespace lifecycle patch and v19 scripts prepared, not applied/built/qualified; must follow finally accepted source.",
+    "Bottom small-resident growth case explicitly required by user; v20 separate preparation underway."
+  ],
+  "next": "Monitor v19 load/warmup/measurement/validation without source/configuration change. If representative performance recovers, reconcile and qualify namespace adapter then execute ordered YCSB. If not, measured evidence chooses next authorized repair; do not mark parent done.",
+  "no_stop_request": true,
+  "no_fresh_control_authorized": true,
+  "prepared_ycsb_scripts": [
+    "build_ycsb_durability_v19.py",
+    "qualify_ycsb_namespace_v19.py",
+    "run_ycsb_durability_v19.py",
+    "run_ordered_ycsb_durability_v19.py"
+  ],
+  "original_root_F_and_pool_backup": "Preserve throughout.",
+  "bottom_growth_decision": "/mnt/nvme1/axiom-pressure-service.20261020/bottom-young-v20/decision.json",
+  "fresh_rocks_control_authorized": true,
+  "rocks_order": "Additional matched durable TX pending; keep explicit Axiom sequence in order. No Rocks launch yet."
+}

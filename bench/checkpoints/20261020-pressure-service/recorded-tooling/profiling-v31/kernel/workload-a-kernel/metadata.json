@@ -1,0 +1,112 @@
+{
+  "identity": {
+    "pid": 2379937,
+    "start_ticks": "313429711",
+    "exe": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb"
+  },
+  "mode": "both",
+  "seconds_requested": 8.0,
+  "stack_sample_one_in": 16,
+  "started_utc": "2026-10-23T03:19:24.129232+00:00",
+  "device": "nvme2n1",
+  "device_dev": "259:5",
+  "device_serial": "AWS648C7147E0B6DA632",
+  "mechanics_only": false,
+  "compile_seconds": 2.2071438119746745,
+  "capture_started_monotonic_ns": 3135968147317097,
+  "capture_finished_monotonic_ns": 3135976157947874,
+  "capture_seconds": 8.010630777,
+  "aborted": null,
+  "probes": [
+    [
+      "sched_switch",
+      "sched_switch"
+    ],
+    [
+      "sched_wakeup",
+      "sched_wakeup"
+    ],
+    [
+      "sched_wakeup_new",
+      "sched_wakeup"
+    ],
+    [
+      "block_rq_issue",
+      "rq_issue"
+    ],
+    [
+      "block_rq_complete",
+      "rq_complete"
+    ],
+    [
+      "block_rq_requeue",
+      "rq_requeue"
+    ],
+    [
+      "block_rq_merge",
+      "rq_merge"
+    ],
+    [
+      "block_bio_backmerge",
+      "bio_backmerge"
+    ],
+    [
+      "block_bio_frontmerge",
+      "bio_frontmerge"
+    ],
+    [
+      "block_bio_queue",
+      "bio_queue"
+    ],
+    [
+      "block_split",
+      "trace_bio_split"
+    ]
+  ],
+  "identity_after": {
+    "pid": 2379937,
+    "start_ticks": "313429711",
+    "exe": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb"
+  },
+  "diagnostics": {
+    "0": 0,
+    "1": 0,
+    "2": 0,
+    "3": 17,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 35,
+    "8": 0,
+    "9": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0
+  },
+  "diagnostic_labels": {
+    "0": "thread_map_update_failure",
+    "1": "off_map_update_failure",
+    "2": "kernel_stack_error",
+    "3": "user_stack_error",
+    "4": "stack_aggregate_map_failure",
+    "5": "sched_hist_map_failure",
+    "6": "on_map_update_failure",
+    "7": "thread_exit_switches_excluded_from_tails",
+    "8": "request_map_update_failure",
+    "9": "io_issue_aggregate_failure",
+    "10": "io_complete_aggregate_failure",
+    "11": "io_hist_map_failure",
+    "12": "size_map_failure"
+  }
+}

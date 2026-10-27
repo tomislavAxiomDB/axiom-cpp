@@ -1,0 +1,243 @@
+{
+  "candidate": {
+    "phases": {
+      "load": {
+        "sample_begin_utc": "2026-10-27T08:17:30Z",
+        "sample_end_utc": "2026-10-27T08:36:39Z",
+        "seconds": 1148.999914836,
+        "cpu_seconds": 24366.55,
+        "io": {
+          "rchar": 178622508498,
+          "wchar": 3314584815030,
+          "syscr": 6190966,
+          "syscw": 30769996,
+          "read_bytes": 4762296504320,
+          "write_bytes": 3314569891840,
+          "cancelled_write_bytes": 0
+        },
+        "pressure_us": {
+          "cpu_pressure": {
+            "some": 116421308,
+            "full": 0
+          },
+          "io_pressure": {
+            "some": 223425890,
+            "full": 146869849
+          },
+          "memory_pressure": {
+            "some": 0,
+            "full": 0
+          }
+        },
+        "device": {
+          "read_ops": 21970489,
+          "read_bytes": 2487261106176,
+          "write_ops": 44340720,
+          "write_bytes": 3314543505408
+        }
+      },
+      "workload": {
+        "sample_begin_utc": "2026-10-27T08:36:39Z",
+        "sample_end_utc": "2026-10-27T08:56:45Z",
+        "seconds": 1205.999896044,
+        "cpu_seconds": 25371.54,
+        "io": {
+          "rchar": 50865082654,
+          "wchar": 739454454108,
+          "syscr": 1552589,
+          "syscw": 2074212,
+          "read_bytes": 2673409277952,
+          "write_bytes": 739450605568,
+          "cancelled_write_bytes": 0
+        },
+        "pressure_us": {
+          "cpu_pressure": {
+            "some": 467984166,
+            "full": 0
+          },
+          "io_pressure": {
+            "some": 250253177,
+            "full": 89362160
+          },
+          "memory_pressure": {
+            "some": 0,
+            "full": 0
+          }
+        },
+        "device": {
+          "read_ops": 192528836,
+          "read_bytes": 2017341296640,
+          "write_ops": 6103818,
+          "write_bytes": 739447316480
+        }
+      },
+      "close": {
+        "sample_begin_utc": "2026-10-27T08:56:45Z",
+        "sample_end_utc": "2026-10-27T08:57:04Z",
+        "seconds": 19.000024867,
+        "cpu_seconds": 19.81,
+        "io": {
+          "rchar": 683421,
+          "wchar": 140103697,
+          "syscr": 225,
+          "syscw": 13926,
+          "read_bytes": 25456640,
+          "write_bytes": 140099584,
+          "cancelled_write_bytes": 0
+        },
+        "pressure_us": {
+          "cpu_pressure": {
+            "some": 45317,
+            "full": 0
+          },
+          "io_pressure": {
+            "some": 54149,
+            "full": 54128
+          },
+          "memory_pressure": {
+            "some": 0,
+            "full": 0
+          }
+        },
+        "device": {
+          "read_ops": 3484,
+          "read_bytes": 25456640,
+          "write_ops": 4135,
+          "write_bytes": 138547200
+        }
+      }
+    },
+    "thread_scheduling": {
+      "observed_threads": 611,
+      "runtime_seconds": 25311.668122745,
+      "runnable_wait_seconds": 25751.457274182,
+      "timeslices": 1042520487,
+      "coverage": "Observed per-thread differences within workload interval; boundary and threads shorter than sample period are not included."
+    },
+    "endpoint_error_seconds": {
+      "run_start": 0.0,
+      "run_end": 0.440000057220459
+    }
+  },
+  "reference": {
+    "phases": {
+      "load": {
+        "sample_begin_utc": "2026-10-26T18:52:34Z",
+        "sample_end_utc": "2026-10-26T19:11:35Z",
+        "seconds": 1140.999859837,
+        "cpu_seconds": 24271.17,
+        "io": {
+          "rchar": 180087857592,
+          "wchar": 3334523219373,
+          "syscr": 6247265,
+          "syscw": 30863795,
+          "read_bytes": 4796170219520,
+          "write_bytes": 3334507945984,
+          "cancelled_write_bytes": 0
+        },
+        "pressure_us": {
+          "cpu_pressure": {
+            "some": 115880959,
+            "full": 0
+          },
+          "io_pressure": {
+            "some": 221083111,
+            "full": 146617641
+          },
+          "memory_pressure": {
+            "some": 0,
+            "full": 0
+          }
+        },
+        "device": {
+          "read_ops": 22163560,
+          "read_bytes": 2505271840768,
+          "write_ops": 44515812,
+          "write_bytes": 3334479929344
+        }
+      },
+      "workload": {
+        "sample_begin_utc": "2026-10-26T19:11:35Z",
+        "sample_end_utc": "2026-10-26T19:29:50Z",
+        "seconds": 1094.999978294,
+        "cpu_seconds": 24832.55,
+        "io": {
+          "rchar": 50965132750,
+          "wchar": 738477816545,
+          "syscr": 1552819,
+          "syscw": 2056381,
+          "read_bytes": 2679696277504,
+          "write_bytes": 738473955328,
+          "cancelled_write_bytes": 0
+        },
+        "pressure_us": {
+          "cpu_pressure": {
+            "some": 482103662,
+            "full": 0
+          },
+          "io_pressure": {
+            "some": 268875087,
+            "full": 101315214
+          },
+          "memory_pressure": {
+            "some": 0,
+            "full": 0
+          }
+        },
+        "device": {
+          "read_ops": 197527362,
+          "read_bytes": 2023345364992,
+          "write_ops": 6087580,
+          "write_bytes": 738470936576
+        }
+      },
+      "close": {
+        "sample_begin_utc": "2026-10-26T19:29:50Z",
+        "sample_end_utc": "2026-10-26T19:30:10Z",
+        "seconds": 20.000059333,
+        "cpu_seconds": 20.55,
+        "io": {
+          "rchar": 708550,
+          "wchar": 139515822,
+          "syscr": 234,
+          "syscw": 13094,
+          "read_bytes": 0,
+          "write_bytes": 139526144,
+          "cancelled_write_bytes": 0
+        },
+        "pressure_us": {
+          "cpu_pressure": {
+            "some": 57991,
+            "full": 0
+          },
+          "io_pressure": {
+            "some": 18019,
+            "full": 17997
+          },
+          "memory_pressure": {
+            "some": 0,
+            "full": 0
+          }
+        },
+        "device": {
+          "read_ops": 0,
+          "read_bytes": 0,
+          "write_ops": 4120,
+          "write_bytes": 138027008
+        }
+      }
+    },
+    "thread_scheduling": {
+      "observed_threads": 659,
+      "runtime_seconds": 24777.228261157,
+      "runnable_wait_seconds": 26734.114205021,
+      "timeslices": 966491549,
+      "coverage": "Observed per-thread differences within workload interval; boundary and threads shorter than sample period are not included."
+    },
+    "endpoint_error_seconds": {
+      "run_start": 0.0,
+      "run_end": 0.2200000286102295
+    }
+  },
+  "limits": "Device time counters are excluded: their wrap/unit behavior was not validated. Use matched engine scan busy_ns counters instead. CPU and scheduling totals are aggregate observations, not proof of a critical-path owner; boundary samples have one-second resolution."
+}

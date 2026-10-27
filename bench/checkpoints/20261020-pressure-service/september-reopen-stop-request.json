@@ -1,0 +1,14 @@
+{
+  "state": "REOPEN_STOPPED_USER_REQUEST",
+  "request_utc": "2026-10-22T16:33:09Z",
+  "reason": "User: yeah we do not need to reopen that one. Stop only the historical reopen; retain completed measured results.",
+  "unit": "axiom-ycsb-eval-static-a5b-september-control.service",
+  "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b/tracked-service.status",
+  "controller_pid": 1849259,
+  "native_pid": 1887513,
+  "native_start_ticks": 309681465,
+  "phase": "reopen",
+  "consumed": true,
+  "stop_helper_returncode": 0,
+  "stopped_utc": "2026-10-22T16:33:23Z"
+}

@@ -1,0 +1,18 @@
+{
+  "utc": "2026-10-23T08:46:50.521901+00:00",
+  "state": "REJECTED",
+  "reason": "Performance prerequisite failed: E throughput115804/s versus same-binary1x158851/s, a27.09898% regression. User allowed a few-percent E variation, not this measured loss. Faster load and improved scan tails do not erase the regression.",
+  "authority": "/root/tx_wal_replay acting under root delegated review/execution scope",
+  "scope": "BOTH-doubled E cross-workload performance only. Correctness/lifecycle PASS. Parent objective remains unfinished.",
+  "lifecycle": "PASS",
+  "comparison": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/final-comparison.json",
+  "comparison_sha256": "ed0b37c0a7db67d16c3b2f6e460829b2383f9d2c9f97e6e171b552f647da94df",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-pipeline-both-2x-v34-completed.tar.gz",
+    "sha256": "2b0344b1e0f05d08300470ffded73fd2523800a2ab969366ea888732359d3452",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b"
+  },
+  "tx": "NOT_SELECTED; no launch, no namespace created; original synchronous plan unchanged",
+  "next_required_decision": "Whether to run original synchronous TX despite this failed E prerequisite, or revise the candidate in a separately authorized task. No retry, implementation, or configuration change performed."
+}

@@ -1,0 +1,17 @@
+{
+  "utc": "2026-10-22T04:36:56.044391+00:00",
+  "user_direction": "Keep useful WAL-on load performance, measure WAL-off to compare with September 23.",
+  "execution": "Completed WAL-on 5B load retained; A workload stopped on user direction. Archive and retire that exact child, then fresh 5B A-F with WAL off throughout.",
+  "authorized_setting_change": {
+    "axiom.disable_wal": [
+      false,
+      true
+    ]
+  },
+  "preserved": "All allocator, workers, memory, cache sharing, routing/FPR, compaction, storage, record counts and operation counts.",
+  "active_run_stop_authorized": true,
+  "latest_user_direction": "we don't need wal-on workload",
+  "stop_receipt": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a5b/stop-receipt.json",
+  "stop_consumed": true,
+  "stop_applies_to_successors": false
+}

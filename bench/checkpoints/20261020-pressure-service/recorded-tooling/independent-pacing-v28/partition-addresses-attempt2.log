@@ -1,0 +1,211 @@
+/* offset      |    size */  type = struct axiom::(anonymous namespace)::PartitionOutput {
+/*      0      |       8 */    uint64_t keys_flipped;
+/*      8      |       8 */    uint64_t route_relocations_omitted;
+/*     16      |       8 */    uint64_t keys_overlap_resident;
+/*     24      |       8 */    uint64_t keys_seen_for_overlap;
+/*     32      |    2048 */    struct std::array<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, 64> [with _Tp = class std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >] {
+/*     32      |    2048 */        std::__array_traits<_Tp, 64>::_Type _M_elems;
+
+                                   /* total size (bytes): 2048 */
+                               } output_domain_paths;
+/*   2080      |    2048 */    struct std::array<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, 64> [with _Tp = class std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >] {
+/*   2080      |    2048 */        std::__array_traits<_Tp, 64>::_Type _M_elems;
+
+                                   /* total size (bytes): 2048 */
+                               } source_domain_paths;
+/*   4128      |     512 */    struct std::array<unsigned long, 64> [with _Tp = unsigned long] {
+/*   4128      |     512 */        std::__array_traits<_Tp, 64>::_Type _M_elems;
+
+                                   /* total size (bytes):  512 */
+                               } output_domain_counts;
+/*   4640      |     512 */    struct std::array<unsigned long, 64> [with _Tp = unsigned long] {
+/*   4640      |     512 */        std::__array_traits<_Tp, 64>::_Type _M_elems;
+
+                                   /* total size (bytes):  512 */
+                               } source_domain_counts;
+/*   5152      |      24 */    class std::vector<unsigned long, std::allocator<unsigned long> > [with _Tp = unsigned long, _Alloc = class std::allocator<unsigned long>] : protected std::_Vector_base<_Tp, _Alloc> {
+
+                                   /* total size (bytes):   24 */
+                               } source_hash_counts;
+/*   5176      |       8 */    uint64_t output_hash_count;
+/*   5184      |       8 */    double t_flip;
+/*   5192      |       8 */    double t_flip_worker;
+/*   5200      |       8 */    double t_acquire;
+/*   5208      |       8 */    double t_drain;
+/*   5216      |       8 */    double t_fsync;
+/*   5224      |       8 */    double t_trlseg;
+/*   5232      |       8 */    double t_refill;
+/*   5240      |       8 */    double t_route_scratch;
+/*   5248      |      24 */    axiom::BucketMetadataBytes valid_pages;
+/*   5272      |      24 */    class axiom::BucketMetadataVector<axiom::ChunkEntry> [with T = struct axiom::ChunkEntry] : public std::vector<T, axiom::BucketMetadataAllocator<T> > {
+
+                                   /* total size (bytes):   24 */
+                               } chunk_objects;
+/*   5296      |      24 */    class axiom::BucketMetadataVector<axiom::BucketMetadataVector<unsigned char> > [with T = class axiom::BucketMetadataVector<unsigned char>] : public std::vector<T, axiom::BucketMetadataAllocator<T> > {
+
+                                   /* total size (bytes):   24 */
+                               } chunk_seps;
+/*   5320      |      24 */    class axiom::BucketMetadataVector<unsigned long> [with T = unsigned long] : public std::vector<T, axiom::BucketMetadataAllocator<T> > {
+
+                                   /* total size (bytes):   24 */
+                               } sstable_ids;
+/*   5344      |      24 */    class std::vector<unsigned char, std::allocator<unsigned char> > [with _Tp = unsigned char, _Alloc = class std::allocator<unsigned char>] : protected std::_Vector_base<_Tp, _Alloc> {
+
+                                   /* total size (bytes):   24 */
+                               } first_key;
+/*   5368      |      24 */    class std::vector<unsigned char, std::allocator<unsigned char> > [with _Tp = unsigned char, _Alloc = class std::allocator<unsigned char>] : protected std::_Vector_base<_Tp, _Alloc> {
+
+                                   /* total size (bytes):   24 */
+                               } last_key;
+/*   5392      |       8 */    uint64_t keys_consumed;
+/*   5400      |       8 */    uint64_t tombstones_dropped;
+/*   5408      |       8 */    uint64_t range_keys_dropped;
+/*   5416      |       4 */    uint32_t has_point_deletions;
+/*   5420      |       4 */    uint32_t has_multi_versions;
+/*   5424      |       4 */    uint32_t has_merge_operands;
+/* XXX  4-byte hole      */
+/*   5432      |       8 */    uint64_t point_max_seq;
+
+                               /* total size (bytes): 5440 */
+                             }
+[New LWP 2245293]
+[New LWP 2245292]
+[New LWP 2245291]
+[New LWP 2245290]
+[New LWP 2245289]
+[New LWP 2245288]
+[New LWP 2245284]
+[New LWP 2245283]
+[New LWP 2244345]
+[New LWP 2243569]
+[New LWP 2243566]
+[New LWP 2239083]
+[New LWP 2229856]
+[New LWP 2229855]
+[New LWP 2229854]
+[New LWP 2229853]
+[New LWP 2229852]
+[New LWP 2229851]
+[New LWP 2229850]
+[New LWP 2229849]
+[New LWP 2229848]
+[New LWP 2229847]
+[New LWP 2229846]
+[New LWP 2229845]
+[New LWP 2229844]
+[New LWP 2229843]
+[New LWP 2229842]
+[New LWP 2229841]
+[New LWP 2229840]
+[New LWP 2229839]
+[New LWP 2229838]
+[New LWP 2229837]
+[New LWP 2229836]
+[New LWP 2229835]
+[New LWP 2229834]
+[New LWP 2229833]
+[New LWP 2229832]
+[New LWP 2229831]
+[New LWP 2229830]
+[New LWP 2229829]
+[New LWP 2229828]
+[New LWP 2229827]
+[New LWP 2229826]
+[New LWP 2229825]
+[New LWP 2229824]
+[New LWP 2229823]
+[New LWP 2229822]
+[New LWP 2229821]
+[New LWP 2229820]
+[New LWP 2229819]
+[New LWP 2229818]
+[New LWP 2229817]
+[New LWP 2229816]
+[New LWP 2229815]
+[New LWP 2229814]
+[New LWP 2229813]
+[New LWP 2229812]
+[New LWP 2229811]
+[New LWP 2229810]
+[New LWP 2229809]
+[New LWP 2229807]
+[New LWP 2229806]
+[New LWP 2229805]
+[New LWP 2229804]
+[New LWP 2229803]
+[New LWP 2229802]
+[New LWP 2229801]
+[New LWP 2229800]
+[New LWP 2229799]
+[New LWP 2229798]
+[New LWP 2229797]
+[New LWP 2229796]
+[New LWP 2229795]
+[New LWP 2229794]
+[New LWP 2229793]
+[New LWP 2229792]
+[New LWP 2229791]
+[New LWP 2229790]
+[New LWP 2229789]
+[New LWP 2229788]
+[New LWP 2229787]
+[New LWP 2229786]
+[New LWP 2229785]
+[New LWP 2229784]
+[New LWP 2229783]
+[New LWP 2229782]
+[New LWP 2229781]
+[New LWP 2229780]
+[New LWP 2229779]
+[New LWP 2229778]
+[New LWP 2229777]
+[New LWP 2229776]
+[New LWP 2229775]
+[New LWP 2229774]
+[New LWP 2229773]
+[New LWP 2229772]
+[New LWP 2229771]
+[New LWP 2229770]
+[New LWP 2229769]
+[New LWP 2229768]
+[New LWP 2229767]
+[New LWP 2229766]
+[New LWP 2229765]
+[New LWP 2229764]
+[New LWP 2229763]
+[New LWP 2229762]
+[New LWP 2229761]
+[New LWP 2229760]
+[New LWP 2229759]
+[New LWP 2229758]
+[New LWP 2229757]
+[New LWP 2229753]
+[New LWP 2229752]
+[New LWP 2229751]
+[New LWP 2229750]
+[New LWP 2229749]
+[New LWP 2229748]
+[New LWP 2229747]
+[New LWP 2229746]
+[New LWP 2229745]
+[New LWP 2229744]
+[New LWP 2229743]
+[New LWP 2229742]
+[New LWP 2229741]
+[New LWP 2229740]
+[New LWP 2229739]
+[New LWP 2229738]
+[New LWP 2229737]
+[New LWP 2229736]
+[New LWP 2229735]
+[New LWP 2229734]
+[New LWP 2229733]
+[New LWP 2229732]
+[New LWP 2229731]
+[New LWP 2229730]
+[New LWP 2229729]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/usr/lib/x86_64-linux-gnu/libthread_db.so.1".
+__syscall_cancel_arch () at ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56
+warning: 56	../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S: No such file or directory
+[Inferior 1 (process 2229728) detached]

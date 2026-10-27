@@ -1,0 +1,7 @@
+{
+  "utc": "2026-10-22T21:11:01.690081+00:00",
+  "pid": 2229728,
+  "returncode": 0,
+  "total_debugger_seconds": 2.771067824214697,
+  "reason": "First script matched MergePartition( but GDB frame.name can omit parameters. Corrected name match; retain frame-name evidence if no fields found. Original failed capture preserved."
+}

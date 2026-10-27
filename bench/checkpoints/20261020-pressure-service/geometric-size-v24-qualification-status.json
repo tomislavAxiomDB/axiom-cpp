@@ -1,0 +1,103 @@
+{
+  "state": "PASS",
+  "pid": 1888089,
+  "steps": [
+    {
+      "name": "verify-old-policy",
+      "argv": [
+        "python3",
+        "/mnt/nvme1/axiom-pressure-service.20261020/geometric-size-v24/verify_old_policy.py"
+      ],
+      "returncode": 0,
+      "seconds": 15.378316953312606
+    },
+    {
+      "name": "diff-check",
+      "argv": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 0.015599132049828768
+    },
+    {
+      "name": "build-release",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-build",
+        "-j4",
+        "--target",
+        "test_rolling_sizing",
+        "test_scan_fold_policy",
+        "test_rolling_bottom",
+        "test_rolling_resident_fold",
+        "test_grouped_scan_fold",
+        "test_preterminal_fold",
+        "test_preterminal_fold_policy",
+        "test_scan_fold_accounting",
+        "test_database_write_stalls",
+        "test_database_merge",
+        "test_transactions"
+      ],
+      "returncode": 0,
+      "seconds": 93.79245118796825
+    },
+    {
+      "name": "new-regression",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-R",
+        "^rolling_size_distance$"
+      ],
+      "returncode": 0,
+      "seconds": 9.11143023474142
+    },
+    {
+      "name": "release-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(rolling_bottom(_no_carry)?|rolling_resident_fold|rolling_sizing(_crash)?|rolling_bottom_sibling_(growth|crash)|grouped_scan_.*|compaction_admission|preterminal_fold.*|scan_fold_(policy|accounting)|database_write_stalls.*|database_merge.*|transactions.*)$"
+      ],
+      "returncode": 0,
+      "seconds": 102.53593175113201
+    },
+    {
+      "name": "build-sanitizer",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-sanitizer",
+        "-j4",
+        "--target",
+        "test_rolling_sizing",
+        "test_scan_fold_policy",
+        "test_rolling_resident_fold",
+        "test_database_write_stalls",
+        "test_transactions"
+      ],
+      "returncode": 0,
+      "seconds": 69.76743929414079
+    },
+    {
+      "name": "sanitizer-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(rolling_size_distance|rolling_sizing_crash|rolling_bottom_sibling_(growth|crash)|rolling_resident_fold|scan_fold_policy|database_write_stalls.*|transactions.*)$"
+      ],
+      "returncode": 0,
+      "seconds": 113.17592034302652
+    }
+  ],
+  "current": "sanitizer-gates",
+  "utc": "2026-10-22T16:43:01.575435+00:00",
+  "scope": "Correctness only; representative A5B must pass before E or TX."
+}

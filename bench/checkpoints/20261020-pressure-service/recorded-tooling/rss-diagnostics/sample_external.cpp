@@ -1,0 +1,51 @@
+#include "process_memory_external.cpp"
+#include <iostream>
+int main(int argc,char** argv) {
+  if(argc!=2) return 2;
+  std::string pid=argv[1];
+  if(pid.empty() || pid.find_first_not_of("0123456789")!=std::string::npos) return 2;
+  axiom::diagnostic_proc_root="/proc/"+pid;
+  const auto started=std::chrono::steady_clock::now();
+  const auto x=axiom::ReadProcessMemoryResidentSnapshot();
+  const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
+  std::cout << "{\"valid\":" << (x.valid?"true":"false") << ",\"capture_us\":" << elapsed << ",\"ioctl_calls\":" << x.resident_scan_calls << ",\"max_ioctl_ns\":" << x.resident_scan_max_ns << ",\"classified_kib\":" << x.Classified().rss_kib << ",\"rss_kib\":{";
+  std::cout << "\"total\":" << x.total.rss_kib;
+  std::cout << ",\"rinne_megaslab\":" << x.rinne_megaslab.rss_kib;
+  std::cout << ",\"rinne_slab_meta\":" << x.rinne_slab_meta.rss_kib;
+  std::cout << ",\"rinne_handle_table\":" << x.rinne_handle_table.rss_kib;
+  std::cout << ",\"rinne_pin_registry\":" << x.rinne_pin_registry.rss_kib;
+  std::cout << ",\"rinne_pin_tables\":" << x.rinne_pin_tables.rss_kib;
+  std::cout << ",\"rinne_large_regions\":" << x.rinne_large_regions.rss_kib;
+  std::cout << ",\"rinne_large_stacks\":" << x.rinne_large_stacks.rss_kib;
+  std::cout << ",\"rinne_other\":" << x.rinne_other.rss_kib;
+  std::cout << ",\"axiom_mmap_large\":" << x.axiom_mmap_large.rss_kib;
+  std::cout << ",\"axiom_memtable_arena\":" << x.axiom_memtable_arena.rss_kib;
+  std::cout << ",\"axiom_memtable_records\":" << x.axiom_memtable_records.rss_kib;
+  std::cout << ",\"axiom_memtable_aux\":" << x.axiom_memtable_aux.rss_kib;
+  std::cout << ",\"axiom_reader_buffers\":" << x.axiom_reader_buffers.rss_kib;
+  std::cout << ",\"axiom_reader_work\":" << x.axiom_reader_work.rss_kib;
+  std::cout << ",\"axiom_flush_write_buffers\":" << x.axiom_flush_write_buffers.rss_kib;
+  std::cout << ",\"axiom_compaction_write_buffers\":" << x.axiom_compaction_write_buffers.rss_kib;
+  std::cout << ",\"axiom_wal_buffers\":" << x.axiom_wal_buffers.rss_kib;
+  std::cout << ",\"axiom_flush_work\":" << x.axiom_flush_work.rss_kib;
+  std::cout << ",\"axiom_compaction_work\":" << x.axiom_compaction_work.rss_kib;
+  std::cout << ",\"axiom_route_scratch\":" << x.axiom_route_scratch.rss_kib;
+  std::cout << ",\"axiom_trl_topology\":" << x.axiom_trl_topology.rss_kib;
+  std::cout << ",\"axiom_trl_work\":" << x.axiom_trl_work.rss_kib;
+  std::cout << ",\"axiom_other\":" << x.axiom_other.rss_kib;
+  std::cout << ",\"heap\":" << x.heap.rss_kib;
+  std::cout << ",\"glibc_nonmain_arenas\":" << x.glibc_nonmain_arenas.rss_kib;
+  std::cout << ",\"glibc_nonmain_arena_reservations\":" << x.glibc_nonmain_arena_reservations.rss_kib;
+  std::cout << ",\"thread_stacks\":" << x.thread_stacks.rss_kib;
+  std::cout << ",\"thread_stack_guards\":" << x.thread_stack_guards.rss_kib;
+  std::cout << ",\"anonymous_rw_large\":" << x.anonymous_rw_large.rss_kib;
+  std::cout << ",\"anonymous_rw_medium\":" << x.anonymous_rw_medium.rss_kib;
+  std::cout << ",\"anonymous_rw_small\":" << x.anonymous_rw_small.rss_kib;
+  std::cout << ",\"anonymous_read_only\":" << x.anonymous_read_only.rss_kib;
+  std::cout << ",\"anonymous_executable\":" << x.anonymous_executable.rss_kib;
+  std::cout << ",\"anonymous_no_access\":" << x.anonymous_no_access.rss_kib;
+  std::cout << ",\"named_anonymous_other\":" << x.named_anonymous_other.rss_kib;
+  std::cout << ",\"file_backed\":" << x.file_backed.rss_kib;
+  std::cout << ",\"special\":" << x.special.rss_kib;
+  std::cout << "}}\n"; return x.valid && x.Classified().rss_kib==x.total.rss_kib ? 0 : 1;
+}

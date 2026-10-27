@@ -1,0 +1,360 @@
+{
+  "utc": "2026-10-23T02:53:07.330444+00:00",
+  "scope": "Read-only existing profile analysis; no benchmark/build or active-process profiling launched by this agent.",
+  "load_cpu": {
+    "september": {
+      "load_seconds_approx": 1441.0,
+      "cpu_seconds": 25785.76,
+      "cpu_ns_per_insert": 5157.152,
+      "cpu_by_worker": {
+        "ycsb": 10465.644158599998,
+        "axiom-flsort": 2226.918367076,
+        "axiom-cmp-io": 162.888717383,
+        "axiom-route": 6336.080070529999,
+        "axiom-part": 5196.502571552968,
+        "axiom-lvload": 4.95817081,
+        "axiom-flush": 388.93033879,
+        "axiom-cmpct": 23.442197608,
+        "axiom-mtprep": 30.936302291,
+        "axiom-cache": 0.119671327,
+        "axiom-pgwr": 322.52686889700004,
+        "iou-wrk-1849335": 152.13770278
+      },
+      "device_bytes": 7553579585536
+    },
+    "geometric_v24": {
+      "load_seconds_approx": 1560.0,
+      "cpu_seconds": 30540.22,
+      "cpu_ns_per_insert": 6108.044,
+      "cpu_by_worker": {
+        "ycsb": 12911.363680063,
+        "axiom-flsort": 2325.1975774700004,
+        "axiom-cmp-io": 171.798413686,
+        "axiom-route": 5957.549381378999,
+        "axiom-part": 7543.146707239947,
+        "axiom-lvload": 7.113494848,
+        "axiom-flush": 545.3500778300005,
+        "axiom-cmpct": 26.459006432000002,
+        "axiom-mtprep": 35.960046555,
+        "axiom-cache": 0.140836387,
+        "axiom-smooth": 0.106085201,
+        "axiom-pgwr": 335.771286521,
+        "iou-wrk-1913950": 151.59427974699992,
+        "axiom-rela": 0.665500588
+      },
+      "device_bytes": 7646422765568
+    },
+    "partition_result_alignment_v29": {
+      "load_seconds_approx": 1559.0,
+      "cpu_seconds": 30802.19,
+      "cpu_ns_per_insert": 6160.438,
+      "cpu_by_worker": {
+        "ycsb": 12127.758685415998,
+        "axiom-flsort": 2720.8007776720005,
+        "axiom-cmp-io": 197.47183508,
+        "axiom-route": 7043.891953732,
+        "axiom-part": 6907.259580566971,
+        "axiom-lvload": 5.725366785,
+        "axiom-flush": 643.1321681479999,
+        "axiom-cmpct": 31.364769611,
+        "axiom-mtprep": 41.12774538,
+        "axiom-cache": 0.172119274,
+        "axiom-smooth": 0.117082218,
+        "axiom-pgwr": 396.066139596,
+        "iou-wrk-2295595": 177.51545239
+      },
+      "device_bytes": 7645664272384
+    },
+    "memtable_capacity_v30": {
+      "load_seconds_approx": 1613.0,
+      "cpu_seconds": 30044.48,
+      "cpu_ns_per_insert": 6008.896,
+      "cpu_by_worker": {
+        "ycsb": 10308.718492254002,
+        "axiom-flsort": 2874.9665673320005,
+        "axiom-cmp-io": 202.868885308,
+        "axiom-route": 7630.275481716,
+        "axiom-part": 7249.964709849001,
+        "axiom-lvload": 5.883772749,
+        "axiom-flush": 641.287302718,
+        "axiom-cmpct": 31.596511034000002,
+        "axiom-mtprep": 36.655631266,
+        "axiom-cache": 0.168690723,
+        "axiom-smooth": 0.120591105,
+        "axiom-pgwr": 381.28028062100003,
+        "iou-wrk-2338876": 183.73796272999996
+      },
+      "device_bytes": 8016701743104
+    }
+  },
+  "profiles": {
+    "early-load": {
+      "native_samples": 16162,
+      "partition_samples": 4846,
+      "pacing_inclusive_samples": 362,
+      "worker_samples": {
+        "axiom-part": 4846,
+        "axiom-cmp-io": 261,
+        "iou-wrk-2295595": 201,
+        "ycsb": 4727,
+        "axiom-flush": 341,
+        "axiom-route": 4286,
+        "axiom-cmpct": 24,
+        "axiom-lvload": 1,
+        "axiom-mtprep": 12,
+        "axiom-flsort": 1031,
+        "axiom-pgwr": 432
+      },
+      "partition_leaf_categories": {
+        "other": 660,
+        "merge_outer_or_other_inline": 1299,
+        "kernel": 832,
+        "libc_copy_zero_compare": 583,
+        "record_emission_lambda": 558,
+        "record_reader": 313,
+        "routing": 601
+      },
+      "closure_construction_line6670_leaf_samples": 219,
+      "closure_construction_line6670_fallback_samples": 0,
+      "partition_top_leaf_symbols": [
+        {
+          "symbol": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 1285
+        },
+        {
+          "symbol": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool)::{lambda(axiom::MemSpan, unsigned long, axiom::RecordType, bool)#1}::operator()(axiom::MemSpan, unsigned long, axiom::RecordType, bool) const [clone .isra.0] (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 479
+        },
+        {
+          "symbol": "finish_task_switch.isra.0 ([kernel.kallsyms])",
+          "samples": 394
+        },
+        {
+          "symbol": "__memmove_avx512_unaligned_erms (/usr/lib/x86_64-linux-gnu/libc.so.6)",
+          "samples": 351
+        },
+        {
+          "symbol": "axiom::SortedRunReader::NextView(axiom::SortedRunReader::RecordView&, std::vector<unsigned char, std::allocator<unsigned char> >&, std::vector<unsigned char, std::allocator<unsigned char> >&) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 304
+        },
+        {
+          "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 183
+        },
+        {
+          "symbol": "__memset_avx512_unaligned_erms (/usr/lib/x86_64-linux-gnu/libc.so.6)",
+          "samples": 93
+        },
+        {
+          "symbol": "axiom::TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(unsigned long const*, unsigned char*, unsigned long, unsigned long, std::vector<unsigned short, std::allocator<unsigned short> > const&, unsigned short, unsigned char*, bool, bool, axiom::TRLMap::PublishedChunkLockStats*) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 88
+        },
+        {
+          "symbol": "do_user_addr_fault ([kernel.kallsyms])",
+          "samples": 81
+        },
+        {
+          "symbol": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool)::{lambda(axiom::MemSpan, unsigned long, axiom::RecordType, bool)#1}::operator()(axiom::MemSpan, unsigned long, axiom::RecordType, bool) const::{lambda()#1}::operator()() const (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 79
+        },
+        {
+          "symbol": "__memcmp_evex_movbe (/usr/lib/x86_64-linux-gnu/libc.so.6)",
+          "samples": 68
+        },
+        {
+          "symbol": "axiom::detail::PackedRouteRunSpan axiom::detail::CopyPackedRouteRunsToStream<axiom::detail::PackedRouteStreamStore>(axiom::detail::PackedRouteStreamWriter<axiom::detail::PackedRouteStreamStore>&, unsigned char const*, unsigned long, unsigned int, unsigned int, axiom::detail::PackedRouteRunCopyLayout const&) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 66
+        }
+      ],
+      "hardware": {
+        "cycles": 472190243864,
+        "instructions": 741373907489,
+        "L1_hits": 178787564903,
+        "L3_misses": 0,
+        "cache_forwarded_hits": 0,
+        "caveat": "Virtual PMU zero unsupported/cache event behavior unresolved; do not infer no cache misses or no coherence traffic."
+      }
+    },
+    "deep-load": {
+      "native_samples": 24127,
+      "partition_samples": 3911,
+      "pacing_inclusive_samples": 804,
+      "worker_samples": {
+        "ycsb": 11782,
+        "axiom-part": 3911,
+        "axiom-flush": 1068,
+        "axiom-route": 3199,
+        "axiom-cmp-io": 157,
+        "axiom-flsort": 2687,
+        "iou-wrk-2295595": 108,
+        "axiom-pgwr": 1127,
+        "axiom-cmpct": 34,
+        "axiom-mtprep": 41,
+        "axiom-lvload": 12,
+        ":2309621": 1
+      },
+      "partition_leaf_categories": {
+        "merge_outer_or_other_inline": 1053,
+        "other": 462,
+        "record_reader": 305,
+        "kernel": 624,
+        "record_emission_lambda": 421,
+        "routing": 589,
+        "libc_copy_zero_compare": 457
+      },
+      "closure_construction_line6670_leaf_samples": 161,
+      "closure_construction_line6670_fallback_samples": 1,
+      "partition_top_leaf_symbols": [
+        {
+          "symbol": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 1051
+        },
+        {
+          "symbol": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool)::{lambda(axiom::MemSpan, unsigned long, axiom::RecordType, bool)#1}::operator()(axiom::MemSpan, unsigned long, axiom::RecordType, bool) const [clone .isra.0] (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 362
+        },
+        {
+          "symbol": "axiom::SortedRunReader::NextView(axiom::SortedRunReader::RecordView&, std::vector<unsigned char, std::allocator<unsigned char> >&, std::vector<unsigned char, std::allocator<unsigned char> >&) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 297
+        },
+        {
+          "symbol": "__memmove_avx512_unaligned_erms (/usr/lib/x86_64-linux-gnu/libc.so.6)",
+          "samples": 289
+        },
+        {
+          "symbol": "finish_task_switch.isra.0 ([kernel.kallsyms])",
+          "samples": 225
+        },
+        {
+          "symbol": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 103
+        },
+        {
+          "symbol": "axiom::detail::PackedRouteRunSpan axiom::detail::CopyPackedRouteRunsToStream<axiom::detail::PackedRouteStreamStore>(axiom::detail::PackedRouteStreamWriter<axiom::detail::PackedRouteStreamStore>&, unsigned char const*, unsigned long, unsigned int, unsigned int, axiom::detail::PackedRouteRunCopyLayout const&) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 99
+        },
+        {
+          "symbol": "axiom::TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(unsigned long const*, unsigned char*, unsigned long, unsigned long, std::vector<unsigned short, std::allocator<unsigned short> > const&, unsigned short, unsigned char*, bool, bool, axiom::TRLMap::PublishedChunkLockStats*) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 85
+        },
+        {
+          "symbol": "axiom::TRLMap::PutPublishedHashBatchWidthFrozen(unsigned long const*, unsigned char const*, unsigned long, unsigned long, unsigned short, bool, axiom::TRLMap::PublishedChunkLockStats*, bool) (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 74
+        },
+        {
+          "symbol": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool)::{lambda(axiom::MemSpan, unsigned long, axiom::RecordType, bool)#1}::operator()(axiom::MemSpan, unsigned long, axiom::RecordType, bool) const::{lambda()#1}::operator()() const (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 59
+        },
+        {
+          "symbol": "axiom::TRLMap::HashOfKey(unsigned char const*, unsigned long) const (/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb)",
+          "samples": 58
+        },
+        {
+          "symbol": "__memset_avx512_unaligned_erms (/usr/lib/x86_64-linux-gnu/libc.so.6)",
+          "samples": 58
+        }
+      ],
+      "hardware": {
+        "cycles": 731112295993,
+        "instructions": 863795627181,
+        "L1_hits": 203472047702,
+        "L3_misses": 0,
+        "cache_forwarded_hits": 0,
+        "caveat": "Virtual PMU zero unsupported/cache event behavior unresolved; do not infer no cache misses or no coherence traffic."
+      }
+    }
+  },
+  "primary_action": {
+    "path": "src/compaction.cpp",
+    "lines": [
+      6119,
+      6670,
+      6738
+    ],
+    "observation": "emit_version closure initialized inside per-key loop with 512+ bytes of captured pointer stores plus address construction. Generated code and exclusive CPU leaf samples establish recurring work; they do not establish end-to-end speedup.",
+    "proposed_change": "Construct emitter once per partition; pass winner_idx by value at each of five calls. Keep body and call ordering unchanged.",
+    "patch": "/mnt/nvme1/axiom-pressure-service.20261020/profiling-v31/emitter-hoist.patch",
+    "validation": "Disassemble candidate and verify construction before key loop; compare partition CPU per completed input record, total device work, load+A throughput and cleanup. Cover version/tombstone/merge/filter/recovery and async output lifetime tests."
+  },
+  "remaining_suspects": [
+    {
+      "item": "Typed record header reconstruction",
+      "source": "src/compaction.cpp:6150-6173; include/record_format.h:71; src/sorted_run_reader.cpp:NextView",
+      "evidence": "Current per-input sequence bases differ from output minimum, so most records need header reconstruction despite direct body slices. Encoding/decoding symbols appear in profiles. The isolated CPU cost is not measured.",
+      "check": "Count borrow-copy versus header-rebase at coarse per-partition granularity; compare same-record CPU profiles. Do not remove sequence semantics."
+    },
+    {
+      "item": "Routing CPU per transferred record",
+      "source": "src/compaction.cpp ExecuteInlineRouteWork; TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen",
+      "evidence": "Route thread CPU 6336s September,7044s v29,7630s v30; route rewrite and sort kernels dominate route samples. Extra deep work explains part but not necessarily all.",
+      "check": "Normalize CPU and route work counters by transferred key count for completed jobs; include selected route bit width/layout. No assumption FPR target difference has zero CPU impact."
+    },
+    {
+      "item": "Caller pressure/sequence costs",
+      "source": "src/database.cpp:2468 ApplyWriteBackpressure; WriteSequenceDomain::Reservation",
+      "evidence": "Pacing inclusive2.24%early/3.33%deep native CPU samples; v30 caller/unnamed CPU near September while partition/sort CPU remains higher.",
+      "check": "Separate load client tids from unnamed observer and engine; trace waits to releasing compaction/flush owners instead of treating caller stack location as root cause."
+    },
+    {
+      "item": "Flush sort/write CPU",
+      "source": "src/memtable.cpp:785 SnapshotSorted; src/flush.cpp WriteRange; include/byte_key_order.h SortByteKeyRecords",
+      "evidence": "flsort CPU2227s Sept,2721s v29,2875s v30. Snapshot remains pointer-sized; sort representation itself did not grow with record header.",
+      "check": "Separate sorting from WriteRange within flsort stack attribution and use existing per-flush producer CPU counters. Larger capacity reduced job count without reducing this CPU."
+    }
+  ],
+  "coverage_limits": [
+    "CPU-clock captures measure executing samples, not blocked wall time. Inclusive fallback source lines can be caller return sites, not exclusive work.",
+    "September/current configurations differ by explicitly authorized pressure ON and FPR5% vs OFF/2.5%; record format differs too.",
+    "One-second thread sampling misses short-lived/final tails, ycsb group includes observer/unnamed engine threads.",
+    "No September perf stack capture located in current september-control packet; existing comparable per-worker CPU and completed merge records are the strong baseline evidence.",
+    "Completed-merge normalization has malformed shallow log gaps and jobs spanning load boundary; treat as descriptive, not exact isolated per-record cost.",
+    "v24 and v29 flush/sort source is identical despite higher sort and producer CPU in v29. Do not interpret all CPU growth as more instructions without counters; generated code, cache contention, phase overlap and runtime mix need separation."
+  ],
+  "unchanged_code_comparison": [
+    {
+      "file": "src/flush.cpp",
+      "sha256": {
+        "source-v24": "0834c7734dc57f2b422e08456e2489453e8d0c7ec97bd4db6b5e4f9ed4006478",
+        "source-v29": "0834c7734dc57f2b422e08456e2489453e8d0c7ec97bd4db6b5e4f9ed4006478",
+        "september-control/source": "1dab7c8333730c443ca4f87cf51b375f0888f7769ef985bf7d4f38fb8d185ca4"
+      },
+      "v24_v29_identical": true
+    },
+    {
+      "file": "src/memtable.cpp",
+      "sha256": {
+        "source-v24": "67a0ee9e14ff50bc9bdd605e8ed5f5e6a10aaa9cd737bf5b2b50caac57000338",
+        "source-v29": "67a0ee9e14ff50bc9bdd605e8ed5f5e6a10aaa9cd737bf5b2b50caac57000338",
+        "september-control/source": "ba279904a025df5b7c52cb0342cd8cc960322048e9e858e29cd096f2503017e7"
+      },
+      "v24_v29_identical": true
+    },
+    {
+      "file": "include/byte_key_order.h",
+      "sha256": {
+        "source-v24": "3abd6da0cb38eff5e2d988dc45fe95e9610afe6ee96629afa5222dbbc3621621",
+        "source-v29": "3abd6da0cb38eff5e2d988dc45fe95e9610afe6ee96629afa5222dbbc3621621",
+        "september-control/source": "3abd6da0cb38eff5e2d988dc45fe95e9610afe6ee96629afa5222dbbc3621621"
+      },
+      "v24_v29_identical": true
+    },
+    {
+      "file": "include/memtable.h",
+      "sha256": {
+        "source-v24": "87786b3af2ed1ca33d19aaf92c99f11705cf38a3532d3301c2be6965ad8bbd76",
+        "source-v29": "87786b3af2ed1ca33d19aaf92c99f11705cf38a3532d3301c2be6965ad8bbd76",
+        "september-control/source": "3cc94e7f39784d19b7d6c2202a91dfe52664ee6c0c63010b28777b5923b8ed29"
+      },
+      "v24_v29_identical": true
+    },
+    {
+      "file": "include/packed_route_stream.h",
+      "sha256": {
+        "source-v24": "40981df472517d9d9b750af9829efecc5954a6f6c8ba70b219e18dd4a69fb7be",
+        "source-v29": "40981df472517d9d9b750af9829efecc5954a6f6c8ba70b219e18dd4a69fb7be",
+        "september-control/source": "40981df472517d9d9b750af9829efecc5954a6f6c8ba70b219e18dd4a69fb7be"
+      },
+      "v24_v29_identical": true
+    }
+  ]
+}

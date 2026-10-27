@@ -1,0 +1,205 @@
+{
+  "utc": "2026-10-23T20:26:24.759152+00:00",
+  "scope": "Read-only comparison of retained historical 5B A/E competitor launches used with September Axiom results. Rocks A/E actually ran on September 19 from the September 18 packet; these are not new September 23 competitor executions. No new run, capture, build or configuration change.",
+  "conclusion": "Competitors were measured and had engine instrumentation. The shared YCSB latency instrumentation and external sampling must be separated from unequal engine-specific diagnostics; neither an always-on-Axiom claim nor a competitors-uninstrumented claim is supported.",
+  "shared_ycsb": {
+    "flags": {
+      "measurementtype": "hdrhistogram",
+      "status.interval": 10,
+      "status_reporting": "-s"
+    },
+    "operation_measurement": "DBWrapper brackets Read/Scan/Update/Insert/Delete with Timer::Start/End; Timer uses chrono::high_resolution_clock. HdrHistogramMeasurements::Report calls hdr_record_value_atomic for every reported operation, including load inserts.",
+    "retained_sources": [
+      {
+        "archive": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/provenance/base-axiom-main-source.tar.zst",
+        "members": [
+          "third_party/YCSB-cpp/core/db_wrapper.h",
+          "third_party/YCSB-cpp/core/measurements.cc",
+          "third_party/YCSB-cpp/utils/timer.h"
+        ]
+      },
+      {
+        "archive": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/provenance/frozen-source.tar.gz",
+        "members": [
+          "ycsb-source/core/measurements.cc"
+        ]
+      }
+    ],
+    "current_reference_files": [
+      "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/core/db_wrapper.h",
+      "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/core/measurements.cc",
+      "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/utils/timer.h"
+    ],
+    "boundary": "Shared instrumentation does not imply equal CPU percentage; percentages depend on operation cost and throughput."
+  },
+  "rocksdb": {
+    "A": {
+      "packet": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW",
+      "command": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/ycsb -db rocksdb -threads 96 -P /home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/workload.properties -p loadthreadcount=16 -p runthreadcount=96 -p recordcount=5000000000 -p operationcount=1000000000 -p requestdistribution=zipfian -p status.interval=10 -p measurementtype=hdrhistogram -p readproportion=0.5 -p updateproportion=0.5 -p insertproportion=0 -p scanproportion=0 -p readmodifywriteproportion=0 -p minscanlength=1 -p maxscanlength=100 -p scanlengthdistribution=uniform -p rocksdb.dbname=/mnt/nvme1/axiom-5b-af64-data.rocks-A.g9bTpSAW/db -p rocksdb.destroy=false -p rocksdb.preset=meta_direct_microcache -p rocksdb.cache_size=65536 -p rocksdb.block_size=4096 -p rocksdb.block_align=true -p rocksdb.max_background_jobs=16 -p rocksdb.max_subcompactions=4 -p rocksdb.enable_pipelined_write=true -p rocksdb.max_open_files=-1 -p rocksdb.write_thread_max_yield_usec=500 -p rocksdb.write_thread_slow_yield_usec=3 -p rocksdb.wal_bytes_per_sync=0 -p rocksdb.sync=false -p rocksdb.wait_for_compact_on_cleanup=true -s -load -run",
+      "command_proof": {
+        "path": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/command.txt",
+        "sha256": "7a94a619cd0555660e4b8ef8e667a2a5316d97faf102179b139e09e1bafe8c22"
+      },
+      "environment": [
+        "LC_ALL=C",
+        "TZ=UTC"
+      ],
+      "binary": {
+        "path": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/ycsb",
+        "sha256": "b2e2072d287e516c606ab5edc377692ac22ef89805590d8fd30e0e3bf2e02c25"
+      }
+    },
+    "E": {
+      "packet": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV",
+      "command": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV/ycsb -db rocksdb -threads 96 -P /home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV/workload.properties -p loadthreadcount=16 -p runthreadcount=96 -p recordcount=5000000000 -p operationcount=200000000 -p requestdistribution=zipfian -p status.interval=10 -p measurementtype=hdrhistogram -p readproportion=0 -p updateproportion=0 -p insertproportion=0.05 -p scanproportion=0.95 -p readmodifywriteproportion=0 -p minscanlength=1 -p maxscanlength=100 -p scanlengthdistribution=uniform -p rocksdb.dbname=/mnt/nvme1/axiom-5b-af64-data.rocks-E.PLBYHBHV/db -p rocksdb.destroy=false -p rocksdb.preset=meta_direct_microcache -p rocksdb.cache_size=65536 -p rocksdb.block_size=4096 -p rocksdb.block_align=true -p rocksdb.max_background_jobs=16 -p rocksdb.max_subcompactions=4 -p rocksdb.enable_pipelined_write=true -p rocksdb.max_open_files=-1 -p rocksdb.write_thread_max_yield_usec=500 -p rocksdb.write_thread_slow_yield_usec=3 -p rocksdb.wal_bytes_per_sync=0 -p rocksdb.sync=false -p rocksdb.wait_for_compact_on_cleanup=true -s -load -run",
+      "command_proof": {
+        "path": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV/command.txt",
+        "sha256": "3d4041fcaf82a0eeafef25d74512b77c3216e02feb1becfdafca43edfc5a7a5c"
+      },
+      "environment": [
+        "LC_ALL=C",
+        "TZ=UTC"
+      ],
+      "binary": {
+        "path": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-E.PLBYHBHV/ycsb",
+        "sha256": "b2e2072d287e516c606ab5edc377692ac22ef89805590d8fd30e0e3bf2e02c25"
+      }
+    },
+    "engine_version": "9.11.2",
+    "statistics_object": {
+      "value": null,
+      "proof": {
+        "archive": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/rocks-metadata.tar.zst",
+        "member": "LOG",
+        "line": 21,
+        "text": "Options.statistics: (nil)"
+      }
+    },
+    "internal_periodic_stats": {
+      "stats_dump_period_sec": 600,
+      "stats_persist_period_sec": 600,
+      "proof": "Same retained LOG, lines 88-89; ordinary table/compaction event logging is present."
+    },
+    "perf_context_default": {
+      "binding": "Verified in the retained A/E binary, whose hashes match. nm places rocksdb::perf_level at TLS offset zero; .tdata contains one initialized byte 0x02. The RocksDB 9.11.2 enum maps 2 to kEnableCount, below wait/wall-time/CPU-time/mutex-timing levels.",
+      "binary_sha256": "b2e2072d287e516c606ab5edc377692ac22ef89805590d8fd30e0e3bf2e02c25",
+      "source_reference": "/home/ubuntu/axiom-cpp/third_party/rocksdb-jemalloc-src/include/rocksdb/perf_level.h",
+      "verification_commands": [
+        "nm -C <retained-ycsb>",
+        "readelf -WS <retained-ycsb>",
+        "objdump -s -j .tdata <retained-ycsb>"
+      ],
+      "limit": "This verifies the compiled initial level, not a capture of every thread level at every instant; no SetPerfLevel override was found in the retained YCSB Rocks adapter."
+    },
+    "boundary_reporting": "ROCKS_MEMORY at open/cleanup and ROCKS_STATE/ROCKS_PROPERTY at cleanup are present in retained run.log; these are not every-operation diagnostic dumps.",
+    "external_sampling": {
+      "cpu_io_ms": 250,
+      "rss_ms": 250,
+      "iostat_seconds": 1,
+      "time": "/usr/bin/time -v",
+      "runner": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/rocks-A.g9bTpSAW/runner.sh",
+      "lines": [
+        272,
+        273,
+        286,
+        288
+      ]
+    },
+    "retained_adapter_source": {
+      "archive": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/provenance/base-axiom-main-source.tar.zst",
+      "member": "third_party/YCSB-cpp/rocksdb/rocksdb_db.cc"
+    }
+  },
+  "splinterdb": {
+    "A": {
+      "packet": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk",
+      "command": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/ycsb -db splinterdb -threads 96 -P /home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/workload.properties -p loadthreadcount=20 -p runthreadcount=96 -p recordcount=5000000000 -p operationcount=1000000000 -p requestdistribution=zipfian -p status.interval=10 -p measurementtype=hdrhistogram -p readproportion=0.5 -p updateproportion=0.5 -p insertproportion=0 -p scanproportion=0 -p readmodifywriteproportion=0 -p minscanlength=1 -p maxscanlength=100 -p scanlengthdistribution=uniform -p splinterdb.dbpath=/dev/nvme2n1 -p splinterdb.direct=true -p splinterdb.use_log=false -p splinterdb.cache_mb=9472 -p splinterdb.disk_gb=1128 -p splinterdb.memtable_mb=512 -p splinterdb.checkpoint_mb=4352 -p splinterdb.page_kb=4 -p splinterdb.extent_kb=128 -p splinterdb.fanout=8 -p splinterdb.io_qd=256 -p splinterdb.filter_hash_bits=26 -p splinterdb.load_normal_bg=32 -p splinterdb.run_normal_bg=16 -p splinterdb.load_memtable_bg=2 -p splinterdb.run_memtable_bg=2 -p splinterdb.scan_prefetch=false -p splinterdb.open_existing=false -s -load -run",
+      "command_proof": {
+        "path": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/command.txt",
+        "sha256": "4c6d8cc74fbc1c9e45b492076b0952c0d38b4d45f76c8a086673c87343cbcc70"
+      },
+      "environment": [
+        "LC_ALL=C",
+        "LD_LIBRARY_PATH=/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk",
+        "TZ=UTC"
+      ],
+      "binary": {
+        "path": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/ycsb",
+        "sha256": "382e176cd5192a27bcaa2a44db7c095da3b234d3951d81051818be44b335095f"
+      }
+    },
+    "E": {
+      "packet": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E",
+      "command": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/ycsb -db splinterdb -threads 96 -P /home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/workload.properties -p loadthreadcount=20 -p runthreadcount=96 -p recordcount=5000000000 -p operationcount=200000000 -p requestdistribution=zipfian -p status.interval=10 -p measurementtype=hdrhistogram -p readproportion=0 -p updateproportion=0 -p insertproportion=0.05 -p scanproportion=0.95 -p readmodifywriteproportion=0 -p minscanlength=1 -p maxscanlength=100 -p scanlengthdistribution=uniform -p splinterdb.dbpath=/dev/nvme2n1 -p splinterdb.direct=true -p splinterdb.use_log=true -p splinterdb.cache_mb=6144 -p splinterdb.disk_gb=1128 -p splinterdb.memtable_mb=192 -p splinterdb.checkpoint_mb=4352 -p splinterdb.page_kb=4 -p splinterdb.extent_kb=128 -p splinterdb.fanout=8 -p splinterdb.io_qd=256 -p splinterdb.filter_hash_bits=26 -p splinterdb.load_normal_bg=32 -p splinterdb.run_normal_bg=16 -p splinterdb.load_memtable_bg=2 -p splinterdb.run_memtable_bg=2 -p splinterdb.scan_prefetch=false -p splinterdb.open_existing=false -s -load -run",
+      "command_proof": {
+        "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/command.txt",
+        "sha256": "201adbdb8f6071b00e99e442d095904a1f9788865d6ed82b42ab12fd82d13fb0"
+      },
+      "environment": [
+        "LC_ALL=C",
+        "LD_LIBRARY_PATH=/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E",
+        "TZ=UTC"
+      ],
+      "binary": {
+        "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/ycsb",
+        "sha256": "382e176cd5192a27bcaa2a44db7c095da3b234d3951d81051818be44b335095f"
+      }
+    },
+    "library_A": {
+      "path": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/libsplinterdb.so",
+      "sha256": "f78eafea0a8fa8925b62d577f750e2d2a20217f494d72f74673ee3272d7c0cfe"
+    },
+    "library_E": {
+      "path": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/libsplinterdb.so",
+      "sha256": "f78eafea0a8fa8925b62d577f750e2d2a20217f494d72f74673ee3272d7c0cfe"
+    },
+    "use_stats": {
+      "value": 1,
+      "proof": {
+        "archive": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/provenance/frozen-source.tar.gz",
+        "member": "ycsb-source/splinterdb/splinterdb_db.cc",
+        "line": 100
+      },
+      "effect": "Passed into cache/task/trunk configuration in source/src/splinterdb.c. Task statistics include timestamp reads at execution and enqueue (source/src/task.c lines 160-173 and 332-333); this is not an instrumentation-free engine."
+    },
+    "external_sampling": {
+      "cpu_io_ms": 250,
+      "iostat_seconds": 1,
+      "time": "/usr/bin/time -v",
+      "A_runner": "/home/ubuntu/axiom-splinter-matched-A-5b.20260922.way3xcfk/runner.sh",
+      "A_lines": [
+        150,
+        165
+      ],
+      "E_runner": "/home/ubuntu/axiom-splinter-96-bf-5b.20260920.hvwwdtwt/runs/E/runner.sh",
+      "E_lines": [
+        148,
+        163
+      ]
+    },
+    "configuration_caveat": "These historical A and E controls intentionally differ in memory and WAL settings; exact commands are preserved above. This record compares diagnostics, not permission to alter settings."
+  },
+  "latest_sync_rocks_tx": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/rocks-durable-tx",
+    "profile_engine_timing_instrumentation": false,
+    "statistics_object": null,
+    "statistics_object_proof": "rocksdb/db/LOG line 24; plan.json effective_configuration_must_equal also records engine_timing_instrumentation=false.",
+    "external_resource_sample_seconds": 1,
+    "transaction_progress_sample_seconds": 1,
+    "sources": [
+      "plan.json",
+      "relational_mixed_profile.json",
+      "observer-original.py"
+    ],
+    "limit": "This is the transactional benchmark, not the YCSB HDR path; do not conflate their instrumentation."
+  },
+  "unequal_diagnostics": {
+    "axiom_only_in_original_shared_runner": "runner.sh lines 255-260 set AXIOM_PHASE_TRACE=1 and 250ms internal routing/memory samplers only for the Axiom arm. Rocks had no equivalent Axiom sampler or phase trace. Current and September-specific Axiom timing/counter history is being audited separately by root/other agent.",
+    "continuous_perf": "No continuous perf recording is configured in the examined competitor launch scripts. Absence there does not establish that no separate diagnostic capture was ever made."
+  },
+  "limits": [
+    "No overhead percentage can be inferred from enabled flags alone.",
+    "Do not change the shared harness to improve one engine comparison.",
+    "This record does not claim all historical runs used the same diagnostic flags."
+  ]
+}

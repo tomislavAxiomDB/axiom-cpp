@@ -1,0 +1,27 @@
+{
+  "requested_utc": "2026-10-27T12:26:40.179319+00:00",
+  "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-control-20261027.service",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-e5b-refresh-delete-control-20261027.service",
+    "--property=WorkingDirectory=/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal",
+    "--property=StandardOutput=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/e5b/controller.log",
+    "--property=StandardError=append:/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/e5b/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/run_arm.py",
+    "e5b"
+  ],
+  "systemd": {
+    "ActiveState": "active",
+    "SubState": "running",
+    "InvocationID": "7d580919cc764464bdb3ecf732bf2d96",
+    "MainPID": "3693250"
+  },
+  "controller_pid": 3693250,
+  "controller_start_ticks": 351440197,
+  "authorization": "/mnt/ebs-archive/axiom-refresh-delete.20261027/control-proposal/authorization.json",
+  "launch_stdout": "",
+  "launch_stderr": "Running as unit: axiom-ycsb-eval-static-e5b-refresh-delete-control-20261027.service; invocation ID: 7d580919cc764464bdb3ecf732bf2d96\n"
+}

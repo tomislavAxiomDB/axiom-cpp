@@ -1,0 +1,18 @@
+{
+  "utc": "2026-10-23T06:10:37.436341+00:00",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-v32-full5b-sequence.service",
+    "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+    "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/coordinator.log",
+    "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/coordinator.log",
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/coordinator.py",
+    "run"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-ycsb-eval-static-v32-full5b-sequence.service; invocation ID: 29265d023b2340df96d2539629f78a18\n",
+  "manifest_sha256": "f1a9347b4a82ae88bba11042416410e91058d6f417b3195f18fb14d3822559af"
+}

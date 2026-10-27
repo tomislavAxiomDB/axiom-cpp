@@ -1,0 +1,97 @@
+{
+  "minimum": {
+    "september": {
+      "grant_bytes": 127401984,
+      "shards": 16,
+      "logical_bytes_per_shard": 7962624,
+      "resident_limit_per_shard": 7954944,
+      "slots_per_shard": 131072,
+      "record_directory_entries": 61,
+      "records_per_shard": 40786,
+      "records_per_set": 652576,
+      "charged_bytes": 7953528,
+      "next_record_charge": 7957632,
+      "flush_workspace_bytes": 122880
+    },
+    "current": {
+      "grant_bytes": 127401984,
+      "shards": 16,
+      "logical_bytes_per_shard": 7962624,
+      "resident_limit_per_shard": 7954944,
+      "slots_per_shard": 131072,
+      "record_directory_entries": 61,
+      "records_per_shard": 35854,
+      "records_per_set": 573664,
+      "charged_bytes": 7953816,
+      "next_record_charge": 7957944,
+      "flush_workspace_bytes": 122880
+    },
+    "restored": {
+      "grant_bytes": 143261696,
+      "shards": 16,
+      "logical_bytes_per_shard": 8953856,
+      "resident_limit_per_shard": 8945152,
+      "slots_per_shard": 131072,
+      "record_directory_entries": 69,
+      "records_per_shard": 40786,
+      "records_per_set": 652576,
+      "charged_bytes": 8944488,
+      "next_record_charge": 8948616,
+      "flush_workspace_bytes": 139264
+    }
+  },
+  "initial": {
+    "september": {
+      "grant_bytes": 382730240,
+      "shards": 32,
+      "logical_bytes_per_shard": 11960320,
+      "resident_limit_per_shard": 11948672,
+      "slots_per_shard": 262144,
+      "record_directory_entries": 92,
+      "records_per_shard": 59536,
+      "records_per_set": 1905152,
+      "charged_bytes": 11945824,
+      "next_record_charge": 11949928,
+      "flush_workspace_bytes": 372736
+    },
+    "current": {
+      "grant_bytes": 382730240,
+      "shards": 32,
+      "logical_bytes_per_shard": 11960320,
+      "resident_limit_per_shard": 11948672,
+      "slots_per_shard": 262144,
+      "record_directory_entries": 92,
+      "records_per_shard": 52757,
+      "records_per_set": 1688224,
+      "charged_bytes": 11948544,
+      "next_record_charge": 11952672,
+      "flush_workspace_bytes": 372736
+    },
+    "restored": {
+      "grant_bytes": 428998656,
+      "shards": 32,
+      "logical_bytes_per_shard": 13406208,
+      "resident_limit_per_shard": 13393152,
+      "slots_per_shard": 262144,
+      "record_directory_entries": 103,
+      "records_per_shard": 59536,
+      "records_per_set": 1905152,
+      "charged_bytes": 13392136,
+      "next_record_charge": 13396264,
+      "flush_workspace_bytes": 417792
+    }
+  },
+  "old_pipeline_bytes": 637534208,
+  "pipeline_bytes": 716308480,
+  "old_preferred_per_shard": 11960320,
+  "preferred_per_shard": 13406208,
+  "pipeline_increase_bytes": 78774272,
+  "pipeline_mib": 683.125,
+  "pipeline_increase_percent": 12.356085526315796,
+  "assumptions": [
+    "8-byte key and 134-byte encoded value, unique insert load.",
+    "16 steady load shards; 32 initial shards; five minimum generations.",
+    "Same fixed slots, record blocks, page-rounded arena and snapshot/index accounting as frozen v29.",
+    "Exact common minimum and initial preferred capacities; intermediate dynamic grants depend on run timing."
+  ]
+}

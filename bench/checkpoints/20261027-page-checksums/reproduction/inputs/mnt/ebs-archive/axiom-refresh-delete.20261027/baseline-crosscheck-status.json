@@ -1,0 +1,33 @@
+{
+  "steps": [
+    {
+      "name": "build-baseline-crosscheck",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-build",
+        "-j8",
+        "--target",
+        "test_database_delete",
+        "test_database_range_delete",
+        "test_trl_widen_batch_routes"
+      ],
+      "returncode": 0,
+      "seconds": 16.815636043902487
+    },
+    {
+      "name": "baseline-crosscheck",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(database_delete|database_range_delete|database_range_delete_coalesced|database_range_delete_fused|trl_widen_batch_routes)$"
+      ],
+      "returncode": 8,
+      "seconds": 2.046001784969121
+    }
+  ],
+  "state": "COMPLETED",
+  "current": "baseline-crosscheck"
+}

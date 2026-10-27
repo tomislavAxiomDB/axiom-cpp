@@ -1,0 +1,45 @@
+{
+  "state": "PREPARED_NOT_SELECTED",
+  "automatic_advancement": false,
+  "files": {
+    "a5b/plan.json": "d9aea36e10fd1d269b66302f61568ae97b3461d2da588d6931263c5da4f0b17a",
+    "a5b/workload.properties": "ba19cb9c4636e8c0101e8156825c686231106ea0c93e18362b56dca1b41da268",
+    "plan.json": "4dbbbea4f91baab38f3853358ee3a9a77c1daadb8067f499fe3829ac83d8a021",
+    "derivation-inputs.json": "3b144e0d3af2cf086abab99055e1178bd1e2cb407fb92f0280128d85042178d5",
+    "frozen.py": "888cd727fcd3da53f6f50ce4244e77a900d8a7aa3d2d66ed7ac8b198cf47ae9a",
+    "stage_guard.py": "b83fdcbff9be45b0692c6e8a75848884bde21166729ac9902ab5e51345e1d238",
+    "run_arm.py": "42c1eeead8810a6ef858185d534a8188c1b065126b8d334e7a228c6699992875",
+    "preflight-budget-2x.gdb": "9cc0c52ca6e56d6675a3261b3398bd9846335be2f96511b07002209481ce5e21",
+    "test_staging.py": "e455c833f93f4eefc3924e90f0e0b251d197f1c66a28256120b09e4112927c81",
+    "staging-tests.json": "140032a8aada52c830465dc7c950a92a636e0ad5f7bbd8ccd0864094c927ee04",
+    "command.diff": "137bee7080c1fa972562cf2586cdc21057c2b14277c3d640d5011acbc03f5f9e",
+    "launch-command.json": "72d9a8e9c38a1dd548888a28e722457acfefa58bfb7d8ec2f7bee66f51351bf9",
+    "staging-review.json": "4ef1fbab4d520a6d64619be74578a4451b13f0d82bde1ef95a5c2dafee5d5129"
+  },
+  "inherited_full5b_manifest_sha256": "f1a9347b4a82ae88bba11042416410e91058d6f417b3195f18fb14d3822559af",
+  "prior_P33_manifest_sha256": "77b9fc3c60edb50b2c9ca5caed3521e45f7b8152b11a1b236dbb0eda1e156065",
+  "mutable_runtime_outputs": [
+    "execution-selection.json",
+    "a5b runtime outputs"
+  ],
+  "parameter_changes": {
+    "axiom.memtable_pipeline_budget_bytes": [
+      637534208,
+      1275068416
+    ],
+    "axiom.memtable_bytes": [
+      11960320,
+      23920640
+    ]
+  },
+  "not_executed": [
+    "build",
+    "benchmark",
+    "native test",
+    "GDB inferior",
+    "device access",
+    "launch",
+    "stop",
+    "pause"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "utc": "2026-10-22T18:40:42.821521+00:00",
+  "scope": "User requested careful explanation of why record-copy overhead was introduced and whether necessary. Review only; no engine edit or replacement run.",
+  "introduced_by": "4784b2451a00eb534167881473b6241c36b9b7e9 (2026-10-06): typed per-record sequence/type format, snapshots/deletions. Existing whole-record fallback used when input/output formats or sequence bases differ.",
+  "later_extension": "7b391e8c (2026-10-07): transformed values from merge/filter hooks explicitly cannot reuse original encoded record.",
+  "necessary": [
+    "Preserve absolute sequence and record type; decode uses run.record_base_seq + encoded delta.",
+    "Re-encode metadata when format/base differs, and metadata/payload when hooks transform a value.",
+    "Retain existing output page headers, padding, fences, version-group continuation, durable publication and reader advance order."
+  ],
+  "unnecessary": "Assembling an entire record in kv_buf_res before copying it to output pages. Key/value can be copied directly from their existing owners, with a small encoded header on stack.",
+  "ownership_evidence": [
+    "RunCursor::Advance is the reader-advance boundary; emit_version fully consumes its source before subsequent Advance.",
+    "SortedRunReader::NextView keeps read_buffer bytes valid until the next Next/NextView/Open/Close; asynchronous spare prefetch cannot invalidate the current view.",
+    "Cross-refill records already own fallback_key/fallback_value; compaction need not rebuild a second whole-record buffer.",
+    "Merged/filtered values remain owned through synchronous emit_version; reset/reuse occurs afterwards.",
+    "AsyncPageWriter queues its own aligned output_buffer, never input slices. Acquire/Submit/Drain need not change."
+  ],
+  "existing_equivalent": "src/flush.cpp:906 already writes five slices: padding, key-length header, key, metadata, value. Compaction has the corresponding slice-driven page writer but currently two slices: padding + flattened record.",
+  "limits": [
+    "28.6% sampled partition CPU is all record emission, not the removable-copy fraction. No exact end-to-end speedup prediction.",
+    "This review does not establish why v25 unchanged worker implementations cost more CPU than v24."
+  ],
+  "next_if_authorized": "Preserve direct encoded-copy path when eligible; replace compaction fallback with header/key/metadata/value slices using existing page loop; verify sequence rebasing, snapshots, deletes, merge/filter values, empty fields, page/chunk/SST boundaries, reader lifetime and reopen. Do not change disk format or resource settings."
+}

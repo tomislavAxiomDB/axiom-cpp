@@ -1,0 +1,25 @@
+{
+  "utc": "2026-10-23T07:49:18.343923+00:00",
+  "state": "PASS",
+  "active_execution_owner": "/root/tx_wal_replay",
+  "delegated_scope": "Execute E, assess native/reopen/archive/retirement and performance; if accepted execute original synchronous TX through final validation and retirement. Root will not duplicate. Parent B-F remain PAUSED.",
+  "sealed_manifest_sha256": "15bdbecc982bcce03ad338384ce6064b1a589aeae15544a71f353a9408888224",
+  "checks": [
+    "Exact E plan and original synchronous TX plan validated",
+    "All sealed and inherited hashes and frozen binary identities validated",
+    "A acceptance, native/reopen PASS, archive and retirement, permissions and inactive identities validated",
+    "Only approved aggregate and per-shard memory capacities differ from controls"
+  ],
+  "approved_capacity_delta_bytes": {
+    "aggregate": [
+      637534208,
+      1275068416
+    ],
+    "per_shard": [
+      11960320,
+      23920640
+    ]
+  },
+  "wal_wording_clarification": "The sealed configuration-diff.json phrase WAL OFF for E and original synchronous TX is imprecise prose. Actual E uses WAL off; TX uses WAL on, transaction_sync=true and --durability sync. No WAL setting was changed.",
+  "no_source_build_optimization_capture_or_control_run_changes": true
+}

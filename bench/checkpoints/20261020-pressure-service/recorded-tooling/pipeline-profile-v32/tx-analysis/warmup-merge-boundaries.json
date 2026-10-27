@@ -1,0 +1,3241 @@
+{
+  "candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx",
+    "latest_phase_marker_ns": 3143648515703000,
+    "mixed_begin": {
+      "begin_monotonic_ns": 3142999536631823,
+      "callers": 96,
+      "event": "mixed-begin",
+      "measurement_end_monotonic_ns": 3145399536631823,
+      "process_io": {
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1026604113920,
+        "process_write_bytes": 901046468608
+      },
+      "read_service": {
+        "get_device_ns": 783055115,
+        "get_device_ops": 10202,
+        "scan_device_ns": 0,
+        "scan_device_ops": 0,
+        "wal": {
+          "busy": false,
+          "completed_blocks": 3109620,
+          "completions": 25181,
+          "covered_before": 999561142,
+          "durable_cells": 999562805,
+          "enqueued_cells": 999562805,
+          "errors": 0,
+          "peak_active_writers": 4,
+          "pipeline_errors": 0,
+          "requested_cells": 0,
+          "requests": 25181,
+          "submitted_blocks": 3109620
+        }
+      },
+      "warmup_end_monotonic_ns": 3143599536631823
+    },
+    "completed_jobs": 376,
+    "completed_missing_retirement_timestamp": 0,
+    "active_jobs": 1,
+    "bottom_births": {
+      "3": {
+        "source_tier": 2,
+        "destination_tier": 3,
+        "source_runs_at_birth": 2,
+        "birth_line": 3505,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=2 new-tier=3 source-runs=2 concurrent-merges=0 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      },
+      "4": {
+        "source_tier": 3,
+        "destination_tier": 4,
+        "source_runs_at_birth": 2,
+        "birth_line": 28992,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=3 new-tier=4 source-runs=2 concurrent-merges=1 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      },
+      "5": {
+        "source_tier": 4,
+        "destination_tier": 5,
+        "source_runs_at_birth": 2,
+        "birth_line": 64819,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=4 new-tier=5 source-runs=2 concurrent-merges=0 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      }
+    },
+    "phases": {
+      "pre_mixed": {
+        "begin_ns": 0,
+        "end_ns": 3142999536631823,
+        "by_destination_tier": {
+          "1": {
+            "jobs": 184,
+            "input_bytes": 141463801856,
+            "known_output_records": 887701745,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 85.00000000000003,
+            "missing_elapsed_jobs": 3
+          },
+          "2": {
+            "jobs": 26,
+            "input_bytes": 149914464256,
+            "known_output_records": 940496857,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 68.94,
+            "missing_elapsed_jobs": 0
+          },
+          "3": {
+            "jobs": 5,
+            "input_bytes": 133236473856,
+            "known_output_records": 825320328,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 54.76,
+            "missing_elapsed_jobs": 0
+          },
+          "4": {
+            "jobs": 1,
+            "input_bytes": 53713715200,
+            "known_output_records": 328410291,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 23.97,
+            "missing_elapsed_jobs": 0
+          }
+        },
+        "large_completed_jobs": [
+          {
+            "out": "bucket-48",
+            "plan_line": 12586,
+            "completion_line": 13509,
+            "destination_tier": 3,
+            "input_bytes": 28077879296,
+            "input_record_count": 174554142,
+            "output_records": 174554142,
+            "confirmed_input_ids": [
+              "bucket-49",
+              "bucket-40",
+              "bucket-41",
+              "bucket-43",
+              "bucket-42"
+            ],
+            "producer_begin_ns": 3142766643245000,
+            "producer_complete_ns": 3142777880057000,
+            "retired_ns": 3142778553979000,
+            "total_seconds": 12.01,
+            "producer_begin_relative_mixed_seconds": -232.893386823,
+            "retired_relative_mixed_seconds": -220.982652823,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-49",
+                "plan_line": 3512,
+                "completion_line": 4048,
+                "output_records": 39232723,
+                "prior_merge_input_bytes": 6253572096,
+                "tier": 3
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 4055,
+                "completion_line": 4275,
+                "output_records": 19093700,
+                "prior_merge_input_bytes": 3043631104,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 5655,
+                "completion_line": 6285,
+                "output_records": 39297515,
+                "prior_merge_input_bytes": 6264037376,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 7869,
+                "completion_line": 8434,
+                "output_records": 38187322,
+                "prior_merge_input_bytes": 6086946816,
+                "tier": 2
+              },
+              {
+                "out": "bucket-42",
+                "plan_line": 10125,
+                "completion_line": 10684,
+                "output_records": 38742882,
+                "prior_merge_input_bytes": 6175502336,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-49",
+            "plan_line": 20085,
+            "completion_line": 21400,
+            "destination_tier": 3,
+            "input_bytes": 24884269056,
+            "input_record_count": 153856149,
+            "output_records": 153856149,
+            "confirmed_input_ids": [
+              "bucket-42",
+              "bucket-43",
+              "bucket-41",
+              "bucket-40"
+            ],
+            "producer_begin_ns": 3142804766933000,
+            "producer_complete_ns": 3142815554841000,
+            "retired_ns": 3142815963871000,
+            "total_seconds": 11.43,
+            "producer_begin_relative_mixed_seconds": -194.769698823,
+            "retired_relative_mixed_seconds": -183.572760823,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-42",
+                "plan_line": 13514,
+                "completion_line": 13582,
+                "output_records": 37628520,
+                "prior_merge_input_bytes": 5998092288,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 14911,
+                "completion_line": 15567,
+                "output_records": 39852785,
+                "prior_merge_input_bytes": 6352506880,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 17179,
+                "completion_line": 17745,
+                "output_records": 38746463,
+                "prior_merge_input_bytes": 6176108544,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 19420,
+                "completion_line": 19900,
+                "output_records": 37628381,
+                "prior_merge_input_bytes": 5997985792,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-57",
+            "plan_line": 29142,
+            "completion_line": 31435,
+            "destination_tier": 4,
+            "input_bytes": 53713715200,
+            "input_record_count": 328410291,
+            "output_records": 328410291,
+            "confirmed_input_ids": [
+              "bucket-48",
+              "bucket-49"
+            ],
+            "producer_begin_ns": 3142844916477000,
+            "producer_complete_ns": 3142867831813000,
+            "retired_ns": 3142868514410000,
+            "total_seconds": 23.97,
+            "producer_begin_relative_mixed_seconds": -154.620154823,
+            "retired_relative_mixed_seconds": -131.022221823,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-48",
+                "plan_line": 12586,
+                "completion_line": 13509,
+                "output_records": 174554142,
+                "prior_merge_input_bytes": 28077879296,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 20085,
+                "completion_line": 21400,
+                "output_records": 153856149,
+                "prior_merge_input_bytes": 24884269056,
+                "tier": 3
+              }
+            ]
+          },
+          {
+            "out": "bucket-49",
+            "plan_line": 31472,
+            "completion_line": 31986,
+            "destination_tier": 3,
+            "input_bytes": 24938184704,
+            "input_record_count": 153859672,
+            "output_records": 153859672,
+            "confirmed_input_ids": [
+              "bucket-40",
+              "bucket-41",
+              "bucket-43",
+              "bucket-42"
+            ],
+            "producer_begin_ns": 3142868616087000,
+            "producer_complete_ns": 3142877777046000,
+            "retired_ns": 3142878048167000,
+            "total_seconds": 9.52,
+            "producer_begin_relative_mixed_seconds": -130.920544823,
+            "retired_relative_mixed_seconds": -121.488464823,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-40",
+                "plan_line": 21820,
+                "completion_line": 22429,
+                "output_records": 39301732,
+                "prior_merge_input_bytes": 6264553472,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 24040,
+                "completion_line": 24689,
+                "output_records": 38186837,
+                "prior_merge_input_bytes": 6086983680,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 26310,
+                "completion_line": 26831,
+                "output_records": 38187133,
+                "prior_merge_input_bytes": 6086967296,
+                "tier": 2
+              },
+              {
+                "out": "bucket-42",
+                "plan_line": 28520,
+                "completion_line": 28988,
+                "output_records": 38183970,
+                "prior_merge_input_bytes": 6086496256,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-48",
+            "plan_line": 46884,
+            "completion_line": 47912,
+            "destination_tier": 3,
+            "input_bytes": 49082568704,
+            "input_record_count": 303817642,
+            "output_records": 303817642,
+            "confirmed_input_ids": [
+              "bucket-42",
+              "bucket-43",
+              "bucket-41",
+              "bucket-40",
+              "bucket-47",
+              "bucket-46",
+              "bucket-45",
+              "bucket-37",
+              "bucket-36",
+              "bucket-32",
+              "bucket-33",
+              "bucket-34",
+              "bucket-35",
+              "bucket-39",
+              "bucket-38"
+            ],
+            "producer_begin_ns": 3142933088439000,
+            "producer_complete_ns": 3142951193388000,
+            "retired_ns": 3142951837759000,
+            "total_seconds": 19.0,
+            "producer_begin_relative_mixed_seconds": -66.448192823,
+            "retired_relative_mixed_seconds": -47.698872823,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-42",
+                "plan_line": 31991,
+                "completion_line": 32058,
+                "output_records": 39853454,
+                "prior_merge_input_bytes": 6352969728,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 33291,
+                "completion_line": 33864,
+                "output_records": 38742997,
+                "prior_merge_input_bytes": 6175584256,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 35566,
+                "completion_line": 36081,
+                "output_records": 37630597,
+                "prior_merge_input_bytes": 5998288896,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 37736,
+                "completion_line": 38230,
+                "output_records": 37078253,
+                "prior_merge_input_bytes": 5910306816,
+                "tier": 2
+              },
+              {
+                "out": "bucket-47",
+                "plan_line": 39933,
+                "completion_line": 40383,
+                "output_records": 37631603,
+                "prior_merge_input_bytes": 5998419968,
+                "tier": 2
+              },
+              {
+                "out": "bucket-46",
+                "plan_line": 42127,
+                "completion_line": 42571,
+                "output_records": 37627951,
+                "prior_merge_input_bytes": 5997899776,
+                "tier": 2
+              },
+              {
+                "out": "bucket-45",
+                "plan_line": 44345,
+                "completion_line": 44808,
+                "output_records": 37072425,
+                "prior_merge_input_bytes": 5909377024,
+                "tier": 2
+              },
+              {
+                "out": "bucket-37",
+                "plan_line": 44813,
+                "completion_line": 44935,
+                "output_records": 4356643,
+                "prior_merge_input_bytes": 694247424,
+                "tier": 1
+              },
+              {
+                "out": "bucket-36",
+                "plan_line": 44941,
+                "completion_line": 45044,
+                "output_records": 4353637,
+                "prior_merge_input_bytes": 693854208,
+                "tier": 1
+              },
+              {
+                "out": "bucket-32",
+                "plan_line": 45203,
+                "completion_line": 45337,
+                "output_records": 4912227,
+                "prior_merge_input_bytes": 782716928,
+                "tier": 1
+              },
+              {
+                "out": "bucket-33",
+                "plan_line": 45499,
+                "completion_line": 45633,
+                "output_records": 4912114,
+                "prior_merge_input_bytes": 782823424,
+                "tier": 1
+              },
+              {
+                "out": "bucket-34",
+                "plan_line": 45798,
+                "completion_line": 45878,
+                "output_records": 4915002,
+                "prior_merge_input_bytes": 783314944,
+                "tier": 1
+              },
+              {
+                "out": "bucket-35",
+                "plan_line": 46052,
+                "completion_line": 46184,
+                "output_records": 4909129,
+                "prior_merge_input_bytes": 782286848,
+                "tier": 1
+              },
+              {
+                "out": "bucket-39",
+                "plan_line": 46318,
+                "completion_line": 46448,
+                "output_records": 4912481,
+                "prior_merge_input_bytes": 782798848,
+                "tier": 1
+              },
+              {
+                "out": "bucket-38",
+                "plan_line": 46577,
+                "completion_line": 46743,
+                "output_records": 4909129,
+                "prior_merge_input_bytes": 782356480,
+                "tier": 1
+              }
+            ]
+          }
+        ],
+        "jobs_crossing_end": [],
+        "reconstructed_disk_runs_excluding_L0": [
+          {
+            "out": "bucket-57",
+            "destination_tier": 4,
+            "output_records": 328410291,
+            "retired_ns": 3142868514410000
+          },
+          {
+            "out": "bucket-49",
+            "destination_tier": 3,
+            "output_records": 153859672,
+            "retired_ns": 3142878048167000
+          },
+          {
+            "out": "bucket-48",
+            "destination_tier": 3,
+            "output_records": 303817642,
+            "retired_ns": 3142951837759000
+          },
+          {
+            "out": "bucket-45",
+            "destination_tier": 2,
+            "output_records": 39298281,
+            "retired_ns": 3142959226766000
+          },
+          {
+            "out": "bucket-46",
+            "destination_tier": 2,
+            "output_records": 38183757,
+            "retired_ns": 3142967913326000
+          },
+          {
+            "out": "bucket-47",
+            "destination_tier": 2,
+            "output_records": 38180775,
+            "retired_ns": 3142976017328000
+          },
+          {
+            "out": "bucket-40",
+            "destination_tier": 2,
+            "output_records": 38742764,
+            "retired_ns": 3142984513477000
+          },
+          {
+            "out": "bucket-41",
+            "destination_tier": 2,
+            "output_records": 38184037,
+            "retired_ns": 3142992923251000
+          },
+          {
+            "out": "bucket-36",
+            "destination_tier": 1,
+            "output_records": 5479852,
+            "retired_ns": 3142993360366000
+          },
+          {
+            "out": "bucket-32",
+            "destination_tier": 1,
+            "output_records": 4951122,
+            "retired_ns": 3142994391382000
+          },
+          {
+            "out": "bucket-33",
+            "destination_tier": 1,
+            "output_records": 6569502,
+            "retired_ns": 3142996769890000
+          }
+        ],
+        "reconstructed_run_counts_excluding_L0": {
+          "4": 1,
+          "3": 2,
+          "2": 5,
+          "1": 3
+        }
+      },
+      "warmup": {
+        "begin_ns": 3142999536631823,
+        "end_ns": 3143599536631823,
+        "by_destination_tier": {
+          "1": {
+            "jobs": 86,
+            "input_bytes": 78325534720,
+            "known_output_records": 368562224,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 41.28,
+            "missing_elapsed_jobs": 0
+          },
+          "3": {
+            "jobs": 25,
+            "input_bytes": 82389770240,
+            "known_output_records": 492517491,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 40.33999999999999,
+            "missing_elapsed_jobs": 0
+          },
+          "4": {
+            "jobs": 9,
+            "input_bytes": 152443174912,
+            "known_output_records": 917248650,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 64.19,
+            "missing_elapsed_jobs": 0
+          },
+          "2": {
+            "jobs": 26,
+            "input_bytes": 36602052608,
+            "known_output_records": 209647916,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 18.919999999999998,
+            "missing_elapsed_jobs": 0
+          },
+          "5": {
+            "jobs": 2,
+            "input_bytes": 181448327168,
+            "known_output_records": 1105239098,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 68.15,
+            "missing_elapsed_jobs": 0
+          }
+        },
+        "large_completed_jobs": [
+          {
+            "out": "bucket-51",
+            "plan_line": 59263,
+            "completion_line": 59883,
+            "destination_tier": 3,
+            "input_bytes": 34583097344,
+            "input_record_count": 213848216,
+            "output_records": 213824833,
+            "confirmed_input_ids": [
+              "bucket-45",
+              "bucket-46",
+              "bucket-47",
+              "bucket-40",
+              "bucket-41",
+              "bucket-36",
+              "bucket-32",
+              "bucket-33",
+              "bucket-34"
+            ],
+            "producer_begin_ns": 3143002758673000,
+            "producer_complete_ns": 3143016681310000,
+            "retired_ns": 3143017685838000,
+            "total_seconds": 15.21,
+            "producer_begin_relative_mixed_seconds": 3.222041177,
+            "retired_relative_mixed_seconds": 18.149206177,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-45",
+                "plan_line": 49115,
+                "completion_line": 49706,
+                "output_records": 39298281,
+                "prior_merge_input_bytes": 6264164352,
+                "tier": 2
+              },
+              {
+                "out": "bucket-46",
+                "plan_line": 51410,
+                "completion_line": 52011,
+                "output_records": 38183757,
+                "prior_merge_input_bytes": 6086483968,
+                "tier": 2
+              },
+              {
+                "out": "bucket-47",
+                "plan_line": 53617,
+                "completion_line": 54141,
+                "output_records": 38180775,
+                "prior_merge_input_bytes": 6086131712,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 55864,
+                "completion_line": 56441,
+                "output_records": 38742764,
+                "prior_merge_input_bytes": 6175535104,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 58075,
+                "completion_line": 58402,
+                "output_records": 38184037,
+                "prior_merge_input_bytes": 6086545408,
+                "tier": 2
+              },
+              {
+                "out": "bucket-36",
+                "plan_line": 58419,
+                "completion_line": 58550,
+                "output_records": 5479852,
+                "prior_merge_input_bytes": 873267200,
+                "tier": 1
+              },
+              {
+                "out": "bucket-32",
+                "plan_line": 58646,
+                "completion_line": 58724,
+                "output_records": 4951122,
+                "prior_merge_input_bytes": 788996096,
+                "tier": 1
+              },
+              {
+                "out": "bucket-33",
+                "plan_line": 58914,
+                "completion_line": 58980,
+                "output_records": 6569502,
+                "prior_merge_input_bytes": 1046917120,
+                "tier": 1
+              },
+              {
+                "out": "bucket-34",
+                "plan_line": 59196,
+                "completion_line": 59243,
+                "output_records": 4258126,
+                "prior_merge_input_bytes": 707092480,
+                "tier": 1
+              }
+            ]
+          },
+          {
+            "out": "bucket-56",
+            "plan_line": 60013,
+            "completion_line": 61199,
+            "destination_tier": 4,
+            "input_bytes": 110194008064,
+            "input_record_count": 671502147,
+            "output_records": 671451579,
+            "confirmed_input_ids": [
+              "bucket-49",
+              "bucket-48",
+              "bucket-51"
+            ],
+            "producer_begin_ns": 3143019023721000,
+            "producer_complete_ns": 3143062001827000,
+            "retired_ns": 3143063615624000,
+            "total_seconds": 45.01,
+            "producer_begin_relative_mixed_seconds": 19.487089177,
+            "retired_relative_mixed_seconds": 64.078992177,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-49",
+                "plan_line": 31472,
+                "completion_line": 31986,
+                "output_records": 153859672,
+                "prior_merge_input_bytes": 24938184704,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 46884,
+                "completion_line": 47912,
+                "output_records": 303817642,
+                "prior_merge_input_bytes": 49082568704,
+                "tier": 3
+              },
+              {
+                "out": "bucket-51",
+                "plan_line": 59263,
+                "completion_line": 59883,
+                "output_records": 213824833,
+                "prior_merge_input_bytes": 34583097344,
+                "tier": 3
+              }
+            ]
+          },
+          {
+            "out": "bucket-65",
+            "plan_line": 64821,
+            "completion_line": 65874,
+            "destination_tier": 5,
+            "input_bytes": 163995492352,
+            "input_record_count": 999861870,
+            "output_records": 999825574,
+            "confirmed_input_ids": [
+              "bucket-57",
+              "bucket-56"
+            ],
+            "producer_begin_ns": 3143119490392000,
+            "producer_complete_ns": 3143178110489000,
+            "retired_ns": 3143180356484000,
+            "total_seconds": 61.27,
+            "producer_begin_relative_mixed_seconds": 119.953760177,
+            "retired_relative_mixed_seconds": 180.819852177,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-57",
+                "plan_line": 29142,
+                "completion_line": 31435,
+                "output_records": 328410291,
+                "prior_merge_input_bytes": 53713715200,
+                "tier": 4
+              },
+              {
+                "out": "bucket-56",
+                "plan_line": 60013,
+                "completion_line": 61199,
+                "output_records": 671451579,
+                "prior_merge_input_bytes": 110194008064,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-64",
+            "plan_line": 80012,
+            "completion_line": 80232,
+            "destination_tier": 5,
+            "input_bytes": 17452834816,
+            "input_record_count": 108365764,
+            "output_records": 105413524,
+            "confirmed_input_ids": [
+              "bucket-56",
+              "bucket-57",
+              "bucket-59",
+              "bucket-58"
+            ],
+            "producer_begin_ns": 3143411416704000,
+            "producer_complete_ns": 3143417246044000,
+            "retired_ns": 3143418242979000,
+            "total_seconds": 6.88,
+            "producer_begin_relative_mixed_seconds": 411.880072177,
+            "retired_relative_mixed_seconds": 418.706347177,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-56",
+                "plan_line": 65996,
+                "completion_line": 66185,
+                "output_records": 54813248,
+                "prior_merge_input_bytes": 9108873216,
+                "tier": 4
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 68400,
+                "completion_line": 68505,
+                "output_records": 24612826,
+                "prior_merge_input_bytes": 4185522176,
+                "tier": 4
+              },
+              {
+                "out": "bucket-59",
+                "plan_line": 69822,
+                "completion_line": 69910,
+                "output_records": 14266719,
+                "prior_merge_input_bytes": 2405183488,
+                "tier": 4
+              },
+              {
+                "out": "bucket-58",
+                "plan_line": 71290,
+                "completion_line": 71349,
+                "output_records": 14672971,
+                "prior_merge_input_bytes": 2480840704,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-58",
+            "plan_line": 80238,
+            "completion_line": 80443,
+            "destination_tier": 4,
+            "input_bytes": 14517813248,
+            "input_record_count": 91100295,
+            "output_records": 82175477,
+            "confirmed_input_ids": [
+              "bucket-49",
+              "bucket-50",
+              "bucket-48",
+              "bucket-51",
+              "bucket-55",
+              "bucket-54",
+              "bucket-53",
+              "bucket-52"
+            ],
+            "producer_begin_ns": 3143418586143000,
+            "producer_complete_ns": 3143424557042000,
+            "retired_ns": 3143424801925000,
+            "total_seconds": 6.39,
+            "producer_begin_relative_mixed_seconds": 419.049511177,
+            "retired_relative_mixed_seconds": 425.265293177,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-49",
+                "plan_line": 72354,
+                "completion_line": 72409,
+                "output_records": 11238184,
+                "prior_merge_input_bytes": 1935118336,
+                "tier": 3
+              },
+              {
+                "out": "bucket-50",
+                "plan_line": 73420,
+                "completion_line": 73475,
+                "output_records": 11287389,
+                "prior_merge_input_bytes": 1946435584,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 74490,
+                "completion_line": 74545,
+                "output_records": 11334261,
+                "prior_merge_input_bytes": 1956380672,
+                "tier": 3
+              },
+              {
+                "out": "bucket-51",
+                "plan_line": 75564,
+                "completion_line": 75619,
+                "output_records": 11371865,
+                "prior_merge_input_bytes": 1964892160,
+                "tier": 3
+              },
+              {
+                "out": "bucket-55",
+                "plan_line": 76629,
+                "completion_line": 76684,
+                "output_records": 11406628,
+                "prior_merge_input_bytes": 1972977664,
+                "tier": 3
+              },
+              {
+                "out": "bucket-54",
+                "plan_line": 77688,
+                "completion_line": 77743,
+                "output_records": 11447317,
+                "prior_merge_input_bytes": 1981132800,
+                "tier": 3
+              },
+              {
+                "out": "bucket-53",
+                "plan_line": 78753,
+                "completion_line": 78808,
+                "output_records": 11490561,
+                "prior_merge_input_bytes": 1989898240,
+                "tier": 3
+              },
+              {
+                "out": "bucket-52",
+                "plan_line": 79952,
+                "completion_line": 80007,
+                "output_records": 11524090,
+                "prior_merge_input_bytes": 1996800000,
+                "tier": 3
+              }
+            ]
+          }
+        ],
+        "jobs_crossing_end": [
+          {
+            "out": "bucket-51",
+            "plan_line": 90910,
+            "destination_tier": 3,
+            "input_bytes": 2083155968,
+            "producer_begin_ns": 3143598486961000,
+            "known_retired_ns": 3143599569478000
+          }
+        ],
+        "reconstructed_disk_runs_excluding_L0": [
+          {
+            "out": "bucket-65",
+            "destination_tier": 5,
+            "output_records": 999825574,
+            "retired_ns": 3143180356484000
+          },
+          {
+            "out": "bucket-64",
+            "destination_tier": 5,
+            "output_records": 105413524,
+            "retired_ns": 3143418242979000
+          },
+          {
+            "out": "bucket-58",
+            "destination_tier": 4,
+            "output_records": 82175477,
+            "retired_ns": 3143424801925000
+          },
+          {
+            "out": "bucket-59",
+            "destination_tier": 4,
+            "output_records": 25231290,
+            "retired_ns": 3143462373392000
+          },
+          {
+            "out": "bucket-57",
+            "destination_tier": 4,
+            "output_records": 14827841,
+            "retired_ns": 3143485014533000
+          },
+          {
+            "out": "bucket-56",
+            "destination_tier": 4,
+            "output_records": 15196699,
+            "retired_ns": 3143509016303000
+          },
+          {
+            "out": "bucket-53",
+            "destination_tier": 3,
+            "output_records": 11707788,
+            "retired_ns": 3143526701036000
+          },
+          {
+            "out": "bucket-52",
+            "destination_tier": 3,
+            "output_records": 11733522,
+            "retired_ns": 3143544520559000
+          },
+          {
+            "out": "bucket-54",
+            "destination_tier": 3,
+            "output_records": 11771003,
+            "retired_ns": 3143562675683000
+          },
+          {
+            "out": "bucket-55",
+            "destination_tier": 3,
+            "output_records": 11797819,
+            "retired_ns": 3143581043736000
+          },
+          {
+            "out": "bucket-41",
+            "destination_tier": 2,
+            "output_records": 8181776,
+            "retired_ns": 3143592800436000
+          },
+          {
+            "out": "bucket-32",
+            "destination_tier": 1,
+            "output_records": 4654285,
+            "retired_ns": 3143598085973000
+          }
+        ],
+        "reconstructed_run_counts_excluding_L0": {
+          "5": 2,
+          "4": 4,
+          "3": 4,
+          "2": 1,
+          "1": 1
+        }
+      },
+      "measurement_so_far": {
+        "begin_ns": 3143599536631823,
+        "end_ns": 3143648515703000,
+        "by_destination_tier": {
+          "3": {
+            "jobs": 3,
+            "input_bytes": 6201233408,
+            "known_output_records": 35534699,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 3.37,
+            "missing_elapsed_jobs": 0
+          },
+          "1": {
+            "jobs": 7,
+            "input_bytes": 6416257024,
+            "known_output_records": 31875362,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 3.17,
+            "missing_elapsed_jobs": 0
+          },
+          "2": {
+            "jobs": 2,
+            "input_bytes": 2860429312,
+            "known_output_records": 16425823,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 1.49,
+            "missing_elapsed_jobs": 0
+          }
+        },
+        "large_completed_jobs": [],
+        "jobs_crossing_end": [
+          {
+            "out": "bucket-63",
+            "plan_line": 93960,
+            "destination_tier": 4,
+            "input_bytes": 15588229120,
+            "producer_begin_ns": 3143648331065000,
+            "known_retired_ns": null
+          }
+        ],
+        "reconstructed_disk_runs_excluding_L0": [
+          {
+            "out": "bucket-65",
+            "destination_tier": 5,
+            "output_records": 999825574,
+            "retired_ns": 3143180356484000
+          },
+          {
+            "out": "bucket-64",
+            "destination_tier": 5,
+            "output_records": 105413524,
+            "retired_ns": 3143418242979000
+          },
+          {
+            "out": "bucket-58",
+            "destination_tier": 4,
+            "output_records": 82175477,
+            "retired_ns": 3143424801925000
+          },
+          {
+            "out": "bucket-59",
+            "destination_tier": 4,
+            "output_records": 25231290,
+            "retired_ns": 3143462373392000
+          },
+          {
+            "out": "bucket-57",
+            "destination_tier": 4,
+            "output_records": 14827841,
+            "retired_ns": 3143485014533000
+          },
+          {
+            "out": "bucket-56",
+            "destination_tier": 4,
+            "output_records": 15196699,
+            "retired_ns": 3143509016303000
+          },
+          {
+            "out": "bucket-53",
+            "destination_tier": 3,
+            "output_records": 11707788,
+            "retired_ns": 3143526701036000
+          },
+          {
+            "out": "bucket-52",
+            "destination_tier": 3,
+            "output_records": 11733522,
+            "retired_ns": 3143544520559000
+          },
+          {
+            "out": "bucket-54",
+            "destination_tier": 3,
+            "output_records": 11771003,
+            "retired_ns": 3143562675683000
+          },
+          {
+            "out": "bucket-55",
+            "destination_tier": 3,
+            "output_records": 11797819,
+            "retired_ns": 3143581043736000
+          },
+          {
+            "out": "bucket-51",
+            "destination_tier": 3,
+            "output_records": 11818506,
+            "retired_ns": 3143599569478000
+          },
+          {
+            "out": "bucket-48",
+            "destination_tier": 3,
+            "output_records": 11849253,
+            "retired_ns": 3143618172515000
+          },
+          {
+            "out": "bucket-50",
+            "destination_tier": 3,
+            "output_records": 11866940,
+            "retired_ns": 3143637179568000
+          },
+          {
+            "out": "bucket-32",
+            "destination_tier": 1,
+            "output_records": 4676747,
+            "retired_ns": 3143643184143000
+          }
+        ],
+        "reconstructed_run_counts_excluding_L0": {
+          "5": 2,
+          "4": 4,
+          "3": 7,
+          "1": 1
+        }
+      }
+    },
+    "large_job_threshold_bytes": 10737418240
+  },
+  "baseline": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23",
+    "latest_phase_marker_ns": 3070233054911000,
+    "mixed_begin": {
+      "begin_monotonic_ns": 3067736108061152,
+      "callers": 96,
+      "event": "mixed-begin",
+      "measurement_end_monotonic_ns": 3070136108061152,
+      "process_io": {
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1112542199808,
+        "process_write_bytes": 947150376960
+      },
+      "read_service": {
+        "get_device_ns": 1032669147,
+        "get_device_ops": 10149,
+        "scan_device_ns": 0,
+        "scan_device_ops": 0,
+        "wal": {
+          "busy": false,
+          "completed_blocks": 3115939,
+          "completions": 30233,
+          "covered_before": 999561142,
+          "durable_cells": 999562790,
+          "enqueued_cells": 999562790,
+          "errors": 0,
+          "peak_active_writers": 4,
+          "pipeline_errors": 0,
+          "requested_cells": 0,
+          "requests": 30233,
+          "submitted_blocks": 3115939
+        }
+      },
+      "warmup_end_monotonic_ns": 3068336108061152
+    },
+    "completed_jobs": 818,
+    "completed_missing_retirement_timestamp": 0,
+    "active_jobs": 0,
+    "bottom_births": {
+      "3": {
+        "source_tier": 2,
+        "destination_tier": 3,
+        "source_runs_at_birth": 2,
+        "birth_line": 3488,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=2 new-tier=3 source-runs=2 concurrent-merges=0 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      },
+      "4": {
+        "source_tier": 3,
+        "destination_tier": 4,
+        "source_runs_at_birth": 2,
+        "birth_line": 31068,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=3 new-tier=4 source-runs=2 concurrent-merges=1 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      },
+      "5": {
+        "source_tier": 4,
+        "destination_tier": 5,
+        "source_runs_at_birth": 2,
+        "birth_line": 65091,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=4 new-tier=5 source-runs=2 concurrent-merges=0 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      },
+      "6": {
+        "source_tier": 5,
+        "destination_tier": 6,
+        "source_runs_at_birth": 2,
+        "birth_line": 131634,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=5 new-tier=6 source-runs=2 concurrent-merges=0 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      }
+    },
+    "phases": {
+      "pre_mixed": {
+        "begin_ns": 0,
+        "end_ns": 3067736108061152,
+        "by_destination_tier": {
+          "1": {
+            "jobs": 185,
+            "input_bytes": 143027707904,
+            "known_output_records": 897517569,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 99.67999999999996,
+            "missing_elapsed_jobs": 6
+          },
+          "2": {
+            "jobs": 27,
+            "input_bytes": 159503003648,
+            "known_output_records": 1000645304,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 81.3,
+            "missing_elapsed_jobs": 0
+          },
+          "3": {
+            "jobs": 5,
+            "input_bytes": 158827515904,
+            "known_output_records": 979251234,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 70.03999999999999,
+            "missing_elapsed_jobs": 0
+          },
+          "4": {
+            "jobs": 1,
+            "input_bytes": 59144650752,
+            "known_output_records": 361678653,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 27.71,
+            "missing_elapsed_jobs": 0
+          }
+        },
+        "large_completed_jobs": [
+          {
+            "out": "bucket-48",
+            "plan_line": 14542,
+            "completion_line": 15428,
+            "destination_tier": 3,
+            "input_bytes": 33685168128,
+            "input_record_count": 208938754,
+            "output_records": 208938754,
+            "confirmed_input_ids": [
+              "bucket-49",
+              "bucket-41",
+              "bucket-40",
+              "bucket-43",
+              "bucket-42"
+            ],
+            "producer_begin_ns": 3067483804994000,
+            "producer_complete_ns": 3067497050040000,
+            "retired_ns": 3067497925374000,
+            "total_seconds": 14.24,
+            "producer_begin_relative_mixed_seconds": -252.303067152,
+            "retired_relative_mixed_seconds": -238.182687152,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-49",
+                "plan_line": 3491,
+                "completion_line": 3973,
+                "output_records": 38121402,
+                "prior_merge_input_bytes": 6076448768,
+                "tier": 3
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 5649,
+                "completion_line": 6376,
+                "output_records": 53476319,
+                "prior_merge_input_bytes": 8524447744,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 7663,
+                "completion_line": 8281,
+                "output_records": 38739736,
+                "prior_merge_input_bytes": 6175076352,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 9917,
+                "completion_line": 10566,
+                "output_records": 39855781,
+                "prior_merge_input_bytes": 6352867328,
+                "tier": 2
+              },
+              {
+                "out": "bucket-42",
+                "plan_line": 12149,
+                "completion_line": 12828,
+                "output_records": 38745516,
+                "prior_merge_input_bytes": 6176047104,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-49",
+            "plan_line": 22072,
+            "completion_line": 24487,
+            "destination_tier": 3,
+            "input_bytes": 24765493248,
+            "input_record_count": 152739899,
+            "output_records": 152739899,
+            "confirmed_input_ids": [
+              "bucket-42",
+              "bucket-43",
+              "bucket-40",
+              "bucket-41"
+            ],
+            "producer_begin_ns": 3067525340847000,
+            "producer_complete_ns": 3067538974986000,
+            "retired_ns": 3067539434814000,
+            "total_seconds": 14.33,
+            "producer_begin_relative_mixed_seconds": -210.767214152,
+            "retired_relative_mixed_seconds": -196.673247152,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-42",
+                "plan_line": 15433,
+                "completion_line": 15505,
+                "output_records": 38186883,
+                "prior_merge_input_bytes": 6087196672,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 16735,
+                "completion_line": 17399,
+                "output_records": 38188975,
+                "prior_merge_input_bytes": 6087225344,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 18979,
+                "completion_line": 19675,
+                "output_records": 39294692,
+                "prior_merge_input_bytes": 6263513088,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 21177,
+                "completion_line": 21865,
+                "output_records": 37069349,
+                "prior_merge_input_bytes": 5908795392,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-57",
+            "plan_line": 31142,
+            "completion_line": 33721,
+            "destination_tier": 4,
+            "input_bytes": 59144650752,
+            "input_record_count": 361678653,
+            "output_records": 361678653,
+            "confirmed_input_ids": [
+              "bucket-48",
+              "bucket-49"
+            ],
+            "producer_begin_ns": 3067567543991000,
+            "producer_complete_ns": 3067594230168000,
+            "retired_ns": 3067594867765000,
+            "total_seconds": 27.71,
+            "producer_begin_relative_mixed_seconds": -168.564070152,
+            "retired_relative_mixed_seconds": -141.240296152,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-48",
+                "plan_line": 14542,
+                "completion_line": 15428,
+                "output_records": 208938754,
+                "prior_merge_input_bytes": 33685168128,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 22072,
+                "completion_line": 24487,
+                "output_records": 152739899,
+                "prior_merge_input_bytes": 24765493248,
+                "tier": 3
+              }
+            ]
+          },
+          {
+            "out": "bucket-49",
+            "plan_line": 33726,
+            "completion_line": 33896,
+            "destination_tier": 3,
+            "input_bytes": 24991301632,
+            "input_record_count": 153855070,
+            "output_records": 153855070,
+            "confirmed_input_ids": [
+              "bucket-41",
+              "bucket-40",
+              "bucket-43",
+              "bucket-42"
+            ],
+            "producer_begin_ns": 3067594944780000,
+            "producer_complete_ns": 3067604278891000,
+            "retired_ns": 3067604566136000,
+            "total_seconds": 9.69,
+            "producer_begin_relative_mixed_seconds": -141.163281152,
+            "retired_relative_mixed_seconds": -131.541925152,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-41",
+                "plan_line": 24515,
+                "completion_line": 24586,
+                "output_records": 37627971,
+                "prior_merge_input_bytes": 5998108672,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 25870,
+                "completion_line": 26612,
+                "output_records": 39297653,
+                "prior_merge_input_bytes": 6263984128,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 28206,
+                "completion_line": 28815,
+                "output_records": 38745937,
+                "prior_merge_input_bytes": 6176051200,
+                "tier": 2
+              },
+              {
+                "out": "bucket-42",
+                "plan_line": 30357,
+                "completion_line": 31063,
+                "output_records": 38183509,
+                "prior_merge_input_bytes": 6086516736,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-48",
+            "plan_line": 48836,
+            "completion_line": 49782,
+            "destination_tier": 3,
+            "input_bytes": 69309104128,
+            "input_record_count": 425596109,
+            "output_records": 425596109,
+            "confirmed_input_ids": [
+              "bucket-49",
+              "bucket-42",
+              "bucket-43",
+              "bucket-40",
+              "bucket-41",
+              "bucket-47",
+              "bucket-46",
+              "bucket-45"
+            ],
+            "producer_begin_ns": 3067663424690000,
+            "producer_complete_ns": 3067690404036000,
+            "retired_ns": 3067692136910000,
+            "total_seconds": 28.95,
+            "producer_begin_relative_mixed_seconds": -72.683371152,
+            "retired_relative_mixed_seconds": -43.971151152,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-49",
+                "plan_line": 33726,
+                "completion_line": 33896,
+                "output_records": 153855070,
+                "prior_merge_input_bytes": 24991301632,
+                "tier": 3
+              },
+              {
+                "out": "bucket-42",
+                "plan_line": 33901,
+                "completion_line": 33967,
+                "output_records": 38183881,
+                "prior_merge_input_bytes": 6086696960,
+                "tier": 2
+              },
+              {
+                "out": "bucket-43",
+                "plan_line": 35204,
+                "completion_line": 35828,
+                "output_records": 39292169,
+                "prior_merge_input_bytes": 6263164928,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 37361,
+                "completion_line": 38019,
+                "output_records": 38745436,
+                "prior_merge_input_bytes": 6176083968,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 39617,
+                "completion_line": 40266,
+                "output_records": 38736548,
+                "prior_merge_input_bytes": 6174588928,
+                "tier": 2
+              },
+              {
+                "out": "bucket-47",
+                "plan_line": 41833,
+                "completion_line": 42382,
+                "output_records": 38189884,
+                "prior_merge_input_bytes": 6087512064,
+                "tier": 2
+              },
+              {
+                "out": "bucket-46",
+                "plan_line": 44127,
+                "completion_line": 44847,
+                "output_records": 39853471,
+                "prior_merge_input_bytes": 6352601088,
+                "tier": 2
+              },
+              {
+                "out": "bucket-45",
+                "plan_line": 46350,
+                "completion_line": 47015,
+                "output_records": 38739650,
+                "prior_merge_input_bytes": 6175121408,
+                "tier": 2
+              }
+            ]
+          }
+        ],
+        "jobs_crossing_end": [],
+        "reconstructed_disk_runs_excluding_L0": [
+          {
+            "out": "bucket-57",
+            "destination_tier": 4,
+            "output_records": 361678653,
+            "retired_ns": 3067594867765000
+          },
+          {
+            "out": "bucket-48",
+            "destination_tier": 3,
+            "output_records": 425596109,
+            "retired_ns": 3067692136910000
+          },
+          {
+            "out": "bucket-45",
+            "destination_tier": 2,
+            "output_records": 38186944,
+            "retired_ns": 3067694717582000
+          },
+          {
+            "out": "bucket-46",
+            "destination_tier": 2,
+            "output_records": 39301011,
+            "retired_ns": 3067703471432000
+          },
+          {
+            "out": "bucket-47",
+            "destination_tier": 2,
+            "output_records": 38187428,
+            "retired_ns": 3067711832423000
+          },
+          {
+            "out": "bucket-41",
+            "destination_tier": 2,
+            "output_records": 38748177,
+            "retired_ns": 3067720279571000
+          },
+          {
+            "out": "bucket-40",
+            "destination_tier": 2,
+            "output_records": 39856539,
+            "retired_ns": 3067729609414000
+          },
+          {
+            "out": "bucket-34",
+            "destination_tier": 1,
+            "output_records": 6551873,
+            "retired_ns": 3067730109554000
+          },
+          {
+            "out": "bucket-35",
+            "destination_tier": 1,
+            "output_records": 6019277,
+            "retired_ns": 3067731974256000
+          },
+          {
+            "out": "bucket-39",
+            "destination_tier": 1,
+            "output_records": 5435131,
+            "retired_ns": 3067735391757000
+          }
+        ],
+        "reconstructed_run_counts_excluding_L0": {
+          "4": 1,
+          "3": 1,
+          "2": 5,
+          "1": 3
+        }
+      },
+      "warmup": {
+        "begin_ns": 3067736108061152,
+        "end_ns": 3068336108061152,
+        "by_destination_tier": {
+          "3": {
+            "jobs": 24,
+            "input_bytes": 81504784384,
+            "known_output_records": 487039943,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 45.839999999999996,
+            "missing_elapsed_jobs": 0
+          },
+          "1": {
+            "jobs": 85,
+            "input_bytes": 77619204096,
+            "known_output_records": 364229271,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 47.580000000000005,
+            "missing_elapsed_jobs": 0
+          },
+          "4": {
+            "jobs": 9,
+            "input_bytes": 147390640128,
+            "known_output_records": 887166528,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 72.10000000000001,
+            "missing_elapsed_jobs": 0
+          },
+          "2": {
+            "jobs": 25,
+            "input_bytes": 38598389760,
+            "known_output_records": 220713828,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 22.52,
+            "missing_elapsed_jobs": 0
+          },
+          "5": {
+            "jobs": 2,
+            "input_bytes": 183590350848,
+            "known_output_records": 1118208491,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 78.82,
+            "missing_elapsed_jobs": 0
+          }
+        },
+        "large_completed_jobs": [
+          {
+            "out": "bucket-49",
+            "plan_line": 58926,
+            "completion_line": 59647,
+            "destination_tier": 3,
+            "input_bytes": 34354241536,
+            "input_record_count": 212286380,
+            "output_records": 212286380,
+            "confirmed_input_ids": [
+              "bucket-45",
+              "bucket-46",
+              "bucket-47",
+              "bucket-41",
+              "bucket-40",
+              "bucket-34",
+              "bucket-35",
+              "bucket-39"
+            ],
+            "producer_begin_ns": 3067738460510000,
+            "producer_complete_ns": 3067754954352000,
+            "retired_ns": 3067755869967000,
+            "total_seconds": 17.67,
+            "producer_begin_relative_mixed_seconds": 2.352448848,
+            "retired_relative_mixed_seconds": 19.761905848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-45",
+                "plan_line": 49793,
+                "completion_line": 49859,
+                "output_records": 38186944,
+                "prior_merge_input_bytes": 6087241728,
+                "tier": 2
+              },
+              {
+                "out": "bucket-46",
+                "plan_line": 51187,
+                "completion_line": 51940,
+                "output_records": 39301011,
+                "prior_merge_input_bytes": 6264672256,
+                "tier": 2
+              },
+              {
+                "out": "bucket-47",
+                "plan_line": 53443,
+                "completion_line": 54108,
+                "output_records": 38187428,
+                "prior_merge_input_bytes": 6087086080,
+                "tier": 2
+              },
+              {
+                "out": "bucket-41",
+                "plan_line": 55694,
+                "completion_line": 56368,
+                "output_records": 38748177,
+                "prior_merge_input_bytes": 6176481280,
+                "tier": 2
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 57946,
+                "completion_line": 58323,
+                "output_records": 39856539,
+                "prior_merge_input_bytes": 6353022976,
+                "tier": 2
+              },
+              {
+                "out": "bucket-34",
+                "plan_line": 58328,
+                "completion_line": 58402,
+                "output_records": 6551873,
+                "prior_merge_input_bytes": 1044107264,
+                "tier": 1
+              },
+              {
+                "out": "bucket-35",
+                "plan_line": 58537,
+                "completion_line": 58614,
+                "output_records": 6019277,
+                "prior_merge_input_bytes": 959307776,
+                "tier": 1
+              },
+              {
+                "out": "bucket-39",
+                "plan_line": 58820,
+                "completion_line": 58867,
+                "output_records": 5435131,
+                "prior_merge_input_bytes": 866111488,
+                "tier": 1
+              }
+            ]
+          },
+          {
+            "out": "bucket-56",
+            "plan_line": 59777,
+            "completion_line": 61383,
+            "destination_tier": 4,
+            "input_bytes": 104656379904,
+            "input_record_count": 637882489,
+            "output_records": 637882489,
+            "confirmed_input_ids": [
+              "bucket-48",
+              "bucket-49"
+            ],
+            "producer_begin_ns": 3067757105804000,
+            "producer_complete_ns": 3067804348483000,
+            "retired_ns": 3067806564180000,
+            "total_seconds": 49.77,
+            "producer_begin_relative_mixed_seconds": 20.997742848,
+            "retired_relative_mixed_seconds": 70.456118848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-48",
+                "plan_line": 48836,
+                "completion_line": 49782,
+                "output_records": 425596109,
+                "prior_merge_input_bytes": 69309104128,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 58926,
+                "completion_line": 59647,
+                "output_records": 212286380,
+                "prior_merge_input_bytes": 34354241536,
+                "tier": 3
+              }
+            ]
+          },
+          {
+            "out": "bucket-65",
+            "plan_line": 65093,
+            "completion_line": 66634,
+            "destination_tier": 5,
+            "input_bytes": 163916357632,
+            "input_record_count": 999561142,
+            "output_records": 999561142,
+            "confirmed_input_ids": [
+              "bucket-57",
+              "bucket-56"
+            ],
+            "producer_begin_ns": 3067865009155000,
+            "producer_complete_ns": 3067931524773000,
+            "retired_ns": 3067934214731000,
+            "total_seconds": 69.53,
+            "producer_begin_relative_mixed_seconds": 128.901093848,
+            "retired_relative_mixed_seconds": 198.106669848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-57",
+                "plan_line": 31142,
+                "completion_line": 33721,
+                "output_records": 361678653,
+                "prior_merge_input_bytes": 59144650752,
+                "tier": 4
+              },
+              {
+                "out": "bucket-56",
+                "plan_line": 59777,
+                "completion_line": 61383,
+                "output_records": 637882489,
+                "prior_merge_input_bytes": 104656379904,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-56",
+            "plan_line": 66763,
+            "completion_line": 67029,
+            "destination_tier": 4,
+            "input_bytes": 11292934144,
+            "input_record_count": 70831284,
+            "output_records": 68097874,
+            "confirmed_input_ids": [
+              "bucket-49",
+              "bucket-48",
+              "bucket-51",
+              "bucket-50",
+              "bucket-40"
+            ],
+            "producer_begin_ns": 3067936063029000,
+            "producer_complete_ns": 3067941434315000,
+            "retired_ns": 3067941608833000,
+            "total_seconds": 5.61,
+            "producer_begin_relative_mixed_seconds": 199.954967848,
+            "retired_relative_mixed_seconds": 205.500771848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-49",
+                "plan_line": 61797,
+                "completion_line": 61903,
+                "output_records": 24336780,
+                "prior_merge_input_bytes": 3952422912,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 62869,
+                "completion_line": 62954,
+                "output_records": 10706266,
+                "prior_merge_input_bytes": 1795907584,
+                "tier": 3
+              },
+              {
+                "out": "bucket-51",
+                "plan_line": 63933,
+                "completion_line": 64019,
+                "output_records": 10796684,
+                "prior_merge_input_bytes": 1821413376,
+                "tier": 3
+              },
+              {
+                "out": "bucket-50",
+                "plan_line": 65002,
+                "completion_line": 65087,
+                "output_records": 10872719,
+                "prior_merge_input_bytes": 1843437568,
+                "tier": 3
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 66645,
+                "completion_line": 66755,
+                "output_records": 14118835,
+                "prior_merge_input_bytes": 2594963456,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-64",
+            "plan_line": 79955,
+            "completion_line": 80269,
+            "destination_tier": 5,
+            "input_bytes": 19673993216,
+            "input_record_count": 121874409,
+            "output_records": 118647349,
+            "confirmed_input_ids": [
+              "bucket-56",
+              "bucket-57",
+              "bucket-59",
+              "bucket-58"
+            ],
+            "producer_begin_ns": 3068155023867000,
+            "producer_complete_ns": 3068163512038000,
+            "retired_ns": 3068164216675000,
+            "total_seconds": 9.29,
+            "producer_begin_relative_mixed_seconds": 418.915805848,
+            "retired_relative_mixed_seconds": 428.108613848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-56",
+                "plan_line": 66763,
+                "completion_line": 67029,
+                "output_records": 68097874,
+                "prior_merge_input_bytes": 11292934144,
+                "tier": 4
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 69329,
+                "completion_line": 69434,
+                "output_records": 24692324,
+                "prior_merge_input_bytes": 4218941440,
+                "tier": 4
+              },
+              {
+                "out": "bucket-59",
+                "plan_line": 70785,
+                "completion_line": 70874,
+                "output_records": 14674172,
+                "prior_merge_input_bytes": 2481123328,
+                "tier": 4
+              },
+              {
+                "out": "bucket-58",
+                "plan_line": 72186,
+                "completion_line": 72280,
+                "output_records": 14410039,
+                "prior_merge_input_bytes": 2439086080,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-58",
+            "plan_line": 80309,
+            "completion_line": 80541,
+            "destination_tier": 4,
+            "input_bytes": 12741558272,
+            "input_record_count": 79947766,
+            "output_records": 72120963,
+            "confirmed_input_ids": [
+              "bucket-51",
+              "bucket-50",
+              "bucket-48",
+              "bucket-49",
+              "bucket-55",
+              "bucket-54",
+              "bucket-53"
+            ],
+            "producer_begin_ns": 3068164448161000,
+            "producer_complete_ns": 3068171086499000,
+            "retired_ns": 3068171285903000,
+            "total_seconds": 6.93,
+            "producer_begin_relative_mixed_seconds": 428.340099848,
+            "retired_relative_mixed_seconds": 435.177841848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-51",
+                "plan_line": 73253,
+                "completion_line": 73339,
+                "output_records": 11301685,
+                "prior_merge_input_bytes": 1944354816,
+                "tier": 3
+              },
+              {
+                "out": "bucket-50",
+                "plan_line": 74319,
+                "completion_line": 74405,
+                "output_records": 11346082,
+                "prior_merge_input_bytes": 1954078720,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 75394,
+                "completion_line": 75480,
+                "output_records": 11380927,
+                "prior_merge_input_bytes": 1962422272,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 76463,
+                "completion_line": 76549,
+                "output_records": 11422228,
+                "prior_merge_input_bytes": 1971015680,
+                "tier": 3
+              },
+              {
+                "out": "bucket-55",
+                "plan_line": 77528,
+                "completion_line": 77614,
+                "output_records": 11460135,
+                "prior_merge_input_bytes": 1977872384,
+                "tier": 3
+              },
+              {
+                "out": "bucket-54",
+                "plan_line": 78592,
+                "completion_line": 78651,
+                "output_records": 11502397,
+                "prior_merge_input_bytes": 1986461696,
+                "tier": 3
+              },
+              {
+                "out": "bucket-53",
+                "plan_line": 79659,
+                "completion_line": 79725,
+                "output_records": 11534312,
+                "prior_merge_input_bytes": 1992699904,
+                "tier": 3
+              }
+            ]
+          }
+        ],
+        "jobs_crossing_end": [],
+        "reconstructed_disk_runs_excluding_L0": [
+          {
+            "out": "bucket-65",
+            "destination_tier": 5,
+            "output_records": 999561142,
+            "retired_ns": 3067934214731000
+          },
+          {
+            "out": "bucket-64",
+            "destination_tier": 5,
+            "output_records": 118647349,
+            "retired_ns": 3068164216675000
+          },
+          {
+            "out": "bucket-58",
+            "destination_tier": 4,
+            "output_records": 72120963,
+            "retired_ns": 3068171285903000
+          },
+          {
+            "out": "bucket-59",
+            "destination_tier": 4,
+            "output_records": 25242306,
+            "retired_ns": 3068203733640000
+          },
+          {
+            "out": "bucket-57",
+            "destination_tier": 4,
+            "output_records": 15168317,
+            "retired_ns": 3068227272251000
+          },
+          {
+            "out": "bucket-56",
+            "destination_tier": 4,
+            "output_records": 14878044,
+            "retired_ns": 3068250545034000
+          },
+          {
+            "out": "bucket-54",
+            "destination_tier": 3,
+            "output_records": 11714995,
+            "retired_ns": 3068268315200000
+          },
+          {
+            "out": "bucket-53",
+            "destination_tier": 3,
+            "output_records": 11747195,
+            "retired_ns": 3068286486958000
+          },
+          {
+            "out": "bucket-55",
+            "destination_tier": 3,
+            "output_records": 11777613,
+            "retired_ns": 3068304752917000
+          },
+          {
+            "out": "bucket-49",
+            "destination_tier": 3,
+            "output_records": 11801250,
+            "retired_ns": 3068323276968000
+          },
+          {
+            "out": "bucket-40",
+            "destination_tier": 2,
+            "output_records": 8543213,
+            "retired_ns": 3068335691360000
+          }
+        ],
+        "reconstructed_run_counts_excluding_L0": {
+          "5": 2,
+          "4": 4,
+          "3": 4,
+          "2": 1
+        }
+      },
+      "measurement_so_far": {
+        "begin_ns": 3068336108061152,
+        "end_ns": 3070136108061152,
+        "by_destination_tier": {
+          "1": {
+            "jobs": 255,
+            "input_bytes": 232723488768,
+            "known_output_records": 1200562076,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 134.8599999999999,
+            "missing_elapsed_jobs": 0
+          },
+          "3": {
+            "jobs": 68,
+            "input_bytes": 146157809664,
+            "known_output_records": 846742493,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 85.79000000000002,
+            "missing_elapsed_jobs": 0
+          },
+          "2": {
+            "jobs": 69,
+            "input_bytes": 107585708032,
+            "known_output_records": 619962111,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 63.79000000000001,
+            "missing_elapsed_jobs": 1
+          },
+          "4": {
+            "jobs": 43,
+            "input_bytes": 176783446016,
+            "known_output_records": 1003944463,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 90.24000000000001,
+            "missing_elapsed_jobs": 0
+          },
+          "5": {
+            "jobs": 13,
+            "input_bytes": 258471804928,
+            "known_output_records": 1501315188,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 126.28999999999996,
+            "missing_elapsed_jobs": 0
+          },
+          "6": {
+            "jobs": 3,
+            "input_bytes": 368456589312,
+            "known_output_records": 2371338317,
+            "missing_output_record_jobs": 0,
+            "summed_job_seconds": 160.35999999999999,
+            "missing_elapsed_jobs": 0
+          }
+        },
+        "large_completed_jobs": [
+          {
+            "out": "bucket-63",
+            "plan_line": 93108,
+            "completion_line": 93468,
+            "destination_tier": 4,
+            "input_bytes": 15547215872,
+            "input_record_count": 97481053,
+            "output_records": 87425619,
+            "confirmed_input_ids": [
+              "bucket-56",
+              "bucket-54",
+              "bucket-53",
+              "bucket-55",
+              "bucket-49",
+              "bucket-48",
+              "bucket-50",
+              "bucket-51"
+            ],
+            "producer_begin_ns": 3068383071688000,
+            "producer_complete_ns": 3068390155203000,
+            "retired_ns": 3068391878716000,
+            "total_seconds": 8.92,
+            "producer_begin_relative_mixed_seconds": 646.963626848,
+            "retired_relative_mixed_seconds": 655.770654848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-56",
+                "plan_line": 85334,
+                "completion_line": 85428,
+                "output_records": 14878044,
+                "prior_merge_input_bytes": 2539606016,
+                "tier": 4
+              },
+              {
+                "out": "bucket-54",
+                "plan_line": 86406,
+                "completion_line": 86497,
+                "output_records": 11714995,
+                "prior_merge_input_bytes": 2027307008,
+                "tier": 3
+              },
+              {
+                "out": "bucket-53",
+                "plan_line": 87476,
+                "completion_line": 87566,
+                "output_records": 11747195,
+                "prior_merge_input_bytes": 2032521216,
+                "tier": 3
+              },
+              {
+                "out": "bucket-55",
+                "plan_line": 88547,
+                "completion_line": 88633,
+                "output_records": 11777613,
+                "prior_merge_input_bytes": 2037706752,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 89620,
+                "completion_line": 89706,
+                "output_records": 11801250,
+                "prior_merge_input_bytes": 2041618432,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 90689,
+                "completion_line": 90775,
+                "output_records": 11829872,
+                "prior_merge_input_bytes": 2047893504,
+                "tier": 3
+              },
+              {
+                "out": "bucket-50",
+                "plan_line": 91759,
+                "completion_line": 91845,
+                "output_records": 11855265,
+                "prior_merge_input_bytes": 2051457024,
+                "tier": 3
+              },
+              {
+                "out": "bucket-51",
+                "plan_line": 92832,
+                "completion_line": 92918,
+                "output_records": 11876819,
+                "prior_merge_input_bytes": 2055741440,
+                "tier": 3
+              }
+            ]
+          },
+          {
+            "out": "bucket-71",
+            "plan_line": 102711,
+            "completion_line": 103505,
+            "destination_tier": 5,
+            "input_bytes": 51607334912,
+            "input_record_count": 318604554,
+            "output_records": 311678283,
+            "confirmed_input_ids": [
+              "bucket-64",
+              "bucket-58",
+              "bucket-59",
+              "bucket-57",
+              "bucket-63"
+            ],
+            "producer_begin_ns": 3068539877891000,
+            "producer_complete_ns": 3068558878581000,
+            "retired_ns": 3068566584919000,
+            "total_seconds": 26.95,
+            "producer_begin_relative_mixed_seconds": 803.769829848,
+            "retired_relative_mixed_seconds": 830.476857848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-64",
+                "plan_line": 79955,
+                "completion_line": 80269,
+                "output_records": 118647349,
+                "prior_merge_input_bytes": 19673993216,
+                "tier": 5
+              },
+              {
+                "out": "bucket-58",
+                "plan_line": 80309,
+                "completion_line": 80541,
+                "output_records": 72120963,
+                "prior_merge_input_bytes": 12741558272,
+                "tier": 4
+              },
+              {
+                "out": "bucket-59",
+                "plan_line": 82482,
+                "completion_line": 82589,
+                "output_records": 25242306,
+                "prior_merge_input_bytes": 4428509184,
+                "tier": 4
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 83930,
+                "completion_line": 84024,
+                "output_records": 15168317,
+                "prior_merge_input_bytes": 2592501760,
+                "tier": 4
+              },
+              {
+                "out": "bucket-63",
+                "plan_line": 93108,
+                "completion_line": 93468,
+                "output_records": 87425619,
+                "prior_merge_input_bytes": 15547215872,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-57",
+            "plan_line": 103682,
+            "completion_line": 103969,
+            "destination_tier": 4,
+            "input_bytes": 15291121664,
+            "input_record_count": 95821597,
+            "output_records": 82851368,
+            "confirmed_input_ids": [
+              "bucket-51",
+              "bucket-50",
+              "bucket-48",
+              "bucket-49",
+              "bucket-55",
+              "bucket-53",
+              "bucket-54",
+              "bucket-52"
+            ],
+            "producer_begin_ns": 3068568604932000,
+            "producer_complete_ns": 3068575797063000,
+            "retired_ns": 3068576005205000,
+            "total_seconds": 7.51,
+            "producer_begin_relative_mixed_seconds": 832.496870848,
+            "retired_relative_mixed_seconds": 839.897143848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-51",
+                "plan_line": 94036,
+                "completion_line": 94122,
+                "output_records": 11901132,
+                "prior_merge_input_bytes": 2059685888,
+                "tier": 3
+              },
+              {
+                "out": "bucket-50",
+                "plan_line": 95101,
+                "completion_line": 95187,
+                "output_records": 11921215,
+                "prior_merge_input_bytes": 2062966784,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 96174,
+                "completion_line": 96260,
+                "output_records": 11951105,
+                "prior_merge_input_bytes": 2067349504,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 97245,
+                "completion_line": 97336,
+                "output_records": 11971378,
+                "prior_merge_input_bytes": 2071851008,
+                "tier": 3
+              },
+              {
+                "out": "bucket-55",
+                "plan_line": 98314,
+                "completion_line": 98400,
+                "output_records": 11990239,
+                "prior_merge_input_bytes": 2075844608,
+                "tier": 3
+              },
+              {
+                "out": "bucket-53",
+                "plan_line": 99389,
+                "completion_line": 99474,
+                "output_records": 12008537,
+                "prior_merge_input_bytes": 2078527488,
+                "tier": 3
+              },
+              {
+                "out": "bucket-54",
+                "plan_line": 100466,
+                "completion_line": 100556,
+                "output_records": 12030619,
+                "prior_merge_input_bytes": 2082545664,
+                "tier": 3
+              },
+              {
+                "out": "bucket-52",
+                "plan_line": 101539,
+                "completion_line": 101625,
+                "output_records": 12047372,
+                "prior_merge_input_bytes": 2084880384,
+                "tier": 3
+              }
+            ]
+          },
+          {
+            "out": "bucket-63",
+            "plan_line": 116520,
+            "completion_line": 116880,
+            "destination_tier": 4,
+            "input_bytes": 16105336832,
+            "input_record_count": 100887436,
+            "output_records": 88481372,
+            "confirmed_input_ids": [
+              "bucket-56",
+              "bucket-54",
+              "bucket-52",
+              "bucket-53",
+              "bucket-55",
+              "bucket-49",
+              "bucket-48",
+              "bucket-50"
+            ],
+            "producer_begin_ns": 3068790407618000,
+            "producer_complete_ns": 3068797366040000,
+            "retired_ns": 3068799168834000,
+            "total_seconds": 8.88,
+            "producer_begin_relative_mixed_seconds": 1054.299556848,
+            "retired_relative_mixed_seconds": 1063.060772848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-56",
+                "plan_line": 108331,
+                "completion_line": 108421,
+                "output_records": 15388737,
+                "prior_merge_input_bytes": 2634416128,
+                "tier": 4
+              },
+              {
+                "out": "bucket-54",
+                "plan_line": 109402,
+                "completion_line": 109489,
+                "output_records": 12163981,
+                "prior_merge_input_bytes": 2103533568,
+                "tier": 3
+              },
+              {
+                "out": "bucket-52",
+                "plan_line": 110468,
+                "completion_line": 110554,
+                "output_records": 12183116,
+                "prior_merge_input_bytes": 2106728448,
+                "tier": 3
+              },
+              {
+                "out": "bucket-53",
+                "plan_line": 111538,
+                "completion_line": 111628,
+                "output_records": 12194488,
+                "prior_merge_input_bytes": 2108874752,
+                "tier": 3
+              },
+              {
+                "out": "bucket-55",
+                "plan_line": 112608,
+                "completion_line": 112694,
+                "output_records": 12216973,
+                "prior_merge_input_bytes": 2112000000,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 113676,
+                "completion_line": 113762,
+                "output_records": 12229585,
+                "prior_merge_input_bytes": 2114555904,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 114746,
+                "completion_line": 114832,
+                "output_records": 12248428,
+                "prior_merge_input_bytes": 2116018176,
+                "tier": 3
+              },
+              {
+                "out": "bucket-50",
+                "plan_line": 115811,
+                "completion_line": 115896,
+                "output_records": 12262128,
+                "prior_merge_input_bytes": 2118639616,
+                "tier": 3
+              }
+            ]
+          },
+          {
+            "out": "bucket-64",
+            "plan_line": 124755,
+            "completion_line": 125969,
+            "destination_tier": 5,
+            "input_bytes": 84975415296,
+            "input_record_count": 524556647,
+            "output_records": 512932591,
+            "confirmed_input_ids": [
+              "bucket-71",
+              "bucket-57",
+              "bucket-59",
+              "bucket-58",
+              "bucket-63"
+            ],
+            "producer_begin_ns": 3068936932912000,
+            "producer_complete_ns": 3068967120042000,
+            "retired_ns": 3068977208928000,
+            "total_seconds": 40.6,
+            "producer_begin_relative_mixed_seconds": 1200.824850848,
+            "retired_relative_mixed_seconds": 1241.100866848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-71",
+                "plan_line": 102711,
+                "completion_line": 103505,
+                "output_records": 311678283,
+                "prior_merge_input_bytes": 51607334912,
+                "tier": 5
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 103682,
+                "completion_line": 103969,
+                "output_records": 82851368,
+                "prior_merge_input_bytes": 15291121664,
+                "tier": 4
+              },
+              {
+                "out": "bucket-59",
+                "plan_line": 105451,
+                "completion_line": 105533,
+                "output_records": 25845810,
+                "prior_merge_input_bytes": 4616204288,
+                "tier": 4
+              },
+              {
+                "out": "bucket-58",
+                "plan_line": 106914,
+                "completion_line": 107005,
+                "output_records": 15699814,
+                "prior_merge_input_bytes": 2695278592,
+                "tier": 4
+              },
+              {
+                "out": "bucket-63",
+                "plan_line": 116520,
+                "completion_line": 116880,
+                "output_records": 88481372,
+                "prior_merge_input_bytes": 16105336832,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-58",
+            "plan_line": 126114,
+            "completion_line": 126544,
+            "destination_tier": 4,
+            "input_bytes": 17191718912,
+            "input_record_count": 107635972,
+            "output_records": 90313830,
+            "confirmed_input_ids": [
+              "bucket-50",
+              "bucket-48",
+              "bucket-49",
+              "bucket-55",
+              "bucket-53",
+              "bucket-52",
+              "bucket-54",
+              "bucket-51",
+              "bucket-40"
+            ],
+            "producer_begin_ns": 3068979241176000,
+            "producer_complete_ns": 3068987446652000,
+            "retired_ns": 3068987736783000,
+            "total_seconds": 8.61,
+            "producer_begin_relative_mixed_seconds": 1243.133114848,
+            "retired_relative_mixed_seconds": 1251.628721848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-50",
+                "plan_line": 117161,
+                "completion_line": 117251,
+                "output_records": 12282389,
+                "prior_merge_input_bytes": 2121383936,
+                "tier": 3
+              },
+              {
+                "out": "bucket-48",
+                "plan_line": 118236,
+                "completion_line": 118322,
+                "output_records": 12299822,
+                "prior_merge_input_bytes": 2124599296,
+                "tier": 3
+              },
+              {
+                "out": "bucket-49",
+                "plan_line": 119303,
+                "completion_line": 119389,
+                "output_records": 12311830,
+                "prior_merge_input_bytes": 2125893632,
+                "tier": 3
+              },
+              {
+                "out": "bucket-55",
+                "plan_line": 120372,
+                "completion_line": 120458,
+                "output_records": 12328162,
+                "prior_merge_input_bytes": 2128216064,
+                "tier": 3
+              },
+              {
+                "out": "bucket-53",
+                "plan_line": 121440,
+                "completion_line": 121526,
+                "output_records": 12339683,
+                "prior_merge_input_bytes": 2129989632,
+                "tier": 3
+              },
+              {
+                "out": "bucket-52",
+                "plan_line": 122510,
+                "completion_line": 122597,
+                "output_records": 12352603,
+                "prior_merge_input_bytes": 2131804160,
+                "tier": 3
+              },
+              {
+                "out": "bucket-54",
+                "plan_line": 123583,
+                "completion_line": 123669,
+                "output_records": 12370407,
+                "prior_merge_input_bytes": 2134937600,
+                "tier": 3
+              },
+              {
+                "out": "bucket-51",
+                "plan_line": 124655,
+                "completion_line": 124745,
+                "output_records": 12393156,
+                "prior_merge_input_bytes": 2138009600,
+                "tier": 3
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 126059,
+                "completion_line": 126106,
+                "output_records": 8957920,
+                "prior_merge_input_bytes": 1546977280,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-73",
+            "plan_line": 131638,
+            "completion_line": 133688,
+            "destination_tier": 6,
+            "input_bytes": 247341326336,
+            "input_record_count": 1512493733,
+            "output_records": 1419899625,
+            "confirmed_input_ids": [
+              "bucket-65",
+              "bucket-64"
+            ],
+            "producer_begin_ns": 3069073313730000,
+            "producer_complete_ns": 3069169561401000,
+            "retired_ns": 3069172814361000,
+            "total_seconds": 100.08,
+            "producer_begin_relative_mixed_seconds": 1337.205668848,
+            "retired_relative_mixed_seconds": 1436.706299848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-65",
+                "plan_line": 65093,
+                "completion_line": 66634,
+                "output_records": 999561142,
+                "prior_merge_input_bytes": 163916357632,
+                "tier": 5
+              },
+              {
+                "out": "bucket-64",
+                "plan_line": 124755,
+                "completion_line": 125969,
+                "output_records": 512932591,
+                "prior_merge_input_bytes": 84975415296,
+                "tier": 5
+              }
+            ]
+          },
+          {
+            "out": "bucket-64",
+            "plan_line": 133850,
+            "completion_line": 134366,
+            "destination_tier": 5,
+            "input_bytes": 27147313152,
+            "input_record_count": 167954163,
+            "output_records": 157377997,
+            "confirmed_input_ids": [
+              "bucket-58",
+              "bucket-59",
+              "bucket-57",
+              "bucket-56",
+              "bucket-40"
+            ],
+            "producer_begin_ns": 3069175259105000,
+            "producer_complete_ns": 3069186527045000,
+            "retired_ns": 3069186981112000,
+            "total_seconds": 11.86,
+            "producer_begin_relative_mixed_seconds": 1439.151043848,
+            "retired_relative_mixed_seconds": 1450.873050848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-58",
+                "plan_line": 126114,
+                "completion_line": 126544,
+                "output_records": 90313830,
+                "prior_merge_input_bytes": 17191718912,
+                "tier": 4
+              },
+              {
+                "out": "bucket-59",
+                "plan_line": 128605,
+                "completion_line": 128745,
+                "output_records": 26009825,
+                "prior_merge_input_bytes": 4675022848,
+                "tier": 4
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 130090,
+                "completion_line": 130152,
+                "output_records": 16106876,
+                "prior_merge_input_bytes": 2764079104,
+                "tier": 4
+              },
+              {
+                "out": "bucket-56",
+                "plan_line": 131535,
+                "completion_line": 131630,
+                "output_records": 16130524,
+                "prior_merge_input_bytes": 2768580608,
+                "tier": 4
+              },
+              {
+                "out": "bucket-40",
+                "plan_line": 133725,
+                "completion_line": 133842,
+                "output_records": 19393108,
+                "prior_merge_input_bytes": 3753586688,
+                "tier": 2
+              }
+            ]
+          },
+          {
+            "out": "bucket-72",
+            "plan_line": 152645,
+            "completion_line": 153191,
+            "destination_tier": 6,
+            "input_bytes": 39570231296,
+            "input_record_count": 243162388,
+            "output_records": 234201934,
+            "confirmed_input_ids": [
+              "bucket-64",
+              "bucket-65",
+              "bucket-67",
+              "bucket-66"
+            ],
+            "producer_begin_ns": 3069497764670000,
+            "producer_complete_ns": 3069512990447000,
+            "retired_ns": 3069514491193000,
+            "total_seconds": 16.9,
+            "producer_begin_relative_mixed_seconds": 1761.656608848,
+            "retired_relative_mixed_seconds": 1778.383131848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-64",
+                "plan_line": 133850,
+                "completion_line": 134366,
+                "output_records": 157377997,
+                "prior_merge_input_bytes": 27147313152,
+                "tier": 5
+              },
+              {
+                "out": "bucket-65",
+                "plan_line": 138694,
+                "completion_line": 138899,
+                "output_records": 46754025,
+                "prior_merge_input_bytes": 8478957568,
+                "tier": 5
+              },
+              {
+                "out": "bucket-67",
+                "plan_line": 140582,
+                "completion_line": 140647,
+                "output_records": 19503158,
+                "prior_merge_input_bytes": 3319967744,
+                "tier": 5
+              },
+              {
+                "out": "bucket-66",
+                "plan_line": 142380,
+                "completion_line": 142480,
+                "output_records": 19527208,
+                "prior_merge_input_bytes": 3311075328,
+                "tier": 5
+              }
+            ]
+          },
+          {
+            "out": "bucket-66",
+            "plan_line": 153201,
+            "completion_line": 153487,
+            "destination_tier": 5,
+            "input_bytes": 18157236224,
+            "input_record_count": 113733070,
+            "output_records": 97432443,
+            "confirmed_input_ids": [
+              "bucket-59",
+              "bucket-57",
+              "bucket-56",
+              "bucket-58",
+              "bucket-63",
+              "bucket-62",
+              "bucket-61"
+            ],
+            "producer_begin_ns": 3069514671874000,
+            "producer_complete_ns": 3069523051119000,
+            "retired_ns": 3069523307095000,
+            "total_seconds": 8.75,
+            "producer_begin_relative_mixed_seconds": 1778.563812848,
+            "retired_relative_mixed_seconds": 1787.199033848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-59",
+                "plan_line": 143870,
+                "completion_line": 143931,
+                "output_records": 16287720,
+                "prior_merge_input_bytes": 2794680320,
+                "tier": 4
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 145319,
+                "completion_line": 145410,
+                "output_records": 16314984,
+                "prior_merge_input_bytes": 2798092288,
+                "tier": 4
+              },
+              {
+                "out": "bucket-56",
+                "plan_line": 146738,
+                "completion_line": 146834,
+                "output_records": 15981236,
+                "prior_merge_input_bytes": 2730946560,
+                "tier": 4
+              },
+              {
+                "out": "bucket-58",
+                "plan_line": 148227,
+                "completion_line": 148288,
+                "output_records": 16346302,
+                "prior_merge_input_bytes": 2802987008,
+                "tier": 4
+              },
+              {
+                "out": "bucket-63",
+                "plan_line": 149671,
+                "completion_line": 149766,
+                "output_records": 16361682,
+                "prior_merge_input_bytes": 2805772288,
+                "tier": 4
+              },
+              {
+                "out": "bucket-62",
+                "plan_line": 151093,
+                "completion_line": 151188,
+                "output_records": 16040718,
+                "prior_merge_input_bytes": 2740453376,
+                "tier": 4
+              },
+              {
+                "out": "bucket-61",
+                "plan_line": 152574,
+                "completion_line": 152640,
+                "output_records": 16400428,
+                "prior_merge_input_bytes": 2810040320,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-71",
+            "plan_line": 170279,
+            "completion_line": 170733,
+            "destination_tier": 5,
+            "input_bytes": 21521629184,
+            "input_record_count": 134784687,
+            "output_records": 117491482,
+            "confirmed_input_ids": [
+              "bucket-64",
+              "bucket-62",
+              "bucket-61",
+              "bucket-63",
+              "bucket-58",
+              "bucket-56",
+              "bucket-57",
+              "bucket-59"
+            ],
+            "producer_begin_ns": 3069813835353000,
+            "producer_complete_ns": 3069823178251000,
+            "retired_ns": 3069825608703000,
+            "total_seconds": 11.91,
+            "producer_begin_relative_mixed_seconds": 2077.727291848,
+            "retired_relative_mixed_seconds": 2089.500641848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-64",
+                "plan_line": 159913,
+                "completion_line": 160012,
+                "output_records": 20098906,
+                "prior_merge_input_bytes": 3416801280,
+                "tier": 5
+              },
+              {
+                "out": "bucket-62",
+                "plan_line": 161338,
+                "completion_line": 161430,
+                "output_records": 16139937,
+                "prior_merge_input_bytes": 2754957312,
+                "tier": 4
+              },
+              {
+                "out": "bucket-61",
+                "plan_line": 162818,
+                "completion_line": 162883,
+                "output_records": 16504120,
+                "prior_merge_input_bytes": 2826858496,
+                "tier": 4
+              },
+              {
+                "out": "bucket-63",
+                "plan_line": 164273,
+                "completion_line": 164365,
+                "output_records": 16516032,
+                "prior_merge_input_bytes": 2828578816,
+                "tier": 4
+              },
+              {
+                "out": "bucket-58",
+                "plan_line": 165698,
+                "completion_line": 165790,
+                "output_records": 16184221,
+                "prior_merge_input_bytes": 2762702848,
+                "tier": 4
+              },
+              {
+                "out": "bucket-56",
+                "plan_line": 167181,
+                "completion_line": 167242,
+                "output_records": 16551045,
+                "prior_merge_input_bytes": 2835210240,
+                "tier": 4
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 168630,
+                "completion_line": 168721,
+                "output_records": 16557906,
+                "prior_merge_input_bytes": 2836602880,
+                "tier": 4
+              },
+              {
+                "out": "bucket-59",
+                "plan_line": 170042,
+                "completion_line": 170138,
+                "output_records": 16232520,
+                "prior_merge_input_bytes": 2770468864,
+                "tier": 4
+              }
+            ]
+          },
+          {
+            "out": "bucket-79",
+            "plan_line": 181937,
+            "completion_line": 183370,
+            "destination_tier": 6,
+            "input_bytes": 81545031680,
+            "input_record_count": 502335464,
+            "output_records": 717236758,
+            "confirmed_input_ids": [
+              "bucket-72",
+              "bucket-66",
+              "bucket-67",
+              "bucket-65",
+              "bucket-71"
+            ],
+            "producer_begin_ns": 3070025016413000,
+            "producer_complete_ns": 3070056401534000,
+            "retired_ns": 3070068130336000,
+            "total_seconds": 43.38,
+            "producer_begin_relative_mixed_seconds": 2288.908351848,
+            "retired_relative_mixed_seconds": 2332.022274848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-72",
+                "plan_line": 152645,
+                "completion_line": 153191,
+                "output_records": 234201934,
+                "prior_merge_input_bytes": 39570231296,
+                "tier": 6
+              },
+              {
+                "out": "bucket-66",
+                "plan_line": 153201,
+                "completion_line": 153487,
+                "output_records": 97432443,
+                "prior_merge_input_bytes": 18157236224,
+                "tier": 5
+              },
+              {
+                "out": "bucket-67",
+                "plan_line": 156203,
+                "completion_line": 156327,
+                "output_records": 33475430,
+                "prior_merge_input_bytes": 5975773184,
+                "tier": 5
+              },
+              {
+                "out": "bucket-65",
+                "plan_line": 158045,
+                "completion_line": 158122,
+                "output_records": 19734175,
+                "prior_merge_input_bytes": 3344310272,
+                "tier": 5
+              },
+              {
+                "out": "bucket-71",
+                "plan_line": 170279,
+                "completion_line": 170733,
+                "output_records": 117491482,
+                "prior_merge_input_bytes": 21521629184,
+                "tier": 5
+              }
+            ]
+          },
+          {
+            "out": "bucket-65",
+            "plan_line": 183697,
+            "completion_line": 184048,
+            "destination_tier": 5,
+            "input_bytes": 21144104960,
+            "input_record_count": 132382617,
+            "output_records": 111425914,
+            "confirmed_input_ids": [
+              "bucket-59",
+              "bucket-57",
+              "bucket-56",
+              "bucket-58",
+              "bucket-63",
+              "bucket-61",
+              "bucket-62",
+              "bucket-60"
+            ],
+            "producer_begin_ns": 3070072171129000,
+            "producer_complete_ns": 3070081440198000,
+            "retired_ns": 3070081957914000,
+            "total_seconds": 9.94,
+            "producer_begin_relative_mixed_seconds": 2336.063067848,
+            "retired_relative_mixed_seconds": 2345.849852848,
+            "crossed_phase_begin": false,
+            "source_runs": [
+              {
+                "out": "bucket-59",
+                "plan_line": 171684,
+                "completion_line": 171745,
+                "output_records": 16586961,
+                "prior_merge_input_bytes": 2840956928,
+                "tier": 4
+              },
+              {
+                "out": "bucket-57",
+                "plan_line": 173135,
+                "completion_line": 173227,
+                "output_records": 16599447,
+                "prior_merge_input_bytes": 2841755648,
+                "tier": 4
+              },
+              {
+                "out": "bucket-56",
+                "plan_line": 174556,
+                "completion_line": 174648,
+                "output_records": 16263252,
+                "prior_merge_input_bytes": 2774368256,
+                "tier": 4
+              },
+              {
+                "out": "bucket-58",
+                "plan_line": 176036,
+                "completion_line": 176097,
+                "output_records": 16637907,
+                "prior_merge_input_bytes": 2847657984,
+                "tier": 4
+              },
+              {
+                "out": "bucket-63",
+                "plan_line": 177487,
+                "completion_line": 177578,
+                "output_records": 16645498,
+                "prior_merge_input_bytes": 2848309248,
+                "tier": 4
+              },
+              {
+                "out": "bucket-61",
+                "plan_line": 178906,
+                "completion_line": 178975,
+                "output_records": 16305079,
+                "prior_merge_input_bytes": 2779459584,
+                "tier": 4
+              },
+              {
+                "out": "bucket-62",
+                "plan_line": 180383,
+                "completion_line": 180449,
+                "output_records": 16666416,
+                "prior_merge_input_bytes": 2850930688,
+                "tier": 4
+              },
+              {
+                "out": "bucket-60",
+                "plan_line": 181835,
+                "completion_line": 181930,
+                "output_records": 16678057,
+                "prior_merge_input_bytes": 2852679680,
+                "tier": 4
+              }
+            ]
+          }
+        ],
+        "jobs_crossing_end": [],
+        "reconstructed_disk_runs_excluding_L0": [
+          {
+            "out": "bucket-73",
+            "destination_tier": 6,
+            "output_records": 1419899625,
+            "retired_ns": 3069172814361000
+          },
+          {
+            "out": "bucket-79",
+            "destination_tier": 6,
+            "output_records": 717236758,
+            "retired_ns": 3070068130336000
+          },
+          {
+            "out": "bucket-65",
+            "destination_tier": 5,
+            "output_records": 111425914,
+            "retired_ns": 3070081957914000
+          },
+          {
+            "out": "bucket-67",
+            "destination_tier": 5,
+            "output_records": 33883576,
+            "retired_ns": 3070116858952000
+          },
+          {
+            "out": "bucket-54",
+            "destination_tier": 3,
+            "output_records": 12920229,
+            "retired_ns": 3070134187198000
+          }
+        ],
+        "reconstructed_run_counts_excluding_L0": {
+          "6": 2,
+          "5": 2,
+          "3": 1
+        }
+      }
+    },
+    "large_job_threshold_bytes": 10737418240
+  },
+  "caveats": [
+    "Only existing stderr and diagnostic streams are read. No profiling, mutation or benchmark is launched.",
+    "Completed jobs are assigned by retirement time, not start time. Boundary-crossing jobs are explicit. Their entire input bytes are counted once at completion, not allocated by elapsed duration.",
+    "input-work-bytes are logical planned merge input page bytes, not measured physical read+write bytes. Record counts are native output counts, or a sum of known source output counts; missing source counts remain null.",
+    "Reconstructed topology excludes L0 and depends on complete retirement/free-input lines. Interleaved/missing log fields can leave stale membership; this is not an exact atomic native topology snapshot.",
+    "Per-job elapsed sums overlap and are not additive critical-path time. A changed warmup merge schedule is not proof of a persistent measured transaction regression.",
+    "Large means input >=10GiB solely for concise reporting; all completed jobs are included in per-level sums."
+  ]
+}

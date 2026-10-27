@@ -1,0 +1,303 @@
+{
+  "state": "PASS",
+  "started_utc": "2026-10-21T19:37:35.695630+00:00",
+  "source_manifest_sha256": "50f1f0ab6ea7fd378909a6bc7a294a9e5b8ff23cdc5d5fb460cf01f77e3c4725",
+  "source": "/mnt/nvme1/axiom-pressure-service.20261020/source-v17",
+  "stages": {
+    "compaction-object": {
+      "argv": [
+        "/usr/bin/c++",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v17/include",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v17/src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+        "-I/mnt/nvme1/axiom-pressure-service.20261020/source-v17/lib/rinne/include",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "-std=gnu++17",
+        "-c",
+        "/mnt/nvme1/axiom-pressure-service.20261020/source-v17/src/compaction.cpp",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v17/compaction.cpp.o"
+      ],
+      "started_utc": "2026-10-21T19:37:35.970252+00:00",
+      "returncode": 0,
+      "finished_utc": "2026-10-21T19:38:01.744641+00:00"
+    },
+    "core-archive": {
+      "argv": [
+        "ar",
+        "rcsD",
+        "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v17/axiom-build/libaxiom_core.a",
+        "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v17/compaction.cpp.o"
+      ],
+      "started_utc": "2026-10-21T19:38:01.954833+00:00",
+      "returncode": 0,
+      "finished_utc": "2026-10-21T19:38:02.320363+00:00"
+    },
+    "ycsb-link": {
+      "argv": [
+        "/usr/bin/c++",
+        "-O3",
+        "-DNDEBUG",
+        "CMakeFiles/ycsb.dir/core/acknowledged_counter_generator.cc.o",
+        "CMakeFiles/ycsb.dir/core/basic_db.cc.o",
+        "CMakeFiles/ycsb.dir/core/core_workload.cc.o",
+        "CMakeFiles/ycsb.dir/core/db_factory.cc.o",
+        "CMakeFiles/ycsb.dir/core/measurements.cc.o",
+        "CMakeFiles/ycsb.dir/core/offered_driver.cc.o",
+        "CMakeFiles/ycsb.dir/core/phase_driver.cc.o",
+        "CMakeFiles/ycsb.dir/core/phase_metrics.cc.o",
+        "CMakeFiles/ycsb.dir/core/ycsbc.cc.o",
+        "CMakeFiles/ycsb.dir/axiom/axiom_db.cc.o",
+        "CMakeFiles/ycsb.dir/axiom/memory_ledger.cc.o",
+        "-o",
+        "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v17/ycsb",
+        "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v17/axiom-build/libaxiom_core.a",
+        "/usr/lib/x86_64-linux-gnu/libz.so",
+        "HdrHistogram_c/src/libhdr_histogram_static.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+        "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+        "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+        "_deps/abseil-build/absl/hash/libabsl_hash.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_city.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+        "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+        "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+        "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+        "_deps/abseil-build/absl/time/libabsl_time.a",
+        "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+        "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+        "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+        "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+        "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+        "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+        "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_base.a",
+        "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+        "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+        "-lrt",
+        "_deps/zstd-build/lib/libzstd.a",
+        "axiom-build/lib/rinne/librinne_rt.a",
+        "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+        "/usr/lib/x86_64-linux-gnu/liburing.so",
+        "/usr/lib/x86_64-linux-gnu/libz.so",
+        "-lm",
+        "-lrt"
+      ],
+      "started_utc": "2026-10-21T19:38:03.283218+00:00",
+      "returncode": 0,
+      "finished_utc": "2026-10-21T19:38:06.954803+00:00"
+    }
+  },
+  "reuse_scope": "Reuse unchanged qualified v16 objects and exact dependency libraries; replace only compaction.cpp.o in a new archive. Original archive and executables are untouched.",
+  "current": "ycsb-link",
+  "core_objects": {
+    "storage_io.cpp.o": {
+      "original": "234696e40cb1f9506f56c4aab4d60574f3067ec47d5c1f9fe658aae98c3eed29",
+      "candidate": "234696e40cb1f9506f56c4aab4d60574f3067ec47d5c1f9fe658aae98c3eed29"
+    },
+    "trl_map.cpp.o": {
+      "original": "452a1e74f09da2fd0f765a5a51556802715d3a9e4ce1d276f0e426826bd790b5",
+      "candidate": "452a1e74f09da2fd0f765a5a51556802715d3a9e4ce1d276f0e426826bd790b5"
+    },
+    "trl_segment_io.cpp.o": {
+      "original": "fd4bcdbe380f6dc83114139580027e1e9cf3bb5ac979c8fcbfe663828ef1779a",
+      "candidate": "fd4bcdbe380f6dc83114139580027e1e9cf3bb5ac979c8fcbfe663828ef1779a"
+    },
+    "varint.cpp.o": {
+      "original": "b8c5d363524faa68fc3604e1efd1d02ea9aaf8cd9c4091ff32ec5e6ff98263bc",
+      "candidate": "b8c5d363524faa68fc3604e1efd1d02ea9aaf8cd9c4091ff32ec5e6ff98263bc"
+    },
+    "memtable.cpp.o": {
+      "original": "06f425225f1b13f0480f571ad2bc02f50e5854092d7cd70bc71b8f48d949df21",
+      "candidate": "06f425225f1b13f0480f571ad2bc02f50e5854092d7cd70bc71b8f48d949df21"
+    },
+    "flush.cpp.o": {
+      "original": "4851a483e3594fd401507fe7d38c036b07ac9ff520800e7456df2682bb153114",
+      "candidate": "4851a483e3594fd401507fe7d38c036b07ac9ff520800e7456df2682bb153114"
+    },
+    "parallel_flush.cpp.o": {
+      "original": "13866e1fd0eebade18c90884642af213c2a513805af1fd526a8121f11b386b6e",
+      "candidate": "13866e1fd0eebade18c90884642af213c2a513805af1fd526a8121f11b386b6e"
+    },
+    "flush_range_writer.cpp.o": {
+      "original": "27ed2c3bb483f2f52024ba1859462dff94f18486da5fa06aa64493fe947ba138",
+      "candidate": "27ed2c3bb483f2f52024ba1859462dff94f18486da5fa06aa64493fe947ba138"
+    },
+    "flush_sort_executor.cpp.o": {
+      "original": "492c1ce8b89647dd55139f53dc447b669ffc88e6832ec176d09189c832484988",
+      "candidate": "492c1ce8b89647dd55139f53dc447b669ffc88e6832ec176d09189c832484988"
+    },
+    "compaction_executor.cpp.o": {
+      "original": "6a792b30bd2832207390db9f9738c22811fefa904e29319b3c6e7486a8355c12",
+      "candidate": "6a792b30bd2832207390db9f9738c22811fefa904e29319b3c6e7486a8355c12"
+    },
+    "compaction_read_pipeline.cpp.o": {
+      "original": "edb88510d9a19832c68473be185d7f9812219b63be9a5e3b03419e79ce1cc5f4",
+      "candidate": "edb88510d9a19832c68473be185d7f9812219b63be9a5e3b03419e79ce1cc5f4"
+    },
+    "compaction_route_pipeline.cpp.o": {
+      "original": "09b5436431c4ee4c1e0c5411fdfbc0da826b21b35c57b881bb692305cabfcad7",
+      "candidate": "09b5436431c4ee4c1e0c5411fdfbc0da826b21b35c57b881bb692305cabfcad7"
+    },
+    "sorted_run_reader.cpp.o": {
+      "original": "9878242aba558a68f1b8d2516e84d2dad916a1fa88a1a313c1f2d156e60df9db",
+      "candidate": "9878242aba558a68f1b8d2516e84d2dad916a1fa88a1a313c1f2d156e60df9db"
+    },
+    "database.cpp.o": {
+      "original": "3544bc33d7e4892a3e781fe4de5c33898530790769f929f3f8d9bdbc522b41ce",
+      "candidate": "3544bc33d7e4892a3e781fe4de5c33898530790769f929f3f8d9bdbc522b41ce"
+    },
+    "db.cpp.o": {
+      "original": "4e273b81967f8b33c76f9bae15a4dacf8f405ec0ffedc75021e62173367695ec",
+      "candidate": "4e273b81967f8b33c76f9bae15a4dacf8f405ec0ffedc75021e62173367695ec"
+    },
+    "encoding.cpp.o": {
+      "original": "2a5d4244e4cf0984d4847001b7d80eac00c685ed9b2be2b6a784f6dfd2ca081d",
+      "candidate": "2a5d4244e4cf0984d4847001b7d80eac00c685ed9b2be2b6a784f6dfd2ca081d"
+    },
+    "sst_file_writer.cpp.o": {
+      "original": "73ebcbd4770c30e499b671968cda5deff7e816d81126ef669080939e525a17a6",
+      "candidate": "73ebcbd4770c30e499b671968cda5deff7e816d81126ef669080939e525a17a6"
+    },
+    "column_family_registry.cpp.o": {
+      "original": "1c63fa419f199a38e865548ca1fc4c52acc3f24800106681cc7a813799da8414",
+      "candidate": "1c63fa419f199a38e865548ca1fc4c52acc3f24800106681cc7a813799da8414"
+    },
+    "database_write_batch.cpp.o": {
+      "original": "00394cdbc064119343e357ae66abc354f5a40c67e42932c92edd08b73c18a197",
+      "candidate": "00394cdbc064119343e357ae66abc354f5a40c67e42932c92edd08b73c18a197"
+    },
+    "database_ingest.cpp.o": {
+      "original": "be688d5be026724954615363fbc941792d4f799dfb01b6a50bce9c35a66b091f",
+      "candidate": "be688d5be026724954615363fbc941792d4f799dfb01b6a50bce9c35a66b091f"
+    },
+    "checkpoint.cpp.o": {
+      "original": "20d8aa202c8d73505735b07be8dd0e19b73d9a364522a54f6c043ec6993d5476",
+      "candidate": "20d8aa202c8d73505735b07be8dd0e19b73d9a364522a54f6c043ec6993d5476"
+    },
+    "database_identity.cpp.o": {
+      "original": "2d146820559407b3e4b983d6c04040393796c4a5215d5fe355309a27ee538c0e",
+      "candidate": "2d146820559407b3e4b983d6c04040393796c4a5215d5fe355309a27ee538c0e"
+    },
+    "backup.cpp.o": {
+      "original": "e089537a173b8febefebd8889ff8a1e608e4bf4a25e90d9b2c95d53d738c16ab",
+      "candidate": "e089537a173b8febefebd8889ff8a1e608e4bf4a25e90d9b2c95d53d738c16ab"
+    },
+    "options_file.cpp.o": {
+      "original": "50bae0095a17b9e7804224acc53316eea0eb0a22b215ef87ff9e684af5b23e2a",
+      "candidate": "50bae0095a17b9e7804224acc53316eea0eb0a22b215ef87ff9e684af5b23e2a"
+    },
+    "db_options.cpp.o": {
+      "original": "ba90fb3d890559fd4ffdda36da1ce1db272e5b59f4d5a9d877e6d673640d4b3c",
+      "candidate": "ba90fb3d890559fd4ffdda36da1ce1db272e5b59f4d5a9d877e6d673640d4b3c"
+    },
+    "rolling_tiers.cpp.o": {
+      "original": "b14e965e2efe13ab59c2791ad3e7964942c9126ef9449f110f5af228ad8ae1b1",
+      "candidate": "b14e965e2efe13ab59c2791ad3e7964942c9126ef9449f110f5af228ad8ae1b1"
+    },
+    "database_scan.cpp.o": {
+      "original": "28e3be5c8ed9e712df9d3e02e075bc241b4e953dc4f299ca2ac5a1a589090c5f",
+      "candidate": "28e3be5c8ed9e712df9d3e02e075bc241b4e953dc4f299ca2ac5a1a589090c5f"
+    },
+    "database_cache.cpp.o": {
+      "original": "764896caaaa64e215a74dc0108e51c81642340dcdb8242e39c9cb33c98d1215c",
+      "candidate": "764896caaaa64e215a74dc0108e51c81642340dcdb8242e39c9cb33c98d1215c"
+    },
+    "wal.cpp.o": {
+      "original": "ff8dadcc7183311c462f9976f6fd0b3d2c90513329e446b3dc393eac2865326a",
+      "candidate": "ff8dadcc7183311c462f9976f6fd0b3d2c90513329e446b3dc393eac2865326a"
+    },
+    "wal_flush_coverage.cpp.o": {
+      "original": "7f7f88695c5c4b127bf6f22cd28517274cc4eb25bdaeb259e2ecc7c4c845efc5",
+      "candidate": "7f7f88695c5c4b127bf6f22cd28517274cc4eb25bdaeb259e2ecc7c4c845efc5"
+    },
+    "write_batch.cpp.o": {
+      "original": "0bf7c230f228bd4cc19b008d08b456625fc98c23b2379b31c7bb0b8bd90027b3",
+      "candidate": "0bf7c230f228bd4cc19b008d08b456625fc98c23b2379b31c7bb0b8bd90027b3"
+    },
+    "range_tombstone_codec.cpp.o": {
+      "original": "2deb2358987c18c87de89ece3f76ffb1478b9d5a74441ae4ba32fad93b7cb1cf",
+      "candidate": "2deb2358987c18c87de89ece3f76ffb1478b9d5a74441ae4ba32fad93b7cb1cf"
+    },
+    "dump_metadata.cpp.o": {
+      "original": "1c0b208a5f7cbe6d2496ece7d5d6a881c7dc9142e0f0873d6ad1e7c1d0b073bd",
+      "candidate": "1c0b208a5f7cbe6d2496ece7d5d6a881c7dc9142e0f0873d6ad1e7c1d0b073bd"
+    },
+    "bucket_metadata.cpp.o": {
+      "original": "e946bcdbb8ff67289dcefcfda70890f36f3758081cc4edac5127ea61b7f3736b",
+      "candidate": "e946bcdbb8ff67289dcefcfda70890f36f3758081cc4edac5127ea61b7f3736b"
+    },
+    "run_generation.cpp.o": {
+      "original": "ea653eed5de7fe26c08b7c594aec26ccd8ec4acc913d2bec1914b40729bfa1fc",
+      "candidate": "ea653eed5de7fe26c08b7c594aec26ccd8ec4acc913d2bec1914b40729bfa1fc"
+    },
+    "heap_accounting.cpp.o": {
+      "original": "7f3d14f192f54b504ab93571d293c67e8659f29e69c10bfebccd19053931a40f",
+      "candidate": "7f3d14f192f54b504ab93571d293c67e8659f29e69c10bfebccd19053931a40f"
+    },
+    "compaction.cpp.o": {
+      "original": "6f962204e61a33a6ae616ae37c700dddd2efd85e3558423e56ecc5adb1a2195a",
+      "candidate": "1aa8805be0197f114ffd2331fa208f8c514351edeb5fee92aeb2f94f684944a7"
+    },
+    "bucket_id_allocator.cpp.o": {
+      "original": "4cb839afcb0b0474715c13c9f25c718fd2b9cf8aa738b7954ade0bc25acb465e",
+      "candidate": "4cb839afcb0b0474715c13c9f25c718fd2b9cf8aa738b7954ade0bc25acb465e"
+    },
+    "file_number_allocator.cpp.o": {
+      "original": "1bdd9a3bf78ac2823101e55b2c72f741e0bed597bf2086f591aa6d3784a3ee94",
+      "candidate": "1bdd9a3bf78ac2823101e55b2c72f741e0bed597bf2086f591aa6d3784a3ee94"
+    },
+    "physical_run_lifetime.cpp.o": {
+      "original": "4a4b28233ef40192e2b553769fc205c865e5895545b96d0722478bb8352fad45",
+      "candidate": "4a4b28233ef40192e2b553769fc205c865e5895545b96d0722478bb8352fad45"
+    },
+    "process_memory.cpp.o": {
+      "original": "d65b6517768814430441e5f3291fd97bfc749592ab529723b526243eb1c1fc1e",
+      "candidate": "d65b6517768814430441e5f3291fd97bfc749592ab529723b526243eb1c1fc1e"
+    }
+  },
+  "original_core_sha256": "5b42676d33ab7392ced12d1daaaadeb00d9f039fcceb590f5977e0c78c191f66",
+  "candidate_core_sha256": "a5b34390255b723a3e063b37044759eaf8a47fcd69d7eec7d80a06e58f8fe04c",
+  "formatter_reused_unchanged": true,
+  "binaries": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v17/ycsb": "f0056e74c632ee4d7d76b970fdcc8240568f51500f289c20ca44c05b4a6509dc",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-v17/axiom-build/axiom-storage": "95243c6cd5f859043d606e1da62606784659b39198ac3de8c8330df26607629f"
+  },
+  "finished_utc": "2026-10-21T19:38:07.123771+00:00"
+}

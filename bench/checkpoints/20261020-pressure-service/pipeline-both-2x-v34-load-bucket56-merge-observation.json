@@ -1,0 +1,204 @@
+{
+  "scope": "Observed retained large-merge interval during P34 load; no causality claim beyond native plan/admission evidence. Planned input bytes are not measured device traffic.",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b",
+  "observed_utc": "2026-10-23T07:18:18.139746+00:00",
+  "bucket": "bucket-56",
+  "producer_begin_unix_us": 1792739629500346,
+  "retire_end_unix_us_if_seen": 1792739785681210,
+  "planned_input_work_bytes": 421022912512,
+  "evidence": [
+    {
+      "line": 113135,
+      "text": "[axiom-phase] begin_unix_us=1792739627653364 end_unix_us=1792739627653411 end_mono_us=3150029446011 elapsed_us=47 phase=compat-fsync subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-44.vpmeta bytes=0"
+    },
+    {
+      "line": 113136,
+      "text": "[axiom-phase] begin_unix_us=1792739627653414 end_unix_us=1792739627653418 end_mono_us=3150029446018 elapsed_us=4 phase=compat-close-rename subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-44.vpmeta bytes=0"
+    },
+    {
+      "line": 113137,
+      "text": "[axiom-phase] begin_unix_us=1792739627629686 end_unix_us=1792739627653420 end_mono_us=3150029446020 elapsed_us=23734 phase=commit-all-metadata subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-44 bytes=0"
+    },
+    {
+      "line": 113138,
+      "text": "[axiom-phase] begin_unix_us=1792739627629685 end_unix_us=1792739627653422 end_mono_us=3150029446022 elapsed_us=23737 phase=merge-metadata subject=bucket-44 bytes=0"
+    },
+    {
+      "line": 113139,
+      "text": "[axiom-phase] begin_unix_us=1792739627653424 end_unix_us=1792739627654070 end_mono_us=3150029446670 elapsed_us=646 phase=merge-register-publish subject=bucket-44 bytes=0"
+    },
+    {
+      "line": 113140,
+      "text": "[tiering] route-flip sweep: bucket-44 keys=74668912 remove-values=[ 32 33 34 35 39 38 37 31 30 29 28 27 26 25 24 ] inputs=15 insert=0.00s total=0.00s (inline)"
+    },
+    {
+      "line": 113141,
+      "text": "[tiering] free-inputs bucket-32 bucket-33 bucket-34 bucket-35 bucket-39 bucket-38 bucket-37 bucket-31 bucket-30 bucket-29 bucket-28 bucket-27 bucket-26 bucket-25 bucket-24 (out=bucket-44)"
+    },
+    {
+      "line": 113142,
+      "text": "[axiom-phase] begin_unix_us=1792739627654074 end_unix_us=1792739627656980 end_mono_us=3150029449580 elapsed_us=2906 phase=merge-retire-delete subject=bucket-44 bytes=0"
+    },
+    {
+      "line": 113143,
+      "text": "[tiering] merge bucket-44 phases: prep=0.00 body=5.50 endw=0.02 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.00 total=5.53 P=43"
+    },
+    {
+      "line": 113144,
+      "text": "[merge-pace] source-tier=1 first-source-tier=1 out-tier=2 optional=0 runway=0 seconds=5.53716 work-bytes=22655475712 admitted-bytes=23177744384 ingested-bytes=2796531670 first-slack-bytes=0 upstream-run-bytes=0 peak-running=42 serial-admits=0 schedule-admits=0 share-admits=0 close-admits=0 ready-admits=42 required-staging-admits=0 rate-samples=0 unlimited-samples=0 mean-idle-share=1 removed-runs=14 max-relief-runs=0 mean-relief-bps=0 min-rate=0 max-rate=0 rate-waits=0 wait-ns=0"
+    },
+    {
+      "line": 113145,
+      "text": "[tiering] exact-carry-commit source-tier=1 out=bucket-44 bypassed-intermediate-records-upper-bound=9188352 bypassed-input-sst-bytes=1393971200"
+    },
+    {
+      "line": 113146,
+      "text": "[gb-ratio] tier=2 gained=74668912 inputs=74668912 r=1.00"
+    },
+    {
+      "line": 113147,
+      "text": "[tiering] bottom-resident-fold-claim source-tier=3 destination-tier=4 resident=57 incoming-runs=4 resident-pages=25142920 incoming-pages=77645877 reference-pages=0 reference-tier=4 stable-value=0 optional=0 existing-id-window=2 rolling=1 older-sibling-untouched=1"
+    },
+    {
+      "line": 113148,
+      "text": "[trl-lazy-widen-begin] level=7 parents=1048576 from=30/5 to=32/5"
+    },
+    {
+      "line": 113149,
+      "text": "[trl-active-incoming] level=7 bound=2775289056 k=37 target-bsp=32 owner=120 fresh-value=56"
+    },
+    {
+      "line": 113150,
+      "text": "[tiering] alloc-out bucket-56"
+    },
+    {
+      "line": 113151,
+      "text": "[tiering] destination-fold-memory out=bucket-56 ordinary-inputs=4 fused-inputs=5 ranges=128 reader-chunk-bytes=835584 route-limit=346911132"
+    },
+    {
+      "line": 113279,
+      "text": "[tiering] cooperative-plan out=bucket-56 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=421022912512 reader-prefetch=uring-shared async-depth=64"
+    },
+    {
+      "line": 113280,
+      "text": "[tiering] streaming-route-plan out=bucket-56 producers=128 domains=64 active-producers=8 extra-control-per-producer=8221 records-per-buffer=8403372 fixed-bytes=10755712 projected-buffers=3 projected-inner-lanes=4 projected-map-headroom=76407647 memory-limit=346911132 scratch-io=direct mode=hash-spool frontier=per-producer"
+    },
+    {
+      "line": 113282,
+      "text": "[axiom-phase] begin_unix_us=1792739629500346 end_unix_us=1792739629500347 end_mono_us=3150031292947 elapsed_us=1 phase=merge.producers.begin subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116483,
+      "text": "[axiom-phase] begin_unix_us=1792739629500350 end_unix_us=1792739776261441 end_mono_us=3150178054041 elapsed_us=146761091 phase=merge.producers.complete subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116484,
+      "text": "[axiom-phase] begin_unix_us=1792739776261450 end_unix_us=1792739776261450 end_mono_us=3150178054050 elapsed_us=0 phase=route.drain.begin subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116493,
+      "text": "[axiom-phase] begin_unix_us=1792739776261453 end_unix_us=1792739778029219 end_mono_us=3150179821819 elapsed_us=1767766 phase=route.drain.complete subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116494,
+      "text": "[tiering] in-band-route profile bucket-56 streaming=1 publish-wait=11.12s publish-hold=41.39s publish-enable=0.00s publish-requests=6400 publish-cohorts=5796 publish-max-cohort=6 overlap-tasks=634 early-blocks=373995 early-records=2679300180 ram-tail-blocks=64 opportunistic-tasks=634 opportunistic-records=2681771760 peak-admitted=21 inner-batches=697 inner-tasks=10628 inner-expanded-batches=694 inner-16-batches=633 inner-max-lanes=16 fill=30.42s fill-read=207.54s fill-transpose=12.95s fill-parallel-batches=697 fill-max-lanes=8 fill-scratch-peak=495616 fill-disk-bytes=25386156032 inner-partition=20.83s bound-calls=698 bound=2.04s scatter=409.49s scatter-wait=3.76s frontiers=6400 output-routes=2775289056 source-routes=2775289056 inserted-routes=2775289056 reused-routes=0 refreshed-routes=0 fused-routes=0 removed-routes=2775289056 deferred-routes=0 omitted-routes=0 journal-peak-bytes=0 working-peak-bytes=0 total-route-peak-bytes=346878118 involved-entries=2775289056 transient-bits-per-entry=1 transient-limit-bytes=346911132 working-fixed-reserve-bytes=1327680 tasks=698 domain-bits=6 task-target-bytes=0 journal-limit-bytes=172791726 producer-slice-records=0 backpressure=0.00s width-freeze-wait=0.00s domain-predecessor-waits=0 domain-predecessor-wait=0.00s drain-start-bytes=672228729 drain-start-domains=64 drain=1.77s group=95.96s insert=355.54s insert-locks=45743057 insert-contended=0 insert-lock-wait=0.00s insert-lock-hold=278.62s insert-resident-read=18434350670 insert-result-written=21162093584 insert-allocated-bytes=18695422784 insert-inplace-chunks=451242 insert-inplace-newcomers=5107899 insert-inplace-bytes-avoided=262176096 insert-stream-chunks=45291815 split-fused-parents=0 split-fused-newcomers=0 split-fused-resident=0 split-fused-peak-bytes=0 split-fused-limit-bytes=0 fused=0.00s fused-locks=0 fused-contended=0 fused-lock-wait=0.00s fused-lock-hold=0.00s refresh=0.00s remove=412.95s remove-locks=68531144 remove-contended=0 remove-lock-wait=0.00s remove-lock-hold=378.93s remove-resident-read=32987279090 remove-result-written=29555426823 remove-allocated-bytes=23643876976 remove-inplace-chunks=10388651 remove-inplace-bytes-avoided=0 remove-stream-chunks=56045341"
+    },
+    {
+      "line": 116495,
+      "text": "[axiom-phase] begin_unix_us=1792739778030622 end_unix_us=1792739778042222 end_mono_us=3150179834822 elapsed_us=11600 phase=merge-assembly subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116496,
+      "text": "[axiom-phase] begin_unix_us=1792739778042233 end_unix_us=1792739778042254 end_mono_us=3150179834854 elapsed_us=21 phase=compat-open subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.bmeta bytes=0"
+    },
+    {
+      "line": 116497,
+      "text": "[axiom-phase] begin_unix_us=1792739778042256 end_unix_us=1792739778283299 end_mono_us=3150180075899 elapsed_us=241043 phase=compat-write subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.bmeta bytes=0"
+    },
+    {
+      "line": 116498,
+      "text": "[axiom-phase] begin_unix_us=1792739778283314 end_unix_us=1792739778283572 end_mono_us=3150180076172 elapsed_us=258 phase=compat-fsync subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.bmeta bytes=0"
+    },
+    {
+      "line": 116499,
+      "text": "[axiom-phase] begin_unix_us=1792739778283578 end_unix_us=1792739778283598 end_mono_us=3150180076198 elapsed_us=20 phase=compat-close-rename subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.bmeta bytes=0"
+    },
+    {
+      "line": 116500,
+      "text": "[axiom-phase] begin_unix_us=1792739778283601 end_unix_us=1792739778283605 end_mono_us=3150180076205 elapsed_us=4 phase=compat-open subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.csmeta bytes=0"
+    },
+    {
+      "line": 116501,
+      "text": "[axiom-phase] begin_unix_us=1792739778283608 end_unix_us=1792739778286234 end_mono_us=3150180078834 elapsed_us=2626 phase=compat-write subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.csmeta bytes=0"
+    },
+    {
+      "line": 116502,
+      "text": "[axiom-phase] begin_unix_us=1792739778286241 end_unix_us=1792739778286288 end_mono_us=3150180078888 elapsed_us=47 phase=compat-fsync subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.csmeta bytes=0"
+    },
+    {
+      "line": 116503,
+      "text": "[axiom-phase] begin_unix_us=1792739778286291 end_unix_us=1792739778286306 end_mono_us=3150180078906 elapsed_us=15 phase=compat-close-rename subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.csmeta bytes=0"
+    },
+    {
+      "line": 116504,
+      "text": "[axiom-phase] begin_unix_us=1792739778286309 end_unix_us=1792739778288396 end_mono_us=3150180080996 elapsed_us=2087 phase=rmeta-validate-open subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.rmeta bytes=0"
+    },
+    {
+      "line": 116513,
+      "text": "[axiom-phase] begin_unix_us=1792739778288418 end_unix_us=1792739778836390 end_mono_us=3150180628990 elapsed_us=547972 phase=rmeta-stream subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.rmeta bytes=302669847"
+    },
+    {
+      "line": 116514,
+      "text": "[axiom-phase] begin_unix_us=1792739778836410 end_unix_us=1792739778836458 end_mono_us=3150180629058 elapsed_us=48 phase=rmeta-fsync subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.rmeta bytes=0"
+    },
+    {
+      "line": 116515,
+      "text": "[axiom-phase] begin_unix_us=1792739778836461 end_unix_us=1792739778836474 end_mono_us=3150180629074 elapsed_us=13 phase=rmeta-close-rename subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.rmeta bytes=0"
+    },
+    {
+      "line": 116517,
+      "text": "[axiom-phase] begin_unix_us=1792739778286308 end_unix_us=1792739778836525 end_mono_us=3150180629125 elapsed_us=550217 phase=commit-durable-rmeta subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116518,
+      "text": "[axiom-phase] begin_unix_us=1792739778836526 end_unix_us=1792739778836531 end_mono_us=3150180629131 elapsed_us=5 phase=commit-remove-fragments subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116519,
+      "text": "[axiom-phase] begin_unix_us=1792739778836535 end_unix_us=1792739778836538 end_mono_us=3150180629138 elapsed_us=3 phase=compat-open subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.vpmeta bytes=0"
+    },
+    {
+      "line": 116520,
+      "text": "[axiom-phase] begin_unix_us=1792739778836540 end_unix_us=1792739778846418 end_mono_us=3150180639018 elapsed_us=9878 phase=compat-write subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.vpmeta bytes=0"
+    },
+    {
+      "line": 116521,
+      "text": "[axiom-phase] begin_unix_us=1792739778846426 end_unix_us=1792739778846469 end_mono_us=3150180639069 elapsed_us=43 phase=compat-fsync subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.vpmeta bytes=0"
+    },
+    {
+      "line": 116522,
+      "text": "[axiom-phase] begin_unix_us=1792739778846471 end_unix_us=1792739778846484 end_mono_us=3150180639084 elapsed_us=13 phase=compat-close-rename subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56.vpmeta bytes=0"
+    },
+    {
+      "line": 116523,
+      "text": "[axiom-phase] begin_unix_us=1792739778042232 end_unix_us=1792739778846487 end_mono_us=3150180639087 elapsed_us=804255 phase=commit-all-metadata subject=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b/logical-db/axiom-ycsb-a5b-pipeline-both-2x-v34.20261023/bucket-56 bytes=0"
+    },
+    {
+      "line": 116524,
+      "text": "[axiom-phase] begin_unix_us=1792739778042231 end_unix_us=1792739778846489 end_mono_us=3150180639089 elapsed_us=804258 phase=merge-metadata subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116525,
+      "text": "[axiom-phase] begin_unix_us=1792739778846491 end_unix_us=1792739778866816 end_mono_us=3150180659416 elapsed_us=20325 phase=merge-register-publish subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116559,
+      "text": "[axiom-phase] begin_unix_us=1792739778866824 end_unix_us=1792739785681210 end_mono_us=3150187473810 elapsed_us=6814386 phase=merge-retire-delete subject=bucket-56 bytes=0"
+    },
+    {
+      "line": 116560,
+      "text": "[tiering] merge bucket-56 phases: prep=0.00 body=150.36 endw=0.82 reg=0.02 transfer=6.78 quiesce=0.00 delete=0.03 sweep+del=6.81 total=158.02 P=128"
+    }
+  ],
+  "producer_begin_through_retirement_seconds": 156.180864
+}

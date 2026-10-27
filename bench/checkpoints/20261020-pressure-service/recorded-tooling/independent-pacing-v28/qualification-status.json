@@ -1,0 +1,123 @@
+{
+  "state": "PASS",
+  "pid": 2206169,
+  "steps": [
+    {
+      "name": "diff-check",
+      "argv": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 0.02474917098879814
+    },
+    {
+      "name": "regenerate-release",
+      "argv": [
+        "cmake",
+        "-S",
+        "/home/ubuntu/axiom-pressure-service",
+        "-B",
+        "/mnt/ebs-archive/axiom-durability-build"
+      ],
+      "returncode": 0,
+      "seconds": 0.6469828789122403
+    },
+    {
+      "name": "build-release",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-build",
+        "-j4",
+        "--target",
+        "test_compaction_versions",
+        "test_sorted_run_reader_view",
+        "test_compaction_reader_lifetime",
+        "test_compaction_filter",
+        "test_database_merge",
+        "test_database_snapshots",
+        "test_flush_version_groups",
+        "test_flush_compaction_handoff",
+        "test_manual_compaction",
+        "test_transactions",
+        "test_wal_durability",
+        "test_batched_write_pacer",
+        "test_write_pace_sleep",
+        "test_database_write_stalls",
+        "test_io_scheduler_pressure",
+        "test_optional_compaction_io"
+      ],
+      "returncode": 0,
+      "seconds": 107.25484610395506
+    },
+    {
+      "name": "release-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(compaction_versions|sorted_run_reader_view|compaction_reader_lifetime|compaction_filter|database_merge|database_snapshots|flush_version_groups|flush_compaction_handoff|manual_compaction|transactions.*|wal_durability|batched_write_pacer|write_pace_sleep|database_write_stalls.*|io_scheduler_pressure|optional_compaction_io)$"
+      ],
+      "returncode": 0,
+      "seconds": 13.576365408021957
+    },
+    {
+      "name": "regenerate-sanitizer",
+      "argv": [
+        "cmake",
+        "-S",
+        "/home/ubuntu/axiom-pressure-service",
+        "-B",
+        "/mnt/ebs-archive/axiom-durability-sanitizer"
+      ],
+      "returncode": 0,
+      "seconds": 0.6573780472390354
+    },
+    {
+      "name": "build-sanitizer",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-sanitizer",
+        "-j4",
+        "--target",
+        "test_compaction_versions",
+        "test_sorted_run_reader_view",
+        "test_compaction_reader_lifetime",
+        "test_compaction_filter",
+        "test_database_merge",
+        "test_database_snapshots",
+        "test_flush_version_groups",
+        "test_flush_compaction_handoff",
+        "test_manual_compaction",
+        "test_transactions",
+        "test_wal_durability",
+        "test_batched_write_pacer",
+        "test_write_pace_sleep",
+        "test_database_write_stalls",
+        "test_io_scheduler_pressure",
+        "test_optional_compaction_io"
+      ],
+      "returncode": 0,
+      "seconds": 165.3732130941935
+    },
+    {
+      "name": "sanitizer-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(compaction_versions|sorted_run_reader_view|compaction_reader_lifetime|compaction_filter|database_merge|database_snapshots|flush_version_groups|flush_compaction_handoff|manual_compaction|transactions.*|wal_durability|batched_write_pacer|write_pace_sleep|database_write_stalls.*|io_scheduler_pressure|optional_compaction_io)$"
+      ],
+      "returncode": 0,
+      "seconds": 26.977172863204032
+    }
+  ],
+  "current": "sanitizer-gates",
+  "utc": "2026-10-22T20:56:47.994364+00:00",
+  "scope": "Correctness only. A, E and synchronous TX performance remain unverified."
+}

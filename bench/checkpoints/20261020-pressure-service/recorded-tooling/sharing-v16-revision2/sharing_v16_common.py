@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Checks for the explicitly requested sharing-only rerun of frozen v16."""
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import subprocess
+
+R = Path(__file__).resolve().parent
+ORDER = list('abcdef')
+P = Path('/home/ubuntu/axiom-pressure-service-results.20261020')
+
+
+def utc():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def read(name):
+    return json.loads((R / name).read_text())
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, R / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def operations(letter):
+    return 30000000 if letter == 'e' else 1000000000
+
+
+def check_plan():
+    plan = read('sharing-v16-plan.json')
+    assert plan['order'] == ORDER and plan['records'] == 1000000000
+    assert plan['source_manifest_sha256'] == digest(R / 'source-v16-manifest.json')
+    assert plan['binary_sha256'] == digest(R / 'ycsb-v16/ycsb')
+    for name, expected in plan['tools'].items():
+        assert digest(R / name) == expected, name
+    for name, expected in plan['control_summaries'].items():
+        assert digest(R / name) == expected, name
+    return plan
+
+
+def check_predecessor(letter, check_catalog=False):
+    assert letter in ORDER
+    check_plan()
+    predecessor = 'f-v16' if letter == 'a' else 'sharing-' + ORDER[ORDER.index(letter) - 1] + '-v16'
+    previous_letter = 'f' if letter == 'a' else ORDER[ORDER.index(letter) - 1]
+    completion = read(f'completion-kv-{predecessor}.json')
+    assert completion['state'] == previous_letter.upper() + '_VALIDATED_AND_ARCHIVED'
+    assert read(f'kv-{predecessor}-reopen/status.json')['state'] == 'PASS'
+    summary = read(f'kv-{predecessor}-summary.json')
+    assert summary['exit_status'] == 0 and not summary['errors']
+    assert summary['phases']['load']['operations'] == 1000000000
+    assert summary['phases']['run']['operations'] == operations(previous_letter)
+    archive = read(f'kv-{predecessor}-archive.json')
+    preserved = read(f'kv-{predecessor}-pool-evidence/receipt.json')
+    assert archive['state'] == 'VERIFIED' and preserved['state'] == 'PRESERVED'
+    assert digest(archive['archive']) == archive['sha256']
+    assert archive['catalog_sha256'] == preserved['catalog_sha256']
+    packet = Path(summary['packet'])
+    status = dict(line.split('=', 1) for line in (packet / 'tracked-service.status').read_text().splitlines() if '=' in line)
+    assert status['state'] == 'EXITED' and status['exit'] == '0'
+    systemctl = ['systemctl', '--user', 'show', status['unit'], '-p', 'ActiveState', '--value']
+    if os.geteuid() == 0:
+        systemctl = ['sudo', '-n', '-u', 'ubuntu', 'env', 'XDG_RUNTIME_DIR=/run/user/' + str(pwd.getpwnam('ubuntu').pw_uid), *systemctl]
+    assert subprocess.check_output(systemctl, text=True).strip() == 'inactive'
+    identity = json.loads((packet / 'native-identity.json').read_text())
+    proc = Path('/proc') / str(identity['native_pid'])
+    assert not proc.exists() or (proc / 'stat').read_text().rsplit(')', 1)[1].split()[19] != identity['native_start_ticks']
+    if check_catalog:
+        whole = load('whole_pool_image')
+        whole.preflight()
+        _, nodes, _ = whole.p.catalog()
+        assert whole.catalog_digest(nodes) == preserved['catalog_sha256'], 'predecessor pool changed'
+    return dict(workload=previous_letter.upper(), version=predecessor,
+                archive=archive['archive'], archive_sha256=archive['sha256'],
+                catalog_sha256=preserved['catalog_sha256'])
+
+
+def preflight(letter, binary, packet, properties):
+    check_plan()
+    packet.mkdir(parents=True, exist_ok=True)
+    baseline = Path(read(f'preparation-{letter}-v16.json')['kv']['result_dir'])
+    old = json.loads((baseline / 'config-preflight.json').read_text())
+    assert digest(binary) == old['binary_sha256']
+    assert digest(properties) == old['properties_sha256'], 'properties drift'
+    argv = shlex.split((baseline / 'command.txt').read_text())
+    assert argv == old['argv']
+    assert not any(a.startswith('axiom.page_cache_share_pipeline=') for a in argv)
+    argv[0] = str(binary)
+    argv[argv.index('-P') + 1] = str(properties)
+    argv = ['axiom.dbpath=' + str(packet / 'logical-db') if a.startswith('axiom.dbpath=') else a for a in argv]
+    i = argv.index('axiom.page_cache_bytes=65536') + 1
+    argv[i:i] = ['-p', 'axiom.page_cache_share_pipeline=true']
+    assert f'operationcount={operations(letter)}' in argv and 'recordcount=1000000000' in argv
+    environment = dict(os.environ, TZ='UTC', LC_ALL='C')
+    for key in list(environment):
+        if key.startswith('AXIOM_') or key in ('LD_PRELOAD', 'MALLOC_CONF', 'MALLOC_ARENA_MAX'):
+            del environment[key]
+    environment.update(old['environment'])
+    assert subprocess.check_output(['stat', '-c', '%U:%G %a', '/dev/nvme2n1'], text=True).strip() == 'root:disk 660'
+    with (packet / 'config-preflight.log').open('w') as log:
+        result = subprocess.run(['gdb', '--batch', '--nx', '-x', str(R / 'preflight-sharing-constructor-v16.gdb'), '--args', *argv],
+                                env=environment, cwd=packet, stdout=log, stderr=subprocess.STDOUT, timeout=60)
+    text = (packet / 'config-preflight.log').read_text()
+    assert result.returncode == 0, text[-3000:]
+    assert 'CONFIG_PREFLIGHT_STOPPED_BEFORE_DATABASE_CONSTRUCTION' in text
+    assert 'CONFIG_PREFLIGHT_SHARING_ENABLED floor_bytes=65536 pipeline_bytes=637534208' in text
+    observed = [line for line in text.splitlines() if line.startswith('AXIOM_CONFIG ')]
+    assert observed == [old['effective_configuration']], (observed, old['effective_configuration'])
+    receipt = dict(state='PASS', binary=str(binary), binary_sha256=digest(binary), argv=argv,
+                   environment=old['environment'], properties_sha256=digest(properties), baseline=str(baseline),
+                   effective_configuration=observed[0], page_cache_share_pipeline=True,
+                   authorized_configuration_changes={'axiom.page_cache_share_pipeline': [False, True]})
+    (packet / 'config-preflight.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    return receipt
+
+
+def validate_runtime(letter, packet, metrics):
+    """Check sharing activation, available charged-memory counters and errors."""
+    text = (packet / 'run.log').read_text()
+    assert metrics['effective_configuration'] == read(f'kv-{letter}-v16-summary.json')['effective_configuration']
+    configs = re.findall(r'^\[config\] page_cache_share_pipeline=1 (.+)$', text, re.M)
+    assert len(configs) == 1, configs
+    config = dict(re.findall(r'([\w-]+)=([^ ]+)', configs[0]))
+    assert config['floor_bytes'] == '65536' and config['idle_tail_policy'] == 'drain'
+    def fields(prefix):
+        rows = [dict(re.findall(r'([\w-]+)=([^ ]+)', line)) for line in text.splitlines() if line.startswith(prefix)]
+        assert len(rows) == 1, (prefix, rows)
+        return rows[0]
+    memory = fields('[axiom-memory] ')
+    cache = fields('[axiom-cache] phase=foreground ')
+    budget = int(memory['pipeline_budget_bytes'])
+    assert budget == 637534208
+    assert int(memory['resident_pipeline_budget_bytes']) == budget
+    assert 0 <= int(memory['reserved_bytes_peak']) <= budget
+    assert 0 <= int(memory['cache_peak_reserved_bytes']) <= budget
+    for key in ('reserved_bytes_now', 'cache_reserved_bytes', 'live_reservations_now', 'compaction_workspace_reserved_bytes', 'compaction_workspace_live_reservations'):
+        assert memory[key] == '0', (key, memory[key])
+    charge, peak = int(cache['elastic_bytes']), int(cache['elastic_peak_bytes'])
+    slab = int(config['elastic_slab_bytes'])
+    assert int(cache['floor_bytes']) == 65536
+    assert 0 <= charge <= peak <= int(memory['cache_peak_reserved_bytes']) <= budget
+    assert charge % slab == 0 and peak % slab == 0
+    assert int(cache['elastic_control_bytes']) == int(config['elastic_control_bytes'])
+    assert int(cache['slots']) == 16 + charge // slab * 256
+    assert 0 <= int(cache['resident']) <= int(cache['slots'])
+    assert (int(cache['elastic_grows']) - int(cache['elastic_shrinks'])) * slab == charge
+    failures = re.findall(r'\[([A-Z-]+(?:-|_)FAILED): Count=(\d+)', text)
+    assert all(int(count) == 0 for _, count in failures), failures
+    assert metrics['axiom-wal-sync']['errors'] == '0'
+    assert all(metrics['axiom-scan'][key] == '0' for key in ('scan_errors', 'db_errors', 'decode_errors'))
+    return dict(state='PASS', sharing_enabled=True, sharing_exercised=peak > 0,
+                configuration=config, memory=memory, foreground_cache=cache,
+                coverage='Constructor configuration, foreground charged-cache counters, terminal budget counters; unchanged memory_sample_ms=0 supplies no continuous joint-budget samples.')

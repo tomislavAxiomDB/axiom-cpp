@@ -1,0 +1,6 @@
+{
+  "state": "VERIFIED",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-caller-measurement-v25-interrupted.tar.gz",
+  "sha256": "522998f819afbeb1a170a998573c6cdb269bda9ccc942281148f7997f0fa0b72",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-caller-measurement-v25/a5b"
+}

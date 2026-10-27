@@ -1,0 +1,7 @@
+{
+  "state": "COMPLETE_WITH_RECORDED_OBSERVER_GAP",
+  "pid": 1240225,
+  "started_utc": "2026-10-22T01:24:27.263953+00:00",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/rocks-durable-tx-completed-with-observer-gap.tar.gz",
+  "finished_utc": "2026-10-22T01:25:58.956087+00:00"
+}

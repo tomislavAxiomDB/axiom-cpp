@@ -1,0 +1,24 @@
+{
+  "state": "PREPARED_NOT_SELECTED",
+  "order": [
+    "a5b"
+  ],
+  "automatic_advancement": false,
+  "records": 5000000000,
+  "operations": {
+    "A": 1000000000
+  },
+  "wal": "off",
+  "reuse_qualification": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/qualification-status.json",
+  "later_arms": "E and original synchronous TX only if root directs after A evidence; not staged.",
+  "parameter_changes": {
+    "axiom.memtable_pipeline_budget_bytes": {
+      "from": 637534208,
+      "to": 1275068416
+    },
+    "axiom.memtable_bytes": {
+      "from": 11960320,
+      "to": 23920640
+    }
+  }
+}

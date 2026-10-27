@@ -1,0 +1,11 @@
+
+ Performance counter stats for 'system wide':
+
+      389636856758      cycles                           user.slice/user-1000.slice/user@1000.service/app.slice/axiom-ycsb-eval-static-a5b-independent-pacing-v28.service                                      
+      641320787762      instructions                     user.slice/user-1000.slice/user@1000.service/app.slice/axiom-ycsb-eval-static-a5b-independent-pacing-v28.service                                      
+      154541720719      mem_load_retired.l1_hit          user.slice/user-1000.slice/user@1000.service/app.slice/axiom-ycsb-eval-static-a5b-independent-pacing-v28.service                                      
+                 0      mem_load_retired.l3_miss         user.slice/user-1000.slice/user@1000.service/app.slice/axiom-ycsb-eval-static-a5b-independent-pacing-v28.service                                      
+                 0      mem_load_l3_hit_retired.xsnp_fwd user.slice/user-1000.slice/user@1000.service/app.slice/axiom-ycsb-eval-static-a5b-independent-pacing-v28.service                                      
+
+      10.012571414 seconds time elapsed
+

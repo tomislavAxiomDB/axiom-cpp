@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "unit": "axiom-ycsb-eval-static-a5b-page-checksums-20261027.service",
+  "controller_pid": 4099654,
+  "started_utc": "2026-10-27T19:33:25Z",
+  "native_and_reopen": "PASS",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-27T20:03:13Z"
+}

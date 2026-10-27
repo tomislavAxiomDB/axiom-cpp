@@ -1,0 +1,43 @@
+{
+  "state": "ACCEPTED",
+  "reviewer": "root",
+  "utc": "2026-10-23T20:34:09.993449+00:00",
+  "scope": "Proceed to previously requested E and original synchronous TX cross-workload validation. Load restored and A throughput preserved; not uniform-latency or final parent acceptance.",
+  "candidate_binding_sha256": "0248308da6dd00fbd7421b0d0964236a9b8a3d0e68cf04464577687fc557ae6b",
+  "summary_sha256": "95016812c8436dbf4d64e30c9ded21f8a49990cef1ce279e3e3b569d869f59cb",
+  "run_status_sha256": "ba2c9b89ef486eb36c452e6832ec012dd77fe03f20b264890703ff09b7c5870c",
+  "comparison": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/final-a-comparison.json",
+  "comparison_sha256": "e830e60cef778366ce4e686df70216b7b53e95b5eb0fc36f98bf9deccb32b872",
+  "load_comparison_sha256": "e589ed239dc47e62b1ccaac9c1f7a931e5f8ba53116ed0106bc9e030b3f2cb6c",
+  "controls": [
+    "handle-cost-v35/a5b",
+    "pipeline-profile-v32/full5b/a5b"
+  ],
+  "measured": {
+    "load_ops_s": 3545380,
+    "A_ops_s": 1584830,
+    "cleanup_seconds": 5.23577,
+    "native_HWM_KiB": 8494172,
+    "reopen_HWM_KiB": 8242400,
+    "native_cpu_seconds": 33472.101063,
+    "reopen_cpu_seconds": 509.50004,
+    "native_route_bits_per_entry": 10.996373687,
+    "native_route_and_fence_bits_per_entry": 11.916089175,
+    "reopened_route_bits_per_entry": 10.566544285,
+    "reopened_route_and_fence_bits_per_entry": 11.486607413,
+    "native_and_reopen_FPR": 0.035683,
+    "READ_p99_us": 435.45,
+    "READ_p999_us": 1855.49,
+    "UPDATE_p99_us": 13.86,
+    "UPDATE_p999_us": 88.83,
+    "UPDATE_p9999_us": 947.71,
+    "UPDATE_max_us": 97517.57
+  },
+  "retained_issues": [
+    "Read p99/p99.9 higher than v35 by3.34%/10.22% andv32by5.72%/5.78%; maximumupdate latency higher even though update percentiles improved.",
+    "v35 includes extra temporary profiling; entire CPU/throughput delta cannot be isolated to patch.",
+    "Live TRLMap insertion overlap with persistence is reviewed but unimplemented; no such change mixed into tested source.",
+    "Heavy continuous YCSB instrumentation remains enabled as in controls; user-authorized later lighter-instrumentation rerun is separate."
+  ],
+  "rationale": "All27release+27sanitizer checks, full5Bload+1BA andreopen, exactconfig/source checks, archive, isolatedretirement andretainedcatalog preservation passed. Load matches fasterv32while preservingv35missing-handlemodelcorrection; Athroughputwithin0.1%fastcontrol, lowerRSS+CPU, FPRunchanged. ContinueEthenTX withoutinterveningoptimization."
+}

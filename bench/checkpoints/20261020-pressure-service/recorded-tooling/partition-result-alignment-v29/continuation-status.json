@@ -1,0 +1,39 @@
+{
+  "state": "A5B_RUNNING",
+  "pid": 2251576,
+  "steps": [
+    {
+      "name": "qualify",
+      "returncode": 0,
+      "seconds": 240.4148276601918
+    },
+    {
+      "name": "build-benchmark",
+      "returncode": 0,
+      "seconds": 11.462069184985012
+    },
+    {
+      "name": "launch-a",
+      "returncode": 0,
+      "seconds": 0.006552161183208227
+    },
+    {
+      "name": "launch-profile",
+      "returncode": 0,
+      "seconds": 0.006432827096432447
+    }
+  ],
+  "utc": "2026-10-22T21:46:47.945623+00:00",
+  "current": "launch-profile",
+  "active": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-partition-result-alignment-v29.service",
+    "controller_pid": 2295520,
+    "started_utc": "2026-10-22T21:46:42Z"
+  },
+  "native": {
+    "native_pid": 2295566,
+    "native_start_ticks": 311600906
+  },
+  "next": "Measure load/A recovery; E and original synchronous TX follow healthy load/A."
+}

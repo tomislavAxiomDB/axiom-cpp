@@ -1,0 +1,49 @@
+{
+  "state": "CORRECTNESS_PASS_PERFORMANCE_REGRESSION",
+  "workload": "A",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b",
+  "load": {
+    "seconds": 1514.01,
+    "operations": 5000000000.0,
+    "ops_s": 3302490.0
+  },
+  "run": {
+    "seconds": 829.137,
+    "operations": 1000000000.0,
+    "ops_s": 1206070.0,
+    "cleanup_seconds": 5.08541
+  },
+  "peak_rss_kib": 8945336,
+  "reopen": "PASS",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-rolling-pressure-5b-completed.tar.gz",
+    "sha256": "8acaf4839f9cc5b1616c1156574059d00dd0d9464fcd564a1bc05641f8d571cc",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b"
+  },
+  "comparison": {
+    "workload": "A",
+    "state": "PASS",
+    "records": 5000000000,
+    "current_ops_s": 1206070.0,
+    "current_peak_rss_gib": 8.530937194824219,
+    "current_load_ops_s": 3302490.0,
+    "current_vs_september_pct": -25.6150586842154,
+    "september_ops_s": 1621390.0,
+    "september_peak_rss_gib": 8.649551391601562,
+    "rocks_wal_on_ops_s": 751356.0,
+    "rocks_wal_on_peak_rss_gib": 10.286720275878906,
+    "rocks_wal_off_ops_s": 731550.0,
+    "rocks_wal_off_peak_rss_gib": 10.38430404663086
+  },
+  "configuration": {
+    "wal": "off",
+    "sharing": true,
+    "rolling_bottom": true,
+    "fpr": 0.05,
+    "io_scheduler": "pressure"
+  },
+  "diagnosis": "/mnt/nvme1/axiom-pressure-service.20261020/rolling-pressure-a5b-growth-rule-analysis.json",
+  "direction": "/mnt/nvme1/axiom-pressure-service.20261020/rolling-size-reference-user-direction.json",
+  "note": "Completed at requested settings. Performance is not accepted or fixed; no implementation/configuration change. Existing B-F sequence continues."
+}

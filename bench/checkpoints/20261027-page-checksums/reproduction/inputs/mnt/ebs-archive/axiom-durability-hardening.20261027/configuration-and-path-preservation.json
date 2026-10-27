@@ -1,0 +1,21 @@
+{
+  "state": "PASS",
+  "unchanged_source_files": [
+    "src/wal.cpp",
+    "src/database_wal.cpp",
+    "src/database_write_batch.cpp",
+    "src/compaction.cpp",
+    "src/flush.cpp",
+    "src/trl_map.cpp",
+    "include/trl_map.h",
+    "include/page_cache.h",
+    "include/database.h",
+    "src/db_options.cpp",
+    "include/axiom/options.h"
+  ],
+  "notes": [
+    "Engine changes are confined to startup WAL validation/repair and the public column-family drop control path.",
+    "No representative benchmark settings or shared YCSB harness changes.",
+    "This is source/configuration verification, not a new throughput measurement."
+  ]
+}

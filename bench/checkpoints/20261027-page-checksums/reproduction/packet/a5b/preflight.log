@@ -1,0 +1,31 @@
+Breakpoint 1 at 0x222a00: file /home/ubuntu/axiom-pressure-service/src/database.cpp, line 158.
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/usr/lib/x86_64-linux-gnu/libthread_db.so.1".
+Load threads: 16
+[New Thread 0x7f741762a680 (LWP 4099685)]
+2026-10-27 19:33:27 0 sec: 0 operations;
+[New Thread 0x7f7416e29680 (LWP 4099686)]
+[New Thread 0x7f7416628680 (LWP 4099687)]
+[New Thread 0x7f7415e27680 (LWP 4099688)]
+[New Thread 0x7f7415626680 (LWP 4099689)]
+[New Thread 0x7f7414e25680 (LWP 4099690)]
+AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=47841280 memtable_pipeline_budget_bytes=2550136832 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap
+[New Thread 0x7f73fffff680 (LWP 4099691)]
+[New Thread 0x7f73ff7fe680 (LWP 4099692)]
+[New Thread 0x7f73feffd680 (LWP 4099693)]
+[New Thread 0x7f73fe7fc680 (LWP 4099694)]
+[New Thread 0x7f73fdffb680 (LWP 4099695)]
+[New Thread 0x7f73fd178680 (LWP 4099696)]
+[New Thread 0x7f73fc977680 (LWP 4099697)]
+[New Thread 0x7f73e3fff680 (LWP 4099698)]
+[New Thread 0x7f73e37fe680 (LWP 4099699)]
+[New Thread 0x7f73e2ffd680 (LWP 4099700)]
+[New Thread 0x7f73e27fc680 (LWP 4099701)]
+[axiom-storage-namespace] name=axiom-ycsb-a5b-page-checksums.20261027
+[Switching to Thread 0x7f7416e29680 (LWP 4099686)]
+
+Thread 3 "ycsb" hit Breakpoint 1, axiom::Database::Database (this=0x7f7408638ec0, config=...) at /home/ubuntu/axiom-pressure-service/src/database.cpp:158
+158	Database::Database(const DatabaseConfig& config)
+CONFIG_PREFLIGHT_SHARING_ENABLED floor_bytes=72995569664 pipeline_bytes=2550136832
+CONFIG_PREFLIGHT_STOPPED_BEFORE_DATABASE_CONSTRUCTION
+[Inferior 1 (process 4099682) killed]

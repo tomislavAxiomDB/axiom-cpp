@@ -1,0 +1,9 @@
+{
+  "state": "POOL_UNCHANGED_VERIFIED",
+  "utc": "2026-10-22T22:28:50.281850+00:00",
+  "entries": 5905,
+  "allocated_bytes": 184707710976,
+  "native_started": false,
+  "cause": "Additional cross-attempt catalog check compared in-memory tuples with JSON lists; canonical JSON catalogs are identical. Compare serialized representations on both sides.",
+  "evidence": "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/preflight-attempt2"
+}

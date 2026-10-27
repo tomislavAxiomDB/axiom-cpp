@@ -1,0 +1,799 @@
+{
+  "state": "PASS",
+  "steps": [
+    {
+      "name": "baseline-compat-probe-compile",
+      "returncode": 0,
+      "argv": [
+        "/usr/bin/c++",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-I/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-source/include",
+        "-I/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-source/src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+        "-I/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-source/lib/rinne/include",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "-std=gnu++17",
+        "-o",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-compat-probe.o",
+        "-c",
+        "/home/ubuntu/axiom-pressure-service/tests/page_format_compat_probe.cpp"
+      ]
+    },
+    {
+      "name": "baseline-compat-probe-link",
+      "returncode": 0,
+      "argv": [
+        "/usr/bin/c++",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-compat-probe.o",
+        "-o",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "libaxiom_core.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+        "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+        "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+        "_deps/abseil-build/absl/hash/libabsl_hash.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_city.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+        "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+        "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+        "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+        "_deps/abseil-build/absl/time/libabsl_time.a",
+        "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+        "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+        "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+        "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+        "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+        "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+        "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_base.a",
+        "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+        "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+        "-lrt",
+        "_deps/zstd-build/lib/libzstd.a",
+        "lib/rinne/librinne_rt.a",
+        "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+        "/usr/lib/x86_64-linux-gnu/liburing.so"
+      ]
+    },
+    {
+      "name": "baseline-corruption-regression-compile",
+      "returncode": 0,
+      "argv": [
+        "/usr/bin/c++",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-I/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-source/include",
+        "-I/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-source/src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+        "-I/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-source/lib/rinne/include",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "-std=gnu++17",
+        "-o",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-corruption-regression.o",
+        "-c",
+        "/home/ubuntu/axiom-pressure-service/tests/test_database_page_corruption.cpp"
+      ]
+    },
+    {
+      "name": "baseline-corruption-regression-link",
+      "returncode": 0,
+      "argv": [
+        "/usr/bin/c++",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/baseline-corruption-regression.o",
+        "-o",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-corruption-regression",
+        "libaxiom_core.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+        "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+        "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+        "_deps/abseil-build/absl/hash/libabsl_hash.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_city.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+        "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+        "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+        "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+        "_deps/abseil-build/absl/time/libabsl_time.a",
+        "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+        "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+        "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+        "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+        "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+        "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+        "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_base.a",
+        "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+        "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+        "-lrt",
+        "_deps/zstd-build/lib/libzstd.a",
+        "lib/rinne/librinne_rt.a",
+        "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+        "/usr/lib/x86_64-linux-gnu/liburing.so"
+      ]
+    },
+    {
+      "name": "candidate-compat-probe-compile",
+      "returncode": 0,
+      "argv": [
+        "/usr/bin/c++",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-I/home/ubuntu/axiom-pressure-service/include",
+        "-I/home/ubuntu/axiom-pressure-service/src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-I/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include",
+        "-I/home/ubuntu/axiom-pressure-service/lib/rinne/include",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "-std=gnu++17",
+        "-o",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/candidate-compat-probe.o",
+        "-c",
+        "/home/ubuntu/axiom-pressure-service/tests/page_format_compat_probe.cpp"
+      ]
+    },
+    {
+      "name": "candidate-compat-probe-link",
+      "returncode": 0,
+      "argv": [
+        "/usr/bin/c++",
+        "-Wall",
+        "-Wextra",
+        "-Wshadow",
+        "-Wformat=2",
+        "-Wcast-qual",
+        "-Wstrict-aliasing=2",
+        "-Wuninitialized",
+        "-Wmaybe-uninitialized",
+        "-O3",
+        "-DNDEBUG",
+        "-O3",
+        "-DNDEBUG",
+        "-fno-omit-frame-pointer",
+        "-g",
+        "-march=native",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/candidate-compat-probe.o",
+        "-o",
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "libaxiom_core.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_info.a",
+        "_deps/abseil-build/absl/strings/libabsl_cord_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_functions.a",
+        "_deps/abseil-build/absl/strings/libabsl_cordz_handle.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cord_state.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc32c.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_internal.a",
+        "_deps/abseil-build/absl/crc/libabsl_crc_cpu_detect.a",
+        "_deps/abseil-build/absl/strings/libabsl_str_format_internal.a",
+        "_deps/abseil-build/absl/container/libabsl_raw_hash_set.a",
+        "_deps/abseil-build/absl/hash/libabsl_hash.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_optional_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_city.a",
+        "_deps/abseil-build/absl/types/libabsl_bad_variant_access.a",
+        "_deps/abseil-build/absl/hash/libabsl_low_level_hash.a",
+        "_deps/abseil-build/absl/container/libabsl_hashtablez_sampler.a",
+        "_deps/abseil-build/absl/profiling/libabsl_exponential_biased.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_synchronization.a",
+        "_deps/abseil-build/absl/debugging/libabsl_stacktrace.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_graphcycles_internal.a",
+        "_deps/abseil-build/absl/synchronization/libabsl_kernel_timeout_internal.a",
+        "_deps/abseil-build/absl/time/libabsl_time.a",
+        "_deps/abseil-build/absl/time/libabsl_civil_time.a",
+        "_deps/abseil-build/absl/time/libabsl_time_zone.a",
+        "_deps/abseil-build/absl/debugging/libabsl_symbolize.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings.a",
+        "_deps/abseil-build/absl/strings/libabsl_strings_internal.a",
+        "_deps/abseil-build/absl/strings/libabsl_string_view.a",
+        "_deps/abseil-build/absl/base/libabsl_throw_delegate.a",
+        "_deps/abseil-build/absl/numeric/libabsl_int128.a",
+        "_deps/abseil-build/absl/debugging/libabsl_debugging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_malloc_internal.a",
+        "_deps/abseil-build/absl/debugging/libabsl_demangle_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_base.a",
+        "_deps/abseil-build/absl/base/libabsl_raw_logging_internal.a",
+        "_deps/abseil-build/absl/base/libabsl_log_severity.a",
+        "_deps/abseil-build/absl/base/libabsl_spinlock_wait.a",
+        "-lrt",
+        "_deps/zstd-build/lib/libzstd.a",
+        "lib/rinne/librinne_rt.a",
+        "/usr/lib/x86_64-linux-gnu/liburcu-memb.so",
+        "/usr/lib/x86_64-linux-gnu/liburing.so"
+      ]
+    },
+    {
+      "name": "baseline-corruption-regression",
+      "returncode": 1,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-corruption-regression"
+      ]
+    },
+    {
+      "name": "raw-directory-create",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "create",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-old-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-before",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-new-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-after-open",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-upgrade",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "upgrade",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-verify-upgraded",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify-upgraded",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-before-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-old-refusal",
+      "returncode": 1,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify-upgraded",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-directory-after-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "raw-pool-create",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "create",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-old-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-before",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-new-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-after-open",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-upgrade",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "upgrade",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-verify-upgraded",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify-upgraded",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-before-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-old-refusal",
+      "returncode": 1,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify-upgraded",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "raw-pool-after-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "raw",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/raw-pool.pool"
+      ]
+    },
+    {
+      "name": "public-directory-create",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "create",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-old-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-before",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-new-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-after-open",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-upgrade",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "upgrade",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-verify-upgraded",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify-upgraded",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-before-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-old-refusal",
+      "returncode": 1,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify-upgraded",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-directory-after-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-directory",
+        "-"
+      ]
+    },
+    {
+      "name": "public-pool-create",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "create",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-old-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-before",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-new-verify",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-after-open",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-upgrade",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "upgrade",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-verify-upgraded",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "verify-upgraded",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-before-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-old-refusal",
+      "returncode": 1,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/baseline-compat-probe",
+        "verify-upgraded",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    },
+    {
+      "name": "public-pool-after-refusal",
+      "returncode": 0,
+      "argv": [
+        "/mnt/ebs-archive/axiom-page-checksums.20261027/bin/candidate-compat-probe",
+        "inventory",
+        "public",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool",
+        "/mnt/nvme1/axiom-page-checksums.20261027/compatibility/public-pool.pool"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "case": "raw-directory",
+      "state": "PASS",
+      "old_binary_refuses": true,
+      "refusal_preserves_all_files": true,
+      "open_preserves_existing_ssts": true
+    },
+    {
+      "case": "raw-pool",
+      "state": "PASS",
+      "old_binary_refuses": true,
+      "refusal_preserves_all_files": true,
+      "open_preserves_existing_ssts": true
+    },
+    {
+      "case": "public-directory",
+      "state": "PASS",
+      "old_binary_refuses": true,
+      "refusal_preserves_all_files": true,
+      "open_preserves_existing_ssts": true
+    },
+    {
+      "case": "public-pool",
+      "state": "PASS",
+      "old_binary_refuses": true,
+      "refusal_preserves_all_files": true,
+      "open_preserves_existing_ssts": true
+    }
+  ],
+  "baseline_core_sha256": "68e37f8240c8258011e47208d1156916ff5aeabf20943712210aa4f10bcb3568",
+  "baseline-compat-probe_sha256": "a061c33435a7756886e7b9bec3f41e07cd3e0f2ca3569cb19dc625b8595220fd",
+  "baseline-corruption-regression_sha256": "6670b8b439ba2149b3a50453edf2441503d91be90848ccf066e3349d482fa7ca",
+  "candidate_core_sha256": "8ffc90cdabd2dd894bf860585773d84827155e59d393b1f876db2ffe8faf5b64",
+  "candidate-compat-probe_sha256": "cc128207f16e5a0a4a1073aa87290d30c59566a35b8b943a1cf69ff7ad05ef5e"
+}

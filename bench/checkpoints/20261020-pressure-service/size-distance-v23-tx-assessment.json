@@ -1,0 +1,364 @@
+{
+  "utc": "2026-10-22T13:45:59.409875+00:00",
+  "state": "COMPLETED_EVIDENCE_REQUIRES_REVIEW",
+  "candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23",
+    "committed": 112282631,
+    "seconds": 1800.003743789,
+    "committed_s": 62379.10970320848,
+    "peak_rss_kib": 5177920,
+    "latency_committed": {
+      "count": 112282631,
+      "max_us": 131192.509,
+      "mean_us": 1536.4589409560415,
+      "p50_upper_us": 1114.111,
+      "p95_upper_us": 4456.447,
+      "p999_upper_us": 15204.351,
+      "p99_upper_us": 7471.103
+    },
+    "by_type": {
+      "delivery": {
+        "committed_s": 2487.749270217582,
+        "latency_committed": {
+          "count": 4477958,
+          "max_us": 92345.874,
+          "mean_us": 2622.403232718127,
+          "p50_upper_us": 2162.687,
+          "p95_upper_us": 6815.743,
+          "p999_upper_us": 18874.367,
+          "p99_upper_us": 10747.903
+        }
+      },
+      "new-order": {
+        "committed_s": 28104.45154603525,
+        "latency_committed": {
+          "count": 50588118,
+          "max_us": 88674.696,
+          "mean_us": 1501.7747468616049,
+          "p50_upper_us": 1212.415,
+          "p95_upper_us": 3866.623,
+          "p999_upper_us": 11272.191,
+          "p99_upper_us": 6815.743
+        }
+      },
+      "order-status": {
+        "committed_s": 2504.3092357747946,
+        "latency_committed": {
+          "count": 4507766,
+          "max_us": 72841.38,
+          "mean_us": 2124.6271019351934,
+          "p50_upper_us": 1802.239,
+          "p95_upper_us": 4718.591,
+          "p999_upper_us": 14155.775,
+          "p99_upper_us": 7864.319
+        }
+      },
+      "payment": {
+        "committed_s": 26779.12485811496,
+        "latency_committed": {
+          "count": 48202525,
+          "max_us": 72362.717,
+          "mean_us": 1108.1882807366626,
+          "p50_upper_us": 835.583,
+          "p95_upper_us": 3080.191,
+          "p999_upper_us": 9961.471,
+          "p99_upper_us": 6029.311
+        }
+      },
+      "stock-level": {
+        "committed_s": 2503.474793065893,
+        "latency_committed": {
+          "count": 4506264,
+          "max_us": 131192.509,
+          "mean_us": 4839.460705251401,
+          "p50_upper_us": 4128.767,
+          "p95_upper_us": 10747.903,
+          "p999_upper_us": 26214.399,
+          "p99_upper_us": 16515.071
+        }
+      }
+    },
+    "conflicts": 377945,
+    "attempts": 112660576,
+    "load": {
+      "caller_calls": [
+        62472572,
+        62472572,
+        62472572,
+        62472572,
+        62472572,
+        62472572,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571
+      ],
+      "callers": 16,
+      "calls": 999561142,
+      "calls_s": 3249710.22589303,
+      "event": "phase",
+      "latency": {
+        "count": 999561142,
+        "max_us": 172302.452,
+        "mean_us": 4.480612867467791,
+        "p50_upper_us": 1.887,
+        "p95_upper_us": 3.903,
+        "p999_upper_us": 303.103,
+        "p99_upper_us": 12.287
+      },
+      "measurement": "aggregate-closed-loop",
+      "phase": "load",
+      "process_cancelled_write_bytes": 0,
+      "process_read_bytes": 1110553972736,
+      "process_write_bytes": 946116423680,
+      "records": 999561142,
+      "seconds": 307.584699102
+    },
+    "warmup_committed_s": 62625.03513127068,
+    "controller_start_to_native_exit_seconds": 2814.0,
+    "lifecycle_scope": "Includes configuration preflight, load, warmup, measurement, close, model/reopen validation. Excludes subsequent archival and namespace deletion.",
+    "completion": {
+      "delivered_orders": 5979556,
+      "event": "complete",
+      "new_orders": 67513857,
+      "payment_cents": 16082403302197,
+      "payments": 64331154,
+      "peak_rss_kib": 5177920,
+      "status": "PASS"
+    },
+    "validation_events": [
+      {
+        "event": "validation",
+        "mode": "sampled",
+        "point_checks": 10000,
+        "scanned_records": 0,
+        "seconds": 1.137023768,
+        "stage": "loaded",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 67513857,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16082403302197,
+        "relation_samples": 10000,
+        "seconds": 11.719637614,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 67513857,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16082403302197,
+        "relation_samples": 10000,
+        "seconds": 13.014378593,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "delivered_orders": 5979556,
+        "event": "complete",
+        "new_orders": 67513857,
+        "payment_cents": 16082403302197,
+        "payments": 64331154,
+        "peak_rss_kib": 5177920,
+        "status": "PASS"
+      }
+    ]
+  },
+  "baseline": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22",
+    "committed": 113368251,
+    "seconds": 1800.013782389,
+    "committed_s": 62981.87942179881,
+    "peak_rss_kib": 5297416,
+    "latency_committed": {
+      "count": 113368251,
+      "max_us": 135703.291,
+      "mean_us": 1521.7072714193853,
+      "p50_upper_us": 1081.343,
+      "p95_upper_us": 4456.447,
+      "p999_upper_us": 15466.495,
+      "p99_upper_us": 7340.031
+    },
+    "by_type": {
+      "delivery": {
+        "committed_s": 2511.9168776580314,
+        "latency_committed": {
+          "count": 4521485,
+          "max_us": 108951.422,
+          "mean_us": 2575.468939018044,
+          "p50_upper_us": 2064.383,
+          "p95_upper_us": 6684.671,
+          "p999_upper_us": 18874.367,
+          "p99_upper_us": 10747.903
+        }
+      },
+      "new-order": {
+        "committed_s": 28377.163830494097,
+        "latency_committed": {
+          "count": 51079286,
+          "max_us": 109496.697,
+          "mean_us": 1487.4432712323544,
+          "p50_upper_us": 1179.647,
+          "p95_upper_us": 3801.087,
+          "p999_upper_us": 11010.047,
+          "p99_upper_us": 6815.743
+        }
+      },
+      "order-status": {
+        "committed_s": 2528.5656390693057,
+        "latency_committed": {
+          "count": 4551453,
+          "max_us": 108672.409,
+          "mean_us": 2100.328418820759,
+          "p50_upper_us": 1769.471,
+          "p95_upper_us": 4587.519,
+          "p999_upper_us": 14417.919,
+          "p99_upper_us": 7995.391
+        }
+      },
+      "payment": {
+        "committed_s": 27036.272430875695,
+        "latency_committed": {
+          "count": 48665663,
+          "max_us": 109281.315,
+          "mean_us": 1099.5053782926784,
+          "p50_upper_us": 819.199,
+          "p95_upper_us": 3014.655,
+          "p999_upper_us": 9437.183,
+          "p99_upper_us": 6029.311
+        }
+      },
+      "stock-level": {
+        "committed_s": 2527.9606437016846,
+        "latency_committed": {
+          "count": 4550364,
+          "max_us": 135703.291,
+          "mean_us": 4795.902738660688,
+          "p50_upper_us": 4128.767,
+          "p95_upper_us": 10485.759,
+          "p999_upper_us": 31981.567,
+          "p99_upper_us": 16515.071
+        }
+      }
+    },
+    "conflicts": 382576,
+    "attempts": 113750827,
+    "load": {
+      "caller_calls": [
+        62472572,
+        62472572,
+        62472572,
+        62472572,
+        62472572,
+        62472572,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571,
+        62472571
+      ],
+      "callers": 16,
+      "calls": 999561142,
+      "calls_s": 3632274.670093509,
+      "event": "phase",
+      "latency": {
+        "count": 999561142,
+        "max_us": 353412.152,
+        "mean_us": 3.9735780671684013,
+        "p50_upper_us": 1.599,
+        "p95_upper_us": 3.327,
+        "p999_upper_us": 319.487,
+        "p99_upper_us": 11.263
+      },
+      "measurement": "aggregate-closed-loop",
+      "phase": "load",
+      "process_cancelled_write_bytes": 0,
+      "process_read_bytes": 998054584320,
+      "process_write_bytes": 884639383552,
+      "records": 999561142,
+      "seconds": 275.188754372
+    },
+    "warmup_committed_s": 64972.54492988958,
+    "controller_start_to_native_exit_seconds": 2796.0,
+    "lifecycle_scope": "Includes configuration preflight, load, warmup, measurement, close, model/reopen validation. Excludes subsequent archival and namespace deletion.",
+    "completion": {
+      "delivered_orders": 6079288,
+      "event": "complete",
+      "new_orders": 68639379,
+      "payment_cents": 16349543775636,
+      "payments": 65400129,
+      "peak_rss_kib": 5297416,
+      "status": "PASS"
+    },
+    "validation_events": [
+      {
+        "event": "validation",
+        "mode": "sampled",
+        "point_checks": 10000,
+        "scanned_records": 0,
+        "seconds": 0.866352612,
+        "stage": "loaded",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 68639379,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16349543775636,
+        "relation_samples": 10000,
+        "seconds": 16.99248405,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 68639379,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16349543775636,
+        "relation_samples": 10000,
+        "seconds": 22.728939732,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "delivered_orders": 6079288,
+        "event": "complete",
+        "new_orders": 68639379,
+        "payment_cents": 16349543775636,
+        "payments": 65400129,
+        "peak_rss_kib": 5297416,
+        "status": "PASS"
+      }
+    ]
+  },
+  "change": {
+    "committed_s_percent": -0.9570526064385798,
+    "peak_rss_kib_percent": -2.255741289715585,
+    "controller_start_to_native_exit_seconds_percent": 0.6437768240343367,
+    "latency_percent": {
+      "mean_us": 0.9694157223088196,
+      "p50_upper_us": 3.030305832654401,
+      "p95_upper_us": 0.0,
+      "p99_upper_us": 1.7857145289985832,
+      "p999_upper_us": -1.694915363823546
+    }
+  },
+  "configuration": "Exact v22 argv/environment/profiles except binary, result paths and fresh namespace. 999561142 initial records, 96 callers, 600s warmup, 1800s measured; WAL ON and synchronous acknowledgement.",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+  "configuration_validation": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/launch-preflight.jsonl",
+  "interpretation": "Completed independent runs, not paired transaction streams. Per-type latency histogram values are bucket upper bounds. No automatic acceptance is assigned by this report."
+}

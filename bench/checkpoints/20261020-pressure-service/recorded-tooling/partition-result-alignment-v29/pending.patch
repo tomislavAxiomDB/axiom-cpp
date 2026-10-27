@@ -1,0 +1,13 @@
+--- a/src/compaction.cpp
++++ b/src/compaction.cpp
+@@ -2285,7 +2285,9 @@
+ // these across partitions IN PARTITION ORDER and end-writes them at commit
+ // (docs/partitioned_merges.md); with one partition the concatenation is the
+ // identity.
+-struct PartitionOutput {
++// Each worker updates both ends of its result on every key. Adjacent results
++// must not share cache lines; the coordinator reads them after workers join.
++struct alignas(64) PartitionOutput {
+     // Keys route-flipped inline during the body (arch v2 4b): the merge
+     // inserts each 65k hash batch's output routes and removes the same
+     // hashes' input routes as it emits, so the end-of-merge sweep is gone.

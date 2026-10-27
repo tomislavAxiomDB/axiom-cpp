@@ -1,0 +1,48 @@
+{
+  "recorded_utc": "2026-10-27T17:09:20.186886+00:00",
+  "parent_objective": "Complete a publishable Axiom product; engine, API, packaging, relational/graph and deployment milestones remain open.",
+  "current_step": "Durability hardening after accepted refresh-deletion fix",
+  "state": "DURABILITY_STEP_COMPLETE_AWAITING_FORMAT_REVIEW",
+  "worktree": "/home/ubuntu/axiom-pressure-service",
+  "evidence": "/mnt/ebs-archive/axiom-durability-hardening.20261027",
+  "prior_completed": [
+    "WAL replay order disproved by directed regression in separate worktree",
+    "TRLMap refresh deletion fixed, qualified and accepted by user"
+  ],
+  "current_scope": [
+    "Tolerate damaged tail only in newest numeric WAL; fail older/interior corruption before modifying any log",
+    "Complete column-family drop and pending-drop recovery with WAL enabled",
+    "Run existing feature suites in both WAL modes, preserving default fixtures",
+    "Integrate existing replay-order regression and update stale capability docs"
+  ],
+  "acceptance": [
+    "Baseline failures captured before engine changes",
+    "Good WAL prefix and batch atomicity survive crash/reopen; invalid older/interior logs preserved on refusal",
+    "Default-WAL feature suites and existing release/ASan/UBSan recovery gates pass",
+    "No changes to allocator, worker, cache, memory, FPR, storage or representative benchmark configuration"
+  ],
+  "next_action": {
+    "action": "Review page-checksum layout and compatibility proposal before implementing it",
+    "spec": "/home/ubuntu/axiom-pressure-service/docs/format_v2.md",
+    "requirement_source": "/home/ubuntu/axiom-pressure-service/docs/production_readiness_plan.md",
+    "requirement_quote": "Each decision gets its own short spec in `docs/` that the author reviews before the corresponding implementation starts."
+  },
+  "remaining_release_work": [
+    "Reviewable branch consolidation; no commit or main merge requested yet",
+    "Page checksums and format design review",
+    "CI, packaging/versioning, logging/statistics and configuration consolidation",
+    "Error-model decision consistent with io_retry author ruling",
+    "C API and compatibility",
+    "Relational M9, graph M10 and remaining evaluation",
+    "Deployment P0/P1 decisions and single-node server before replication/sharding"
+  ],
+  "active_benchmark": null,
+  "committed": false,
+  "release_tests": "90/90 PASS",
+  "parent_objective_complete": false,
+  "current_step_complete": true,
+  "updated_utc": "2026-10-27T17:43:11.080343+00:00",
+  "asan_ubsan_tests": "90/90 PASS",
+  "final_assessment": "/mnt/ebs-archive/axiom-durability-hardening.20261027/final-assessment.json",
+  "active_build_or_test": null
+}

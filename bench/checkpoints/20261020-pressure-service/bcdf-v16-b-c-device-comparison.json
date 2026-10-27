@@ -1,0 +1,39 @@
+{
+  "recorded_utc": "2026-10-20T23:55:52.392118+00:00",
+  "state": "COMPLETE_FOREGROUND_COUNTER_COMPARISON",
+  "results": {
+    "B": {
+      "logical_operations": 1000000000,
+      "logical_reads": 950005338,
+      "logical_operations_s": 863569.0,
+      "device_reads": 549721303,
+      "device_read_bytes": 2251658457088,
+      "device_reads_per_logical_read": 0.578650751749776,
+      "device_reads_per_logical_operation": 0.549721303,
+      "device_reads_s": 474720.2506066546,
+      "mean_device_scope_us": 178.1440693229802,
+      "average_outstanding_get_scopes": 84.56859723309441,
+      "recorded_get_admission_wait_ns": 613365659,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/scan-feedback-b-v16.NaYd4v"
+    },
+    "C": {
+      "logical_operations": 1000000000,
+      "logical_reads": 1000000000,
+      "logical_operations_s": 478756.0,
+      "device_reads": 985926064,
+      "device_read_bytes": 4038353158144,
+      "device_reads_per_logical_read": 0.985926064,
+      "device_reads_per_logical_operation": 0.985926064,
+      "device_reads_s": 472017.265828845,
+      "mean_device_scope_us": 188.07568356066403,
+      "average_outstanding_get_scopes": 88.77496992319568,
+      "recorded_get_admission_wait_ns": 0,
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/scan-feedback-c-v16.YUZc4g"
+    }
+  },
+  "logical_operation_rate_B_over_C": 1.8037768717258895,
+  "device_read_rate_B_over_C": 1.005726453190358,
+  "interpretation": "B and C achieve nearly the same device read rate. B performs fewer device reads per logical operation, explaining almost all of the logical throughput difference. C records zero Get admission wait. Neither these counters nor device utilization establish the maximum achievable hardware throughput.",
+  "scope": "Foreground device counters include load; load does no Gets. Service scope durations can include software overhead; outstanding scopes are time-summed scope duration divided by run time, not direct kernel queue-depth samples. Raw device queue samples are separately preserved.",
+  "next": "Continue requested D then F without engine/settings changes. This is workload composition analysis, not a speedup claim against an older C engine."
+}

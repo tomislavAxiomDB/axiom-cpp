@@ -1,0 +1,285 @@
+{
+  "state": "FULL_TX_COMPLETE_ASSESSED",
+  "recorded_utc": "2026-10-20T22:47:04.754261+00:00",
+  "configuration_and_mixed_profile_equal": true,
+  "comparison": {
+    "measurement_commits": {
+      "baseline": 131979624,
+      "candidate": 147352727,
+      "change_pct": 11.648088192765261
+    },
+    "measurement_commits_s": {
+      "baseline": 73321.80012042269,
+      "candidate": 81862.30500585589,
+      "change_pct": 11.647974915245385
+    },
+    "full_mixed_commits": {
+      "baseline": 177166186,
+      "candidate": 192158793,
+      "change_pct": 8.462454003497033
+    },
+    "full_mixed_seconds": {
+      "baseline": 2400.009795343,
+      "candidate": 2400.012703614,
+      "change_pct": 0.0001211774637743801
+    },
+    "full_mixed_commits_s": {
+      "baseline": 73818.94288255608,
+      "candidate": 80065.73994822711,
+      "change_pct": 8.462322571605396
+    },
+    "warmup_measurement_and_close_commits_s": {
+      "baseline": 73788.52476652653,
+      "candidate": 80022.94964046848,
+      "change_pct": 8.449043931516753
+    },
+    "mean_us": {
+      "baseline": 1302.279997276178,
+      "candidate": 1166.0613040639078,
+      "change_pct": -10.460015779800225
+    },
+    "p99_us": {
+      "baseline": 8257.535,
+      "candidate": 7340.031,
+      "change_pct": -11.111112456683504
+    },
+    "p999_us": {
+      "baseline": 15990.783,
+      "candidate": 19398.655,
+      "change_pct": 21.31147674257101
+    },
+    "max_us": {
+      "baseline": 329101.315,
+      "candidate": 252048.75,
+      "change_pct": -23.413022521651115
+    },
+    "peak_rss_kib": {
+      "baseline": 5665712,
+      "candidate": 5682084,
+      "change_pct": 0.28896632938630873
+    },
+    "false_probes": {
+      "baseline": 1990587,
+      "candidate": 2300024,
+      "change_pct": 15.545012601810427
+    },
+    "scan_pages_per_scan": {
+      "baseline": 12.72586540572651,
+      "candidate": 11.805037885150172,
+      "change_pct": -7.23587348458028
+    },
+    "close_seconds": {
+      "baseline": 0.9893649,
+      "candidate": 1.283347873,
+      "change_pct": 29.714311979331388
+    },
+    "reopen_seconds": {
+      "baseline": 73.839144447,
+      "candidate": 83.693588074,
+      "change_pct": 13.345825849964044
+    },
+    "final_close_seconds": {
+      "baseline": 0.993768172,
+      "candidate": 0.856823077,
+      "change_pct": -13.78038649843174
+    },
+    "final_process_read_bytes": {
+      "baseline": 6656169828352,
+      "candidate": 6751030980608,
+      "change_pct": 1.4251612369014177
+    },
+    "final_process_write_bytes": {
+      "baseline": 1866527088640,
+      "candidate": 1812347375616,
+      "change_pct": -2.90270167273472
+    },
+    "completed_nonzero_merge_jobs": {
+      "baseline": 454,
+      "candidate": 458,
+      "change_pct": 0.8810572687224738
+    },
+    "merge_admitted_payload_bytes": {
+      "baseline": 2927387803648,
+      "candidate": 2671807574016,
+      "change_pct": -8.730658415448255
+    },
+    "routing_profiles_within_logged_transient_bound": {
+      "baseline": 454,
+      "candidate": 458,
+      "change_pct": 0.8810572687224738
+    },
+    "max_logged_routing_transient_bytes": {
+      "baseline": 188045223,
+      "candidate": 254314474,
+      "change_pct": 35.24112441824698
+    }
+  },
+  "routing_memory_sample": {
+    "status": "CONCURRENT_WALK_UPPER_BOUND_BPE_UNAVAILABLE",
+    "raw_after": {
+      "duplicate_route_entries": 0,
+      "false_probes": 2300165,
+      "get_device_ns": 34871160199179,
+      "get_device_ops": 137384202,
+      "gets": 211863398,
+      "migration_flips_during_walk": 2048,
+      "obsolete_file_bytes": 0,
+      "page_reads": 1164288183,
+      "physical_route_entries": 2465202490,
+      "probes": 214189787,
+      "reclamation_errors": 0,
+      "routing_bytes_without_fences": 2764448016,
+      "runs_per_tier": [
+        9,
+        4,
+        6,
+        1,
+        2
+      ],
+      "scan_calls": 46390736,
+      "scan_device_ns": 88360226858536,
+      "scan_device_ops": 302692509,
+      "scan_memtable_index_builds": 758313180,
+      "scan_memtable_tail_records": 3742757943,
+      "scan_pages_decoded": 430738364,
+      "scan_pages_read": 547644396,
+      "scan_runs_consulted": 346706661,
+      "scan_waves": 415400013,
+      "shared_pool_allocated_bytes": 427428937728,
+      "shared_pool_capacity_bytes": 2199023255552,
+      "shared_pool_peak_allocated_bytes": 588202901504,
+      "snapshots": 0,
+      "stale_probes": 0
+    },
+    "stable_end_of_mixed_bpe_available": false,
+    "exact_byte_or_bpe_comparison_made": false,
+    "definition": "src/trl_map.cpp:878-883 and include/trl_map.h:1188-1194: flips during non-atomic old/staging walk may double count; retain bytes as upper bound and omit BPE.",
+    "prior_consumer": "assessment-relational-v10.json likewise reports missing BPE for 8192 flips.",
+    "routing_profile_bounds_checked": 458,
+    "scope": "Logged per-merge transient allocation bounds remain checked; these are not an exact steady-state routing-memory reading."
+  },
+  "assessment_correction": {
+    "original_preserved": "tx-v16-assessment-attempt1",
+    "engine_changed": false,
+    "benchmark_rerun": false,
+    "correctness_checks_retained": [
+      "duplicate_route_entries",
+      "reclamation_errors",
+      "stale_probes",
+      "obsolete_file_bytes",
+      "loaded/updated/reopened models",
+      "full phase durations",
+      "all complete logged transient routing bounds"
+    ]
+  },
+  "candidate_final_runs_per_tier": [
+    9,
+    4,
+    6,
+    1,
+    2
+  ],
+  "baseline_final_runs_per_tier": [
+    7,
+    1,
+    1,
+    0,
+    2,
+    1
+  ],
+  "per_type_latency": {
+    "delivery": {
+      "mean_us": {
+        "baseline": 3367.1273514337986,
+        "candidate": 3305.8794112767887,
+        "change_pct": -1.818996841058862
+      },
+      "p99_upper_us": {
+        "baseline": 10223.615,
+        "candidate": 13631.487,
+        "change_pct": 33.33333659375866
+      },
+      "p999_upper_us": {
+        "baseline": 18874.367,
+        "candidate": 22020.095,
+        "change_pct": 16.6666675496985
+      }
+    },
+    "new-order": {
+      "mean_us": {
+        "baseline": 1245.7963503700155,
+        "candidate": 1107.8890259461025,
+        "change_pct": -11.069812845651139
+      },
+      "p99_upper_us": {
+        "baseline": 5373.951,
+        "candidate": 4456.447,
+        "change_pct": -17.07317390873121
+      },
+      "p999_upper_us": {
+        "baseline": 8126.463,
+        "candidate": 7602.175,
+        "change_pct": -6.451613697127511
+      }
+    },
+    "order-status": {
+      "mean_us": {
+        "baseline": 2547.0569570116504,
+        "candidate": 2148.9658755127653,
+        "change_pct": -15.629453452267828
+      },
+      "p99_upper_us": {
+        "baseline": 6946.815,
+        "candidate": 7208.959,
+        "change_pct": 3.773585448871186
+      },
+      "p999_upper_us": {
+        "baseline": 11796.479,
+        "candidate": 12582.911,
+        "change_pct": 6.666667231807066
+      }
+    },
+    "payment": {
+      "mean_us": {
+        "baseline": 533.1195011737641,
+        "candidate": 451.79592875329905,
+        "change_pct": -15.254285810482582
+      },
+      "p99_upper_us": {
+        "baseline": 3670.015,
+        "candidate": 2883.583,
+        "change_pct": -21.428577267395355
+      },
+      "p999_upper_us": {
+        "baseline": 6422.527,
+        "candidate": 6160.383,
+        "change_pct": -4.0816332885794
+      }
+    },
+    "stock-level": {
+      "mean_us": {
+        "baseline": 6850.114178279079,
+        "candidate": 6338.514484787593,
+        "change_pct": -7.468484176712121
+      },
+      "p99_upper_us": {
+        "baseline": 17301.503,
+        "candidate": 23592.959,
+        "change_pct": 36.363638465398054
+      },
+      "p999_upper_us": {
+        "baseline": 30408.703,
+        "candidate": 34603.007,
+        "change_pct": 13.793103901866498
+      }
+    }
+  },
+  "lifecycle": "Normal exit0; loaded, updated and reopened models PASS; full600+1800; no benchmark stop.",
+  "limitations": [
+    "Final live memory walk overlapped 2048 migration flips: routing byte count is an upper bound and exact final BPE is unavailable. No numerical memory improvement is claimed.",
+    "One candidate against retained v12; same series28 image and effective settings, independent concurrent requests.",
+    "TX has no negative-key FPR probe; transaction false probes are not measured FPR.",
+    "Ready selection orders permission to submit, not kernel execution or device bandwidth shares.",
+    "Completed merge payload and summed I/O scope time are distinct from physical device traffic and critical-path duration."
+  ]
+}

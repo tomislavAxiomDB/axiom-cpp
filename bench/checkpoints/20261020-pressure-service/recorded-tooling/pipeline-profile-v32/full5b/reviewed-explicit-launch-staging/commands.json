@@ -1,0 +1,91 @@
+{
+  "state": "REVIEW_ONLY_NOT_EXECUTED",
+  "automatic_advancement": false,
+  "validate_plans": [
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/validate_plan.py"
+  ],
+  "validate_staging": [
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/check_staging.py"
+  ],
+  "precondition": "Accepted and complete v32 A, E and original synchronous TX; verified archive/retirement and inactive identities. Launch one arm at a time only.",
+  "launch_one_arm": {
+    "a5b": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-a5b-pipeline-profile-v32-full5b.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/controller.log",
+      "/usr/bin/python3",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/run_arm.py",
+      "a5b"
+    ],
+    "b5b": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-b5b-pipeline-profile-v32-full5b.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/b5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/b5b/controller.log",
+      "/usr/bin/python3",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/run_arm.py",
+      "b5b"
+    ],
+    "c5b": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-c5b-pipeline-profile-v32-full5b.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/c5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/c5b/controller.log",
+      "/usr/bin/python3",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/run_arm.py",
+      "c5b"
+    ],
+    "d5b": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-d5b-pipeline-profile-v32-full5b.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/d5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/d5b/controller.log",
+      "/usr/bin/python3",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/run_arm.py",
+      "d5b"
+    ],
+    "e5b": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-e5b-pipeline-profile-v32-full5b.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/e5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/e5b/controller.log",
+      "/usr/bin/python3",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/run_arm.py",
+      "e5b"
+    ],
+    "f5b": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-f5b-pipeline-profile-v32-full5b.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/f5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/f5b/controller.log",
+      "/usr/bin/python3",
+      "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/run_arm.py",
+      "f5b"
+    ]
+  },
+  "stop_only_after_new_explicit_stop_request": {
+    "guard": "/home/ubuntu/axiom-pressure-service/bench/stop_tracked_ycsb_run.sh",
+    "arguments": [
+      "<exact full5b arm>/tracked-service.status",
+      "<exact tracked systemd unit>",
+      "<controller PID bound when the stop request was received>",
+      "<new stop-request UTC>"
+    ],
+    "rule": "Resolve current tracked status, PID and launch time at the actual stop request. Never reuse an older request or stop a replacement."
+  }
+}

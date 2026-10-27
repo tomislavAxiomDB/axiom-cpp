@@ -1,0 +1,17 @@
+{
+  "utc": "2026-10-27T18:44:17.345309+00:00",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-relational-page-checksums-20261027.service",
+    "--property=WorkingDirectory=/mnt/ebs-archive/axiom-page-checksums.20261027",
+    "--property=StandardOutput=append:/mnt/ebs-archive/axiom-page-checksums.20261027/tx/controller.log",
+    "--property=StandardError=append:/mnt/ebs-archive/axiom-page-checksums.20261027/tx/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/ebs-archive/axiom-page-checksums.20261027/run_tx.py"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-ycsb-eval-relational-page-checksums-20261027.service; invocation ID: c842739dea294c078371aa29ac2f4ac3\n"
+}

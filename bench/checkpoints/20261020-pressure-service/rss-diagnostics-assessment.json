@@ -1,0 +1,92 @@
+{
+  "state": "OBSERVATIONS_PRESERVED",
+  "recorded_utc": "2026-10-21T20:24:18.450972+00:00",
+  "observer": {
+    "state": "EXITED",
+    "started_utc": "2026-10-21T20:08:57.223751+00:00",
+    "identity": {
+      "native_pid": 1037702,
+      "native_start_ticks": "302317162",
+      "unit": "axiom-ycsb-eval-static-f-waloff-f-v17-hNITyN.service",
+      "service_pid": 1037532,
+      "recorded_utc": "2026-10-21T19:59:33.416059+00:00",
+      "source_manifest_sha256": "50f1f0ab6ea7fd378909a6bc7a294a9e5b8ff23cdc5d5fb460cf01f77e3c4725",
+      "stop_authorization": null
+    },
+    "method": "Read-only /proc status polling at100ms; bounded PAGEMAP_SCAN with flags0 when high-water increases, at most once per second, plus10s periodic captures. Same native VMA classification. No ptrace, no engine configuration or binary changes.",
+    "sampler_sha256": "317341d419ac26a3161c32b768d7ec35f5eaf097fbc3238440610e246a053cd0",
+    "captures": 97,
+    "failed_captures": 0,
+    "capture_total_us": 3824605,
+    "finished_utc": "2026-10-21T20:23:52.896459+00:00"
+  },
+  "duration_seconds": 895.672708,
+  "capture_total_seconds": 3.824605,
+  "capture_time_fraction": 0.004270092150669841,
+  "max_single_capture_us": 54619,
+  "max_single_ioctl_ns": 3668813,
+  "kernel_peak_rss_kib": 2324156,
+  "highest_captured_residency": {
+    "utc": "2026-10-21T20:17:51.856451+00:00",
+    "rss_kib": 2305772,
+    "categories_kib": {
+      "routing": 1479668,
+      "memtables": 171360,
+      "read_buffers": 130560,
+      "glibc_arenas": 215712,
+      "other_anonymous": 237068,
+      "stacks": 57472,
+      "remaining": 13932
+    },
+    "capture_us": 54619
+  },
+  "observed_buffer_overlap_interval": {
+    "before": {
+      "utc": "2026-10-21T20:17:43.329713+00:00",
+      "rss_kib": 2182788,
+      "categories_kib": {
+        "routing": 1497512,
+        "memtables": 218020,
+        "read_buffers": 0,
+        "glibc_arenas": 197896,
+        "other_anonymous": 202764,
+        "stacks": 57376,
+        "remaining": 9220
+      },
+      "capture_us": 44541
+    },
+    "after": {
+      "utc": "2026-10-21T20:17:51.856451+00:00",
+      "rss_kib": 2305772,
+      "categories_kib": {
+        "routing": 1479668,
+        "memtables": 171360,
+        "read_buffers": 130560,
+        "glibc_arenas": 215712,
+        "other_anonymous": 237068,
+        "stacks": 57472,
+        "remaining": 13932
+      },
+      "capture_us": 54619
+    },
+    "rss_change_kib": 122984,
+    "category_changes_kib": {
+      "routing": -17844,
+      "memtables": -46660,
+      "read_buffers": 130560,
+      "glibc_arenas": 17816,
+      "other_anonymous": 34304,
+      "stacks": 96,
+      "remaining": 4712
+    }
+  },
+  "limits": [
+    "Started after load, so cannot reconstruct the load peak.",
+    "Captures traverse mappings over tens of milliseconds; neither VMA classification nor /proc status is an atomic process snapshot.",
+    "The exact kernel RSS high-water mark may fall between captures.",
+    "Anonymous mappings and glibc arenas do not identify every owning object.",
+    "Capture wall time is measured observer cost, not a measurement of slowdown imposed on the benchmark.",
+    "Only F OFF received this additional read-only observation; report it as a comparison difference.",
+    "A sampled within-run increase does not by itself explain the entire WAL-on/off peak difference."
+  ]
+}

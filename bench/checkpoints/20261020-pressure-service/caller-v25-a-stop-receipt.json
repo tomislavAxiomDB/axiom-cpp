@@ -1,0 +1,28 @@
+{
+  "state": "STOPPED_BY_USER",
+  "verified_utc": "2026-10-22T18:45:52.330959+00:00",
+  "stop_request": "/mnt/nvme1/axiom-pressure-service.20261020/caller-v25-a-stop-request.json",
+  "unit": "axiom-ycsb-eval-static-a5b-caller-measurement-v25.service",
+  "controller_pid": 2009329,
+  "native_pid": 2009384,
+  "both_processes_absent": true,
+  "device_openers": [],
+  "permission_repair": {
+    "state": "PASS",
+    "uid": 0,
+    "gid": 6,
+    "mode": "660",
+    "original_controller_failure_preserved": true
+  },
+  "measurement_complete": false,
+  "last_progress": [
+    "2026-10-22 18:44:49 10 sec: 6881599 operations; [READ: Count=3441272 Max=18726.91 Min=0.43 Avg=261.91 90=656.38 99=1337.34 99.9=3293.18 99.99=6414.34] [UPDATE: Count=3440327 Max=37158.91 Min=0.24 Avg=15.31 90=6.17 99=288.25 99.9=374.53 99.99=10272.77]",
+    "2026-10-22 18:44:59 20 sec: 12266855 operations; [READ: Count=6133288 Max=19120.13 Min=0.43 Avg=251.93 90=637.44 99=1301.50 99.9=3119.10 99.99=5390.34] [UPDATE: Count=6133567 Max=37158.91 Min=0.24 Avg=59.33 90=259.71 99=342.78 99.9=1378.30 99.99=9437.18]"
+  ],
+  "phase_results": [
+    "Load operations(ops): 5000000000",
+    "Load throughput(ops/sec): 2.96486e+06"
+  ],
+  "namespace_retained": "axiom-ycsb-a5b-caller-v25.20261022",
+  "replacement_launched": false
+}

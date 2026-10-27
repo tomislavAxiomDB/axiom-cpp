@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-control-20261027.service",
+  "controller_pid": 3693250,
+  "started_utc": "2026-10-27T12:26:41Z",
+  "native_and_reopen": "PASS",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-27T13:07:31Z"
+}

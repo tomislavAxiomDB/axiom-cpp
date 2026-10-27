@@ -1,0 +1,17 @@
+{
+  "status": "PASS",
+  "compared": "source-v29 to source-v32 manifests and current engine/test bytes",
+  "engine_test_build_changes": [
+    "CMakeLists.txt",
+    "include/streaming_route_journal.h",
+    "src/compaction.cpp",
+    "src/trl_map.cpp",
+    "tests/test_streaming_route_journal_overlap.cpp",
+    "tests/test_trl_frontier_multiplicity.cpp",
+    "tests/test_trl_packed_retire.cpp"
+  ],
+  "checkpoint_changes": [
+    "bench/checkpoints/20260923-comprehensive-evaluation/ACTIVE.md"
+  ],
+  "benchmark_harness_changes": []
+}

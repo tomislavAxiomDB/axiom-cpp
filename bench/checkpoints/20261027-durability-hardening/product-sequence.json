@@ -1,0 +1,58 @@
+{
+  "updated_utc": "2026-10-27T17:43:11.080343+00:00",
+  "parent_objective": "A complete publishable Axiom product",
+  "parent_complete": false,
+  "current_step": "Durable recovery and WAL-enabled feature qualification",
+  "sequence": [
+    {
+      "step": "Correctness prerequisite: refresh deletion",
+      "state": "ACCEPTED",
+      "evidence": "bench/checkpoints/20261027-refresh-delete/user-acceptance.json"
+    },
+    {
+      "step": "Durable recovery and default-WAL feature coverage",
+      "state": "COMPLETE_90_RELEASE_AND_90_ASAN_UBSAN_PASS",
+      "evidence": "bench/checkpoints/20261027-durability-hardening/status.json"
+    },
+    {
+      "step": "Page integrity and persisted-format compatibility",
+      "state": "SPEC_READY_FOR_AUTHOR_REVIEW",
+      "spec": "docs/format_v2.md#proposed-next-step-checksummed-pages-review-required",
+      "review_requirement": "docs/production_readiness_plan.md section 4: Each decision gets its own short spec in docs/ that the author reviews before the corresponding implementation starts."
+    },
+    {
+      "step": "Power-loss emulation, recovery limits and broader compatibility qualification",
+      "state": "OPEN"
+    },
+    {
+      "step": "CI with forbidden-test exclusions, sanitizer/fuzz options, packaging and versioning",
+      "state": "OPEN"
+    },
+    {
+      "step": "Logger, statistics, configuration consolidation and error-model completion",
+      "state": "OPEN",
+      "constraint": "Preserve the existing author ruling on I/O retry until an explicitly reviewed replacement is accepted."
+    },
+    {
+      "step": "C API, binding compatibility and remaining operational interfaces",
+      "state": "OPEN"
+    },
+    {
+      "step": "Relational library M9, graph library M10, and remaining evaluation M11",
+      "state": "OPEN",
+      "constraint": "Design review and durability parity before publication; no claim that benchmark-only relational/graph code is a shipped library."
+    },
+    {
+      "step": "Deployment decisions and prerequisites, single-node server, then replica sets and operations",
+      "state": "OPEN"
+    },
+    {
+      "step": "Sharding, managed cloud and enterprise/multi-cloud phases",
+      "state": "OPEN"
+    }
+  ],
+  "integration": "The active feature branch includes the accepted deletion fix and durability changes. Main integration and commits remain pending explicit instruction; no work was discarded or published.",
+  "format_implementation_started": false,
+  "active_benchmark": null,
+  "performance_non_regression_proven_by_new_benchmarks": false
+}

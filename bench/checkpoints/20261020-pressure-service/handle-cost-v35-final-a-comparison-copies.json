@@ -1,0 +1,46 @@
+{
+  "state": "VERIFIED",
+  "utc": "2026-10-23T19:20:46.582495+00:00",
+  "copies": [
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-a-comparison.json",
+      "copy": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/handle-cost-v35-final-a-comparison.json",
+      "sha256": "cbe67ade2bac0935db819076d3d45d7ce83515587e42bb0c9ea3a580cf557c71"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/compare_final_a.py",
+      "copy": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/handle-cost-v35-compare_final_a.py",
+      "sha256": "8773769313ea1c2fd6a46fb6bea2eee7d0db8dd40c994c87810c65c618fda10c"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-catalog-review.json",
+      "copy": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/handle-cost-v35-final-catalog-review.json",
+      "sha256": "225986631e278e790dc564e396bbe63829edf2d2247647c739f765e559a98526"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-lifecycle-review.json",
+      "copy": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/handle-cost-v35-final-lifecycle-review.json",
+      "sha256": "80ee60a6c28fb6b754e1de81c6b14704a09d03080786bab03633ac185ea78795"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-a-comparison.json",
+      "copy": "/home/ubuntu/axiom-pressure-service-results.20261020/handle-cost-v35-final-a-comparison.json",
+      "sha256": "cbe67ade2bac0935db819076d3d45d7ce83515587e42bb0c9ea3a580cf557c71"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/compare_final_a.py",
+      "copy": "/home/ubuntu/axiom-pressure-service-results.20261020/handle-cost-v35-compare_final_a.py",
+      "sha256": "8773769313ea1c2fd6a46fb6bea2eee7d0db8dd40c994c87810c65c618fda10c"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-catalog-review.json",
+      "copy": "/home/ubuntu/axiom-pressure-service-results.20261020/handle-cost-v35-final-catalog-review.json",
+      "sha256": "225986631e278e790dc564e396bbe63829edf2d2247647c739f765e559a98526"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-lifecycle-review.json",
+      "copy": "/home/ubuntu/axiom-pressure-service-results.20261020/handle-cost-v35-final-lifecycle-review.json",
+      "sha256": "80ee60a6c28fb6b754e1de81c6b14704a09d03080786bab03633ac185ea78795"
+    }
+  ]
+}

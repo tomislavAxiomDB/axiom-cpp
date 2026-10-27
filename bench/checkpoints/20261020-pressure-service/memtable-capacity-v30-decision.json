@@ -1,0 +1,34 @@
+{
+  "utc": "2026-10-22T22:11:27.647554+00:00",
+  "state": "PREPARED_WAITING_V29",
+  "user_authorization": "Let's try bumping up the capacity (and therefore the memtable size) to match the previous capacity, even at the expense of a more memory-expensive memtable pipeline budget. Let's see what that does for us",
+  "question": "Does restoring September record capacity remove most of the remaining load regression?",
+  "engine": "Reuse exact qualified v29 binary and frozen source; no engine change or rebuild.",
+  "configuration_changes": {
+    "axiom.memtable_pipeline_budget_bytes": {
+      "from": 637534208,
+      "to": 716308480
+    },
+    "axiom.memtable_bytes": {
+      "from": 11960320,
+      "to": 13406208
+    }
+  },
+  "derivation": "/mnt/nvme1/axiom-pressure-service.20261020/memtable-capacity-v30/capacity-model.json",
+  "order": [
+    "Finish existing v29 A, reopen, archive and guarded namespace retirement.",
+    "Verify capacity in native memtable code, then run fresh 5B load + 1B A with larger capacity.",
+    "Compare load, A, CPU, I/O, flush count/size, latency, peak RSS, cleanup, correctness and memory bounds."
+  ],
+  "limits": [
+    "More memory is explicitly authorized for this experiment; it is not an equal-memory comparison.",
+    "Sharing stays on; unused added pipeline budget can also be borrowed by the cache.",
+    "No E or TX is automatically launched; broader load/A/E/TX recovery and full5B A-F remain unfinished."
+  ],
+  "predecessor": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-partition-result-alignment-v29.service",
+    "controller_pid": 2295520,
+    "started_utc": "2026-10-22T21:46:42Z"
+  }
+}

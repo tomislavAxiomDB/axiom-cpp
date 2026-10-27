@@ -1,0 +1,50 @@
+{
+  "state": "ACCEPTED",
+  "utc": "2026-10-23T04:19:47.370732+00:00",
+  "scope": "A/load acceptance for requested E then original synchronous TX validation; parent optimization and full A-F campaign unfinished.",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+  "native_identity": {
+    "native_pid": 2465916,
+    "native_start_ticks": 313716791
+  },
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "load_ops_s": 3311630.0,
+  "a_ops_s": 1543510.0,
+  "cleanup_seconds": 6.69627,
+  "peak_rss_kib": 8796192,
+  "change_percent": {
+    "v29": {
+      "a_including_cleanup_ops_s": -0.18728928828375402,
+      "whole_process_total_cpu_seconds": -2.3859820678617916,
+      "peak_rss_kib": 0.6203182717293254,
+      "load_ops_s": 3.2731774707094985,
+      "a_ops_s": -0.11842054175780214,
+      "device_bytes": 0.008508771558690675
+    },
+    "september_code_control": {
+      "a_including_cleanup_ops_s": -4.37567535720802,
+      "whole_process_total_cpu_seconds": 15.986270591432493,
+      "peak_rss_kib": -3.6827513107006604,
+      "load_ops_s": -4.505083826913426,
+      "a_ops_s": -4.6274097874443925,
+      "device_bytes": 1.7427395825327485
+    }
+  },
+  "correctness": "36 release and36 ASAN/UBSAN gates, scoped journal TSAN, deterministic original-protocol negative control, native counters/memory and clean reopen PASS.",
+  "assessment": "Load+3.27% at essentially unchanged bytes and comparable deep merge work. A-0.118% vs v29; including cleanup-0.187%. Candidate A and load both about4.5% below September control, within the earlier accepted approximate5% range. Existing pressure scheduler,5%FPR,sharing,WAL-off,608MiB configuration preserved.",
+  "memory": "Native RSS+0.62%; stable routing peak+0.088%, sampled transient routing peak lower. Settled glibc/Rinne resident differences explain most settled RSS increase; exact HWM attribution unavailable from non-atomic samples.",
+  "latency_note": "Read mean119.43 vs119.01us,p99446.21vs455.17us,p99.91696.77vs1546.24us. Update mean3.20vs3.40us,p9925.34vs27.42us. Preserve tail difference; single-run comparison is not statistical confidence.",
+  "evidence": [
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/completed-a-comparison.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/completed-a-memory-comparison.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/load-at-5000000000.json",
+    "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/pipeline-v32-l5-evidence-review.json"
+  ],
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-pipeline-profile-v32-completed.tar.gz",
+    "sha256": "73f2b55de33d7088b753821f69876496efef2b61b85414780ef4146eeaeb98af",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b"
+  },
+  "next": "Explicit E launch using frozen v32; original sync TX after accepted E; then full5BA-F."
+}

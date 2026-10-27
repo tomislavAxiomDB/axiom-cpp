@@ -1,0 +1,109 @@
+{
+  "recorded_utc": "2026-10-21T00:18:37.055908+00:00",
+  "workload": "D",
+  "fpr": 0.068931,
+  "configured_fpr_target": 0.05,
+  "routing_levels": [
+    {
+      "level": "0",
+      "entries": "0",
+      "bsp": "23",
+      "lookahead": "12",
+      "contract_k": "35",
+      "packed_bpe": "16",
+      "value_width_min": "12",
+      "value_width_max": "12",
+      "chunks": "8192"
+    },
+    {
+      "level": "1",
+      "entries": "1311073",
+      "bsp": "22",
+      "lookahead": "13",
+      "contract_k": "35",
+      "packed_bpe": "17",
+      "value_width_min": "13",
+      "value_width_max": "13",
+      "chunks": "4096"
+    },
+    {
+      "level": "2",
+      "entries": "0",
+      "bsp": "23",
+      "lookahead": "12",
+      "contract_k": "35",
+      "packed_bpe": "16",
+      "value_width_min": "12",
+      "value_width_max": "12",
+      "chunks": "8192"
+    },
+    {
+      "level": "3",
+      "entries": "0",
+      "bsp": "23",
+      "lookahead": "12",
+      "contract_k": "35",
+      "packed_bpe": "16",
+      "value_width_min": "12",
+      "value_width_max": "12",
+      "chunks": "8192"
+    },
+    {
+      "level": "4",
+      "entries": "580663600",
+      "bsp": "30",
+      "lookahead": "5",
+      "contract_k": "35",
+      "packed_bpe": "8",
+      "value_width_min": "3",
+      "value_width_max": "5",
+      "chunks": "1048576"
+    },
+    {
+      "level": "5",
+      "entries": "0",
+      "bsp": "28",
+      "lookahead": "5",
+      "contract_k": "33",
+      "packed_bpe": "7",
+      "value_width_min": "4",
+      "value_width_max": "5",
+      "chunks": "262144"
+    },
+    {
+      "level": "6",
+      "entries": "349158624",
+      "bsp": "27",
+      "lookahead": "6",
+      "contract_k": "33",
+      "packed_bpe": "7",
+      "value_width_min": "6",
+      "value_width_max": "6",
+      "chunks": "131072"
+    },
+    {
+      "level": "7",
+      "entries": "82509172",
+      "bsp": "27",
+      "lookahead": "8",
+      "contract_k": "35",
+      "packed_bpe": "12",
+      "value_width_min": "8",
+      "value_width_max": "8",
+      "chunks": "131072"
+    },
+    {
+      "level": "8",
+      "entries": "36359168",
+      "bsp": "26",
+      "lookahead": "9",
+      "contract_k": "35",
+      "packed_bpe": "13",
+      "value_width_min": "9",
+      "value_width_max": "9",
+      "chunks": "65536"
+    }
+  ],
+  "observation": "Level6 retains349158624 routes at33bit while levels0/1/4/7/8 advertise35bit; level4 also has values at33bit (bsp30+minimumwidth3). This agrees with A\u2019s retained old-precision mechanism. No changed FPR configuration and no performance attribution claimed.",
+  "engine_changed": false
+}

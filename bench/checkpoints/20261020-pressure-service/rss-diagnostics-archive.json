@@ -1,0 +1,21 @@
+{
+  "state": "VERIFIED",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/rss-diagnostics-waloff-20261021.tar.gz",
+  "sha256": "73a2349a33ab34cd406f5333c2ea6d2cf07bc4f657bdc0c5cb59a161453c4c66",
+  "bytes": 85299,
+  "members_sha256": {
+    "analyze_waloff_rss.py": "82f4a16a582c770ca2e5995d82c458ddb3ba804fd4cd62dd9477e7135946f298",
+    "finalize_rss_diagnostics.py": "3a387d7c00c7fc9bb4f0a7468e1683581ed3698a4b5116dfd1cf72cf05cb9177",
+    "rss-attribution-waloff-initial-unvalidated-observer-coverage.json": "8a2cd60431a70113d741c548cff3848465d91937d4d69092e37576d0ead0968d",
+    "rss-attribution-waloff.json": "1de8ac4222434dbcad1870a1c4fccb09996ccd0efc52ae55a33fa1590b191ef0",
+    "rss-diagnostics/f-v17-crosscheck.json": "50ba5715f87754eed991f3fcb77398e1f3e714463445bd19a1ae8be0676ee06d",
+    "rss-diagnostics/f-v17-latest-resident.json": "f172cab900c1f6d7138f5fe3c387ed7c280fe7c475b5fc76de6d487fbb14b583",
+    "rss-diagnostics/f-v17-observer-status.json": "b6b7b31c8205b0f92beb01d2254f699b766a251c7ec2097962fb29c2c95c790c",
+    "rss-diagnostics/f-v17-resident-categories.jsonl": "695a78806933ccf3ff798e0ff8ec4f539474a6894227c0735f79dbc36237857d",
+    "rss-diagnostics/process_memory_external.cpp": "b7e462f396fe1a3f1ca9087a670d4acdf0bb06ce82793e9ffb7a0abf1367ac1d",
+    "rss-diagnostics/sample_external": "317341d419ac26a3161c32b768d7ec35f5eaf097fbc3238440610e246a053cd0",
+    "rss-diagnostics/sample_external.cpp": "9e18de84893debc78a39eab77458c5652468c22072f8318f1237538c1d3a3c29",
+    "rss-diagnostics/watch_f.py": "16883e4a31d18c6ed8f3d403cc8bf4a01a478ff03a63dc29e9c5590d43381075",
+    "rss-diagnostics-assessment.json": "45ca6f9f786169be873c8c0329eb6496ae228fd3569a023ac224e68bbb3e48ed"
+  }
+}

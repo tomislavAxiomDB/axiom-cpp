@@ -1,0 +1,19 @@
+Read-only synchronous TX comparison observer
+
+Baseline v23 was parsed once into baseline-v23.json. No benchmark is launched or changed.
+
+During v32 TX:
+  python3 /mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/tx-analysis/analyze_tx.py --mode live --output live-status.json
+
+After controller PASS/native exit 0:
+  python3 /mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/tx-analysis/analyze_tx.py --mode final --output completed-comparison.json
+
+Output names are restricted to this analyzer directory. No active run packet is changed. Live mode reads diagnostic JSON and only the last 3 MB of the resource stream; final mode streams the full resource file. No background observer, profiler, process signal, device access, settings change or automatic acceptance is performed.
+
+The full JSON contains exact phase outcomes and latency distributions, conflicts, 1 Hz CPU/device windows, before/after routing memory, configuration comparison, validation/maintenance phases and source receipts. Terminal output is a smaller progress summary. Native measured throughput overrides the slightly later final sample timestamp.
+
+Validation performed against retained completed v23: exact native/summary throughput and RSS match, all self-comparison changes zero, current staged normalized argv/environment and both profiles match v23. Device time-counter discontinuities were detected and suppress mean latency/busy/weighted-inflight for v23 warmup and measurement; request/byte counts remain valid. Native process RSS includes reopen, while routing snapshots do not establish a peak. No TX-specific calibration exists in these packets.
+
+The workload advances to the next ordinal after a conflict; it does not retry the same transaction. conflict_attempt_percent and extra_attempts_per_commit must not be called a same-transaction retry rate.
+
+Final mode requires controller PASS and native exit zero, but does not grant performance acceptance. Root remains responsible for acceptance, archive verification and namespace cleanup.

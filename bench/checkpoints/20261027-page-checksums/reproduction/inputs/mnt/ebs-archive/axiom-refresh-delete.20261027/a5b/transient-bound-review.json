@@ -1,0 +1,22 @@
+{
+  "candidate": {
+    "jobs_checked": 274,
+    "bits_per_entry": [
+      1
+    ],
+    "peak_job_bytes": 395604365,
+    "max_budget_fraction": 1.0,
+    "all_jobs_within_population_bound": true
+  },
+  "reference": {
+    "jobs_checked": 288,
+    "bits_per_entry": [
+      1
+    ],
+    "peak_job_bytes": 375215746,
+    "max_budget_fraction": 0.9999971389770508,
+    "all_jobs_within_population_bound": true
+  },
+  "budget_and_accounting_implementation_unchanged": true,
+  "interpretation": "Higher aggregate scratch peak is recorded, not erased: every logged job retained the existing population-derived limit, per-input encoding scratch remains four bytes, and overall process peak RSS was lower."
+}

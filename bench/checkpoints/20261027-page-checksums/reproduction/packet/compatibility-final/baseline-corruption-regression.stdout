@@ -1,0 +1,24 @@
+No buckets found in data directory.
+
+=== Bucket Metadata Summary ===
+Total buckets: 1
+
+Bucket: 1
+  Bucket number: 1
+  Prefix length: 2 bytes
+  Total pages: 1
+  Valid pages: 1 / 1
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 0
+    Inter-chunk separators: 0
+    Compressed chunk data: 20 bytes (0.0195312 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 1 bytes (0.000976562 KB)
+    Chunks: 60 bytes (0.0585938 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 69 bytes (0.0673828 KB, 6.58035e-05 MB)
+

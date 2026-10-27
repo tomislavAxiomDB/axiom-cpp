@@ -1,0 +1,50 @@
+{
+  "state": "REPAIRED_READY_TO_RESUME_B",
+  "recorded_utc": "2026-10-21T16:03:12.520088+00:00",
+  "failed_packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/sharing-b-v16.DHD30K",
+  "database_touched": false,
+  "engine_changes": false,
+  "repairs": {
+    "kv_candidate_guard_sharing_b_v16.py": {
+      "old_sha256": "53a2721da6dc05bbd24577fb01261c21cd8d0be625d689958dafa7d36b1ae403",
+      "new_sha256": "064997b9d022a1d6bbcbdf58142b51048657ce6e2cda5a8ec2fa761fc4e2627e"
+    },
+    "complete_kv_sharing_b_v16.py": {
+      "old_sha256": "b675ad7ddd70d73bd1ab20b174d252bdfde219f8516fd7ebe3276c8d69740a35",
+      "new_sha256": "4f590021858a5c0e0c016abea86c4b6c74777b5d9a4f0316abbddc265911318b"
+    },
+    "reopen_kv_sharing_b_v16.py": {
+      "old_sha256": "bac6cf37a08b2cbb53904d0b54d092138ea023009367b75a44bc45dd7a99d2de",
+      "new_sha256": "0ef699324cf21fc83f29070fa7c61f463e58d3070e414f085ab308019f59ec31"
+    },
+    "kv_candidate_guard_sharing_d_v16.py": {
+      "old_sha256": "80c992dfbb66979f0ebe132ad18484c0d05cdcce6343eba13afd28bccca282e7",
+      "new_sha256": "c31eaeb9288c4ea3bfef76979c21758351bce37ad9506e39ffa1cbe55f4d1c4e"
+    },
+    "complete_kv_sharing_d_v16.py": {
+      "old_sha256": "cc9bea88f37dcd0300fdaf3b0a1efbf694e9e151e65933d049b4370d9e6d6574",
+      "new_sha256": "37fc9887027d432c3831a371e8a553c9f299a334074c6557dbbfa2412c7299ba"
+    },
+    "reopen_kv_sharing_d_v16.py": {
+      "old_sha256": "69d45f56c5cc46256cc2f38a3979c9ccf3ab763ae1c0d265a6be4a9ac7f67a12",
+      "new_sha256": "61707aa96c39d051d517dded5d99a384434dea1e5b4b966203212267891dd1b3"
+    },
+    "kv_candidate_guard_sharing_e_v16.py": {
+      "old_sha256": "4137e25294bea364fdff9b21c5e4309a8a311519fc71b4e4f49c3a278a04128c",
+      "new_sha256": "ca1c91fd9990b0441df8385e32ae7f9ffb22059616a2649ad9d6c639caedc3d5"
+    },
+    "complete_kv_sharing_e_v16.py": {
+      "old_sha256": "12c481d872ed5d5d238ebf5b12c9a23b4533b28ca2d81106decf39b72708145f",
+      "new_sha256": "ba0f84e50285cb04072ccc5feefd78fd58c7f52ad335c167f47ff3012e9e064e"
+    },
+    "monitor_kv_sharing_e_v16.py": {
+      "old_sha256": "f0139c000dcfaab3b3ad0da2909d05b6afd758cbf3ac7676d96cb565a8902c62",
+      "new_sha256": "559c2980d112f518895a63eb366b415ad1405a7a830e24aadad35623bb2f6cb5"
+    }
+  },
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/sharing-v16-launch-path-failure-attempt1.tar.gz",
+  "archive_sha256": "4032898b85cbab431c206865b952385d35506237ecaf1ed03a35d667d44a47f0",
+  "original_plan_sha256": "afe4bb14bfbb3885f5ab39f19b1454a4d55013d85f917ed3bbecd6571660289c",
+  "current_plan_sha256": "bc6781787602d9c1014567bf5b1ba945423ef157676b6c32c3ffeda89ea30838",
+  "completed_a_rerun": false
+}

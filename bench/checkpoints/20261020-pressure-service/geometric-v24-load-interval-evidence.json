@@ -1,0 +1,95 @@
+{
+  "utc": "2026-10-22T16:24:28.661527+00:00",
+  "range_records": [
+    500000000,
+    2500000000
+  ],
+  "runs": {
+    "september_rerun": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+      "seconds_at_2_5b_approx": 606.4623311431782,
+      "intervals": 48,
+      "max_ops_s": 6654867.9,
+      "p90_ops_s": 6439091.4,
+      "median_ops_s": 5126681.25,
+      "intervals_above_5_7m": 19,
+      "intervals_below_1m": 12,
+      "planned_input_bytes_by_destination": {
+        "1": 328909553664,
+        "2": 339213168640,
+        "3": 351628484608,
+        "4": 230458445824
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "4": 28180049920
+      }
+    },
+    "v23": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b",
+      "seconds_at_2_5b_approx": 706.860464806921,
+      "intervals": 58,
+      "max_ops_s": 5969424.3,
+      "p90_ops_s": 5672309.7,
+      "median_ops_s": 4258686.4,
+      "intervals_above_5_7m": 6,
+      "intervals_below_1m": 17,
+      "planned_input_bytes_by_destination": {
+        "1": 340668928000,
+        "2": 357727055872,
+        "3": 372348268544,
+        "4": 305613524992
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "2": 2875281408,
+        "3": 28917673984,
+        "4": 53313527808
+      }
+    },
+    "before_v23": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b",
+      "seconds_at_2_5b_approx": 676.7638205603341,
+      "intervals": 55,
+      "max_ops_s": 5944002.9,
+      "p90_ops_s": 5735628.0,
+      "median_ops_s": 4775326.4,
+      "intervals_above_5_7m": 8,
+      "intervals_below_1m": 12,
+      "planned_input_bytes_by_destination": {
+        "1": 337971740672,
+        "2": 345360134144,
+        "3": 407645736960,
+        "4": 211000090624
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "4": 25781248000,
+        "3": 45303463936
+      }
+    },
+    "september_original": {
+      "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A",
+      "seconds_at_2_5b_approx": 609.2369715798367,
+      "intervals": 48,
+      "max_ops_s": 6803877.8,
+      "p90_ops_s": 6324665.2,
+      "median_ops_s": 5238318.9,
+      "intervals_above_5_7m": 19,
+      "intervals_below_1m": 12,
+      "planned_input_bytes_by_destination": {
+        "1": 325762478080,
+        "2": 332911472640,
+        "3": 351537840128,
+        "4": 230557421568
+      },
+      "resident_fold_input_bytes_by_destination": {
+        "4": 28180701184
+      }
+    }
+  },
+  "caveats": [
+    "Rates use complete10-second intervals wholly within0.5B\u20132.5B inserted records.",
+    "Time at2.5B is linearly interpolated between adjacent progress reports.",
+    "Merge input is scheduled payload, counted once; not actual read-plus-write device traffic. Cutoff follows the progress heartbeat and has up to10-second boundary uncertainty.",
+    "September uses schedulerOFF/FPR2.5%; current versions use pressureON/FPR5%.",
+    "This establishes additional work and slower intervals, not a decomposition of their causal contribution."
+  ]
+}

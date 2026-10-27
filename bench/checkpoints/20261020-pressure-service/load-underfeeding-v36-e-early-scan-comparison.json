@@ -1,0 +1,1524 @@
+{
+  "created_utc": "2026-10-23T21:08:59.596471+00:00",
+  "scope": "Read-only retained/live-log comparison; no benchmark, configuration, source or lifecycle changes.",
+  "candidate_source": "v35 handle-cost quotient model plus v36 final-witness handoff versus original v32 source; timing differences are not isolated attribution to either change.",
+  "method": {
+    "matched_operation_windows": [
+      [
+        17446000,
+        27446000
+      ],
+      [
+        30000000,
+        40000000
+      ]
+    ],
+    "progress": "Linear interpolation between existing 10-second YCSB status records, whose wall timestamps have one-second resolution. Workload origin derives from first SCAN status wall timestamp minus its elapsed seconds.",
+    "scan_counters": "Linear interpolation of cumulative scan sampler counters at matched operation timestamps.",
+    "resources": "Interpolate cumulative process CPU and device sector/io_ticks counters; resource monotonic timestamps mapped using scan sampler unix-minus-monotonic offset. Device bytes are sector deltas times512; GB means1e9 bytes.",
+    "task_roles": "Approximate sums of per-task CPU counter increments between surrounding one-second resource samples, retaining counters for temporarily missing tasks. These do not exactly equal interpolated process CPU.",
+    "boundaries": "Ordinary uninterrupted load-to-workload transitions retained. No quiescing, forced flush, waiting for compaction, test changes or qualification claim.",
+    "limitations": [
+      "Device io_ticks\u2248100% means at least one request outstanding; it alone does not prove hardware saturation. Near-equal measured device bandwidth plus unequal physical bytes is the relevant evidence here.",
+      "Logical pages, decoded pages and physical scan bytes measure different work; extra physical reads with near-equal logical pages do not identify cache/prefetch/layout causes.",
+      "Boundary memtable values are sampled byte/accounting states, not exact live record counts. Nearby samples cross normal sealing/flushing and cannot supply an exact starting memtable tail."
+    ]
+  },
+  "runs": {
+    "control": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+      "source_files": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/run.log",
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/resources.jsonl",
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/routing-samples.tsv.scans.tsv",
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/memory-samples.tsv",
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/plan.json"
+      ],
+      "run_log_complete_read_bytes": 87431597,
+      "workload_origin_unix_seconds": 1792730652.0,
+      "windows": [
+        {
+          "operations": [
+            0,
+            17446000
+          ],
+          "progress_brackets": [
+            [
+              0,
+              0
+            ],
+            [
+              15319331,
+              17602432
+            ]
+          ],
+          "run_seconds": [
+            0.0,
+            279.31482672691345
+          ],
+          "seconds": 279.31482672691345,
+          "operations_per_second": 62459.98540226789,
+          "scan_counter_deltas": {
+            "scans": 16387823.647595143,
+            "items": 827423214.2825642,
+            "runs": 84199981.26024643,
+            "pages": 105043606.16172317,
+            "decoded": 100551114.00159754,
+            "waves": 25847104.648798008,
+            "mem_cursors": 171069039.1173874,
+            "scan_io_ops": 19756363.95518194,
+            "scan_io_bytes": 294539779898.122,
+            "scan_io_ns": 15941437235622.584,
+            "cmp_read_bytes": 635008593150.9639,
+            "cmp_write_bytes": 631531746522.6489,
+            "admission_wait_ns": 0.0
+          },
+          "per_scan": {
+            "items": 50.49012193904013,
+            "runs": 5.137959931159162,
+            "pages": 6.409857002405439,
+            "decoded": 6.135721018474169,
+            "waves": 1.5772139854941007,
+            "mem_cursors": 10.438789359470023
+          },
+          "resource_deltas": {
+            "cpu_seconds": 4307.47783245434,
+            "device_read_bytes": 929587140778.0,
+            "device_write_bytes": 659180714810.5,
+            "device_busy_seconds": 276.61853865673766
+          },
+          "device_read_GB_per_second": 3.3280980879932267,
+          "device_write_GB_per_second": 2.3599918505399717,
+          "device_busy_fraction": 0.9903467778571885,
+          "cpu_core_equivalents": 15.421586755456302,
+          "approx_task_cpu_seconds": {
+            "ycsb": 2000.2499999995944,
+            "axiom-flsort": 1.2900000000000003,
+            "axiom-cmp-io": 35.629999999999974,
+            "axiom-route": 1257.2899999999995,
+            "axiom-part": 959.7299999999764,
+            "axiom-lvload": 0.5900000000000002,
+            "axiom-flush": 1.6400000000000012,
+            "axiom-cmpct": 2.8499999999999988,
+            "axiom-mtprep": 0.02,
+            "axiom-cache": 0.02,
+            "axiom-smooth": 0.02,
+            "axiom-pgwr": 0.2600000000000001,
+            "iou-wrk-2509855": 28.39999999999994,
+            "iou-wrk-2549375": 0.0,
+            "iou-wrk-2549420": 0.0,
+            "iou-wrk-2549390": 0.0,
+            "iou-wrk-2549381": 0.0,
+            "iou-wrk-2549406": 0.0,
+            "iou-wrk-2549358": 0.0,
+            "iou-wrk-2549434": 0.0,
+            "iou-wrk-2549408": 0.0,
+            "iou-wrk-2549360": 0.0,
+            "iou-wrk-2549412": 0.0,
+            "iou-wrk-2549396": 0.0,
+            "iou-wrk-2549373": 0.0,
+            "iou-wrk-2549413": 0.0,
+            "iou-wrk-2549371": 0.0,
+            "iou-wrk-2549432": 0.0,
+            "iou-wrk-2549386": 0.0,
+            "iou-wrk-2549379": 0.0,
+            "iou-wrk-2549435": 0.0,
+            "iou-wrk-2549436": 0.0,
+            "iou-wrk-2549388": 0.0,
+            "iou-wrk-2549446": 0.0,
+            "iou-wrk-2549428": 0.0,
+            "iou-wrk-2549426": 0.0,
+            "iou-wrk-2549356": 0.0,
+            "iou-wrk-2549411": 0.0,
+            "iou-wrk-2549427": 0.0,
+            "iou-wrk-2549362": 0.0,
+            "iou-wrk-2549363": 0.0,
+            "iou-wrk-2549416": 0.0,
+            "iou-wrk-2549392": 0.0,
+            "iou-wrk-2549369": 0.0,
+            "iou-wrk-2549443": 0.0,
+            "iou-wrk-2549445": 0.0,
+            "iou-wrk-2549366": 0.0,
+            "iou-wrk-2549380": 0.0,
+            "iou-wrk-2549401": 0.0,
+            "iou-wrk-2549383": 0.0,
+            "iou-wrk-2549368": 0.0,
+            "iou-wrk-2549444": 0.0,
+            "iou-wrk-2549376": 0.0,
+            "iou-wrk-2549385": 0.0,
+            "iou-wrk-2549400": 0.0,
+            "iou-wrk-2549377": 0.0,
+            "iou-wrk-2549393": 0.0,
+            "iou-wrk-2549442": 0.0,
+            "iou-wrk-2549418": 0.0,
+            "iou-wrk-2549372": 0.0,
+            "iou-wrk-2549364": 0.0,
+            "iou-wrk-2549409": 0.0,
+            "iou-wrk-2549430": 0.0,
+            "iou-wrk-2549399": 0.0,
+            "iou-wrk-2549419": 0.0,
+            "iou-wrk-2549391": 0.0,
+            "iou-wrk-2549382": 0.0,
+            "iou-wrk-2549389": 0.0,
+            "iou-wrk-2549361": 0.0,
+            "iou-wrk-2549447": 0.0,
+            "iou-wrk-2549423": 0.0,
+            "iou-wrk-2549422": 0.0,
+            "iou-wrk-2549402": 0.0,
+            "iou-wrk-2549431": 0.0,
+            "iou-wrk-2549374": 0.0,
+            "iou-wrk-2549440": 0.0,
+            "iou-wrk-2549384": 0.0,
+            "iou-wrk-2549437": 0.0,
+            "iou-wrk-2549357": 0.0,
+            "iou-wrk-2549448": 0.0,
+            "iou-wrk-2549395": 0.0,
+            "iou-wrk-2549421": 0.0,
+            "iou-wrk-2549355": 0.0,
+            "iou-wrk-2549387": 0.0,
+            "iou-wrk-2549403": 0.0,
+            "iou-wrk-2549425": 0.0,
+            "iou-wrk-2549367": 0.0,
+            "iou-wrk-2549410": 0.0,
+            "iou-wrk-2549414": 0.0,
+            "iou-wrk-2549405": 0.0,
+            "iou-wrk-2549407": 0.0,
+            "iou-wrk-2549450": 0.0,
+            "iou-wrk-2549441": 0.0,
+            "iou-wrk-2549398": 0.0,
+            "iou-wrk-2549404": 0.0,
+            "iou-wrk-2549433": 0.0,
+            "iou-wrk-2549370": 0.0,
+            "iou-wrk-2549429": 0.0,
+            "iou-wrk-2549365": 0.0,
+            "iou-wrk-2549424": 0.0,
+            "iou-wrk-2549397": 0.0,
+            "iou-wrk-2549394": 0.0,
+            "iou-wrk-2549417": 0.0,
+            "iou-wrk-2549378": 0.0,
+            "iou-wrk-2549439": 0.0,
+            "iou-wrk-2549359": 0.0,
+            "iou-wrk-2549438": 0.0,
+            "iou-wrk-2549449": 0.0,
+            "iou-wrk-2549415": 0.0
+          },
+          "merge_producer_intervals": [
+            {
+              "subject": "bucket-49",
+              "start_run_seconds": -3.4272119998931885,
+              "end_run_seconds": 14.583345890045166,
+              "elapsed_seconds": 18.010557889938354
+            },
+            {
+              "subject": "bucket-32",
+              "start_run_seconds": 17.473045110702515,
+              "end_run_seconds": 17.937838077545166,
+              "elapsed_seconds": 0.46479296684265137
+            },
+            {
+              "subject": "bucket-36",
+              "start_run_seconds": 18.262964010238647,
+              "end_run_seconds": 18.617666959762573,
+              "elapsed_seconds": 0.3547029495239258
+            },
+            {
+              "subject": "bucket-37",
+              "start_run_seconds": 18.890254020690918,
+              "end_run_seconds": 19.247328996658325,
+              "elapsed_seconds": 0.3570749759674072
+            },
+            {
+              "subject": "bucket-46",
+              "start_run_seconds": 19.410604000091553,
+              "end_run_seconds": 20.847054958343506,
+              "elapsed_seconds": 1.4364509582519531
+            },
+            {
+              "subject": "bucket-56",
+              "start_run_seconds": 23.278822898864746,
+              "end_run_seconds": 89.2649519443512,
+              "elapsed_seconds": 65.98612904548645
+            },
+            {
+              "subject": "bucket-37",
+              "start_run_seconds": 93.80943202972412,
+              "end_run_seconds": 93.96690893173218,
+              "elapsed_seconds": 0.15747690200805664
+            },
+            {
+              "subject": "bucket-59",
+              "start_run_seconds": 96.56523895263672,
+              "end_run_seconds": 243.37327790260315,
+              "elapsed_seconds": 146.80803894996643
+            }
+          ]
+        },
+        {
+          "operations": [
+            17446000,
+            27446000
+          ],
+          "progress_brackets": [
+            [
+              15319331,
+              17602432
+            ],
+            [
+              26307491,
+              28194503
+            ]
+          ],
+          "run_seconds": [
+            279.31482672691345,
+            326.0333957672119
+          ],
+          "seconds": 46.71856904029846,
+          "operations_per_second": 214047.6518314208,
+          "scan_counter_deltas": {
+            "scans": 9532195.272298789,
+            "items": 481368243.59472275,
+            "runs": 30780278.815779313,
+            "pages": 51360538.54527661,
+            "decoded": 48641312.22042598,
+            "waves": 12341111.644032631,
+            "mem_cursors": 201926061.1856004,
+            "scan_io_ops": 9564316.617382705,
+            "scan_io_bytes": 150775910491.79016,
+            "scan_io_ns": 3673022190867.955,
+            "cmp_read_bytes": 0.0,
+            "cmp_write_bytes": 0.0,
+            "admission_wait_ns": 0.0
+          },
+          "per_scan": {
+            "items": 50.49920084973624,
+            "runs": 3.229086053789614,
+            "pages": 5.388112295027552,
+            "decoded": 5.1028447100513095,
+            "waves": 1.2946767550909017,
+            "mem_cursors": 21.183584202519576
+          },
+          "resource_deltas": {
+            "cpu_seconds": 849.0669768778971,
+            "device_read_bytes": 150775987484.5,
+            "device_write_bytes": 183009280.0,
+            "device_busy_seconds": 46.70355227519758
+          },
+          "device_read_GB_per_second": 3.2273246073620916,
+          "device_write_GB_per_second": 0.0039172706647359005,
+          "device_busy_fraction": 0.9996785696692052,
+          "cpu_core_equivalents": 18.174079264831715,
+          "approx_task_cpu_seconds": {
+            "ycsb": 852.3400000000245,
+            "axiom-flsort": 0.71,
+            "axiom-cmp-io": 0.0,
+            "axiom-route": 0.0,
+            "axiom-part": 0.0,
+            "axiom-lvload": 0.05,
+            "axiom-flush": 0.3600000000000001,
+            "axiom-cmpct": 0.16,
+            "axiom-mtprep": 0.04,
+            "axiom-cache": 0.01,
+            "axiom-smooth": 0.0,
+            "axiom-pgwr": 0.07,
+            "iou-wrk-2549375": 0.0,
+            "iou-wrk-2549383": 0.0,
+            "iou-wrk-2549356": 0.0,
+            "iou-wrk-2549399": 0.0,
+            "iou-wrk-2549419": 0.0,
+            "iou-wrk-2549402": 0.0,
+            "iou-wrk-2549431": 0.0,
+            "iou-wrk-2549450": 0.0,
+            "iou-wrk-2549398": 0.0,
+            "iou-wrk-2549394": 0.0,
+            "iou-wrk-2549417": 0.0,
+            "iou-wrk-2549428": 0.0,
+            "iou-wrk-2549442": 0.0,
+            "iou-wrk-2549370": 0.0,
+            "iou-wrk-2549403": 0.0,
+            "iou-wrk-2549385": 0.0,
+            "iou-wrk-2549360": 0.0,
+            "iou-wrk-2549374": 0.0,
+            "iou-wrk-2549366": 0.0,
+            "iou-wrk-2549441": 0.0,
+            "iou-wrk-2549359": 0.0,
+            "iou-wrk-2549436": 0.0,
+            "iou-wrk-2549369": 0.0,
+            "iou-wrk-2549361": 0.0,
+            "iou-wrk-2549384": 0.0,
+            "iou-wrk-2549376": 0.0,
+            "iou-wrk-2549407": 0.0,
+            "iou-wrk-2549427": 0.0,
+            "iou-wrk-2549437": 0.0,
+            "iou-wrk-2549389": 0.0,
+            "iou-wrk-2549434": 0.0,
+            "iou-wrk-2549388": 0.0,
+            "iou-wrk-2549420": 0.0,
+            "iou-wrk-2549395": 0.0,
+            "iou-wrk-2549422": 0.0,
+            "iou-wrk-2549443": 0.0,
+            "iou-wrk-2549430": 0.0,
+            "iou-wrk-2549410": 0.0,
+            "iou-wrk-2549404": 0.0,
+            "iou-wrk-2549423": 0.0,
+            "iou-wrk-2549362": 0.0,
+            "iou-wrk-2549412": 0.0,
+            "iou-wrk-2549444": 0.0,
+            "iou-wrk-2549440": 0.0,
+            "iou-wrk-2549414": 0.0,
+            "iou-wrk-2549365": 0.0,
+            "iou-wrk-2549448": 0.0,
+            "iou-wrk-2549380": 0.0,
+            "iou-wrk-2549379": 0.0,
+            "iou-wrk-2549447": 0.0,
+            "iou-wrk-2549433": 0.0,
+            "iou-wrk-2549426": 0.0,
+            "iou-wrk-2549429": 0.0,
+            "iou-wrk-2549381": 0.0,
+            "iou-wrk-2549392": 0.0,
+            "iou-wrk-2549390": 0.0,
+            "iou-wrk-2549363": 0.0,
+            "iou-wrk-2549393": 0.0,
+            "iou-wrk-2549367": 0.0,
+            "iou-wrk-2509855": 0.0,
+            "iou-wrk-2549391": 0.0,
+            "iou-wrk-2549357": 0.0,
+            "iou-wrk-2549445": 0.0,
+            "iou-wrk-2549411": 0.0,
+            "iou-wrk-2549418": 0.0,
+            "iou-wrk-2549432": 0.0,
+            "iou-wrk-2549387": 0.0,
+            "iou-wrk-2549400": 0.0,
+            "iou-wrk-2549408": 0.0,
+            "iou-wrk-2549373": 0.0,
+            "iou-wrk-2549397": 0.0,
+            "iou-wrk-2549372": 0.0,
+            "iou-wrk-2549396": 0.0,
+            "iou-wrk-2549368": 0.0,
+            "iou-wrk-2549386": 0.0,
+            "iou-wrk-2549449": 0.0,
+            "iou-wrk-2549446": 0.0,
+            "iou-wrk-2549421": 0.0,
+            "iou-wrk-2549378": 0.0,
+            "iou-wrk-2549415": 0.0,
+            "iou-wrk-2549409": 0.0,
+            "iou-wrk-2549382": 0.0,
+            "iou-wrk-2549413": 0.0,
+            "iou-wrk-2549424": 0.0,
+            "iou-wrk-2549355": 0.0,
+            "iou-wrk-2549405": 0.0,
+            "iou-wrk-2549377": 0.0,
+            "iou-wrk-2549438": 0.0,
+            "iou-wrk-2549371": 0.0,
+            "iou-wrk-2549358": 0.0,
+            "iou-wrk-2549435": 0.0,
+            "iou-wrk-2549406": 0.0,
+            "iou-wrk-2549364": 0.0,
+            "iou-wrk-2549425": 0.0,
+            "iou-wrk-2549416": 0.0,
+            "iou-wrk-2549439": 0.0,
+            "iou-wrk-2549401": 0.0
+          },
+          "merge_producer_intervals": []
+        },
+        {
+          "operations": [
+            30000000,
+            40000000
+          ],
+          "progress_brackets": [
+            [
+              28194503,
+              30081517
+            ],
+            [
+              39498302,
+              41381561
+            ]
+          ],
+          "run_seconds": [
+            339.5680105686188,
+            392.6639883518219
+          ],
+          "seconds": 53.095977783203125,
+          "operations_per_second": 188338.18337108564,
+          "scan_counter_deltas": {
+            "scans": 9499420.57098376,
+            "items": 479637948.17812777,
+            "runs": 37997684.165682614,
+            "pages": 58714589.36308691,
+            "decoded": 55995133.68917903,
+            "waves": 12498653.56033703,
+            "mem_cursors": 650398756.5827825,
+            "scan_io_ops": 9682618.503832504,
+            "scan_io_bytes": 167381194208.36407,
+            "scan_io_ns": 3951278139361.2773,
+            "cmp_read_bytes": 0.0,
+            "cmp_write_bytes": 0.0,
+            "admission_wait_ns": 0.0
+          },
+          "per_scan": {
+            "items": 50.49128466247668,
+            "runs": 4.000000198090774,
+            "pages": 6.180860077132729,
+            "decoded": 5.894584124448358,
+            "waves": 1.3157279927698442,
+            "mem_cursors": 68.46720299651152
+          },
+          "resource_deltas": {
+            "cpu_seconds": 1187.37480413089,
+            "device_read_bytes": 167381608152.25,
+            "device_write_bytes": 0.0,
+            "device_busy_seconds": 53.09596757614054
+          },
+          "device_read_GB_per_second": 3.1524348009125664,
+          "device_write_GB_per_second": 0.0,
+          "device_busy_fraction": 0.9999998077620375,
+          "cpu_core_equivalents": 22.362801359061045,
+          "approx_task_cpu_seconds": {
+            "ycsb": 1183.780000000074,
+            "axiom-flsort": 0.0,
+            "axiom-cmp-io": 0.0,
+            "axiom-route": 0.0,
+            "axiom-part": 0.0,
+            "axiom-lvload": 0.060000000000000005,
+            "axiom-flush": 0.2800000000000001,
+            "axiom-cmpct": 0.16,
+            "axiom-mtprep": 0.0,
+            "axiom-cache": 0.0,
+            "axiom-smooth": 0.0,
+            "axiom-pgwr": 0.0,
+            "iou-wrk-2549375": 0.0,
+            "iou-wrk-2549383": 0.0,
+            "iou-wrk-2549356": 0.0,
+            "iou-wrk-2549399": 0.0,
+            "iou-wrk-2549419": 0.0,
+            "iou-wrk-2549402": 0.0,
+            "iou-wrk-2549431": 0.0,
+            "iou-wrk-2549450": 0.0,
+            "iou-wrk-2549398": 0.0,
+            "iou-wrk-2549394": 0.0,
+            "iou-wrk-2549417": 0.0,
+            "iou-wrk-2549428": 0.0,
+            "iou-wrk-2549442": 0.0,
+            "iou-wrk-2549370": 0.0,
+            "iou-wrk-2549403": 0.0,
+            "iou-wrk-2549385": 0.0,
+            "iou-wrk-2549360": 0.0,
+            "iou-wrk-2549374": 0.0,
+            "iou-wrk-2549366": 0.0,
+            "iou-wrk-2549441": 0.0,
+            "iou-wrk-2549359": 0.0,
+            "iou-wrk-2549436": 0.0,
+            "iou-wrk-2549369": 0.0,
+            "iou-wrk-2549361": 0.0,
+            "iou-wrk-2549384": 0.0,
+            "iou-wrk-2549376": 0.0,
+            "iou-wrk-2549407": 0.0,
+            "iou-wrk-2549427": 0.0,
+            "iou-wrk-2549437": 0.0,
+            "iou-wrk-2549389": 0.0,
+            "iou-wrk-2549434": 0.0,
+            "iou-wrk-2549388": 0.0,
+            "iou-wrk-2549420": 0.0,
+            "iou-wrk-2549395": 0.0,
+            "iou-wrk-2549422": 0.0,
+            "iou-wrk-2549443": 0.0,
+            "iou-wrk-2549430": 0.0,
+            "iou-wrk-2549410": 0.0,
+            "iou-wrk-2549404": 0.0,
+            "iou-wrk-2549423": 0.0,
+            "iou-wrk-2549362": 0.0,
+            "iou-wrk-2549412": 0.0,
+            "iou-wrk-2549444": 0.0,
+            "iou-wrk-2549440": 0.0,
+            "iou-wrk-2549414": 0.0,
+            "iou-wrk-2549365": 0.0,
+            "iou-wrk-2549448": 0.0,
+            "iou-wrk-2549380": 0.0,
+            "iou-wrk-2549379": 0.0,
+            "iou-wrk-2549447": 0.0,
+            "iou-wrk-2549433": 0.0,
+            "iou-wrk-2549426": 0.0,
+            "iou-wrk-2549429": 0.0,
+            "iou-wrk-2549381": 0.0,
+            "iou-wrk-2549392": 0.0,
+            "iou-wrk-2549390": 0.0,
+            "iou-wrk-2549363": 0.0,
+            "iou-wrk-2549393": 0.0,
+            "iou-wrk-2549367": 0.0,
+            "iou-wrk-2509855": 0.0,
+            "iou-wrk-2549391": 0.0,
+            "iou-wrk-2549357": 0.0,
+            "iou-wrk-2549445": 0.0,
+            "iou-wrk-2549411": 0.0,
+            "iou-wrk-2549418": 0.0,
+            "iou-wrk-2549432": 0.0,
+            "iou-wrk-2549387": 0.0,
+            "iou-wrk-2549400": 0.0,
+            "iou-wrk-2549408": 0.0,
+            "iou-wrk-2549373": 0.0,
+            "iou-wrk-2549397": 0.0,
+            "iou-wrk-2549372": 0.0,
+            "iou-wrk-2549396": 0.0,
+            "iou-wrk-2549368": 0.0,
+            "iou-wrk-2549386": 0.0,
+            "iou-wrk-2549449": 0.0,
+            "iou-wrk-2549446": 0.0,
+            "iou-wrk-2549421": 0.0,
+            "iou-wrk-2549378": 0.0,
+            "iou-wrk-2549415": 0.0,
+            "iou-wrk-2549409": 0.0,
+            "iou-wrk-2549382": 0.0,
+            "iou-wrk-2549413": 0.0,
+            "iou-wrk-2549424": 0.0,
+            "iou-wrk-2549355": 0.0,
+            "iou-wrk-2549405": 0.0,
+            "iou-wrk-2549377": 0.0,
+            "iou-wrk-2549438": 0.0,
+            "iou-wrk-2549371": 0.0,
+            "iou-wrk-2549358": 0.0,
+            "iou-wrk-2549435": 0.0,
+            "iou-wrk-2549406": 0.0,
+            "iou-wrk-2549364": 0.0,
+            "iou-wrk-2549425": 0.0,
+            "iou-wrk-2549416": 0.0,
+            "iou-wrk-2549439": 0.0,
+            "iou-wrk-2549401": 0.0
+          },
+          "merge_producer_intervals": []
+        }
+      ],
+      "new_shallow_flush": {
+        "subject": "bucket-7",
+        "commit_run_seconds": 313.27991008758545,
+        "records": 1150572,
+        "input_bytes": 179489232,
+        "producer_seconds": 0.227587199,
+        "raw_workspace_line": "[axiom-flush-workspace] subject=bucket-7 lanes=4 reserved_bytes=245760 limit_bytes=770048 required_bytes=484467 input_bytes=179489232",
+        "raw_ranges_line": "[axiom-flush-ranges] subject=bucket-7 begin_unix_us=1792730965011397 end_unix_us=1792730965238984 elapsed_ns=227587199 producer_cpu_valid=1 producer_cpu_ns=334956478 acquire_ns=207618485 drain_ns=3460750 witness_wait_ns=100738486 records=1150572 lanes=4 pages_per_lane=8 writer_depth_max=16 writer_depth_final_min=11"
+      },
+      "nearest_workload_start_memtable_samples": [
+        {
+          "unix_ms": 1792730651803,
+          "elapsed_ms": 1459815,
+          "active_memtable_total": 90582944,
+          "active_memtable_budgeted": 105874960,
+          "active_memtable_arena": 66719744,
+          "active_memtable_records": 15466496,
+          "immutable_memtable_total": 108748672,
+          "pooled_memtable_total": 0,
+          "memtable_reserved_now": 510132224,
+          "cache_pipeline_reserved_now": 0,
+          "relative_seconds": -0.19700002670288086
+        },
+        {
+          "unix_ms": 1792730652692,
+          "elapsed_ms": 1460705,
+          "active_memtable_total": 74743680,
+          "active_memtable_budgeted": 87120016,
+          "active_memtable_arena": 53895168,
+          "active_memtable_records": 12451840,
+          "immutable_memtable_total": 217398752,
+          "pooled_memtable_total": 0,
+          "memtable_reserved_now": 510132224,
+          "cache_pipeline_reserved_now": 0,
+          "relative_seconds": 0.6919999122619629
+        }
+      ],
+      "cache_and_memtable_followup_30M_40M": {
+        "sample_count": 49,
+        "window_run_seconds": [
+          339.5680105686188,
+          392.6639883518219
+        ],
+        "memory_counter_summary": {
+          "active_memtable_total": {
+            "min": 65210068,
+            "arithmetic_sample_mean": 111006702.6122449,
+            "max": 155936736
+          },
+          "active_memtable_budgeted": {
+            "min": 70466064,
+            "arithmetic_sample_mean": 121126467.91836734,
+            "max": 171190272
+          },
+          "active_memtable_arena": {
+            "min": 35516416,
+            "arithmetic_sample_mean": 70213464.81632653,
+            "max": 105091072
+          },
+          "active_memtable_records": {
+            "min": 9830400,
+            "arithmetic_sample_mean": 17908715.102040816,
+            "max": 25165824
+          },
+          "active_memtable_slots": {
+            "min": 16777216,
+            "arithmetic_sample_mean": 16777216,
+            "max": 16777216
+          },
+          "active_memtable_record_directory": {
+            "min": 15616,
+            "arithmetic_sample_mean": 15616,
+            "max": 15616
+          },
+          "immutable_memtable_total": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "immutable_memtable_budgeted": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "pooled_memtable_total": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "pooled_memtable_objects": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "memtable_reserved_now": {
+            "min": 382730240,
+            "arithmetic_sample_mean": 382730240,
+            "max": 382730240
+          },
+          "memtable_live_reservations": {
+            "min": 2,
+            "arithmetic_sample_mean": 2,
+            "max": 2
+          },
+          "compaction_workspace_reserved_now": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "compaction_workspace_live_reservations": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "compaction_workspace_pending_bytes": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "cache_pipeline_reserved_now": {
+            "min": 254607360,
+            "arithmetic_sample_mean": 254607360,
+            "max": 254607360
+          },
+          "cache_pipeline_reclaims": {
+            "min": 3,
+            "arithmetic_sample_mean": 3,
+            "max": 3
+          },
+          "prepared_memtable_sets": {
+            "min": 1,
+            "arithmetic_sample_mean": 1,
+            "max": 1
+          },
+          "prepared_memtable_total": {
+            "min": 8398592,
+            "arithmetic_sample_mean": 8398592,
+            "max": 8398592
+          }
+        },
+        "cache_configuration_line": "[config] page_cache_share_pipeline=1 floor_bytes=65536 elastic_slab_bytes=1060864 elastic_control_bytes=9336 idle_tail_policy=drain sample_ms=250 growth_confirmations=4",
+        "elastic_charged_bytes_constant": 254607360,
+        "elastic_slab_bytes": 1060864,
+        "elastic_allocated_slabs_derived": 240,
+        "elastic_page_slots_derived": 61440,
+        "floor_bytes": 65536,
+        "resident_pages": null,
+        "policy_target_bytes": null,
+        "direct_hit_count_delta": null,
+        "direct_miss_count_delta": null,
+        "pending_memtable_reservation_requests": null,
+        "availability_note": "The existing memory samples expose charged cache reservation, memtable reservations, allocated storage and compaction workspace/pending bytes. They do not contain cache target/resident/hit/miss or pending-memtable counters. [axiom-cache] prints at foreground/settled phase end only; those whole-run values cannot be substituted for this window.",
+        "derived_physical_pages_per_scan": 4.301793889629255,
+        "derived_logical_minus_physical_pages_per_scan": 1.879066187503474,
+        "derived_cache_note": "This difference estimates pages supplied without physical scan reads. Source ReadScanPages first serves a cached prefix then submits only the missing suffix; pages_read counts the complete result. It is not the direct cache hit counter, and completed-scan counters versus in-flight I/O have a small endpoint mismatch.",
+        "allocation_owner_conclusion": "Shared cache is constrained by larger memtable growth reservations. Both runs have2 live memtable reservations and1 prepared set, no immutable or pooled memtable storage, and zero compaction workspace. The prepared set has equal allocated bytes; candidate active memtable storage is larger. The log does not separately expose active-versus-prepared reserved capacity, so that exact reservation split is not asserted."
+      }
+    },
+    "candidate": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b",
+      "source_files": [
+        "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/run.log",
+        "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/resources.jsonl",
+        "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/routing-samples.tsv.scans.tsv",
+        "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/memory-samples.tsv",
+        "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/plan.json"
+      ],
+      "run_log_complete_read_bytes": 84768177,
+      "workload_origin_unix_seconds": 1792789082.0,
+      "windows": [
+        {
+          "operations": [
+            0,
+            17446000
+          ],
+          "progress_brackets": [
+            [
+              0,
+              0
+            ],
+            [
+              16686578,
+              18479367
+            ]
+          ],
+          "run_seconds": [
+            0.0,
+            284.2359809875488
+          ],
+          "seconds": 284.2359809875488,
+          "operations_per_second": 61378.57684092513,
+          "scan_counter_deltas": {
+            "scans": 16458673.122553255,
+            "items": 831184085.572943,
+            "runs": 89686120.46738428,
+            "pages": 111584404.87279457,
+            "decoded": 107154296.29668857,
+            "waves": 26755741.87463337,
+            "mem_cursors": 292062971.7589447,
+            "scan_io_ops": 20159452.656711277,
+            "scan_io_bytes": 312580072208.3602,
+            "scan_io_ns": 16459941324257.82,
+            "cmp_read_bytes": 631405862581.8169,
+            "cmp_write_bytes": 628183965457.6377,
+            "admission_wait_ns": 0.0
+          },
+          "per_scan": {
+            "items": 50.50128156649364,
+            "runs": 5.449170768479978,
+            "pages": 6.7796719724563275,
+            "decoded": 6.510506375502133,
+            "waves": 1.6256317672394918,
+            "mem_cursors": 17.745231926304676
+          },
+          "resource_deltas": {
+            "cpu_seconds": 4220.672771046378,
+            "device_read_bytes": 944061066787.0,
+            "device_write_bytes": 655727500497.75,
+            "device_busy_seconds": 281.94505779026076
+          },
+          "device_read_GB_per_second": 3.3213988725387846,
+          "device_write_GB_per_second": 2.306982733922327,
+          "device_busy_fraction": 0.9919400661755472,
+          "cpu_core_equivalents": 14.849185371894448,
+          "approx_task_cpu_seconds": {
+            "ycsb": 2086.579999999604,
+            "axiom-flsort": 2.0800000000000005,
+            "axiom-cmp-io": 35.229999999999976,
+            "axiom-route": 1103.7699999999975,
+            "axiom-part": 938.349999999974,
+            "axiom-lvload": 0.37000000000000016,
+            "axiom-flush": 1.7300000000000013,
+            "axiom-cmpct": 2.9999999999999982,
+            "axiom-mtprep": 0.07,
+            "axiom-cache": 0.01,
+            "axiom-smooth": 0.02,
+            "axiom-pgwr": 0.2800000000000001,
+            "iou-wrk-2874471": 27.84999999999991,
+            "iou-wrk-2913987": 0.0,
+            "iou-wrk-2913940": 0.0,
+            "iou-wrk-2913993": 0.0,
+            "iou-wrk-2913927": 0.0,
+            "iou-wrk-2913923": 0.0,
+            "iou-wrk-2913959": 0.0,
+            "iou-wrk-2913904": 0.0,
+            "iou-wrk-2913992": 0.0,
+            "iou-wrk-2913976": 0.0,
+            "iou-wrk-2913924": 0.0,
+            "iou-wrk-2913945": 0.0,
+            "iou-wrk-2913915": 0.0,
+            "iou-wrk-2913913": 0.0,
+            "iou-wrk-2913912": 0.0,
+            "iou-wrk-2913933": 0.0,
+            "iou-wrk-2913966": 0.0,
+            "iou-wrk-2913906": 0.0,
+            "iou-wrk-2913946": 0.0,
+            "iou-wrk-2913934": 0.0,
+            "iou-wrk-2913943": 0.0,
+            "iou-wrk-2913969": 0.0,
+            "iou-wrk-2913961": 0.0,
+            "iou-wrk-2913903": 0.0,
+            "iou-wrk-2913931": 0.0,
+            "iou-wrk-2913916": 0.0,
+            "iou-wrk-2913917": 0.0,
+            "iou-wrk-2913929": 0.0,
+            "iou-wrk-2913922": 0.0,
+            "iou-wrk-2913942": 0.0,
+            "iou-wrk-2913958": 0.0,
+            "iou-wrk-2913975": 0.0,
+            "iou-wrk-2913925": 0.0,
+            "iou-wrk-2913911": 0.0,
+            "iou-wrk-2913970": 0.0,
+            "iou-wrk-2913982": 0.0,
+            "iou-wrk-2913918": 0.0,
+            "iou-wrk-2913936": 0.0,
+            "iou-wrk-2913902": 0.0,
+            "iou-wrk-2913971": 0.0,
+            "iou-wrk-2913921": 0.0,
+            "iou-wrk-2913935": 0.0,
+            "iou-wrk-2913938": 0.0,
+            "iou-wrk-2913899": 0.0,
+            "iou-wrk-2913964": 0.0,
+            "iou-wrk-2913986": 0.0,
+            "iou-wrk-2913960": 0.0,
+            "iou-wrk-2913920": 0.0,
+            "iou-wrk-2913908": 0.0,
+            "iou-wrk-2913954": 0.0,
+            "iou-wrk-2913972": 0.0,
+            "iou-wrk-2913955": 0.0,
+            "iou-wrk-2913930": 0.0,
+            "iou-wrk-2913985": 0.0,
+            "iou-wrk-2913989": 0.0,
+            "iou-wrk-2913957": 0.0,
+            "iou-wrk-2913991": 0.0,
+            "iou-wrk-2913952": 0.0,
+            "iou-wrk-2913905": 0.0,
+            "iou-wrk-2913968": 0.0,
+            "iou-wrk-2913901": 0.0,
+            "iou-wrk-2913978": 0.0,
+            "iou-wrk-2913914": 0.0,
+            "iou-wrk-2913981": 0.0,
+            "iou-wrk-2913988": 0.0,
+            "iou-wrk-2913950": 0.0,
+            "iou-wrk-2913948": 0.0,
+            "iou-wrk-2913898": 0.0,
+            "iou-wrk-2913910": 0.0,
+            "iou-wrk-2913941": 0.0,
+            "iou-wrk-2913909": 0.0,
+            "iou-wrk-2913944": 0.0,
+            "iou-wrk-2913965": 0.0,
+            "iou-wrk-2913990": 0.0,
+            "iou-wrk-2913984": 0.0,
+            "iou-wrk-2913979": 0.0,
+            "iou-wrk-2913928": 0.0,
+            "iou-wrk-2913947": 0.0,
+            "iou-wrk-2913949": 0.0,
+            "iou-wrk-2913937": 0.0,
+            "iou-wrk-2913962": 0.0,
+            "iou-wrk-2913953": 0.0,
+            "iou-wrk-2913973": 0.0,
+            "iou-wrk-2913956": 0.0,
+            "iou-wrk-2913977": 0.0,
+            "iou-wrk-2913919": 0.0,
+            "iou-wrk-2913951": 0.0,
+            "iou-wrk-2913983": 0.0,
+            "iou-wrk-2913974": 0.0,
+            "iou-wrk-2913963": 0.0,
+            "iou-wrk-2913932": 0.0,
+            "iou-wrk-2913980": 0.0,
+            "iou-wrk-2913967": 0.0,
+            "iou-wrk-2913939": 0.0,
+            "iou-wrk-2913926": 0.0,
+            "iou-wrk-2913907": 0.0,
+            "iou-wrk-2913900": 0.0
+          },
+          "merge_producer_intervals": [
+            {
+              "subject": "bucket-49",
+              "start_run_seconds": -2.7323100566864014,
+              "end_run_seconds": 14.250735998153687,
+              "elapsed_seconds": 16.983046054840088
+            },
+            {
+              "subject": "bucket-33",
+              "start_run_seconds": 16.60559892654419,
+              "end_run_seconds": 17.056233882904053,
+              "elapsed_seconds": 0.4506349563598633
+            },
+            {
+              "subject": "bucket-56",
+              "start_run_seconds": 19.704758882522583,
+              "end_run_seconds": 86.74414610862732,
+              "elapsed_seconds": 67.03938722610474
+            },
+            {
+              "subject": "bucket-33",
+              "start_run_seconds": 91.83429503440857,
+              "end_run_seconds": 92.13870906829834,
+              "elapsed_seconds": 0.3044140338897705
+            },
+            {
+              "subject": "bucket-59",
+              "start_run_seconds": 95.00623202323914,
+              "end_run_seconds": 243.14284896850586,
+              "elapsed_seconds": 148.13661694526672
+            }
+          ]
+        },
+        {
+          "operations": [
+            17446000,
+            27446000
+          ],
+          "progress_brackets": [
+            [
+              16686578,
+              18479367
+            ],
+            [
+              27445806,
+              29239847
+            ]
+          ],
+          "run_seconds": [
+            284.2359809875488,
+            340.0010814666748
+          ],
+          "seconds": 55.76510047912598,
+          "operations_per_second": 179323.62560241786,
+          "scan_counter_deltas": {
+            "scans": 9501413.797788087,
+            "items": 479879367.16917944,
+            "runs": 38005659.378105104,
+            "pages": 58899460.66391158,
+            "decoded": 56373792.69869052,
+            "waves": 12675027.83754009,
+            "mem_cursors": 645446679.3273029,
+            "scan_io_ops": 10079461.578560986,
+            "scan_io_bytes": 176597449251.01813,
+            "scan_io_ns": 4269080294963.0586,
+            "cmp_read_bytes": 0.0,
+            "cmp_write_bytes": 0.0,
+            "admission_wait_ns": 0.0
+          },
+          "per_scan": {
+            "items": 50.50610123736475,
+            "runs": 4.000000440666288,
+            "pages": 6.199020684439959,
+            "decoded": 5.933200458211203,
+            "waves": 1.33401492738805,
+            "mem_cursors": 67.93164607540426
+          },
+          "resource_deltas": {
+            "cpu_seconds": 1169.8433619974276,
+            "device_read_bytes": 176598333078.0,
+            "device_write_bytes": 0.0,
+            "device_busy_seconds": 55.765031185466796
+          },
+          "device_read_GB_per_second": 3.166825336289036,
+          "device_write_GB_per_second": 0.0,
+          "device_busy_fraction": 0.9999987574009804,
+          "cpu_core_equivalents": 20.97805530603005,
+          "approx_task_cpu_seconds": {
+            "ycsb": 1173.6500000000947,
+            "axiom-flsort": 0.0,
+            "axiom-cmp-io": 0.0,
+            "axiom-route": 0.0,
+            "axiom-part": 0.0,
+            "axiom-lvload": 0.060000000000000005,
+            "axiom-flush": 0.3200000000000001,
+            "axiom-cmpct": 0.21000000000000005,
+            "axiom-mtprep": 0.0,
+            "axiom-cache": 0.0,
+            "axiom-smooth": 0.01,
+            "axiom-pgwr": 0.0,
+            "iou-wrk-2874471": 0.0,
+            "iou-wrk-2913987": 0.0,
+            "iou-wrk-2913940": 0.0,
+            "iou-wrk-2913927": 0.0,
+            "iou-wrk-2913923": 0.0,
+            "iou-wrk-2913959": 0.0,
+            "iou-wrk-2913904": 0.0,
+            "iou-wrk-2913992": 0.0,
+            "iou-wrk-2913976": 0.0,
+            "iou-wrk-2913924": 0.0,
+            "iou-wrk-2913934": 0.0,
+            "iou-wrk-2913961": 0.0,
+            "iou-wrk-2913916": 0.0,
+            "iou-wrk-2913917": 0.0,
+            "iou-wrk-2913922": 0.0,
+            "iou-wrk-2913942": 0.0,
+            "iou-wrk-2913958": 0.0,
+            "iou-wrk-2913925": 0.0,
+            "iou-wrk-2913911": 0.0,
+            "iou-wrk-2913982": 0.0,
+            "iou-wrk-2913936": 0.0,
+            "iou-wrk-2913935": 0.0,
+            "iou-wrk-2913964": 0.0,
+            "iou-wrk-2913972": 0.0,
+            "iou-wrk-2913991": 0.0,
+            "iou-wrk-2913901": 0.0,
+            "iou-wrk-2913981": 0.0,
+            "iou-wrk-2913988": 0.0,
+            "iou-wrk-2913950": 0.0,
+            "iou-wrk-2913944": 0.0,
+            "iou-wrk-2913979": 0.0,
+            "iou-wrk-2913947": 0.0,
+            "iou-wrk-2913949": 0.0,
+            "iou-wrk-2913962": 0.0,
+            "iou-wrk-2913919": 0.0,
+            "iou-wrk-2913951": 0.0,
+            "iou-wrk-2913952": 0.0,
+            "iou-wrk-2913983": 0.0,
+            "iou-wrk-2913932": 0.0,
+            "iou-wrk-2913967": 0.0,
+            "iou-wrk-2913939": 0.0,
+            "iou-wrk-2913938": 0.0,
+            "iou-wrk-2913907": 0.0,
+            "iou-wrk-2913909": 0.0,
+            "iou-wrk-2913966": 0.0,
+            "iou-wrk-2913921": 0.0,
+            "iou-wrk-2913953": 0.0,
+            "iou-wrk-2913960": 0.0,
+            "iou-wrk-2913903": 0.0,
+            "iou-wrk-2913969": 0.0,
+            "iou-wrk-2913954": 0.0,
+            "iou-wrk-2913978": 0.0,
+            "iou-wrk-2913908": 0.0,
+            "iou-wrk-2913973": 0.0,
+            "iou-wrk-2913902": 0.0,
+            "iou-wrk-2913971": 0.0,
+            "iou-wrk-2913984": 0.0,
+            "iou-wrk-2913929": 0.0,
+            "iou-wrk-2913915": 0.0,
+            "iou-wrk-2913931": 0.0,
+            "iou-wrk-2913899": 0.0,
+            "iou-wrk-2913957": 0.0,
+            "iou-wrk-2913926": 0.0,
+            "iou-wrk-2913990": 0.0,
+            "iou-wrk-2913975": 0.0,
+            "iou-wrk-2913914": 0.0,
+            "iou-wrk-2913918": 0.0,
+            "iou-wrk-2913941": 0.0,
+            "iou-wrk-2913945": 0.0,
+            "iou-wrk-2913980": 0.0,
+            "iou-wrk-2913912": 0.0,
+            "iou-wrk-2913974": 0.0,
+            "iou-wrk-2913906": 0.0,
+            "iou-wrk-2913933": 0.0,
+            "iou-wrk-2913977": 0.0,
+            "iou-wrk-2913955": 0.0,
+            "iou-wrk-2913956": 0.0,
+            "iou-wrk-2913905": 0.0,
+            "iou-wrk-2913965": 0.0,
+            "iou-wrk-2913986": 0.0,
+            "iou-wrk-2913948": 0.0,
+            "iou-wrk-2913968": 0.0,
+            "iou-wrk-2913943": 0.0,
+            "iou-wrk-2913910": 0.0,
+            "iou-wrk-2913920": 0.0,
+            "iou-wrk-2913963": 0.0,
+            "iou-wrk-2913898": 0.0,
+            "iou-wrk-2913937": 0.0,
+            "iou-wrk-2913900": 0.0,
+            "iou-wrk-2913985": 0.0,
+            "iou-wrk-2913913": 0.0,
+            "iou-wrk-2913928": 0.0,
+            "iou-wrk-2913970": 0.0,
+            "iou-wrk-2913930": 0.0,
+            "iou-wrk-2913989": 0.0,
+            "iou-wrk-2913946": 0.0,
+            "iou-wrk-2913993": 0.0
+          },
+          "merge_producer_intervals": []
+        },
+        {
+          "operations": [
+            30000000,
+            40000000
+          ],
+          "progress_brackets": [
+            [
+              29239847,
+              31033385
+            ],
+            [
+              39985217,
+              41779696
+            ]
+          ],
+          "run_seconds": [
+            354.23828768730164,
+            410.0823805332184
+          ],
+          "seconds": 55.84409284591675,
+          "operations_per_second": 179069.969452126,
+          "scan_counter_deltas": {
+            "scans": 9500082.191085573,
+            "items": 479779914.75602293,
+            "runs": 38000330.205011904,
+            "pages": 58887266.87300822,
+            "decoded": 56360285.18270886,
+            "waves": 12673631.23482702,
+            "mem_cursors": 694261838.2706923,
+            "scan_io_ops": 10080128.564036924,
+            "scan_io_bytes": 176567313054.22974,
+            "scan_io_ns": 4225598428100.7773,
+            "cmp_read_bytes": 0.0,
+            "cmp_write_bytes": 0.0,
+            "admission_wait_ns": 0.0
+          },
+          "per_scan": {
+            "items": 50.50271198771582,
+            "runs": 4.000000151648121,
+            "pages": 6.198606042405111,
+            "decoded": 5.9326102710558315,
+            "waves": 1.3340549039375,
+            "mem_cursors": 73.07956124023377
+          },
+          "resource_deltas": {
+            "cpu_seconds": 1211.8830845954326,
+            "device_read_bytes": 176566829036.25,
+            "device_write_bytes": 0.0,
+            "device_busy_seconds": 55.84310253895819
+          },
+          "device_read_GB_per_second": 3.1617816681780044,
+          "device_write_GB_per_second": 0.0,
+          "device_busy_fraction": 0.9999822665763183,
+          "cpu_core_equivalents": 21.701186693805234,
+          "approx_task_cpu_seconds": {
+            "ycsb": 1214.6300000000936,
+            "axiom-flsort": 0.0,
+            "axiom-cmp-io": 0.0,
+            "axiom-route": 0.0,
+            "axiom-part": 0.0,
+            "axiom-lvload": 0.060000000000000005,
+            "axiom-flush": 0.3000000000000001,
+            "axiom-cmpct": 0.19000000000000006,
+            "axiom-mtprep": 0.0,
+            "axiom-cache": 0.01,
+            "axiom-smooth": 0.0,
+            "axiom-pgwr": 0.0,
+            "iou-wrk-2874471": 0.0,
+            "iou-wrk-2913987": 0.0,
+            "iou-wrk-2913940": 0.0,
+            "iou-wrk-2913927": 0.0,
+            "iou-wrk-2913923": 0.0,
+            "iou-wrk-2913959": 0.0,
+            "iou-wrk-2913904": 0.0,
+            "iou-wrk-2913992": 0.0,
+            "iou-wrk-2913976": 0.0,
+            "iou-wrk-2913924": 0.0,
+            "iou-wrk-2913934": 0.0,
+            "iou-wrk-2913961": 0.0,
+            "iou-wrk-2913916": 0.0,
+            "iou-wrk-2913917": 0.0,
+            "iou-wrk-2913922": 0.0,
+            "iou-wrk-2913942": 0.0,
+            "iou-wrk-2913958": 0.0,
+            "iou-wrk-2913925": 0.0,
+            "iou-wrk-2913911": 0.0,
+            "iou-wrk-2913982": 0.0,
+            "iou-wrk-2913936": 0.0,
+            "iou-wrk-2913935": 0.0,
+            "iou-wrk-2913964": 0.0,
+            "iou-wrk-2913972": 0.0,
+            "iou-wrk-2913991": 0.0,
+            "iou-wrk-2913901": 0.0,
+            "iou-wrk-2913981": 0.0,
+            "iou-wrk-2913988": 0.0,
+            "iou-wrk-2913950": 0.0,
+            "iou-wrk-2913944": 0.0,
+            "iou-wrk-2913979": 0.0,
+            "iou-wrk-2913947": 0.0,
+            "iou-wrk-2913949": 0.0,
+            "iou-wrk-2913962": 0.0,
+            "iou-wrk-2913919": 0.0,
+            "iou-wrk-2913951": 0.0,
+            "iou-wrk-2913952": 0.0,
+            "iou-wrk-2913983": 0.0,
+            "iou-wrk-2913932": 0.0,
+            "iou-wrk-2913967": 0.0,
+            "iou-wrk-2913939": 0.0,
+            "iou-wrk-2913938": 0.0,
+            "iou-wrk-2913907": 0.0,
+            "iou-wrk-2913909": 0.0,
+            "iou-wrk-2913966": 0.0,
+            "iou-wrk-2913921": 0.0,
+            "iou-wrk-2913953": 0.0,
+            "iou-wrk-2913960": 0.0,
+            "iou-wrk-2913903": 0.0,
+            "iou-wrk-2913969": 0.0,
+            "iou-wrk-2913954": 0.0,
+            "iou-wrk-2913978": 0.0,
+            "iou-wrk-2913908": 0.0,
+            "iou-wrk-2913973": 0.0,
+            "iou-wrk-2913902": 0.0,
+            "iou-wrk-2913971": 0.0,
+            "iou-wrk-2913984": 0.0,
+            "iou-wrk-2913929": 0.0,
+            "iou-wrk-2913915": 0.0,
+            "iou-wrk-2913931": 0.0,
+            "iou-wrk-2913899": 0.0,
+            "iou-wrk-2913957": 0.0,
+            "iou-wrk-2913926": 0.0,
+            "iou-wrk-2913990": 0.0,
+            "iou-wrk-2913975": 0.0,
+            "iou-wrk-2913914": 0.0,
+            "iou-wrk-2913918": 0.0,
+            "iou-wrk-2913941": 0.0,
+            "iou-wrk-2913945": 0.0,
+            "iou-wrk-2913980": 0.0,
+            "iou-wrk-2913912": 0.0,
+            "iou-wrk-2913974": 0.0,
+            "iou-wrk-2913906": 0.0,
+            "iou-wrk-2913933": 0.0,
+            "iou-wrk-2913977": 0.0,
+            "iou-wrk-2913955": 0.0,
+            "iou-wrk-2913956": 0.0,
+            "iou-wrk-2913905": 0.0,
+            "iou-wrk-2913965": 0.0,
+            "iou-wrk-2913986": 0.0,
+            "iou-wrk-2913948": 0.0,
+            "iou-wrk-2913968": 0.0,
+            "iou-wrk-2913943": 0.0,
+            "iou-wrk-2913910": 0.0,
+            "iou-wrk-2913920": 0.0,
+            "iou-wrk-2913963": 0.0,
+            "iou-wrk-2913898": 0.0,
+            "iou-wrk-2913937": 0.0,
+            "iou-wrk-2913900": 0.0,
+            "iou-wrk-2913985": 0.0,
+            "iou-wrk-2913913": 0.0,
+            "iou-wrk-2913928": 0.0,
+            "iou-wrk-2913970": 0.0,
+            "iou-wrk-2913930": 0.0,
+            "iou-wrk-2913989": 0.0,
+            "iou-wrk-2913946": 0.0,
+            "iou-wrk-2913993": 0.0
+          },
+          "merge_producer_intervals": []
+        }
+      ],
+      "new_shallow_flush": {
+        "subject": "bucket-16",
+        "commit_run_seconds": 261.8060669898987,
+        "records": 575286,
+        "input_bytes": 89744616,
+        "producer_seconds": 0.163656202,
+        "raw_workspace_line": "[axiom-flush-workspace] subject=bucket-16 lanes=4 reserved_bytes=122880 limit_bytes=647168 required_bytes=483699 input_bytes=89744616",
+        "raw_ranges_line": "[axiom-flush-ranges] subject=bucket-16 begin_unix_us=1792789343620949 end_unix_us=1792789343784605 elapsed_ns=163656202 producer_cpu_valid=1 producer_cpu_ns=183910026 acquire_ns=50154090 drain_ns=43096174 witness_wait_ns=7817 records=575286 lanes=4 pages_per_lane=8 writer_depth_max=16 writer_depth_final_min=8 queue_wait_ns=45618 queue_wait_max_ns=14606"
+      },
+      "nearest_workload_start_memtable_samples": [
+        {
+          "unix_ms": 1792789081495,
+          "elapsed_ms": 1419774,
+          "active_memtable_total": 105700304,
+          "active_memtable_budgeted": 119429600,
+          "active_memtable_arena": 58753024,
+          "active_memtable_records": 13369344,
+          "immutable_memtable_total": 108748672,
+          "pooled_memtable_total": 0,
+          "memtable_reserved_now": 637534208,
+          "cache_pipeline_reserved_now": 0,
+          "relative_seconds": -0.505000114440918
+        },
+        {
+          "unix_ms": 1792789082212,
+          "elapsed_ms": 1420491,
+          "active_memtable_total": 10088176,
+          "active_memtable_budgeted": 10506992,
+          "active_memtable_arena": 1298432,
+          "active_memtable_records": 393216,
+          "immutable_memtable_total": 327801808,
+          "pooled_memtable_total": 0,
+          "memtable_reserved_now": 637534208,
+          "cache_pipeline_reserved_now": 0,
+          "relative_seconds": 0.21199989318847656
+        }
+      ],
+      "cache_and_memtable_followup_30M_40M": {
+        "sample_count": 72,
+        "window_run_seconds": [
+          354.23828768730164,
+          410.0823805332184
+        ],
+        "memory_counter_summary": {
+          "active_memtable_total": {
+            "min": 190413096,
+            "arithmetic_sample_mean": 236139760.44444445,
+            "max": 281833940
+          },
+          "active_memtable_budgeted": {
+            "min": 207570656,
+            "arithmetic_sample_mean": 258139658.8888889,
+            "max": 309083312
+          },
+          "active_memtable_arena": {
+            "min": 117534720,
+            "arithmetic_sample_mean": 152944355.55555555,
+            "max": 188174336
+          },
+          "active_memtable_records": {
+            "min": 29360128,
+            "arithmetic_sample_mean": 36470784,
+            "max": 44171264
+          },
+          "active_memtable_slots": {
+            "min": 33554432,
+            "arithmetic_sample_mean": 33554432,
+            "max": 33554432
+          },
+          "active_memtable_record_directory": {
+            "min": 23552,
+            "arithmetic_sample_mean": 23552,
+            "max": 23552
+          },
+          "immutable_memtable_total": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "immutable_memtable_budgeted": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "pooled_memtable_total": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "pooled_memtable_objects": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "memtable_reserved_now": {
+            "min": 510132224,
+            "arithmetic_sample_mean": 510132224,
+            "max": 510132224
+          },
+          "memtable_live_reservations": {
+            "min": 2,
+            "arithmetic_sample_mean": 2,
+            "max": 2
+          },
+          "compaction_workspace_reserved_now": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "compaction_workspace_live_reservations": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "compaction_workspace_pending_bytes": {
+            "min": 0,
+            "arithmetic_sample_mean": 0,
+            "max": 0
+          },
+          "cache_pipeline_reserved_now": {
+            "min": 127303680,
+            "arithmetic_sample_mean": 127303680,
+            "max": 127303680
+          },
+          "cache_pipeline_reclaims": {
+            "min": 3,
+            "arithmetic_sample_mean": 3,
+            "max": 3
+          },
+          "prepared_memtable_sets": {
+            "min": 1,
+            "arithmetic_sample_mean": 1,
+            "max": 1
+          },
+          "prepared_memtable_total": {
+            "min": 8398592,
+            "arithmetic_sample_mean": 8398592,
+            "max": 8398592
+          }
+        },
+        "cache_configuration_line": "[config] page_cache_share_pipeline=1 floor_bytes=65536 elastic_slab_bytes=1060864 elastic_control_bytes=9336 idle_tail_policy=drain sample_ms=250 growth_confirmations=4",
+        "elastic_charged_bytes_constant": 127303680,
+        "elastic_slab_bytes": 1060864,
+        "elastic_allocated_slabs_derived": 120,
+        "elastic_page_slots_derived": 30720,
+        "floor_bytes": 65536,
+        "resident_pages": null,
+        "policy_target_bytes": null,
+        "direct_hit_count_delta": null,
+        "direct_miss_count_delta": null,
+        "pending_memtable_reservation_requests": null,
+        "availability_note": "The existing memory samples expose charged cache reservation, memtable reservations, allocated storage and compaction workspace/pending bytes. They do not contain cache target/resident/hit/miss or pending-memtable counters. [axiom-cache] prints at foreground/settled phase end only; those whole-run values cannot be substituted for this window.",
+        "derived_physical_pages_per_scan": 4.53756644380194,
+        "derived_logical_minus_physical_pages_per_scan": 1.6610395986031712,
+        "derived_cache_note": "This difference estimates pages supplied without physical scan reads. Source ReadScanPages first serves a cached prefix then submits only the missing suffix; pages_read counts the complete result. It is not the direct cache hit counter, and completed-scan counters versus in-flight I/O have a small endpoint mismatch.",
+        "allocation_owner_conclusion": "Shared cache is constrained by larger memtable growth reservations. Both runs have2 live memtable reservations and1 prepared set, no immutable or pooled memtable storage, and zero compaction workspace. The prepared set has equal allocated bytes; candidate active memtable storage is larger. The log does not separately expose active-versus-prepared reserved capacity, so that exact reservation split is not asserted."
+      }
+    }
+  },
+  "findings": [
+    "The17.446M\u201327.446M interval includes4.000 candidate runs/scan versus3.229 control, caused by the observed extra shallow flush becoming visible at261.806s versus313.280s. Candidate performs17.1% more physical scan bytes while device read bandwidth is only1.9% lower.",
+    "In matched30M\u201340M both have4runs/scan. Candidate performs5.49% more physical scan bytes at0.30% greater measured device read bandwidth; its4.92% lower operation rate tracks the extra physical reads. CPU per completed operation is2.06% greater.",
+    "No compaction bytes or merge producer intervals occur in either post17.446M comparison window. The last deep merge producers finish at243.143s candidate versus243.373s control.",
+    "The preceding shallow flush has575286 records/89744616inputbytes candidate versus1150572records/179489232inputbytes control. This is an observed different flush batch, not a changed configuration or an isolated causal attribution.",
+    "Targeted30M\u201340M samples identify actual charged cache capacity at254607360B control versus127303680B candidate, while memtable reservations rise382730240\u2192510132224B. This halves elastic cache slabs240\u2192120 and elastic page slots61440\u219230720. Active memtable allocated storage is larger; prepared allocated storage/count match, immutable/pool/compaction workspace are zero. Reduced cache coverage is supported by the read path and derived logical-minus-physical pages1.879\u21921.661/scan, though direct matched-window hit counters are unavailable."
+  ],
+  "source_counter_semantics": [
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/axiom/memory_ledger.cc",
+      "lines": [
+        535,
+        543,
+        649
+      ],
+      "fact": "Active allocated and budgeted bytes, pipeline reserved bytes, and cache charged reservation are directly emitted."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/include/database.h",
+      "lines": [
+        880,
+        889,
+        911
+      ],
+      "fact": "Pipeline counters map to MemtableBudgetController snapshot reservation and cache fields."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/include/memtable_budget.h",
+      "lines": [
+        147,
+        151,
+        154
+      ],
+      "fact": "Cache growth is charged against limit minus memtable reservations and existing cache reservations; pending writers block new growth."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/include/shared_page_cache.h",
+      "lines": [
+        43,
+        143,
+        148,
+        166,
+        172,
+        301
+      ],
+      "fact": "Each cache slab is charged before publication; charged bytes report actual allocated slab reservation, not desired target. Each slab provides256 page slots."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/database_scan.cpp",
+      "lines": [
+        788,
+        807,
+        819,
+        844,
+        1322,
+        1976
+      ],
+      "fact": "Cache lookup supplies the resident prefix; actual I/O requests contain only the missing suffix; logical pages include cached plus physical results."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/third_party/YCSB-cpp/axiom/axiom_db.cc",
+      "lines": [
+        893,
+        915,
+        1331
+      ],
+      "fact": "Periodic scan sampler omits direct cache hit/target/resident counters; detailed cache statistics are phase-end output."
+    }
+  ],
+  "completed_utc": "2026-10-23T21:11:41.839566+00:00",
+  "scope_complete": true
+}

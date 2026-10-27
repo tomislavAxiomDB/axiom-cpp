@@ -1,0 +1,13 @@
+{
+  "utc": "2026-10-23T08:47:42.294596+00:00",
+  "reviewer": "/root/catalog_guard_repair",
+  "state": "PASS",
+  "scope": "Independent read-only review of metrics and rejection decision; 88 reported source/arithmetic checks matched summary, wait4 results, resource endpoints, monotonic count checks, foreground I/O, routing/FPR and scan receipt.",
+  "reviewed_comparison_sha256": "1d40e7169d8c9121312c0a5eab6c72cc7c40418b05aca7c9e0dc6c880a255fa4",
+  "later_changes": "Only full command/environment/protocol/source-hash metadata and printed-average precision caveat added; numerical comparison unchanged.",
+  "notes": [
+    "Printed final per-scan averages have two decimal places; derived percentage changes should be rounded accordingly. Exact physical scan byte/operation totals are independent counters.",
+    "Improved tails refer to SCAN p99/p99.9. INSERT mean and p99 regress.",
+    "Rejection supported; TX remains NOT_SELECTED and the accepted-E prerequisite is absent."
+  ]
+}

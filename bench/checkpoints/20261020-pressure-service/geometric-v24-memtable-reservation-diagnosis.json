@@ -1,0 +1,50 @@
+{
+  "grant_bytes": 127401984,
+  "steady_load_shards": 16,
+  "flush_workspace_bytes": 122880,
+  "per_shard_limit_bytes": 7954944,
+  "slot_capacity": 131072,
+  "directory_entries": 61,
+  "key_bytes": 8,
+  "encoded_value_bytes": 134,
+  "rows": [
+    {
+      "case": "september",
+      "records_per_shard": 40786,
+      "records_per_set": 652576,
+      "charged_bytes": 7953528,
+      "next_record_charge": 7957632
+    },
+    {
+      "case": "reservation_only",
+      "records_per_shard": 35854,
+      "records_per_set": 573664,
+      "charged_bytes": 7953752,
+      "next_record_charge": 7957880
+    },
+    {
+      "case": "current",
+      "records_per_shard": 35854,
+      "records_per_set": 573664,
+      "charged_bytes": 7953816,
+      "next_record_charge": 7957944
+    }
+  ],
+  "observed_median_flush_records": {
+    "september": 652576,
+    "current": 573664
+  },
+  "conclusion": "Adding only the ordered-index reservation reproduces both observed median flush sizes exactly. This establishes the capacity effect, not its full CPU or throughput contribution.",
+  "sources": [
+    "include/memtable.h: OrderIndexReserveBytes, WouldExceedResidentLimit, MemtableArena",
+    "src/memtable.cpp: SlotCapacity, RecordCapacity",
+    "src/database.cpp: AllocateMemtableSet",
+    "include/flush_workspace.h: AdditionalFlushWorkspaceBytes",
+    "third_party/YCSB-cpp/axiom/axiom_db.cc: Encode",
+    "geometric-v24-cpu-accounting.json"
+  ],
+  "limits": [
+    "Model of the common minimum-grant, 16-shard, unique-insert load batches; initial larger grants and final partial batches differ.",
+    "No memory budget or engine setting was changed. Reserving index merge output remains required for scan progress."
+  ]
+}

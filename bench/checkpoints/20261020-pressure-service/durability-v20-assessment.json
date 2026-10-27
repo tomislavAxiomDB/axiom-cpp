@@ -1,0 +1,20 @@
+{
+  "utc": "2026-10-22T00:26:31.027975+00:00",
+  "state": "CORRECTNESS_PASS_PERFORMANCE_REQUIREMENT_UNMET",
+  "committed_s": 62641.03125012608,
+  "peak_rss_kib": 5266332,
+  "baseline_committed_s": 81862.30500585589,
+  "throughput_change_percent": -23.48000554633155,
+  "v18_committed_s": 60575.063856,
+  "change_vs_v18_percent": 3.4105905344768983,
+  "comparison_caveat": "Qualified v17 ownership correction, WAL durability, bounded barrier pipeline and bottom sibling growth relative to retained v16. Same fresh-load lifecycle as v18/v19; retained v16 restored a post-load image.",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v20-completed.tar.gz",
+    "sha256": "74544c3d63680eb837376503e4e5e20434c0901caf2c0c566983eb69e3f48924",
+    "bytes": 43246755,
+    "files": 17,
+    "utc": "2026-10-22T00:25:06.043070+00:00"
+  },
+  "next": "Execute authorized synchronous Rocks comparison; diagnose remaining WAL dependency and preserve pending Axiom TX -> A -> E -> 5B A-F."
+}

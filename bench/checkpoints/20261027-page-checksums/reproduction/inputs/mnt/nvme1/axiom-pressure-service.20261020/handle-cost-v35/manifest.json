@@ -1,0 +1,29 @@
+{
+  "state": "STAGED_NO_QUALIFICATION_CLAIM",
+  "created_utc": "2026-10-23T18:39:17.911836+00:00",
+  "files": {
+    "a5b/plan.json": "c283e042e60f884149adb09412e27931921b4134e498926725740a0caa1c0202",
+    "a5b/workload.properties": "ba19cb9c4636e8c0101e8156825c686231106ea0c93e18362b56dca1b41da268",
+    "plan.json": "c1d4fd44a6be058cb1c251bf19b5ed076ec645bc02926384d2770818465a2b8c",
+    "derivation-inputs.json": "d38bed30c54b9e81d3a9256355d8175f7cfc9833250bb87ede988f8661b8651c",
+    "frozen.py": "888cd727fcd3da53f6f50ce4244e77a900d8a7aa3d2d66ed7ac8b198cf47ae9a",
+    "stage_guard.py": "789c0ed7ade931cd9b50cbbd1b8309c137bcabf59f922da90df5d032715e68da",
+    "run_arm.py": "75cd88f4bb4698e00c548641bb001b2226030ba29b67069b81a92f190ee1fbe3",
+    "seal_candidate.py": "003f43409b7a60cd893dc6f68b0aefbb0c308377eb15d5696fa4b3b4110010e3",
+    "preflight-original-1x.gdb": "fa57bea6895c80f7784753d62313d223dd2052aa47e7c28f979d893a11cb6fa9",
+    "test_staging.py": "6bd49db59901da6eefc84c3ad51112c952fb749325b2885972c8808033fd0a91",
+    "launch-command.json": "bac7fc401f608977ba0f5b4e0bffbf7a00fe57d744a258adf416e34b77d17d90",
+    "staging-tests.log": "be519435a88f5eeac680fd369ace2f84e6ffaf3c2329a3312e6f9382ecd1c901",
+    "staging-tests.json": "85b54a89e14867136970cb7752a748e48c601e166f00a7267645b85c68f57b47",
+    "staging-review.json": "9b99bc4bd21db769b437764d1de92a76ca49e08aad73c8a769b771d771439c57"
+  },
+  "mutable_root_owned_files": [
+    "qualification-status.json",
+    "benchmark-build.json",
+    "candidate-binding.json",
+    "execution-selection.json"
+  ],
+  "scope": "A-only immutable tooling; successful engine qualification and build must be separately bound before selection.",
+  "staging_revision": 3,
+  "prior_manifest_sha256": "5d40029697f01300ef2aa3907f088f7c7734d1c49be6d8856a2a4b7dff784501"
+}

@@ -1,0 +1,12 @@
+{
+  "utc": "2026-10-23T03:53:53.880493+00:00",
+  "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "capture_script_sha256": "961b839692d310a45fffb334763d6fc75b05ed88331024864a84d37bf5a2ebc0",
+  "symbol": "_ZN5axiom7storage6pwriteEiPKvml",
+  "caller_return_elf": "0x351900",
+  "method": "PID-specific function entry and return probes; read caller return address and accept only verified journal write call; aggregate counts/requested/successful bytes/call time/short returns/errors and open calls.",
+  "scope": "Same single8s kernel capture; no additional profiling window. No probe attached during preparation.",
+  "validation": "Disassembly and addr2line from exact candidate binary; Python AST check. BPF verification/attach occurs only for authorized capture.",
+  "overhead": "Two user probes fire on storage::pwrite calls and return; other callers are filtered in kernel. Compared baseline kernel-only window has no such probes; expose this instrumentation difference."
+}

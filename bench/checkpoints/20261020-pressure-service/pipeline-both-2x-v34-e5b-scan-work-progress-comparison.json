@@ -1,0 +1,306 @@
+{
+  "state": "ONGOING_MATCHED_PROGRESS_OBSERVATION",
+  "utc": "2026-10-23T08:29:25.614271+00:00",
+  "control": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+    "inputs": [
+      {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/routing-samples.tsv.scans.tsv",
+        "complete_line_prefix_bytes": 737319,
+        "complete_line_prefix_sha256": "e1898de0374f8ae12099d5dc89076e1d5d3992ab235aa8587487e22cde02ea7c",
+        "file_bytes_read": 737319
+      },
+      {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/memory-samples.tsv",
+        "complete_line_prefix_bytes": 6356135,
+        "complete_line_prefix_sha256": "c4bbded1f2caa6a8a56436b1e0f10b63cbdc7438b8e8894a5b4974d817f6790a",
+        "file_bytes_read": 6356135
+      }
+    ],
+    "begin": {
+      "data_row_1based": 2971,
+      "file_line_1based": 2972,
+      "unix_us": 1792731242726299,
+      "monotonic_us": 3141644518898,
+      "scans": 75039367,
+      "tiers": "1,0,1,0,1,1",
+      "utc": "2026-10-23T04:54:02.726299+00:00"
+    },
+    "end": {
+      "data_row_1based": 3066,
+      "file_line_1based": 3067,
+      "unix_us": 1792731345873813,
+      "monotonic_us": 3141747666413,
+      "scans": 95061218,
+      "tiers": "1,0,0,1,1,1",
+      "utc": "2026-10-23T04:55:45.873813+00:00"
+    },
+    "latest_observed_scan_row": {
+      "data_row_1based": 3600,
+      "file_line_1based": 3601,
+      "unix_us": 1792731912099319,
+      "monotonic_us": 3142313891919,
+      "scans": 190005057,
+      "tiers": "1,0,1,0,2,1",
+      "utc": "2026-10-23T05:05:12.099319+00:00"
+    },
+    "seconds": 103.147515,
+    "counter_deltas": {
+      "scans": 20021851,
+      "items": 1011133779,
+      "runs": 70047645,
+      "pages": 113493967,
+      "decoded": 107757517,
+      "waves": 26204036,
+      "mem_cursors": 1216380514,
+      "tail_records": 2182181567,
+      "scan_io_ops": 20034468,
+      "scan_io_ns": 7392102789444,
+      "scan_io_bytes": 326239907840,
+      "cmp_read_bytes": 1358671872,
+      "cmp_write_bytes": 1318182912,
+      "deferred_runs": 74537,
+      "resumed_runs": 0
+    },
+    "scans_per_second": 194108.90315680412,
+    "per_scan": {
+      "items": 50.501513521402195,
+      "runs": 3.4985598983830215,
+      "pages": 5.668505224616845,
+      "decoded": 5.381995750542744,
+      "waves": 1.3087719012592791,
+      "mem_cursors": 60.75265039181442,
+      "tail_records": 108.99000132405341,
+      "scan_io_ops": 1.0006301615170345,
+      "scan_io_bytes": 16294.19317125075,
+      "deferred_runs": 0.003722782673789751
+    },
+    "scan_device_service_us": 368.96925785321577,
+    "memory_samples": {
+      "count": 95,
+      "first_data_row_1based": 2970,
+      "last_data_row_1based": 3064,
+      "first_unix_ms": 1792731243463,
+      "last_unix_ms": 1792731345527,
+      "statistics": {
+        "cache_pipeline_reserved_now": {
+          "sample_mean": 248309177.9368421,
+          "median": 254607360,
+          "min": 127303680,
+          "max": 260972544,
+          "zero_sample_fraction": 0.0
+        },
+        "active_memtable_budgeted": {
+          "sample_mean": 93108692.8,
+          "median": 65969728,
+          "min": 13247680,
+          "max": 254871824,
+          "zero_sample_fraction": 0.0
+        },
+        "immutable_memtable_budgeted": {
+          "sample_mean": 0,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "zero_sample_fraction": 1.0
+        },
+        "memtable_live_reservations": {
+          "sample_mean": 2,
+          "median": 2,
+          "min": 2,
+          "max": 2,
+          "zero_sample_fraction": 0.0
+        },
+        "prepared_memtable_sets": {
+          "sample_mean": 1,
+          "median": 1,
+          "min": 1,
+          "max": 1,
+          "zero_sample_fraction": 0.0
+        },
+        "prepared_memtable_total": {
+          "sample_mean": 12552545.010526316,
+          "median": 8398592,
+          "min": 8398592,
+          "max": 16794880,
+          "zero_sample_fraction": 0.0
+        },
+        "memtable_reserved_now": {
+          "sample_mean": 378690462.9894737,
+          "median": 382730240,
+          "min": 254803968,
+          "max": 382730240,
+          "zero_sample_fraction": 0.0
+        }
+      }
+    }
+  },
+  "candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b",
+    "inputs": [
+      {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/routing-samples.tsv.scans.tsv",
+        "complete_line_prefix_bytes": 734889,
+        "complete_line_prefix_sha256": "01ec0def83e311d1901027582a28ef42ed89d4cab715aa700f7034e1e85fb2af",
+        "file_bytes_read": 734889
+      },
+      {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b/memory-samples.tsv",
+        "complete_line_prefix_bytes": 6094459,
+        "complete_line_prefix_sha256": "e459ee461158a0fafa98d71a2c1884c15e90d908a5cf57aaef4df7b35c429103",
+        "file_bytes_read": 6094459
+      }
+    ],
+    "begin": {
+      "data_row_1based": 2854,
+      "file_line_1based": 2855,
+      "unix_us": 1792743666678656,
+      "monotonic_us": 3154068471255,
+      "scans": 75016391,
+      "tiers": "1,0,0,4,1",
+      "utc": "2026-10-23T08:21:06.678656+00:00"
+    },
+    "end": {
+      "data_row_1based": 3068,
+      "file_line_1based": 3069,
+      "unix_us": 1792743844002770,
+      "monotonic_us": 3154245795370,
+      "scans": 94964090,
+      "tiers": "0,1,0,4,1",
+      "utc": "2026-10-23T08:24:04.002770+00:00"
+    },
+    "latest_observed_scan_row": {
+      "data_row_1based": 3458,
+      "file_line_1based": 3459,
+      "unix_us": 1792744165617980,
+      "monotonic_us": 3154567410580,
+      "scans": 129952792,
+      "tiers": "1,1,0,4,1",
+      "utc": "2026-10-23T08:29:25.617980+00:00"
+    },
+    "seconds": 177.324115,
+    "counter_deltas": {
+      "scans": 19947699,
+      "items": 1007370100,
+      "runs": 119999594,
+      "pages": 165118267,
+      "decoded": 160078116,
+      "waves": 41562722,
+      "mem_cursors": 1303490017,
+      "tail_records": 2256494086,
+      "scan_io_ops": 31325763,
+      "scan_io_ns": 14900132280968,
+      "scan_io_bytes": 483442184192,
+      "cmp_read_bytes": 758108160,
+      "cmp_write_bytes": 729968640,
+      "deferred_runs": 25311,
+      "resumed_runs": 0
+    },
+    "scans_per_second": 112492.87216236776,
+    "per_scan": {
+      "items": 50.500566506442674,
+      "runs": 6.015711085273544,
+      "pages": 8.277559582185393,
+      "decoded": 8.024891291973073,
+      "waves": 2.083584778374689,
+      "mem_cursors": 65.3453822919626,
+      "tail_records": 113.12052011612968,
+      "scan_io_ops": 1.5703948109503758,
+      "scan_io_bytes": 24235.486217833946,
+      "deferred_runs": 0.0012688681536652422
+    },
+    "scan_device_service_us": 475.65105695806994,
+    "memory_samples": {
+      "count": 214,
+      "first_data_row_1based": 2855,
+      "last_data_row_1based": 3068,
+      "first_unix_ms": 1792743667287,
+      "last_unix_ms": 1792743843781,
+      "statistics": {
+        "cache_pipeline_reserved_now": {
+          "sample_mean": 354279002.91588783,
+          "median": 254607360.0,
+          "min": 0,
+          "max": 509214720,
+          "zero_sample_fraction": 0.014018691588785047
+        },
+        "active_memtable_budgeted": {
+          "sample_mean": 419895031.4018692,
+          "median": 656939728.0,
+          "min": 21388704,
+          "max": 764205344,
+          "zero_sample_fraction": 0.0
+        },
+        "immutable_memtable_budgeted": {
+          "sample_mean": 3575261.308411215,
+          "median": 0.0,
+          "min": 0,
+          "max": 765105920,
+          "zero_sample_fraction": 0.9953271028037384
+        },
+        "memtable_live_reservations": {
+          "sample_mean": 2.0093457943925235,
+          "median": 2.0,
+          "min": 2,
+          "max": 3,
+          "zero_sample_fraction": 0.0
+        },
+        "prepared_memtable_sets": {
+          "sample_mean": 1,
+          "median": 1.0,
+          "min": 1,
+          "max": 1,
+          "zero_sample_fraction": 0.0
+        },
+        "prepared_memtable_total": {
+          "sample_mean": 23857285.98130841,
+          "median": 16794880.0,
+          "min": 16794880,
+          "max": 33587712,
+          "zero_sample_fraction": 0.0
+        },
+        "memtable_reserved_now": {
+          "sample_mean": 908147051.6635514,
+          "median": 1020133376.0,
+          "min": 509870080,
+          "max": 1275068416,
+          "zero_sample_fraction": 0.0
+        }
+      }
+    }
+  },
+  "definitions": {
+    "selection": "Independently select each recorded scan row nearest to 75,000,000 and 95,000,000 cumulative SCAN operations. These are SCAN counts, not total E operations. Use actual selected endpoints for every delta.",
+    "per_scan": "Difference of cumulative counter divided by difference in scans. Counter names follow existing scans TSV.",
+    "scan_rate": "Delta scans divided by monotonic endpoint duration; this is interval scan throughput, not final full-workload throughput.",
+    "scan_device_service_us": "Delta scan_io_ns / delta scan_io_ops / 1000; transfer service accounting, not end-to-end scan latency.",
+    "compaction": "Counter differences within the matched scan interval; includes all compaction I/O during the interval, not a causal overlap experiment.",
+    "memory": "Existing memory TSV samples whose unix_ms falls inclusively between selected scan timestamps. Unweighted sample statistics; not time-weighted values. active_memtable_budgeted is bytes, memtable_live_reservations includes active/prepared/immutable reservations and is not active memtable count.",
+    "source_prefix_hash": "SHA-256 and length cover the complete-line prefix read from each existing TSV. Candidate files continue appending; this records the exact observed prefix without capturing new metrics."
+  },
+  "limitations": [
+    "Candidate E remains running; no final performance acceptance or stop is implied.",
+    "Matched scan progress controls amount of completed scan work but not execution time, compaction history, topology, instantaneous load or cache state.",
+    "More runs/pages/waves and physical scan I/O are directly measured. The two capacity changes, resulting run layout and overlap are not separately isolated causes.",
+    "Cache reservation charge is not cache hit rate or physical RSS; these periodic files do not contain cache hit counters.",
+    "Memory sampling can miss short immutable/flush states; sample means are not time-weighted.",
+    "Device scan service is not end-to-end scan latency; compare only identical accounting definitions.",
+    "No new captures, native runs, settings/source changes, or existing packet/manifest edits."
+  ],
+  "sealed_manifest_sha256": "15bdbecc982bcce03ad338384ce6064b1a589aeae15544a71f353a9408888224",
+  "candidate_change_percent": {
+    "items": -0.0018752209458461344,
+    "runs": 71.94820897746841,
+    "pages": 46.02720213149145,
+    "decoded": 49.10623612372434,
+    "waves": 59.201521393445056,
+    "mem_cursors": 7.559722696093241,
+    "tail_records": 3.7898144250822163,
+    "scan_io_ops": 56.94058317905717,
+    "scan_io_bytes": 48.736951643575125,
+    "deferred_runs": -65.91613680275489,
+    "scans_per_second": -42.046515985155864,
+    "scan_device_service_us": 28.91346550809244
+  },
+  "assessment": "The same ~20M scan interval returns 50.50 items/scan in both runs, but the candidate visits substantially more runs/pages/waves and issues more physical scan I/O. Candidate cache charge is higher on average, not lower; most sampled points have zero immutable memtable bytes, while active memtable budgeted bytes are larger. Compaction bytes in this interval are lower, so sustained extra compaction I/O is not demonstrated here. This supports an extra scan-work explanation but does not isolate root cause."
+}

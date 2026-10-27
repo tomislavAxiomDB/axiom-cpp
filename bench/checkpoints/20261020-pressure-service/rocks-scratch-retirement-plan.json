@@ -1,0 +1,248 @@
+{
+  "state": "PREPARED_NOT_DELETED",
+  "utc": "2026-10-21T23:07:42.427802+00:00",
+  "purpose": "Space for explicitly requested synchronous RocksDB TX comparison",
+  "authority": "docs/evaluation_plan_2026-09-23.md: database files disposable under standing user permission; source/logs/results preserved",
+  "entries": [
+    {
+      "path": "/mnt/nvme1/axiom-bftree-tuning.sp_qsbzs/database.wal",
+      "stat": {
+        "device": 66310,
+        "inode": 7785365642,
+        "bytes": 122757742592,
+        "mtime_ns": 1790009482270557000,
+        "allocated_bytes": 122757746688
+      },
+      "first_mib_sha256": "461722e09420565de7cdf8ed962287f4ef7743aa069e0986841632ed684fe621",
+      "last_mib_sha256": "ef659e0bdf74e80e74060d7c6d1ce188871a3180d35b743e8ffaaf1b8040af7e",
+      "status": {
+        "state": "STOPPED",
+        "kind": "tuning",
+        "unit": "axiom-ycsb-native-calibration-bftree-tuning-5g18zf0t.service",
+        "service_scope": "system",
+        "result_dir": "/home/ubuntu/axiom-bftree-tuning.20260921.5g18zf0t",
+        "started_utc": "2026-09-21T16:12:56Z",
+        "service_pid": "22258",
+        "service_start_ticks": "41757832",
+        "engine": "bftree",
+        "database": "/mnt/nvme1/axiom-bftree-tuning.sp_qsbzs/database",
+        "timer_slack_ns": "50000",
+        "step": "run",
+        "wrapper_pid": "22271",
+        "wrapper_start_ticks": "41757841",
+        "ycsb_pid": "22272",
+        "ycsb_start_ticks": "41757841",
+        "validation": "INCOMPLETE_NOT_A_SCORE",
+        "stop_request_utc": "2026-09-21T16:51:08Z",
+        "finished_utc": "2026-09-21T16:51:58Z",
+        "stop_receipt_consumed": "true"
+      },
+      "evidence": {
+        "/home/ubuntu/axiom-bftree-tuning.20260921.5g18zf0t/tracked-service.status": "a85aa720b974d79190d4d5e798a07e81a651e8e5f0cd966c98ee9cd89bbdb74e",
+        "/home/ubuntu/axiom-bftree-tuning.20260921.5g18zf0t/native-io-load.json": "55011d95d2add56066fab5bfc233644ffcf455a124a4025d0fd1f879993ca191",
+        "/home/ubuntu/axiom-bftree-tuning.20260921.5g18zf0t/spec.json": "240a793a4eef23e01aa7c5b25012256445188cc276c96b9b8258047a8a13ad2e",
+        "/home/ubuntu/axiom-bftree-tuning.20260921.5g18zf0t/STOPPED-RESULT.md": "68ae9908cd2d65863b23095f51d97fe94822d0605b560d985faf04b3e1032261"
+      }
+    },
+    {
+      "path": "/mnt/nvme1/axiom-bftree-screen.mz9nn9u_/database.wal",
+      "stat": {
+        "device": 66310,
+        "inode": 1081216544,
+        "bytes": 68372430848,
+        "mtime_ns": 1790013575199202881,
+        "allocated_bytes": 68372430848
+      },
+      "first_mib_sha256": "894c24c8c9663a1f6e35bb889aab79162334351b3da70e9d178248c0ee8a6726",
+      "last_mib_sha256": "00848df39ea0efbcd2408d8694254cc4370e799d1d3a8a0119cbb093c4406565",
+      "status": {
+        "state": "EXITED",
+        "kind": "screen",
+        "unit": "axiom-ycsb-native-calibration-bftree-screen-pm3b8l16.service",
+        "service_scope": "system",
+        "result_dir": "/home/ubuntu/axiom-bftree-screen.20260921.pm3b8l16",
+        "started_utc": "2026-09-21T17:46:15Z",
+        "service_pid": "55804",
+        "service_start_ticks": "42317688",
+        "engine": "bftree",
+        "database": "/mnt/nvme1/axiom-bftree-screen.mz9nn9u_/database",
+        "timer_slack_ns": "1",
+        "step": "run",
+        "wrapper_pid": "55814",
+        "wrapper_start_ticks": "42317696",
+        "ycsb_pid": "55815",
+        "ycsb_start_ticks": "42317696",
+        "native_exit": "0",
+        "exit": "0",
+        "validation": "PASS",
+        "finished_utc": "2026-09-21T17:59:42Z"
+      },
+      "evidence": {
+        "/home/ubuntu/axiom-bftree-screen.20260921.pm3b8l16/tracked-service.status": "8222f867e6f86b3a9e49ee9462be7663454b8ef7e466e8ba09783cea35730423",
+        "/home/ubuntu/axiom-bftree-screen.20260921.pm3b8l16/native-io-load.json": "ceadb964a83fb7fc5d7217fc44b4ae9ef2b94fd95a7efe6054cb8c8b9195c2f0",
+        "/home/ubuntu/axiom-bftree-screen.20260921.pm3b8l16/spec.json": "628444ef495937ab1effee56c4817ff5e8f41b6f2870dbabfd8125f5794dbc00",
+        "/home/ubuntu/axiom-bftree-screen.20260921.pm3b8l16/native-io-run.json": "a1c87d4fc8999d97d54f7c3f5976d7cbcc94d09fc845661dd2634f04f6eb50b8"
+      }
+    },
+    {
+      "path": "/mnt/nvme1/axiom-bftree-screen._l1u4be6/database.wal",
+      "stat": {
+        "device": 66310,
+        "inode": 567984382,
+        "bytes": 67134521344,
+        "mtime_ns": 1790012123036920797,
+        "allocated_bytes": 67134521344
+      },
+      "first_mib_sha256": "b832f7882252772dd57bfe2bbd5a1c24bbad71dc79124fd84b0c62d1aad63813",
+      "last_mib_sha256": "9e9915a0943781a615c283a2a42a1f61675774d788a5175922447c06d8f2b6d0",
+      "status": {
+        "state": "EXITED",
+        "kind": "screen",
+        "unit": "axiom-ycsb-native-calibration-bftree-screen-vhj2a30u.service",
+        "service_scope": "system",
+        "result_dir": "/home/ubuntu/axiom-bftree-screen.20260921.vhj2a30u",
+        "started_utc": "2026-09-21T17:25:48Z",
+        "service_pid": "48988",
+        "service_start_ticks": "42195067",
+        "engine": "bftree",
+        "database": "/mnt/nvme1/axiom-bftree-screen._l1u4be6/database",
+        "timer_slack_ns": "1",
+        "step": "run",
+        "wrapper_pid": "48998",
+        "wrapper_start_ticks": "42195075",
+        "ycsb_pid": "48999",
+        "ycsb_start_ticks": "42195075",
+        "native_exit": "0",
+        "exit": "0",
+        "validation": "PASS",
+        "finished_utc": "2026-09-21T17:35:31Z"
+      },
+      "evidence": {
+        "/home/ubuntu/axiom-bftree-screen.20260921.vhj2a30u/tracked-service.status": "aafa1c9628d0ff2bf053254e689254f6880ae9f2d56c8bf8845f5b36473543f0",
+        "/home/ubuntu/axiom-bftree-screen.20260921.vhj2a30u/native-io-load.json": "6d14ccd7db6c3f95f1da80f0923f793f7876ad73a3d6ddba73171cc41e66eefb",
+        "/home/ubuntu/axiom-bftree-screen.20260921.vhj2a30u/spec.json": "2bd7cdb4b62f672a11f39d79634162752d5c17cfe788becd436566582070cfae",
+        "/home/ubuntu/axiom-bftree-screen.20260921.vhj2a30u/native-io-run.json": "db4899cae273d5149c3a5958f970bc025f8367dc99ee85db2d3b58f370c971d5"
+      }
+    },
+    {
+      "path": "/mnt/nvme1/axiom-bftree-screen.0bbyj03p/database.wal",
+      "stat": {
+        "device": 66310,
+        "inode": 1651476863,
+        "bytes": 64292192256,
+        "mtime_ns": 1790014732807461542,
+        "allocated_bytes": 64292192256
+      },
+      "first_mib_sha256": "5a54e02e0350a515128b0ab24870fa463bb60a2161125917a9ccd5b2c67a2905",
+      "last_mib_sha256": "94dc93570bc31dfb8c8067fa9eff1e4ec18e7269aa17422092c9dee18041da0c",
+      "status": {
+        "state": "EXITED",
+        "kind": "screen",
+        "unit": "axiom-ycsb-native-calibration-bftree-screen-5hebwpac.service",
+        "service_scope": "system",
+        "result_dir": "/home/ubuntu/axiom-bftree-screen.20260921.5hebwpac",
+        "started_utc": "2026-09-21T18:10:14Z",
+        "service_pid": "63353",
+        "service_start_ticks": "42461618",
+        "engine": "bftree",
+        "database": "/mnt/nvme1/axiom-bftree-screen.0bbyj03p/database",
+        "timer_slack_ns": "1",
+        "step": "run",
+        "wrapper_pid": "63363",
+        "wrapper_start_ticks": "42461626",
+        "ycsb_pid": "63364",
+        "ycsb_start_ticks": "42461626",
+        "native_exit": "0",
+        "exit": "0",
+        "validation": "PASS",
+        "finished_utc": "2026-09-21T18:19:00Z"
+      },
+      "evidence": {
+        "/home/ubuntu/axiom-bftree-screen.20260921.5hebwpac/tracked-service.status": "cb120bb1c6e19cb4ca970e05e3e174e12355525c7e9332c30c5eb8d90b5bb57a",
+        "/home/ubuntu/axiom-bftree-screen.20260921.5hebwpac/native-io-load.json": "7c9767c98762e604c1d787fc3e3bc38cb917702dc1fbe96c69c47663652574d8",
+        "/home/ubuntu/axiom-bftree-screen.20260921.5hebwpac/spec.json": "e7c4750b0b6657eaa8c9cfea43e31d3efc93a874cfac6090ba1bff6632bfb130",
+        "/home/ubuntu/axiom-bftree-screen.20260921.5hebwpac/native-io-run.json": "1169efa5330716554ffd57fd1485a25be20d4758f24eb7d042bb25c6f60cd3bf"
+      }
+    },
+    {
+      "path": "/mnt/nvme1/axiom-bftree-screen.rdb31m_2/database.wal",
+      "stat": {
+        "device": 66310,
+        "inode": 1373954630,
+        "bytes": 64241352704,
+        "mtime_ns": 1790014171994269922,
+        "allocated_bytes": 64241352704
+      },
+      "first_mib_sha256": "db20361c1eb973a757d5a4f7d8a2eb961131f64c1ca975a1f5ab6513094f0a8a",
+      "last_mib_sha256": "897072b53e5a7982ed108f43655134978fc72966442e35cf954bdde67b06509a",
+      "status": {
+        "state": "EXITED",
+        "kind": "screen",
+        "unit": "axiom-ycsb-native-calibration-bftree-screen-q4b1atjw.service",
+        "service_scope": "system",
+        "result_dir": "/home/ubuntu/axiom-bftree-screen.20260921.q4b1atjw",
+        "started_utc": "2026-09-21T18:00:57Z",
+        "service_pid": "60351",
+        "service_start_ticks": "42405932",
+        "engine": "bftree",
+        "database": "/mnt/nvme1/axiom-bftree-screen.rdb31m_2/database",
+        "timer_slack_ns": "1",
+        "step": "run",
+        "wrapper_pid": "60361",
+        "wrapper_start_ticks": "42405941",
+        "ycsb_pid": "60362",
+        "ycsb_start_ticks": "42405941",
+        "native_exit": "0",
+        "exit": "0",
+        "validation": "PASS",
+        "finished_utc": "2026-09-21T18:09:40Z"
+      },
+      "evidence": {
+        "/home/ubuntu/axiom-bftree-screen.20260921.q4b1atjw/tracked-service.status": "e0162a6c7cb2ce504e316f2a10f48a334c7e98abdc5c5a1ae6fc3f8b968552bb",
+        "/home/ubuntu/axiom-bftree-screen.20260921.q4b1atjw/native-io-load.json": "c6851f495858ce24c6e7e0775b057928b8d37e5e58f019c86281a2dee7852569",
+        "/home/ubuntu/axiom-bftree-screen.20260921.q4b1atjw/spec.json": "30c8e959b1bedd312e2b0db90e71d02cb6920d3387069f0c5ee81349e4798367",
+        "/home/ubuntu/axiom-bftree-screen.20260921.q4b1atjw/native-io-run.json": "44714fc8ed2bdae4c028909a25cb0b5c56edbc9b467f4635a381eb400f75ee94"
+      }
+    },
+    {
+      "path": "/mnt/nvme1/axiom-bftree-tuning.q5yaoe17/database.wal",
+      "stat": {
+        "device": 66310,
+        "inode": 882351118,
+        "bytes": 64013074432,
+        "mtime_ns": 1790012749256903847,
+        "allocated_bytes": 64013074432
+      },
+      "first_mib_sha256": "41a8ca1588617bb3115dbe68e896c304af6bacc9a62bd073b5f275f9325449f6",
+      "last_mib_sha256": "a9a4d1c7e71b95cd6f62dbe98236e0cfd6472cce2890f10b2af7445ce63019e7",
+      "status": {
+        "state": "STOPPED",
+        "kind": "tuning",
+        "unit": "axiom-ycsb-native-calibration-bftree-tuning-2yw_r9rn.service",
+        "service_scope": "system",
+        "result_dir": "/home/ubuntu/axiom-bftree-tuning.20260921.2yw_r9rn",
+        "started_utc": "2026-09-21T17:36:23Z",
+        "service_pid": "52692",
+        "service_start_ticks": "42258503",
+        "engine": "bftree",
+        "database": "/mnt/nvme1/axiom-bftree-tuning.q5yaoe17/database",
+        "timer_slack_ns": "1",
+        "step": "run",
+        "wrapper_pid": "52702",
+        "wrapper_start_ticks": "42258512",
+        "ycsb_pid": "52703",
+        "ycsb_start_ticks": "42258512",
+        "validation": "INCOMPLETE_NOT_A_SCORE",
+        "stop_request_utc": "2026-09-21T17:45:22Z",
+        "finished_utc": "2026-09-21T17:45:57Z",
+        "stop_receipt_consumed": "true"
+      },
+      "evidence": {
+        "/home/ubuntu/axiom-bftree-tuning.20260921.2yw_r9rn/tracked-service.status": "df1609deb492038548ce5bfc25a567e1bc76491a810a75811f5346a9a3759838",
+        "/home/ubuntu/axiom-bftree-tuning.20260921.2yw_r9rn/native-io-load.json": "bf3c101e8e31dc082dd47e66151f01a75a1573aa5feaf8184c5a4d6ee6378546",
+        "/home/ubuntu/axiom-bftree-tuning.20260921.2yw_r9rn/spec.json": "2ea7384cbe66c7f07d914e0c354524b768aa6ef0427c810774c1e97b93e04119"
+      }
+    }
+  ],
+  "reclaimable_bytes": 450811318272
+}

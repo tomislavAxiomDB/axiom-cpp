@@ -1,0 +1,184 @@
+{
+  "state": "STAGED_NOT_LAUNCHED",
+  "created_utc": "2026-10-23T03:50:58.974911+00:00",
+  "directory": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups",
+  "active_A_plan_changed": false,
+  "automatic_advancement": false,
+  "order": [
+    "Exact active v32 A must finish native/reopen/archive/namespace retirement and be explicitly accepted.",
+    "Explicitly launch staged E using frozen v32 YCSB. E must complete and be explicitly accepted.",
+    "Explicitly build original synchronous TX native target with inherited AXIOM_INSTRUMENT=0; reuse completed v32 qualification and run only inherited small native driver check plus configuration preflight.",
+    "Explicitly launch original synchronous TX, then explicitly archive and retire its child.",
+    "Root reviews TX acceptance before requested full5B A-F; this packet does not launch later arms."
+  ],
+  "paths": {
+    "E_plan": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/plan.json",
+    "TX_plan": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/plan.json",
+    "E_runner": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_e.py",
+    "TX_build": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/build_tx.py",
+    "TX_runner": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/run_tx.py",
+    "TX_finalizer": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/finish_tx.py",
+    "guards": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/followup_guards.py",
+    "read_only_guard_checks": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/check_staging.py"
+  },
+  "installation": "Scripts/plans are self-contained in this staged followups directory and use explicit absolute result paths. Root may launch these reviewed paths directly after acceptance; nothing needs to change the active A series. Moving the packet requires regenerating/validating its exact path substitutions.",
+  "E": {
+    "derived_from": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-geometric-size-v24/e5b/plan.json",
+    "settings": "Fresh 5B inserts, then 200M operations; 16 load and 96 workload clients; 95% scans and 5% inserts; Zipfian request keys; uniform scan length 1..100; WAL OFF during load and measurement; original 608MiB memtable pipeline and 11960320 bytes/shard; sharing ON with 65536-byte obligatory cache; rolling bottom ON; glibc/MALLOC_ARENA_MAX=16; raw /dev/nvme2n1.",
+    "authorized_September_differences": "Pressure scheduler including existing flush exemption, FPR 0.05 instead of 0.025, current frozen engine/binary, isolated result paths and namespace. Every argv element, environment value, properties byte, and effective AXIOM_CONFIG otherwise matches original September E.",
+    "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+    "validation": "Constructor-entry configuration preflight before namespace creation; exact load/workload counts; zero read/decode/pipeline errors; sharing/routing memory checks; 10k uniform clean reopen; archive verification; only own child retired; root-owned device permission restoration. Correctness PASS does not write performance acceptance.",
+    "baseline": "September E 169158 ops/s; prior current engine v24 packet retained separately. No new control prepared."
+  },
+  "TX": {
+    "derived_from": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/plan.json",
+    "shape": {
+      "warehouses": 1922,
+      "districts_per_warehouse": 10,
+      "customers_per_district": 3000,
+      "items": 100000,
+      "initial_orders_per_district": 3000,
+      "lines_per_order": 10,
+      "stock_window_orders": 20,
+      "stock_threshold": 20,
+      "value_bytes": 128,
+      "per_warehouse_entries": 520011,
+      "initial_entries": 999561142,
+      "table_rows": 941901142,
+      "secondary_index_entries": 57660000
+    },
+    "mixed_profile": {
+      "profile": "relational-mixed-v1",
+      "warmup_seconds": 600,
+      "measurement_seconds": 1800,
+      "sample_seconds": 1,
+      "seed": 20261007,
+      "weights": {
+        "new-order": 45,
+        "payment": 43,
+        "order-status": 4,
+        "delivery": 4,
+        "stock-level": 4
+      },
+      "transaction_callers": 96
+    },
+    "load": "16 loaders use ordinary public Put with WAL enabled and default per-Put sync=false, followed by the unchanged load Flush and initial validation. Production transaction_sync=true applies to transaction commits, not synchronous acknowledgement of every initial load Put.",
+    "execution": "96 closed-loop callers, same threads continuously across 600s warmup and 1800s measurement; no flush or restart at their boundary. Minimum 10000 total attempts per interval; representative durations dominate. Deterministic hash-derived warehouse/district/customer/type selection with seed20261007; no production trace or TPC-C-compliance claim.",
+    "isolation": "Public optimistic transactions; snapshot reads with tracked GetForUpdate/MultiGetForUpdate point dependencies and write conflicts. TransactionOptions default serializable=false. This is not a serializable SQL workload.",
+    "durability": "WAL ON, --durability sync, WriteOptions.sync=true for transaction Commit. Existing AXIOM_WAL_FSYNC_MS=5 grouping retained. Atomic batch/replay and synchronous write acknowledgement already qualified; no reduction of guarantees.",
+    "operations": {
+      "new-order": "45%: track/update district next order; read customer and ten items; track ten stock rows and update them; insert ten order lines, order row, customer-order index entry and new-order queue entry (22 point reads, 24 attempted writes with ten lines).",
+      "payment": "43%: track warehouse, district and customer, update their counters/balance and insert one history row with disjoint transaction ordinal (3 point reads, 4 writes).",
+      "order-status": "4%: read customer, scan latest customer-order index entry backwards, read order and ten lines (12 point reads and one index entry for normal shape).",
+      "delivery": "4%: track district insertion dependency, select oldest queued order, track/update order, ten lines and customer, delete queue entry; empty delivery is separately counted.",
+      "stock-level": "4%: read district next order, scan lines of most recent20 orders, deduplicate item IDs, batch-read their stock rows and count quantities below20."
+    },
+    "byte_identical_to_v23": "relational_mixed.cpp, relational.cpp, relational_operations.h, relational_model.h, semantic_engine.h, validate_relational_mixed.py, snapshot_profile.py. See semantic-source-comparison.json.",
+    "native_build": "Existing /mnt/ebs-archive/axiom-durability-workload target axiom-relational-mixed, AXIOM_INSTRUMENT=0 and existing compile flags. cmake --build only; no configure options. Freeze binary in existing v32 output directory. No repeated full release/sanitizer cycle.",
+    "configuration": "Exact copied v23 snapshot_production_profile.json and relational_mixed_profile.json. 608MiB pipeline, 11960320 bytes/shard, 32 adaptive shards, flush8/compaction4/merge_partitions2, K8, rolling bottom ON, sharing ON, 64KiB cache floor, FPR5%, glibc arenas16, direct raw device. TX retains its own existing environment: paced optional compaction; no copied YCSB-only flush exemption.",
+    "validation": "Config-only production preflight before raw-pool open; exact999561142 initial entries; load/warmup/measurement coverage; attempts=commits+conflicts, per-type counts and latency coverage; exact warehouse/district payment and order counters plus10000 sampled relations; clean close/reopen repeats stored-state validation; complete PASS and whole-process peak RSS. History exhaustiveness remains small-check-only, matching original validator.",
+    "comparison": {
+      "v23_committed_s": 62379.10970320848,
+      "v23_peak_rss_kib": 5177920,
+      "v22_committed_s": 62981.87942179881,
+      "caveat": "Independent runs, same original synchronous semantic/resource profile. Candidate contains all qualified intervening engine changes since v23. Correctness completion is separate from performance acceptance."
+    }
+  },
+  "guards": [
+    "No service created or launch command executed by preparation.",
+    "Nonblocking benchmark lock before work; exact active A unit/controller/start/native identity bound in derivation-inputs.json.",
+    "Predecessor native/reopen completion, verified archive, child retirement, restored permissions, inactive service/PIDs and explicit ACCEPTED record.",
+    "Frozen v32 source hashes checked before build/run and after build; YCSB binary hash must match completed benchmark-build manifest.",
+    "Native TX flags must remain byte-identical to inherited current flags and AXIOM_INSTRUMENT=0; target/binary/core hashes preserved.",
+    "Plans independently reconstructed from September E and original synchronous v23 TX; reject all non-path/non-binary differences beyond already-authorized E pressure/FPR.",
+    "Original 2TiB pool capacity, serial AWS648C7147E0B6DA632, exact root:disk0660 ownership, no active device user; inherited headroom and retained catalog checks. No format/image restore.",
+    "Only newly named child namespace can be deleted, after native completion and verified archive. No stop/retry/automatic next-arm logic."
+  ],
+  "preparation_validation": {
+    "state": "PASS",
+    "scope": "Read-only plan/guard tests; no engine builds, benchmarks, device access or launches.",
+    "checks": [
+      {
+        "check": "exact inherited plans and Python syntax",
+        "state": "PASS"
+      },
+      {
+        "check": "E rejects recordcount",
+        "state": "PASS",
+        "rejection": "E command differs from exact September command and authorized differences"
+      },
+      {
+        "check": "E rejects operationcount",
+        "state": "PASS",
+        "rejection": "E command differs from exact September command and authorized differences"
+      },
+      {
+        "check": "E rejects loadthreadcount",
+        "state": "PASS",
+        "rejection": "E command differs from exact September command and authorized differences"
+      },
+      {
+        "check": "E rejects axiom.memtable_pipeline_budget_bytes",
+        "state": "PASS",
+        "rejection": "E command differs from exact September command and authorized differences"
+      },
+      {
+        "check": "E rejects axiom.page_cache_share_pipeline",
+        "state": "PASS",
+        "rejection": "E command differs from exact September command and authorized differences"
+      },
+      {
+        "check": "E rejects axiom.disable_wal",
+        "state": "PASS",
+        "rejection": "E command differs from exact September command and authorized differences"
+      },
+      {
+        "check": "E rejects axiom.trlmap_governor_fpr",
+        "state": "PASS",
+        "rejection": "E command differs from exact September command and authorized differences"
+      },
+      {
+        "check": "E rejects scheduler drift",
+        "state": "PASS",
+        "rejection": "E environment drift"
+      },
+      {
+        "check": "TX rejects --durability",
+        "state": "PASS",
+        "rejection": "TX command drift from original synchronous v23 workload"
+      },
+      {
+        "check": "TX rejects --writers",
+        "state": "PASS",
+        "rejection": "TX command drift from original synchronous v23 workload"
+      },
+      {
+        "check": "TX rejects --seconds",
+        "state": "PASS",
+        "rejection": "TX command drift from original synchronous v23 workload"
+      },
+      {
+        "check": "TX rejects --target-records",
+        "state": "PASS",
+        "rejection": "TX command drift from original synchronous v23 workload"
+      },
+      {
+        "check": "TX rejects allocator environment drift",
+        "state": "PASS",
+        "rejection": "TX environment drift"
+      },
+      {
+        "check": "TX rejects changed mixed profile bytes",
+        "state": "PASS",
+        "rejection": "TX profile drift: relational_mixed_profile.json"
+      },
+      {
+        "check": "incomplete A blocks E and TX",
+        "state": "PASS",
+        "rejection": "predecessor is not complete PASS"
+      }
+    ],
+    "active_A_plan_and_series_unchanged": true
+  },
+  "remaining": "Root review and explicit predecessor acceptance; runtime configuration checks, E execution, later native build/driver check and original TX execution are intentionally unperformed."
+}

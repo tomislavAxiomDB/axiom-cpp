@@ -1,0 +1,7 @@
+{
+  "l0_ids": 32,
+  "general": 8,
+  "source": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32/src/rolling_tiers.cpp",
+  "source_sha256": "79c2d34a0e0d07d51bbd25cbf9703407bd952576715b0474951ba50945c60d33",
+  "formula": "L0 IDs=k_l0*l0_max_generations; tier t>=1 range starts L0_IDs+(t-1)*k_general, span k_general; AddTier appends without moving earlier ranges."
+}

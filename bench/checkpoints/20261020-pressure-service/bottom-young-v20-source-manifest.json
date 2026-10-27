@@ -1,0 +1,22 @@
+{
+  "CMakeLists.txt": {
+    "before": "02149c7edf6bb2e20b0c55723b37290577871124a94a99ac1b4f5b2f74b9eb98",
+    "after": "1f7be5b149e80d0ca12e7aec15db2dadc87398dd6b0ddc0629f5fbe3c3aa1598"
+  },
+  "include/rolling_fold_policy.h": {
+    "before": "7da84739789d81c01a66e6f9a9c5a2728d541edd0d1ef74ef4638e25f042be19",
+    "after": "554dc9795028d762be3cc3447797034e5368203998ea774f659d6db01a943b20"
+  },
+  "src/database.cpp": {
+    "before": "eea187b9e9c6bf7898bafa586b64fac2dee09d2da44432a425743ae234f99b52",
+    "after": "f07008bbeddb343db7f5db76334d95e4cdefe4051c79bb9d7da0e0cc2101292c"
+  },
+  "tests/test_rolling_sizing.cpp": {
+    "before": "9b4050057e7a63e7dd54adb041120becd59cecceb77c3352d40dfc6bc6401607",
+    "after": "7760777f0bf30abb01372c8b31ecce9e4ce767afb3dcc26054cf19bf805d2c6f"
+  },
+  "tests/test_scan_fold_policy.cpp": {
+    "before": "5a358c724c79bad7f01bd04842408eb54fe42b0bd27463a19f4270c4697679ba",
+    "after": "1f286f7dc4e548fd6fed912d5d57bafc36cbfb24d814ffa8a04c4ecdf5d78293"
+  }
+}

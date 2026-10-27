@@ -1,0 +1,412 @@
+{
+  "created_utc": "2026-10-23T06:53:22.677296+00:00",
+  "objective": "Explain materially higher current RSS using existing September5% and current5% completed samples, before larger-budget launch.",
+  "status": "Read-only attribution completed for retained evidence; exact ownership at sub-sample native HWM remains unobservable. No new captures, benchmark or configuration/source changes.",
+  "main_findings": [
+    "The increase is real and repeats: full A native HWM is 8,753,500 KiB versus September 8,274,712 KiB (+467.566 MiB); the prior v32 gate was +509.258 MiB. Current full A agrees with the gate within 41.691 MiB.",
+    "Current workload has shared-cache mappings absent from September. At the full A maximum-classified-RSS snapshot, the added disjoint other-mapping residency is 248,332 KiB (242.512 MiB), compared with 248,640 KiB (242.8125 MiB) cache charge: a 308 KiB difference. Across matched workload-progress windows in two current runs, added other-mapping mean tracks cache-charge mean within 0.20\u20133.24 MiB. During load cache charge is zero and the other-mapping difference is negative. This is strong physical and temporal evidence for cache as the main transient anonymous increase.",
+    "Topology persists after cleanup: the v32 gate has 241 additional live 557,056-byte segments, exactly 131,104 KiB of added named topology residency; full A has 242 additional segments (131,648 KiB). Gate changes per level are +256 segments at L6, \u221216 at L5, +1 at L4. No retired, staging or migration debt remains settled. This is routing-layout capacity due to different final run geometry, not an increased fingerprint target or larger segment structure.",
+    "Allocator and live metadata also persist. Full A settled malloc live allocation grows 39,194,144 bytes: bucket metadata +22,951,776, topology malloc +960,320, other tracked allocations +6,864, and unassigned live residual +15,275,184. The gate corresponding live residual is 15,211,168 bytes. Full A encoded fences grow 21,191,481 bytes, a subset of metadata growth. Free allocator capacity grows 39,064,032 bytes in full A and 27,188,608 in the gate. These are allocation counters, not additional physical RSS values to add to the physical table.",
+    "Physical glibc-classified RSS grows 74,212 KiB in the settled gate and 81,788 KiB in full A, subject to the old allocator-ownership classification mismatch. Rinne is lower after cleanup (gate \u221234,916 KiB; full \u221258,884 KiB), offsetting part of topology and allocator growth. Extra other mappings disappear after cache drains: settled difference \u2212264 KiB gate and \u2212300 KiB full. This argues against leaked cache slabs in these two runs, without proving absence of every possible leak.",
+    "The full sampled-physical-peak delta is 483.000 MiB, quantitatively accounting for the scale of the 467.566 MiB native-HWM increase. Component deltas sum exactly in the classified samples. The 15.434 MiB difference comes from different native-to-sampled-peak gaps. These are sampled non-atomic maxima, not an exact simultaneous native-peak ownership claim.",
+    "The first observed final-HWM transition is directly bracketed using proc_after read completion (unix_ms + capture_ms), not the maximum-classified-RSS sample. September crosses during the final 2% of load; both current runs cross around 78% of workload A. Operation-progress-aligned workload means independently confirm topology plus cache plus metadata and residency changes."
+  ],
+  "peak_snapshots": {
+    "september22": {
+      "sample": {
+        "sequence": 2632,
+        "unix_ms": 1790116528718,
+        "elapsed_ms": 1712095,
+        "label": "periodic",
+        "phase": "run",
+        "progress_fraction": 0.43764348597796343,
+        "full_details_valid": 0,
+        "memory_source": "pagemap-scan",
+        "physical_rss_kib": 8200820,
+        "rinne_total_rss_kib": 5913056,
+        "axiom_trl_topology_rss_kib": 1014560,
+        "axiom_non_topology_rss_kib": 379096,
+        "glibc_arena_total_rss_kib": 849128,
+        "other_physical_mappings_rss_kib": 36780,
+        "file_backed_rss_kib": 8184,
+        "special_rss_kib": 16,
+        "vmrss_before_kib": 7992524,
+        "vmrss_after_kib": 8008284,
+        "vmhwm_kib": 8274712,
+        "capture_ms": 237,
+        "cache_pipeline_reserved_now": null,
+        "memtable_reserved_now": 254803968,
+        "malloc_inuse": 655568976,
+        "malloc_free": 513707952,
+        "routing_buffer_cap_bytes": 5409207664,
+        "routing_topology_allocation_bytes": 1046576048,
+        "routing_bucket_metadata_allocation_bytes": 577615680,
+        "routing_rinne_rss_bytes": 6054969344
+      },
+      "native_hwm_kib": 8274712,
+      "native_minus_sampled_physical_peak_kib": 73892,
+      "kernel_vmrss_before_after_kib": [
+        7992524,
+        8008284
+      ],
+      "physical_minus_before_after_midpoint_kib": 200416.0
+    },
+    "v32_gate": {
+      "sample": {
+        "sequence": 2831,
+        "unix_ms": 1792728786291,
+        "elapsed_ms": 2020103,
+        "label": "periodic",
+        "phase": "run",
+        "progress_fraction": 0.7844599740541186,
+        "full_details_valid": 0,
+        "memory_source": "pagemap-scan",
+        "physical_rss_kib": 8747492,
+        "rinne_total_rss_kib": 6060988,
+        "axiom_trl_topology_rss_kib": 1136416,
+        "axiom_non_topology_rss_kib": 333600,
+        "glibc_arena_total_rss_kib": 902864,
+        "other_physical_mappings_rss_kib": 304248,
+        "file_backed_rss_kib": 9356,
+        "special_rss_kib": 20,
+        "vmrss_before_kib": 8771556,
+        "vmrss_after_kib": 8347756,
+        "vmhwm_kib": 8796192,
+        "capture_ms": 348,
+        "cache_pipeline_reserved_now": 254607360,
+        "memtable_reserved_now": 382730240,
+        "malloc_inuse": 699523728,
+        "malloc_free": 536198512,
+        "routing_buffer_cap_bytes": 5498989584,
+        "routing_topology_allocation_bytes": 1172275888,
+        "routing_bucket_metadata_allocation_bytes": 608162688,
+        "routing_rinne_rss_bytes": 6206451712
+      },
+      "native_hwm_kib": 8796192,
+      "native_minus_sampled_physical_peak_kib": 48700,
+      "kernel_vmrss_before_after_kib": [
+        8771556,
+        8347756
+      ],
+      "physical_minus_before_after_midpoint_kib": 187836.0
+    },
+    "v32_full": {
+      "sample": {
+        "sequence": 2865,
+        "unix_ms": 1792737743386,
+        "elapsed_ms": 1902593,
+        "label": "periodic",
+        "phase": "run",
+        "progress_fraction": 0.7799416908769422,
+        "full_details_valid": 0,
+        "memory_source": "pagemap-scan",
+        "physical_rss_kib": 8695412,
+        "rinne_total_rss_kib": 6014180,
+        "axiom_trl_topology_rss_kib": 1153824,
+        "axiom_non_topology_rss_kib": 303204,
+        "glibc_arena_total_rss_kib": 929824,
+        "other_physical_mappings_rss_kib": 285112,
+        "file_backed_rss_kib": 9252,
+        "special_rss_kib": 16,
+        "vmrss_before_kib": 8733060,
+        "vmrss_after_kib": 8747260,
+        "vmhwm_kib": 8747260,
+        "capture_ms": 260,
+        "cache_pipeline_reserved_now": 254607360,
+        "memtable_reserved_now": 382730240,
+        "malloc_inuse": 702930544,
+        "malloc_free": 544604560,
+        "routing_buffer_cap_bytes": 5492539248,
+        "routing_topology_allocation_bytes": 1190232992,
+        "routing_bucket_metadata_allocation_bytes": 607204736,
+        "routing_rinne_rss_bytes": 6158520320
+      },
+      "native_hwm_kib": 8753500,
+      "native_minus_sampled_physical_peak_kib": 58088,
+      "kernel_vmrss_before_after_kib": [
+        8733060,
+        8747260
+      ],
+      "physical_minus_before_after_midpoint_kib": -44748.0
+    }
+  },
+  "comparisons": {
+    "v32_gate": {
+      "sampled_physical_peak_component_deltas_kib": {
+        "physical_rss_kib": 546672,
+        "rinne_total_rss_kib": 147932,
+        "axiom_trl_topology_rss_kib": 121856,
+        "axiom_non_topology_rss_kib": -45496,
+        "glibc_arena_total_rss_kib": 53736,
+        "other_physical_mappings_rss_kib": 267468,
+        "file_backed_rss_kib": 1172,
+        "special_rss_kib": 4
+      },
+      "sampled_physical_peak_delta_mib": 533.859375,
+      "native_hwm_delta_mib": 509.2578125,
+      "sampled_minus_native_delta_kib": 25192,
+      "cache_charge_at_sample_kib": 248640.0,
+      "other_physical_mappings_delta_minus_cache_charge_kib": 18828.0,
+      "settled_component_delta_kib": {
+        "physical_rss_kib": 171312,
+        "rinne_total_rss_kib": -34916,
+        "axiom_trl_topology_rss_kib": 131104,
+        "axiom_non_topology_rss_kib": 0,
+        "glibc_arena_total_rss_kib": 74212,
+        "other_physical_mappings_rss_kib": -264,
+        "file_backed_rss_kib": 1172,
+        "special_rss_kib": 4
+      },
+      "native_peak_minus_settled_excess_delta_kib": 350168,
+      "phase_cache_evidence": {
+        "load_last10pct": {
+          "other_physical_mappings_delta_kib": -5340.207862929619,
+          "cache_charge_mean_kib": 0.0,
+          "delta_minus_charge_kib": -5340.207862929619,
+          "total_physical_rss_delta_kib": 393679.14550203737,
+          "routing_topology_delta_kib": 238520.61254745256,
+          "rinne_delta_kib": 97786.60019271728,
+          "glibc_classified_delta_kib": 18801.740451095742
+        },
+        "A_first20pct": {
+          "other_physical_mappings_delta_kib": 133730.8331398305,
+          "cache_charge_mean_kib": 130416.78488659927,
+          "delta_minus_charge_kib": 3314.048253231231,
+          "total_physical_rss_delta_kib": 324203.2103149686,
+          "routing_topology_delta_kib": 108530.79803455097,
+          "rinne_delta_kib": -14522.765174676664,
+          "glibc_classified_delta_kib": 68061.88376637897
+        },
+        "A_middle60pct": {
+          "other_physical_mappings_delta_kib": 136444.8485083026,
+          "cache_charge_mean_kib": 137935.49191695626,
+          "delta_minus_charge_kib": -1490.6434086536756,
+          "total_physical_rss_delta_kib": 368075.3449059697,
+          "routing_topology_delta_kib": 136193.48488041584,
+          "rinne_delta_kib": 39559.00547175668,
+          "glibc_classified_delta_kib": 58087.29240142123
+        },
+        "A_last20pct": {
+          "other_physical_mappings_delta_kib": 135553.8666738915,
+          "cache_charge_mean_kib": 137025.71731843575,
+          "delta_minus_charge_kib": -1471.8506445442617,
+          "total_physical_rss_delta_kib": 272147.2422705069,
+          "routing_topology_delta_kib": 128333.61629087199,
+          "rinne_delta_kib": -67083.81392539293,
+          "glibc_classified_delta_kib": 74198.30607509858
+        }
+      },
+      "settled_malloc_counter_deltas_bytes": {
+        "malloc_inuse": 39412352,
+        "malloc_free": 27188608,
+        "malloc_arena": 66600960,
+        "malloc_arena_vma_gap_bytes": -27627520,
+        "malloc_arena_vma_exact": 1,
+        "malloc_attributed_chunk_bytes": 24201184,
+        "malloc_inuse_residual_after_attributed_chunks": 15211168,
+        "routing_topology_malloc_allocation_bytes": 956240,
+        "bucket_metadata_heap_current_chunk_bytes": 23236160,
+        "bucket_metadata_fence_image_current_chunk_bytes": 21647536,
+        "tracked_heap_total_current_chunk_bytes": 8784,
+        "fence_encoded_bytes": 21497859
+      }
+    },
+    "v32_full": {
+      "sampled_physical_peak_component_deltas_kib": {
+        "physical_rss_kib": 494592,
+        "rinne_total_rss_kib": 101124,
+        "axiom_trl_topology_rss_kib": 139264,
+        "axiom_non_topology_rss_kib": -75892,
+        "glibc_arena_total_rss_kib": 80696,
+        "other_physical_mappings_rss_kib": 248332,
+        "file_backed_rss_kib": 1068,
+        "special_rss_kib": 0
+      },
+      "sampled_physical_peak_delta_mib": 483.0,
+      "native_hwm_delta_mib": 467.56640625,
+      "sampled_minus_native_delta_kib": 15804,
+      "cache_charge_at_sample_kib": 248640.0,
+      "other_physical_mappings_delta_minus_cache_charge_kib": -308.0,
+      "settled_component_delta_kib": {
+        "physical_rss_kib": 155320,
+        "rinne_total_rss_kib": -58884,
+        "axiom_trl_topology_rss_kib": 131648,
+        "axiom_non_topology_rss_kib": 0,
+        "glibc_arena_total_rss_kib": 81788,
+        "other_physical_mappings_rss_kib": -300,
+        "file_backed_rss_kib": 1068,
+        "special_rss_kib": 0
+      },
+      "native_peak_minus_settled_excess_delta_kib": 323468,
+      "phase_cache_evidence": {
+        "load_last10pct": {
+          "other_physical_mappings_delta_kib": -4941.3133988675545,
+          "cache_charge_mean_kib": 0.0,
+          "delta_minus_charge_kib": -4941.3133988675545,
+          "total_physical_rss_delta_kib": 240149.65912641492,
+          "routing_topology_delta_kib": -36519.53383909224,
+          "rinne_delta_kib": 205527.4509571949,
+          "glibc_classified_delta_kib": 33080.26307093038
+        },
+        "A_first20pct": {
+          "other_physical_mappings_delta_kib": 134712.33110439422,
+          "cache_charge_mean_kib": 133509.1992598451,
+          "delta_minus_charge_kib": 1203.1318445491197,
+          "total_physical_rss_delta_kib": 314392.1335161403,
+          "routing_topology_delta_kib": 108577.80529243837,
+          "rinne_delta_kib": -39673.08561917301,
+          "glibc_classified_delta_kib": 90812.7364883977
+        },
+        "A_middle60pct": {
+          "other_physical_mappings_delta_kib": 135379.00332877043,
+          "cache_charge_mean_kib": 138243.0537884102,
+          "delta_minus_charge_kib": -2864.0504596397805,
+          "total_physical_rss_delta_kib": 358168.5824955385,
+          "routing_topology_delta_kib": 139482.68597026833,
+          "rinne_delta_kib": 13728.8858073093,
+          "glibc_classified_delta_kib": 79549.15859692183
+        },
+        "A_last20pct": {
+          "other_physical_mappings_delta_kib": 139017.0962806958,
+          "cache_charge_mean_kib": 139222.4916760525,
+          "delta_minus_charge_kib": -205.3953953566961,
+          "total_physical_rss_delta_kib": 252721.22846122272,
+          "routing_topology_delta_kib": 128607.43681060686,
+          "rinne_delta_kib": -88515.79277214967,
+          "glibc_classified_delta_kib": 81007.95745642867
+        }
+      },
+      "settled_malloc_counter_deltas_bytes": {
+        "malloc_inuse": 39194144,
+        "malloc_free": 39064032,
+        "malloc_arena": 78258176,
+        "malloc_arena_vma_gap_bytes": -27627520,
+        "malloc_arena_vma_exact": 1,
+        "malloc_attributed_chunk_bytes": 23918960,
+        "malloc_inuse_residual_after_attributed_chunks": 15275184,
+        "routing_topology_malloc_allocation_bytes": 960320,
+        "bucket_metadata_heap_current_chunk_bytes": 22951776,
+        "bucket_metadata_fence_image_current_chunk_bytes": 21332624,
+        "tracked_heap_total_current_chunk_bytes": 6864,
+        "fence_encoded_bytes": 21191481
+      }
+    }
+  },
+  "accounting_rules": [
+    "Physical partition: Rinne + named routing topology + other named Axiom + glibc-classified arenas + other physical mappings + file-backed + special. Every selected row and weighted mean conserves physical RSS.",
+    "Other physical mappings is physical RSS minus Rinne, Axiom named, glibc classified, file-backed and special. It includes unnamed cache mappings, actual stacks and heuristic stack labels. Do not add other_anonymous to glibc totals; it overlaps nonmain arenas.",
+    "Cache slabs are anonymous direct mmap, one 1,060,864-byte slab per 1 MiB payload. 240 slabs yield 240 MiB payload plus 2.8125 MiB metadata. A separate 9,336-byte heap control is negligible. Named stack VMA labels may include cache mappings because whole merged VMAs are named; naming and classification code is unchanged from September.",
+    "Old allocator ownership classification has malloc_arena_vma_gap_bytes=27,627,520 and exact=0 at settled and the selected peak; the current selected full peak has gap=0 and exact=1. Physical category sums are valid, but glibc-versus-other ownership is heuristic. The broad combined delta and phase/cache relationships are stronger than treating either label as exact ownership.",
+    "Routing accounting combines resident Rinne, allocated topology and reserved workspace. Do not add routing_accounted_bytes to physical RSS or sum independent maxima. Live malloc bytes and free arena capacity also must not be added to physical RSS as if independently resident."
+  ],
+  "limits_and_numerical_uncertainty": [
+    "Old maximum-classified sample is 73,892 KiB below native HWM; gate 48,700 KiB below; full 58,088 KiB below. These numerical gaps are stated, not treated as rigorous per-category uncertainty bounds.",
+    "Old maximum-classified snapshot: physical 8,200,820 KiB; kernel before/after 7,992,524 / 8,008,284. Gate: physical 8,747,492; kernel 8,771,556 / 8,347,756. Full: physical 8,695,412; kernel 8,733,060 / 8,747,260. Scan-time skew is material and retained.",
+    "Periodic captures are non-atomic pagemap scans; full smaps is available only at settled. Exact cache resident bytes at native peak cannot be reconstructed from these captures.",
+    "Only one old workload row and zero current rows simultaneously met strict <4 MiB kernel before/after drift, <8 MiB physical/kernel midpoint gap, stable route accounting and no migration/staging. There is no qualifying matched plateau pair to present as atomic proof. Time-weighted operation-progress windows and two current runs provide the repeated cross-check.",
+    "Native heartbeat phase anchors agree within 1 second; operation progress is interpolated between approximately 10-second heartbeat counts. This is not per-operation timestamp precision.",
+    "Historical/current source, run geometry and sharing differ. Slab geometry and segment counts are exact; peak ownership and the remaining roughly 15.3 MB malloc residual are not fully assigned."
+  ],
+  "next_smallest_diagnostic": {
+    "existing_artifacts_exhausted": "No peak-aligned raw smaps or cache allocation-range registry was retained in September/current packets. The identified v32 maps snapshot is P32/kernel/load-deep-kernel/maps at ~1067 seconds process elapsed, during load; it cannot identify cache pages at ~2020 seconds HWM.",
+    "remaining_question": "Assign the full A additional 15,275,184 live malloc bytes and refine per-range cache resident pages at native peak. These uncertainties do not erase the measured cache, topology and metadata explanation.",
+    "conditional_recommendation": "If finer ownership is needed later, capture registered cache slab base/length ranges with resident-page counts and allocator/source allocation tags in one coherent memory snapshot during A around 75\u201380% progress, paired with cache drainage. Naming cache mappings distinctly or classifying by registered ranges avoids stack-label aliasing. This instrumentation was not implemented or executed.",
+    "current_scope": "No further diagnostic or benchmark is needed to establish the broad evidence above. Root controls the separately authorized total-pipeline-budget-only experiment; this analysis does not authorize per-shard or other configuration changes."
+  },
+  "data_artifact": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-budget-2x-v33/september5-v32-phase-rss-data.json",
+  "script_artifact": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-budget-2x-v33/analyze_phase_rss.py",
+  "settled_malloc_counters_bytes": {
+    "september22": {
+      "malloc_inuse": 633787824,
+      "malloc_free": 535489104,
+      "malloc_arena": 1169276928,
+      "malloc_arena_vma_gap_bytes": 27627520,
+      "malloc_arena_vma_exact": 0,
+      "malloc_attributed_chunk_bytes": 576823072,
+      "malloc_inuse_residual_after_attributed_chunks": 56964752,
+      "routing_topology_malloc_allocation_bytes": 7535280,
+      "bucket_metadata_heap_current_chunk_bytes": 569287792,
+      "bucket_metadata_fence_image_current_chunk_bytes": 527861024,
+      "tracked_heap_total_current_chunk_bytes": 0,
+      "fence_encoded_bytes": 523574993
+    },
+    "v32_gate": {
+      "malloc_inuse": 673200176,
+      "malloc_free": 562677712,
+      "malloc_arena": 1235877888,
+      "malloc_arena_vma_gap_bytes": 0,
+      "malloc_arena_vma_exact": 1,
+      "malloc_attributed_chunk_bytes": 601024256,
+      "malloc_inuse_residual_after_attributed_chunks": 72175920,
+      "routing_topology_malloc_allocation_bytes": 8491520,
+      "bucket_metadata_heap_current_chunk_bytes": 592523952,
+      "bucket_metadata_fence_image_current_chunk_bytes": 549508560,
+      "tracked_heap_total_current_chunk_bytes": 8784,
+      "fence_encoded_bytes": 545072852
+    },
+    "v32_full": {
+      "malloc_inuse": 672981968,
+      "malloc_free": 574553136,
+      "malloc_arena": 1247535104,
+      "malloc_arena_vma_gap_bytes": 0,
+      "malloc_arena_vma_exact": 1,
+      "malloc_attributed_chunk_bytes": 600742032,
+      "malloc_inuse_residual_after_attributed_chunks": 72239936,
+      "routing_topology_malloc_allocation_bytes": 8495600,
+      "bucket_metadata_heap_current_chunk_bytes": 592239568,
+      "bucket_metadata_fence_image_current_chunk_bytes": 549193648,
+      "tracked_heap_total_current_chunk_bytes": 6864,
+      "fence_encoded_bytes": 544766474
+    }
+  },
+  "native_hwm_transition_timing": {
+    "september22": {
+      "hwm_interval_unix_ms": [
+        1790116225129,
+        1790116226218
+      ],
+      "hwm_interval_phase": "load",
+      "hwm_interval_phase_elapsed_seconds": [
+        1409.1289999485016,
+        1410.2179999351501
+      ],
+      "hwm_interval_phase_progress_fraction": [
+        0.9806936926675095,
+        0.9815901806977625
+      ],
+      "hwm_timing_note": "unix_ms marks capture start; VmHWM is proc_after at capture end. Bounds use unix_ms+capture_ms, with millisecond timing resolution and separately stated heartbeat phase-anchor uncertainty."
+    },
+    "v32_gate": {
+      "hwm_interval_unix_ms": [
+        1792728785242,
+        1792728786639
+      ],
+      "hwm_interval_phase": "run",
+      "hwm_interval_phase_elapsed_seconds": [
+        510.2420001029968,
+        511.63899993896484
+      ],
+      "hwm_interval_phase_progress_fraction": [
+        0.7829723654280619,
+        0.7849534802324447
+      ],
+      "hwm_timing_note": "unix_ms marks capture start; VmHWM is proc_after at capture end. Bounds use unix_ms+capture_ms, with millisecond timing resolution and separately stated heartbeat phase-anchor uncertainty."
+    },
+    "v32_full": {
+      "hwm_interval_unix_ms": [
+        1792737743646,
+        1792737744791
+      ],
+      "hwm_interval_phase": "run",
+      "hwm_interval_phase_elapsed_seconds": [
+        493.64599990844727,
+        494.7909998893738
+      ],
+      "hwm_interval_phase_progress_fraction": [
+        0.7802176741068192,
+        0.7814330618165731
+      ],
+      "hwm_timing_note": "unix_ms marks capture start; VmHWM is proc_after at capture end. Bounds use unix_ms+capture_ms, with millisecond timing resolution and separately stated heartbeat phase-anchor uncertainty."
+    }
+  }
+}

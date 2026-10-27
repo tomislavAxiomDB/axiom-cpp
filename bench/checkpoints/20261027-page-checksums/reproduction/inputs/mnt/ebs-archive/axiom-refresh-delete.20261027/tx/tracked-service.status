@@ -1,0 +1,13 @@
+state=RUNNING
+unit=axiom-ycsb-eval-relational-refresh-delete-20261027.service
+service_pid=3633912
+started_utc=2026-10-27T06:56:38Z
+result_dir=/mnt/ebs-archive/axiom-refresh-delete.20261027/tx
+service_scope=user
+configuration_preflight=PASS
+binary_sha256=81b7769324fef12353efa4d3d9fa473299d14c5d2ddbc98fdbba3ad8ad1e300d
+native_pid=3633929
+native_start_ticks=349460545
+state=EXITED
+exit=0
+finished_utc=2026-10-27T07:43:15Z

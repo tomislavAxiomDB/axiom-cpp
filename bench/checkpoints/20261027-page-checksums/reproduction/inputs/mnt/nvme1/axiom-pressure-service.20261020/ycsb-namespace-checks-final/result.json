@@ -1,0 +1,7 @@
+{
+  "state": "PASS",
+  "scope": "Small file-pool namespace/reopen/deletion checks; no representative performance claim",
+  "retained_payload_unchanged": true,
+  "wrong_namespace_refused": true,
+  "root_reopened_after_child_deletion": true
+}

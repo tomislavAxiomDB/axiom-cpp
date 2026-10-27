@@ -1,0 +1,20 @@
+{
+  "state": "LAUNCH_REQUEST_ACCEPTED",
+  "utc": "2026-10-23T20:34:17.097050+00:00",
+  "unit": "axiom-ycsb-eval-static-e5b-load-underfeeding-v36.service",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-e5b-load-underfeeding-v36.service",
+    "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups",
+    "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/controller.log",
+    "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/e5b/controller.log",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/followups/run_e.py",
+    "e5b"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "Running as unit: axiom-ycsb-eval-static-e5b-load-underfeeding-v36.service; invocation ID: 9d00f877809a44cdaa9afe3a112bd3d9\n"
+}

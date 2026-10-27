@@ -1,0 +1,3155 @@
+{
+  "schema_version": 1,
+  "created_utc": "2026-10-23T20:20:55.322700+00:00",
+  "state": "NATIVE_5B_LOAD_COMPLETE_A_RUNNING_PARENT_OBJECTIVE_OPEN",
+  "operations": 5000000000,
+  "parent_objective_remaining": [
+    "Complete and assess live workload A including cleanup/reopen/lifecycle checks.",
+    "E and TX acceptance remain pending; no load result completes the parent optimization objective."
+  ],
+  "source_diagnostics": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/load_diagnostics.py",
+  "source_diagnostics_sha256": "bed114a900695309f2d31e8002ef57c1468441d4ded7c3837659cbbcc88b46eb",
+  "source_snapshot": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/load-diagnostics/at-5000000000.json",
+  "method_notes": [
+    "Matched operation times interpolate native 10-second progress reports; final load uses native runtime. UTC labels have one-second resolution.",
+    "Resource counters use the nearest retained sample; sample offset is explicit. CPU includes user and kernel execution of all process threads.",
+    "Task sums can omit final execution of threads that disappear between samples; coverage is reported. Unnamed ycsb includes the memory observer.",
+    "Flush counters include only complete parseable records whose end precedes the cutoff; interleaved partial lines are counted. These are completed-work comparisons, not exact whole-process attribution.",
+    "witness_wait_ns now measures final descriptor acceptance plus unchanged synchronous intermediate waits; persistence still runs on the flush coordinator and remains in flush.produce wall time.",
+    "Phase unions show time covered, not causal critical-path contributions. Summed phase/worker times overlap.",
+    "Device traffic uses only read/write sector deltas. Weighted-I/O and service-duration counters are not used. Ten-second windows require at least eight seconds of retained coverage; first20s and final5s are excluded.",
+    "Logical CPU equivalents below32 do not prove spare physical CPU capacity on the16-core SMT machine. Old binaries have no queue timing fields; unavailable is never treated as zero.",
+    "Native load runtime, rather than rounded heartbeat time, determines throughput. No benchmark, process sampling, live profiler, control, or build was launched for this report.",
+    "Process CPU and physical bytes use the existing nearest-endpoint resource summary; the reported timestamp offset bounds endpoint alignment. Process CPU includes user and kernel work of all threads, not only producer workers.",
+    "Device bins use the identical interpolation method for all three runs: cumulative monotonic counters interpolated onto fixed 1-second and 10-second grids, excluding the first20s and final5s. Only read/write sectors are used; no concurrency is inferred from weighted service counters.",
+    "One-second bins resolve retained sampling intervals, not subsecond device saturation. Ten-second averages can conceal low-traffic seconds. CPU equivalents are logical-CPU time, not proof of spare physical-core capacity.",
+    "The v35 reference had additional live profiling/diagnostic activity. Its throughput and CPU difference is observed end-to-end, not a clean isolated causal estimate for final-witness handoff. v32 fast is the retained earlier implementation, with different handle-cost geometry; no fresh control was run.",
+    "Completed phase sums/unions overlap and are not additive critical-path attribution. Maximum merge producer and route-drain intervals cover only completed intervals logged by load end; unfinished compaction continues into workload A.",
+    "The final-witness handoff changes witness_wait_ns to descriptor acceptance, while persistence remains in flush.produce. Its large drop does not mean persistence disappeared.",
+    "Original queue fields are absent in v35/v32 and remain unavailable, not zero. Candidate queue wait includes time from batch enqueue until each producer begins.",
+    "Low-traffic duration bins use decimal GB/s; headline device volumes retain GiB labels. Native load boundaries can still differ in outstanding merge work, so load alone cannot establish total-work or cleanup improvement."
+  ],
+  "runs": {
+    "v36": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/load-underfeeding-v36/a5b",
+      "native_load_runtime_seconds": 1410.29,
+      "operations": 5000000000,
+      "load_ops_s": 3545370.1011848627,
+      "resource": {
+        "sample_utc": "2026-10-23T20:19:21+00:00",
+        "sample_offset_seconds": -0.28999996185302734,
+        "process_cpu_seconds": 23438.49,
+        "device_read_gib": 3197.4598999023438,
+        "device_write_gib": 3938.20304107666,
+        "device_counter_monotonic": true,
+        "task_cpu_seconds": {
+          "ycsb_unnamed_including_observer": 8606.59320405,
+          "axiom-flsort": 2294.1908737230037,
+          "axiom-cmp-io": 156.7539201149997,
+          "axiom-route": 5478.709510559979,
+          "axiom-part": 5373.864873686006,
+          "axiom-lvload": 3.349552109000005,
+          "axiom-flush": 520.8601730750001,
+          "axiom-cmpct": 25.924840206999985,
+          "axiom-mtprep": 35.53198048999996,
+          "axiom-cache": 0.1311908279999999,
+          "axiom-smooth": 0.08506064600000011,
+          "axiom-pgwr": 358.8394281580017,
+          "other_including_iou_workers": 153.03387600899947
+        },
+        "task_runqueue_seconds": {
+          "ycsb_unnamed_including_observer": 385.56130237699705,
+          "axiom-flsort": 177.67311748900016,
+          "axiom-cmp-io": 75.77061035500019,
+          "axiom-route": 573.8065119269996,
+          "axiom-part": 437.4124302049986,
+          "axiom-lvload": 4.622053787999997,
+          "axiom-flush": 126.68499887500023,
+          "axiom-cmpct": 10.915990307999982,
+          "axiom-mtprep": 2.176840501,
+          "axiom-cache": 0.6023674470000001,
+          "axiom-smooth": 0.11863818399999992,
+          "axiom-pgwr": 2106.562075277001,
+          "other_including_iou_workers": 48.947843965999965
+        },
+        "task_cpu_coverage_fraction": 0.9816275913531967
+      },
+      "physical_device_bytes": {
+        "read": 3433246425088,
+        "write": 4228613316608
+      },
+      "process_cpu_ns_per_insert": 4687.698,
+      "flsort_cpu_seconds": 2294.1908737230037,
+      "completed_flushes": {
+        "completed_logged_flushes": 8471,
+        "records": 4995312470,
+        "producer_cpu_valid_flushes": 8471,
+        "producer_cpu_valid_records": 4995312470,
+        "producer_cpu_seconds": 1286.510823258,
+        "producer_cpu_ns_per_record": 257.54361333436265,
+        "witness_wait_seconds": 0.149810529,
+        "witness_wait_ns_per_record": 0.029990221812890915,
+        "page_acquire_seconds": 760.8625182,
+        "page_drain_seconds": 48.148979491,
+        "queue_fields": "AVAILABLE",
+        "queue_logged_flushes": 8471,
+        "queue_wait_ns": 33840808534,
+        "queue_wait_max_ns": 141925096,
+        "queue_wait_mean_ns_per_lane": 998725.3138354386,
+        "incomplete_interleaved_flush_lines": 0,
+        "excluded_interleaved_flush_prefixes": 4
+      },
+      "completed_phases": {
+        "flush.sort": {
+          "completed_intervals": 8468,
+          "union_seconds": 285.73429346084595,
+          "summed_seconds": 291.88493967056274
+        },
+        "flush.prepare": {
+          "completed_intervals": 8470,
+          "union_seconds": 126.63913083076477,
+          "summed_seconds": 127.08803272247314
+        },
+        "flush.produce": {
+          "completed_intervals": 8475,
+          "union_seconds": 638.0530052185059,
+          "summed_seconds": 937.0888085365295
+        },
+        "flush.route": {
+          "completed_intervals": 8471,
+          "union_seconds": 231.14568400382996,
+          "summed_seconds": 247.63354063034058
+        },
+        "flush.commit": {
+          "completed_intervals": 8474,
+          "union_seconds": 75.36888289451599,
+          "summed_seconds": 77.6508617401123
+        },
+        "merge.producers.complete": {
+          "completed_intervals": 1098,
+          "union_seconds": 1176.189495563507,
+          "summed_seconds": 1504.2948656082153
+        },
+        "route.drain.complete": {
+          "completed_intervals": 1098,
+          "union_seconds": 147.38982701301575,
+          "summed_seconds": 148.36458897590637
+        },
+        "merge-retire-delete": {
+          "completed_intervals": 1098,
+          "union_seconds": 26.953022956848145,
+          "summed_seconds": 26.953022956848145
+        }
+      },
+      "maximum_completed_merge_phases": {
+        "merge.producers.complete": {
+          "completed_intervals": 1098,
+          "maximum_seconds": 144.05761885643005,
+          "largest_intervals": [
+            {
+              "seconds": 144.05761885643005,
+              "begin_load_second": 965.1060171127319,
+              "end_load_second": 1109.163635969162,
+              "begin_utc": "2026-10-23T20:11:56.106017+00:00",
+              "end_utc": "2026-10-23T20:14:20.163636+00:00"
+            },
+            {
+              "seconds": 72.65993189811707,
+              "begin_load_second": 641.8737890720367,
+              "end_load_second": 714.5337209701538,
+              "begin_utc": "2026-10-23T20:06:32.873789+00:00",
+              "end_utc": "2026-10-23T20:07:45.533721+00:00"
+            },
+            {
+              "seconds": 70.88312292098999,
+              "begin_load_second": 357.48796010017395,
+              "end_load_second": 428.37108302116394,
+              "begin_utc": "2026-10-23T20:01:48.487960+00:00",
+              "end_utc": "2026-10-23T20:02:59.371083+00:00"
+            },
+            {
+              "seconds": 70.36381101608276,
+              "begin_load_second": 1112.334860086441,
+              "end_load_second": 1182.6986711025238,
+              "begin_utc": "2026-10-23T20:14:23.334860+00:00",
+              "end_utc": "2026-10-23T20:15:33.698671+00:00"
+            },
+            {
+              "seconds": 18.6774480342865,
+              "begin_load_second": 96.25410890579224,
+              "end_load_second": 114.93155694007874,
+              "begin_utc": "2026-10-23T19:57:27.254109+00:00",
+              "end_utc": "2026-10-23T19:57:45.931557+00:00"
+            }
+          ]
+        },
+        "route.drain.complete": {
+          "completed_intervals": 1098,
+          "maximum_seconds": 2.857624053955078,
+          "largest_intervals": [
+            {
+              "seconds": 2.857624053955078,
+              "begin_load_second": 714.533725976944,
+              "end_load_second": 717.391350030899,
+              "begin_utc": "2026-10-23T20:07:45.533726+00:00",
+              "end_utc": "2026-10-23T20:07:48.391350+00:00"
+            },
+            {
+              "seconds": 1.1516380310058594,
+              "begin_load_second": 1109.1636428833008,
+              "end_load_second": 1110.3152809143066,
+              "begin_utc": "2026-10-23T20:14:20.163643+00:00",
+              "end_utc": "2026-10-23T20:14:21.315281+00:00"
+            },
+            {
+              "seconds": 1.1075999736785889,
+              "begin_load_second": 428.37109208106995,
+              "end_load_second": 429.47869205474854,
+              "begin_utc": "2026-10-23T20:02:59.371092+00:00",
+              "end_utc": "2026-10-23T20:03:00.478692+00:00"
+            },
+            {
+              "seconds": 0.9718029499053955,
+              "begin_load_second": 1182.6986780166626,
+              "end_load_second": 1183.670480966568,
+              "begin_utc": "2026-10-23T20:15:33.698678+00:00",
+              "end_utc": "2026-10-23T20:15:34.670481+00:00"
+            },
+            {
+              "seconds": 0.7802059650421143,
+              "begin_load_second": 716.8658130168915,
+              "end_load_second": 717.6460189819336,
+              "begin_utc": "2026-10-23T20:07:47.865813+00:00",
+              "end_utc": "2026-10-23T20:07:48.646019+00:00"
+            }
+          ]
+        },
+        "merge-retire-delete": {
+          "completed_intervals": 1098,
+          "maximum_seconds": 3.2821338176727295,
+          "largest_intervals": [
+            {
+              "seconds": 3.2821338176727295,
+              "begin_load_second": 429.88899207115173,
+              "end_load_second": 433.17112588882446,
+              "begin_utc": "2026-10-23T20:03:00.888992+00:00",
+              "end_utc": "2026-10-23T20:03:04.171126+00:00"
+            },
+            {
+              "seconds": 0.3742330074310303,
+              "begin_load_second": 43.7306649684906,
+              "end_load_second": 44.10489797592163,
+              "begin_utc": "2026-10-23T19:56:34.730665+00:00",
+              "end_utc": "2026-10-23T19:56:35.104898+00:00"
+            },
+            {
+              "seconds": 0.20475411415100098,
+              "begin_load_second": 1320.840045928955,
+              "end_load_second": 1321.044800043106,
+              "begin_utc": "2026-10-23T20:17:51.840046+00:00",
+              "end_utc": "2026-10-23T20:17:52.044800+00:00"
+            },
+            {
+              "seconds": 0.20234918594360352,
+              "begin_load_second": 1254.1251559257507,
+              "end_load_second": 1254.3275051116943,
+              "begin_utc": "2026-10-23T20:16:45.125156+00:00",
+              "end_utc": "2026-10-23T20:16:45.327505+00:00"
+            },
+            {
+              "seconds": 0.20125889778137207,
+              "begin_load_second": 1292.8992960453033,
+              "end_load_second": 1293.1005549430847,
+              "begin_utc": "2026-10-23T20:17:23.899296+00:00",
+              "end_utc": "2026-10-23T20:17:24.100555+00:00"
+            }
+          ]
+        }
+      },
+      "traffic": {
+        "1s": {
+          "resolution_seconds": 1,
+          "unit": "decimal GB/s, physical read plus write sector deltas",
+          "excluded_start_seconds": 20,
+          "excluded_final_seconds": 5,
+          "covered_seconds": 1385,
+          "skipped_windows": 0,
+          "bins": {
+            "[0,1)": {
+              "windows": 6,
+              "seconds": 6,
+              "read_bytes": 1035116983.0,
+              "write_bytes": 1120017014.0,
+              "process_cpu_seconds": 40.82448525534892,
+              "flsort_cpu_seconds": 1.0297466832357713,
+              "runqueue_seconds": 0.3348642154287518,
+              "mean_process_cpu_equivalents": 6.804080875891486,
+              "mean_flsort_cpu_equivalents": 0.1716244472059619
+            },
+            "[1,2)": {
+              "windows": 6,
+              "seconds": 6,
+              "read_bytes": 4961961557.75,
+              "write_bytes": 4592167717.25,
+              "process_cpu_seconds": 102.84646193322078,
+              "flsort_cpu_seconds": 3.6444437519462554,
+              "runqueue_seconds": 8.957817234141203,
+              "mean_process_cpu_equivalents": 17.14107698887013,
+              "mean_flsort_cpu_equivalents": 0.6074072919910426
+            },
+            "[2,3)": {
+              "windows": 17,
+              "seconds": 17,
+              "read_bytes": 18602923761.75,
+              "write_bytes": 27025370054.5,
+              "process_cpu_seconds": 312.8615030725068,
+              "flsort_cpu_seconds": 31.719867951999845,
+              "runqueue_seconds": 37.55360068404525,
+              "mean_process_cpu_equivalents": 18.40361782779452,
+              "mean_flsort_cpu_equivalents": 1.8658745854117555
+            },
+            "[3,4)": {
+              "windows": 232,
+              "seconds": 232,
+              "read_bytes": 303268421564.75,
+              "write_bytes": 533018634316.5,
+              "process_cpu_seconds": 4984.163473392295,
+              "flsort_cpu_seconds": 715.8008267673646,
+              "runqueue_seconds": 1107.0557844195835,
+              "mean_process_cpu_equivalents": 21.48346324738058,
+              "mean_flsort_cpu_equivalents": 3.0853483912386404
+            },
+            "[4,5)": {
+              "windows": 290,
+              "seconds": 290,
+              "read_bytes": 507029207313.75,
+              "write_bytes": 766702554355.0,
+              "process_cpu_seconds": 5977.7268929055535,
+              "flsort_cpu_seconds": 825.9621496506356,
+              "runqueue_seconds": 1330.8137146230479,
+              "mean_process_cpu_equivalents": 20.612851354846736,
+              "mean_flsort_cpu_equivalents": 2.8481453436228814
+            },
+            "[5,6)": {
+              "windows": 156,
+              "seconds": 156,
+              "read_bytes": 386793213319.5,
+              "write_bytes": 489076694117.5,
+              "process_cpu_seconds": 2871.8411575896444,
+              "flsort_cpu_seconds": 294.1767191505627,
+              "runqueue_seconds": 614.3818961895975,
+              "mean_process_cpu_equivalents": 18.409238189677207,
+              "mean_flsort_cpu_equivalents": 1.8857481996830943
+            },
+            "[6,infinity)": {
+              "windows": 678,
+              "seconds": 678,
+              "read_bytes": 2169507704448.0,
+              "write_bytes": 2345252749113.0,
+              "process_cpu_seconds": 8694.91586330686,
+              "flsort_cpu_seconds": 361.7660960432651,
+              "runqueue_seconds": 742.6599037683927,
+              "mean_process_cpu_equivalents": 12.824359680393599,
+              "mean_flsort_cpu_equivalents": 0.5335783127481787
+            }
+          },
+          "low_1_to_3_gb_s_seconds": 23,
+          "low_1_to_3_gb_s_process_cpu_seconds": 415.7079650057276,
+          "low_1_to_3_gb_s_flsort_cpu_seconds": 35.3643117039461,
+          "lowest_windows": [
+            {
+              "start_load_second": 431,
+              "duration_seconds": 1,
+              "device_gb_s": 0.0,
+              "process_cpu_equivalents": 1.3999975141696268,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 430,
+              "duration_seconds": 1,
+              "device_gb_s": 1.1332e-05,
+              "process_cpu_equivalents": 1.4199894333096381,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 429,
+              "duration_seconds": 1,
+              "device_gb_s": 0.116365576,
+              "process_cpu_equivalents": 1.301287607591803,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1404,
+              "duration_seconds": 1,
+              "device_gb_s": 0.37081265,
+              "process_cpu_equivalents": 11.749171427112742,
+              "flsort_cpu_equivalents": 1.0297466832357713
+            },
+            {
+              "start_load_second": 428,
+              "duration_seconds": 1,
+              "device_gb_s": 0.6836425305,
+              "process_cpu_equivalents": 22.794024672743944,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 432,
+              "duration_seconds": 1,
+              "device_gb_s": 0.9843019085,
+              "process_cpu_equivalents": 2.1600146004211638,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1402,
+              "duration_seconds": 1,
+              "device_gb_s": 1.08210088375,
+              "process_cpu_equivalents": 16.050536614337034,
+              "flsort_cpu_equivalents": 1.6683646631067859
+            },
+            {
+              "start_load_second": 716,
+              "duration_seconds": 1,
+              "device_gb_s": 1.45067477975,
+              "process_cpu_equivalents": 23.02884519142208,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1182,
+              "duration_seconds": 1,
+              "device_gb_s": 1.58101331125,
+              "process_cpu_equivalents": 27.069498307941103,
+              "flsort_cpu_equivalents": 0.6583831356460905
+            },
+            {
+              "start_load_second": 1290,
+              "duration_seconds": 1,
+              "device_gb_s": 1.75188221175,
+              "process_cpu_equivalents": 8.860182886830444,
+              "flsort_cpu_equivalents": 0.2298771507539641
+            }
+          ],
+          "low_1_to_3_gb_s_windows": [
+            {
+              "start_load_second": 513,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7876878215,
+              "process_cpu_equivalents": 11.933298645646573,
+              "flsort_cpu_equivalents": 0.0001069281080390283
+            },
+            {
+              "start_load_second": 577,
+              "duration_seconds": 1,
+              "device_gb_s": 2.65135634725,
+              "process_cpu_equivalents": 17.55782361929596,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 639,
+              "duration_seconds": 1,
+              "device_gb_s": 2.13702913675,
+              "process_cpu_equivalents": 15.809083973983434,
+              "flsort_cpu_equivalents": 0.06544077865532927
+            },
+            {
+              "start_load_second": 716,
+              "duration_seconds": 1,
+              "device_gb_s": 1.45067477975,
+              "process_cpu_equivalents": 23.02884519142208,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 945,
+              "duration_seconds": 1,
+              "device_gb_s": 2.88212414975,
+              "process_cpu_equivalents": 21.999702595454437,
+              "flsort_cpu_equivalents": 3.485866490632816
+            },
+            {
+              "start_load_second": 962,
+              "duration_seconds": 1,
+              "device_gb_s": 2.75043443875,
+              "process_cpu_equivalents": 22.388716258330533,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1109,
+              "duration_seconds": 1,
+              "device_gb_s": 2.28946452425,
+              "process_cpu_equivalents": 20.45100491166886,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1182,
+              "duration_seconds": 1,
+              "device_gb_s": 1.58101331125,
+              "process_cpu_equivalents": 27.069498307941103,
+              "flsort_cpu_equivalents": 0.6583831356460905
+            },
+            {
+              "start_load_second": 1189,
+              "duration_seconds": 1,
+              "device_gb_s": 2.93570794775,
+              "process_cpu_equivalents": 22.938642139542935,
+              "flsort_cpu_equivalents": 3.6730765580266507
+            },
+            {
+              "start_load_second": 1216,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5280333095,
+              "process_cpu_equivalents": 4.340956361404096,
+              "flsort_cpu_equivalents": 0.23745882293337672
+            },
+            {
+              "start_load_second": 1239,
+              "duration_seconds": 1,
+              "device_gb_s": 2.84241520925,
+              "process_cpu_equivalents": 21.60282028428628,
+              "flsort_cpu_equivalents": 3.395200087152034
+            },
+            {
+              "start_load_second": 1283,
+              "duration_seconds": 1,
+              "device_gb_s": 2.03161151175,
+              "process_cpu_equivalents": 13.58981376517113,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1290,
+              "duration_seconds": 1,
+              "device_gb_s": 1.75188221175,
+              "process_cpu_equivalents": 8.860182886830444,
+              "flsort_cpu_equivalents": 0.2298771507539641
+            },
+            {
+              "start_load_second": 1320,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9962007165,
+              "process_cpu_equivalents": 23.267384079626936,
+              "flsort_cpu_equivalents": 3.4423787657297
+            },
+            {
+              "start_load_second": 1351,
+              "duration_seconds": 1,
+              "device_gb_s": 1.8999295395,
+              "process_cpu_equivalents": 10.937966514014988,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1359,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8798644695,
+              "process_cpu_equivalents": 22.29952043531739,
+              "flsort_cpu_equivalents": 3.4536970499452764
+            },
+            {
+              "start_load_second": 1366,
+              "duration_seconds": 1,
+              "device_gb_s": 2.92884950575,
+              "process_cpu_equivalents": 23.402445451822132,
+              "flsort_cpu_equivalents": 3.538630565090898
+            },
+            {
+              "start_load_second": 1367,
+              "duration_seconds": 1,
+              "device_gb_s": 2.85998675725,
+              "process_cpu_equivalents": 17.890875588003837,
+              "flsort_cpu_equivalents": 2.845255479385287
+            },
+            {
+              "start_load_second": 1380,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8032515655,
+              "process_cpu_equivalents": 21.560091867024312,
+              "flsort_cpu_equivalents": 3.234465857673058
+            },
+            {
+              "start_load_second": 1395,
+              "duration_seconds": 1,
+              "device_gb_s": 2.66710116875,
+              "process_cpu_equivalents": 20.169394899461622,
+              "flsort_cpu_equivalents": 2.7569605972976206
+            },
+            {
+              "start_load_second": 1401,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6571752365,
+              "process_cpu_equivalents": 11.659928196466353,
+              "flsort_cpu_equivalents": 1.5913299713697597
+            },
+            {
+              "start_load_second": 1402,
+              "duration_seconds": 1,
+              "device_gb_s": 1.08210088375,
+              "process_cpu_equivalents": 16.050536614337034,
+              "flsort_cpu_equivalents": 1.6683646631067859
+            },
+            {
+              "start_load_second": 1403,
+              "duration_seconds": 1,
+              "device_gb_s": 1.788528549,
+              "process_cpu_equivalents": 16.899432418675133,
+              "flsort_cpu_equivalents": 1.0878188024394149
+            }
+          ]
+        },
+        "10s": {
+          "resolution_seconds": 10,
+          "unit": "decimal GB/s, physical read plus write sector deltas",
+          "excluded_start_seconds": 20,
+          "excluded_final_seconds": 5,
+          "covered_seconds": 1380,
+          "skipped_windows": 0,
+          "bins": {
+            "[0,1)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[1,2)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[2,3)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[3,4)": {
+              "windows": 2,
+              "seconds": 20,
+              "read_bytes": 31382147619.25,
+              "write_bytes": 48205809891.5,
+              "process_cpu_seconds": 401.2008708140893,
+              "flsort_cpu_seconds": 51.330253115470214,
+              "runqueue_seconds": 83.10188631500478,
+              "mean_process_cpu_equivalents": 20.060043540704463,
+              "mean_flsort_cpu_equivalents": 2.5665126557735105
+            },
+            "[4,5)": {
+              "windows": 60,
+              "seconds": 600,
+              "read_bytes": 1145972973923.0,
+              "write_bytes": 1636014787783.0,
+              "process_cpu_seconds": 11938.343863323882,
+              "flsort_cpu_seconds": 1508.0106703884462,
+              "runqueue_seconds": 2566.8752940233176,
+              "mean_process_cpu_equivalents": 19.89723977220647,
+              "mean_flsort_cpu_equivalents": 2.5133511173140772
+            },
+            "[5,6)": {
+              "windows": 22,
+              "seconds": 220,
+              "read_bytes": 519109217720.75,
+              "write_bytes": 653106814449.5,
+              "process_cpu_seconds": 3865.342942280772,
+              "flsort_cpu_seconds": 400.78373008490075,
+              "runqueue_seconds": 683.4613390608934,
+              "mean_process_cpu_equivalents": 17.569740646730782,
+              "mean_flsort_cpu_equivalents": 1.8217442276586397
+            },
+            "[6,infinity)": {
+              "windows": 54,
+              "seconds": 540,
+              "read_bytes": 1690831407578.25,
+              "write_bytes": 1823217543073.5,
+              "process_cpu_seconds": 6709.742651649069,
+              "flsort_cpu_seconds": 266.5608697575768,
+              "runqueue_seconds": 502.73318795789413,
+              "mean_process_cpu_equivalents": 12.425449354905682,
+              "mean_flsort_cpu_equivalents": 0.49363124029180894
+            }
+          },
+          "low_1_to_3_gb_s_seconds": 0,
+          "low_1_to_3_gb_s_process_cpu_seconds": 0,
+          "low_1_to_3_gb_s_flsort_cpu_seconds": 0,
+          "lowest_windows": [
+            {
+              "start_load_second": 1290,
+              "duration_seconds": 10,
+              "device_gb_s": 3.962366050075,
+              "process_cpu_equivalents": 20.27002219244023,
+              "flsort_cpu_equivalents": 2.4788055458892133
+            },
+            {
+              "start_load_second": 1360,
+              "duration_seconds": 10,
+              "device_gb_s": 3.996429701,
+              "process_cpu_equivalents": 19.8500648889687,
+              "flsort_cpu_equivalents": 2.654219765657808
+            },
+            {
+              "start_load_second": 1230,
+              "duration_seconds": 10,
+              "device_gb_s": 4.076309864575,
+              "process_cpu_equivalents": 20.329898362579478,
+              "flsort_cpu_equivalents": 2.7493936312423557
+            },
+            {
+              "start_load_second": 1380,
+              "duration_seconds": 10,
+              "device_gb_s": 4.138102108325,
+              "process_cpu_equivalents": 21.23393905294797,
+              "flsort_cpu_equivalents": 2.6119324899943877
+            },
+            {
+              "start_load_second": 1350,
+              "duration_seconds": 10,
+              "device_gb_s": 4.1474150481,
+              "process_cpu_equivalents": 18.704881566722907,
+              "flsort_cpu_equivalents": 2.039067957655334
+            },
+            {
+              "start_load_second": 910,
+              "duration_seconds": 10,
+              "device_gb_s": 4.192880821225,
+              "process_cpu_equivalents": 19.771980924768286,
+              "flsort_cpu_equivalents": 2.6096549967211784
+            },
+            {
+              "start_load_second": 1250,
+              "duration_seconds": 10,
+              "device_gb_s": 4.3150966216999995,
+              "process_cpu_equivalents": 20.415997601922935,
+              "flsort_cpu_equivalents": 2.824971904820245
+            },
+            {
+              "start_load_second": 1300,
+              "duration_seconds": 10,
+              "device_gb_s": 4.3262353372,
+              "process_cpu_equivalents": 19.701981625750705,
+              "flsort_cpu_equivalents": 2.6582431771814754
+            },
+            {
+              "start_load_second": 930,
+              "duration_seconds": 10,
+              "device_gb_s": 4.327756637925,
+              "process_cpu_equivalents": 20.83757947909744,
+              "flsort_cpu_equivalents": 2.9122743872786714
+            },
+            {
+              "start_load_second": 600,
+              "duration_seconds": 10,
+              "device_gb_s": 4.367536144600001,
+              "process_cpu_equivalents": 21.57749084218158,
+              "flsort_cpu_equivalents": 2.883885406916238
+            }
+          ],
+          "low_1_to_3_gb_s_windows": []
+        }
+      },
+      "sampling": {
+        "first_resource_utc_offset_seconds": 0.0,
+        "median_interval_seconds": 1.0000018030405045,
+        "min_interval_seconds": 0.9964579720981419,
+        "max_interval_seconds": 1.00361770670861
+      },
+      "parsing": {
+        "incomplete_phase_lines": 0,
+        "malformed_resource_lines": 0,
+        "negative_task_deltas": 0
+      }
+    },
+    "v35": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b",
+      "native_load_runtime_seconds": 1498.13,
+      "operations": 5000000000,
+      "load_ops_s": 3337494.075948015,
+      "resource": {
+        "sample_utc": "2026-10-23T19:05:03+00:00",
+        "sample_offset_seconds": -0.13000011444091797,
+        "process_cpu_seconds": 27292.33,
+        "device_read_gib": 3207.4412231445312,
+        "device_write_gib": 3948.884208679199,
+        "device_counter_monotonic": true,
+        "task_cpu_seconds": {
+          "ycsb_unnamed_including_observer": 10837.460362000973,
+          "axiom-flsort": 3004.7130165810013,
+          "axiom-cmp-io": 179.76760875399987,
+          "axiom-route": 5693.568037184046,
+          "axiom-part": 5847.435499628045,
+          "axiom-lvload": 4.624372456000003,
+          "axiom-flush": 648.7649148120012,
+          "axiom-cmpct": 27.74504644500003,
+          "axiom-mtprep": 40.43391248500001,
+          "axiom-cache": 0.17198130000000034,
+          "axiom-smooth": 0.10789972000000014,
+          "axiom-pgwr": 369.92158537499694,
+          "other_including_iou_workers": 160.6944511739999
+        },
+        "task_runqueue_seconds": {
+          "ycsb_unnamed_including_observer": 517.8571357140032,
+          "axiom-flsort": 259.40660758799964,
+          "axiom-cmp-io": 108.81267446299985,
+          "axiom-route": 875.6683527999998,
+          "axiom-part": 630.509395971004,
+          "axiom-lvload": 5.731714764000004,
+          "axiom-flush": 161.40817618600013,
+          "axiom-cmpct": 14.551910007999991,
+          "axiom-mtprep": 3.445955627000006,
+          "axiom-cache": 0.9290026540000007,
+          "axiom-smooth": 0.192556657,
+          "axiom-pgwr": 2402.5381464169923,
+          "other_including_iou_workers": 66.51710481399998
+        },
+        "task_cpu_coverage_fraction": 0.9825254453509489
+      },
+      "physical_device_bytes": {
+        "read": 3443963789312,
+        "write": 4240082132992
+      },
+      "process_cpu_ns_per_insert": 5458.466,
+      "flsort_cpu_seconds": 3004.7130165810013,
+      "completed_flushes": {
+        "completed_logged_flushes": 8487,
+        "records": 4994762738,
+        "producer_cpu_valid_flushes": 8487,
+        "producer_cpu_valid_records": 4994762738,
+        "producer_cpu_seconds": 1689.585922091,
+        "producer_cpu_ns_per_record": 338.27150772081376,
+        "witness_wait_seconds": 785.056103814,
+        "witness_wait_ns_per_record": 157.17585498933062,
+        "page_acquire_seconds": 539.474060512,
+        "page_drain_seconds": 42.617282367,
+        "queue_fields": "UNAVAILABLE",
+        "queue_logged_flushes": 0,
+        "queue_wait_ns": null,
+        "queue_wait_max_ns": null,
+        "queue_wait_mean_ns_per_lane": null,
+        "incomplete_interleaved_flush_lines": 0,
+        "excluded_interleaved_flush_prefixes": 7
+      },
+      "completed_phases": {
+        "flush.sort": {
+          "completed_intervals": 8489,
+          "union_seconds": 415.59425830841064,
+          "summed_seconds": 431.1209406852722
+        },
+        "flush.prepare": {
+          "completed_intervals": 8490,
+          "union_seconds": 200.93587589263916,
+          "summed_seconds": 206.1356019973755
+        },
+        "flush.produce": {
+          "completed_intervals": 8494,
+          "union_seconds": 725.589391708374,
+          "summed_seconds": 1008.8592529296875
+        },
+        "flush.route": {
+          "completed_intervals": 8493,
+          "union_seconds": 262.74163031578064,
+          "summed_seconds": 286.2797043323517
+        },
+        "flush.commit": {
+          "completed_intervals": 8494,
+          "union_seconds": 62.45513439178467,
+          "summed_seconds": 64.86278033256531
+        },
+        "merge.producers.complete": {
+          "completed_intervals": 1095,
+          "union_seconds": 1217.4063074588776,
+          "summed_seconds": 1543.9847786426544
+        },
+        "route.drain.complete": {
+          "completed_intervals": 1095,
+          "union_seconds": 169.16587376594543,
+          "summed_seconds": 169.92426776885986
+        },
+        "merge-retire-delete": {
+          "completed_intervals": 1095,
+          "union_seconds": 29.89374589920044,
+          "summed_seconds": 29.89374589920044
+        }
+      },
+      "maximum_completed_merge_phases": {
+        "merge.producers.complete": {
+          "completed_intervals": 1095,
+          "maximum_seconds": 149.22839498519897,
+          "largest_intervals": [
+            {
+              "seconds": 149.22839498519897,
+              "begin_load_second": 1034.9725830554962,
+              "end_load_second": 1184.2009780406952,
+              "begin_utc": "2026-10-23T18:57:19.972583+00:00",
+              "end_utc": "2026-10-23T18:59:49.200978+00:00"
+            },
+            {
+              "seconds": 73.6463680267334,
+              "begin_load_second": 1186.8470749855042,
+              "end_load_second": 1260.4934430122375,
+              "begin_utc": "2026-10-23T18:59:51.847075+00:00",
+              "end_utc": "2026-10-23T19:01:05.493443+00:00"
+            },
+            {
+              "seconds": 73.60063600540161,
+              "begin_load_second": 706.525603055954,
+              "end_load_second": 780.1262390613556,
+              "begin_utc": "2026-10-23T18:51:51.525603+00:00",
+              "end_utc": "2026-10-23T18:53:05.126239+00:00"
+            },
+            {
+              "seconds": 70.34938502311707,
+              "begin_load_second": 418.0610520839691,
+              "end_load_second": 488.4104371070862,
+              "begin_utc": "2026-10-23T18:47:03.061052+00:00",
+              "end_utc": "2026-10-23T18:48:13.410437+00:00"
+            },
+            {
+              "seconds": 18.984177112579346,
+              "begin_load_second": 118.99827098846436,
+              "end_load_second": 137.9824481010437,
+              "begin_utc": "2026-10-23T18:42:03.998271+00:00",
+              "end_utc": "2026-10-23T18:42:22.982448+00:00"
+            }
+          ]
+        },
+        "route.drain.complete": {
+          "completed_intervals": 1095,
+          "maximum_seconds": 2.310981035232544,
+          "largest_intervals": [
+            {
+              "seconds": 2.310981035232544,
+              "begin_load_second": 780.1262469291687,
+              "end_load_second": 782.4372279644012,
+              "begin_utc": "2026-10-23T18:53:05.126247+00:00",
+              "end_utc": "2026-10-23T18:53:07.437228+00:00"
+            },
+            {
+              "seconds": 1.4253160953521729,
+              "begin_load_second": 1260.4934539794922,
+              "end_load_second": 1261.9187700748444,
+              "begin_utc": "2026-10-23T19:01:05.493454+00:00",
+              "end_utc": "2026-10-23T19:01:06.918770+00:00"
+            },
+            {
+              "seconds": 0.9952168464660645,
+              "begin_load_second": 488.4104480743408,
+              "end_load_second": 489.4056649208069,
+              "begin_utc": "2026-10-23T18:48:13.410448+00:00",
+              "end_utc": "2026-10-23T18:48:14.405665+00:00"
+            },
+            {
+              "seconds": 0.9220118522644043,
+              "begin_load_second": 1184.2009880542755,
+              "end_load_second": 1185.12299990654,
+              "begin_utc": "2026-10-23T18:59:49.200988+00:00",
+              "end_utc": "2026-10-23T18:59:50.123000+00:00"
+            },
+            {
+              "seconds": 0.6989090442657471,
+              "begin_load_second": 781.1328339576721,
+              "end_load_second": 781.8317430019379,
+              "begin_utc": "2026-10-23T18:53:06.132834+00:00",
+              "end_utc": "2026-10-23T18:53:06.831743+00:00"
+            }
+          ]
+        },
+        "merge-retire-delete": {
+          "completed_intervals": 1095,
+          "maximum_seconds": 3.309873104095459,
+          "largest_intervals": [
+            {
+              "seconds": 3.309873104095459,
+              "begin_load_second": 489.82260298728943,
+              "end_load_second": 493.1324760913849,
+              "begin_utc": "2026-10-23T18:48:14.822603+00:00",
+              "end_utc": "2026-10-23T18:48:18.132476+00:00"
+            },
+            {
+              "seconds": 0.42885398864746094,
+              "begin_load_second": 54.20019602775574,
+              "end_load_second": 54.6290500164032,
+              "begin_utc": "2026-10-23T18:40:59.200196+00:00",
+              "end_utc": "2026-10-23T18:40:59.629050+00:00"
+            },
+            {
+              "seconds": 0.17827796936035156,
+              "begin_load_second": 1436.6218090057373,
+              "end_load_second": 1436.8000869750977,
+              "begin_utc": "2026-10-23T19:04:01.621809+00:00",
+              "end_utc": "2026-10-23T19:04:01.800087+00:00"
+            },
+            {
+              "seconds": 0.1750340461730957,
+              "begin_load_second": 1477.1634550094604,
+              "end_load_second": 1477.3384890556335,
+              "begin_utc": "2026-10-23T19:04:42.163455+00:00",
+              "end_utc": "2026-10-23T19:04:42.338489+00:00"
+            },
+            {
+              "seconds": 0.16700196266174316,
+              "begin_load_second": 1260.20361495018,
+              "end_load_second": 1260.3706169128418,
+              "begin_utc": "2026-10-23T19:01:05.203615+00:00",
+              "end_utc": "2026-10-23T19:01:05.370617+00:00"
+            }
+          ]
+        }
+      },
+      "traffic": {
+        "1s": {
+          "resolution_seconds": 1,
+          "unit": "decimal GB/s, physical read plus write sector deltas",
+          "excluded_start_seconds": 20,
+          "excluded_final_seconds": 5,
+          "covered_seconds": 1473,
+          "skipped_windows": 0,
+          "bins": {
+            "[0,1)": {
+              "windows": 8,
+              "seconds": 8,
+              "read_bytes": 703935160.5,
+              "write_bytes": 2157653409.25,
+              "process_cpu_seconds": 67.624688804588,
+              "flsort_cpu_seconds": 7.435979516134125,
+              "runqueue_seconds": 2.351396581916106,
+              "mean_process_cpu_equivalents": 8.4530861005735,
+              "mean_flsort_cpu_equivalents": 0.9294974395167657
+            },
+            "[1,2)": {
+              "windows": 4,
+              "seconds": 4,
+              "read_bytes": 3788037475.25,
+              "write_bytes": 3361732253.25,
+              "process_cpu_seconds": 46.87984485163997,
+              "flsort_cpu_seconds": 2.055683699747533,
+              "runqueue_seconds": 0.9207639771373124,
+              "mean_process_cpu_equivalents": 11.719961212909993,
+              "mean_flsort_cpu_equivalents": 0.5139209249368832
+            },
+            "[2,3)": {
+              "windows": 116,
+              "seconds": 116,
+              "read_bytes": 110224916278.0,
+              "write_bytes": 197498519276.75,
+              "process_cpu_seconds": 2590.0773269722417,
+              "flsort_cpu_seconds": 451.9640864307408,
+              "runqueue_seconds": 493.41614061493976,
+              "mean_process_cpu_equivalents": 22.32825281872622,
+              "mean_flsort_cpu_equivalents": 3.8962421244029377
+            },
+            "[3,4)": {
+              "windows": 310,
+              "seconds": 310,
+              "read_bytes": 424883023324.5,
+              "write_bytes": 680530029660.5,
+              "process_cpu_seconds": 6975.971228715158,
+              "flsort_cpu_seconds": 1009.7747532441874,
+              "runqueue_seconds": 1512.8922893493173,
+              "mean_process_cpu_equivalents": 22.50313299585535,
+              "mean_flsort_cpu_equivalents": 3.257337913690927
+            },
+            "[4,5)": {
+              "windows": 235,
+              "seconds": 235,
+              "read_bytes": 434726949090.75,
+              "write_bytes": 605616948534.0,
+              "process_cpu_seconds": 5188.030101347652,
+              "flsort_cpu_seconds": 679.8100408156386,
+              "runqueue_seconds": 1312.2327236991964,
+              "mean_process_cpu_equivalents": 22.07672383552192,
+              "mean_flsort_cpu_equivalents": 2.8928086843218663
+            },
+            "[5,6)": {
+              "windows": 184,
+              "seconds": 184,
+              "read_bytes": 460982418298.75,
+              "write_bytes": 569843971603.75,
+              "process_cpu_seconds": 3694.778214293624,
+              "flsort_cpu_seconds": 392.22634676577445,
+              "runqueue_seconds": 903.2958058488986,
+              "mean_process_cpu_equivalents": 20.080316382030563,
+              "mean_flsort_cpu_equivalents": 2.131664928074861
+            },
+            "[6,infinity)": {
+              "windows": 616,
+              "seconds": 616,
+              "read_bytes": 1963315077221.25,
+              "write_bytes": 2120362465157.0,
+              "process_cpu_seconds": 8202.0853275214,
+              "flsort_cpu_seconds": 360.61857449888225,
+              "runqueue_seconds": 710.6080350193497,
+              "mean_process_cpu_equivalents": 13.315073583638636,
+              "mean_flsort_cpu_equivalents": 0.5854197637968868
+            }
+          },
+          "low_1_to_3_gb_s_seconds": 120,
+          "low_1_to_3_gb_s_process_cpu_seconds": 2636.9571718238817,
+          "low_1_to_3_gb_s_flsort_cpu_seconds": 454.0197701304883,
+          "lowest_windows": [
+            {
+              "start_load_second": 490,
+              "duration_seconds": 1,
+              "device_gb_s": 0.0,
+              "process_cpu_equivalents": 1.3799056348634622,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 491,
+              "duration_seconds": 1,
+              "device_gb_s": 9.585e-07,
+              "process_cpu_equivalents": 1.3601021034010046,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 492,
+              "duration_seconds": 1,
+              "device_gb_s": 0.006042068,
+              "process_cpu_equivalents": 1.6307028892497328,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 489,
+              "duration_seconds": 1,
+              "device_gb_s": 0.294973969,
+              "process_cpu_equivalents": 1.2301570483286923,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1485,
+              "duration_seconds": 1,
+              "device_gb_s": 0.55663816175,
+              "process_cpu_equivalents": 8.991153365645005,
+              "flsort_cpu_equivalents": 2.3974550547886793
+            },
+            {
+              "start_load_second": 488,
+              "duration_seconds": 1,
+              "device_gb_s": 0.63726791425,
+              "process_cpu_equivalents": 28.09440526237813,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1487,
+              "duration_seconds": 1,
+              "device_gb_s": 0.638810268,
+              "process_cpu_equivalents": 6.849673612789047,
+              "flsort_cpu_equivalents": 1.9449022000726472
+            },
+            {
+              "start_load_second": 289,
+              "duration_seconds": 1,
+              "device_gb_s": 0.72785523025,
+              "process_cpu_equivalents": 18.08858888793293,
+              "flsort_cpu_equivalents": 3.093622261272799
+            },
+            {
+              "start_load_second": 1488,
+              "duration_seconds": 1,
+              "device_gb_s": 1.46227104175,
+              "process_cpu_equivalents": 5.26053114221213,
+              "flsort_cpu_equivalents": 1.2317111697811924
+            },
+            {
+              "start_load_second": 365,
+              "duration_seconds": 1,
+              "device_gb_s": 1.78046730875,
+              "process_cpu_equivalents": 12.802532225073264,
+              "flsort_cpu_equivalents": 0.8239725299663405
+            }
+          ],
+          "low_1_to_3_gb_s_windows": [
+            {
+              "start_load_second": 24,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8268521325,
+              "process_cpu_equivalents": 23.692312339693558,
+              "flsort_cpu_equivalents": 5.2730183604082015
+            },
+            {
+              "start_load_second": 26,
+              "duration_seconds": 1,
+              "device_gb_s": 2.47183628425,
+              "process_cpu_equivalents": 22.519723860038084,
+              "flsort_cpu_equivalents": 5.3230176127162
+            },
+            {
+              "start_load_second": 27,
+              "duration_seconds": 1,
+              "device_gb_s": 2.48067015225,
+              "process_cpu_equivalents": 23.96331938209437,
+              "flsort_cpu_equivalents": 5.441503522210496
+            },
+            {
+              "start_load_second": 32,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9207603295,
+              "process_cpu_equivalents": 23.6180893082917,
+              "flsort_cpu_equivalents": 5.291231014442843
+            },
+            {
+              "start_load_second": 34,
+              "duration_seconds": 1,
+              "device_gb_s": 2.4147242995,
+              "process_cpu_equivalents": 23.24787152061299,
+              "flsort_cpu_equivalents": 5.286409145265338
+            },
+            {
+              "start_load_second": 35,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5438844715,
+              "process_cpu_equivalents": 23.33538041032432,
+              "flsort_cpu_equivalents": 5.273128959690325
+            },
+            {
+              "start_load_second": 41,
+              "duration_seconds": 1,
+              "device_gb_s": 2.57374098675,
+              "process_cpu_equivalents": 25.04888810534908,
+              "flsort_cpu_equivalents": 5.383081634518902
+            },
+            {
+              "start_load_second": 42,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9899044495,
+              "process_cpu_equivalents": 23.301402608210992,
+              "flsort_cpu_equivalents": 5.34643337446127
+            },
+            {
+              "start_load_second": 43,
+              "duration_seconds": 1,
+              "device_gb_s": 2.98032540325,
+              "process_cpu_equivalents": 22.520768509020854,
+              "flsort_cpu_equivalents": 5.468891635202141
+            },
+            {
+              "start_load_second": 59,
+              "duration_seconds": 1,
+              "device_gb_s": 2.457091775,
+              "process_cpu_equivalents": 23.911976549784185,
+              "flsort_cpu_equivalents": 5.156618157981569
+            },
+            {
+              "start_load_second": 60,
+              "duration_seconds": 1,
+              "device_gb_s": 2.32473304325,
+              "process_cpu_equivalents": 21.353783739439905,
+              "flsort_cpu_equivalents": 4.72701944609625
+            },
+            {
+              "start_load_second": 67,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7169258985,
+              "process_cpu_equivalents": 25.12473444021316,
+              "flsort_cpu_equivalents": 5.099324959103626
+            },
+            {
+              "start_load_second": 68,
+              "duration_seconds": 1,
+              "device_gb_s": 2.48509675675,
+              "process_cpu_equivalents": 23.73379579973016,
+              "flsort_cpu_equivalents": 5.349974571821576
+            },
+            {
+              "start_load_second": 69,
+              "duration_seconds": 1,
+              "device_gb_s": 2.42793663325,
+              "process_cpu_equivalents": 22.743940516377506,
+              "flsort_cpu_equivalents": 5.435965877749084
+            },
+            {
+              "start_load_second": 75,
+              "duration_seconds": 1,
+              "device_gb_s": 2.74893799625,
+              "process_cpu_equivalents": 25.040029589003325,
+              "flsort_cpu_equivalents": 4.973039768481044
+            },
+            {
+              "start_load_second": 97,
+              "duration_seconds": 1,
+              "device_gb_s": 2.443991765,
+              "process_cpu_equivalents": 23.535166214235687,
+              "flsort_cpu_equivalents": 5.391328139716336
+            },
+            {
+              "start_load_second": 105,
+              "duration_seconds": 1,
+              "device_gb_s": 2.3616328495,
+              "process_cpu_equivalents": 22.848237347471695,
+              "flsort_cpu_equivalents": 5.036548939864247
+            },
+            {
+              "start_load_second": 106,
+              "duration_seconds": 1,
+              "device_gb_s": 2.50182784125,
+              "process_cpu_equivalents": 25.049631350480013,
+              "flsort_cpu_equivalents": 5.325551268854383
+            },
+            {
+              "start_load_second": 111,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5813109675,
+              "process_cpu_equivalents": 23.161715405472478,
+              "flsort_cpu_equivalents": 5.092742976377906
+            },
+            {
+              "start_load_second": 113,
+              "duration_seconds": 1,
+              "device_gb_s": 2.45659106325,
+              "process_cpu_equivalents": 24.180630138015204,
+              "flsort_cpu_equivalents": 5.497091148835409
+            },
+            {
+              "start_load_second": 114,
+              "duration_seconds": 1,
+              "device_gb_s": 2.19221189,
+              "process_cpu_equivalents": 20.9827503895699,
+              "flsort_cpu_equivalents": 3.571203777194796
+            },
+            {
+              "start_load_second": 149,
+              "duration_seconds": 1,
+              "device_gb_s": 2.568454189,
+              "process_cpu_equivalents": 22.94853781832626,
+              "flsort_cpu_equivalents": 4.4274569842498295
+            },
+            {
+              "start_load_second": 151,
+              "duration_seconds": 1,
+              "device_gb_s": 2.4640808535,
+              "process_cpu_equivalents": 23.09630157602851,
+              "flsort_cpu_equivalents": 5.276578669529158
+            },
+            {
+              "start_load_second": 158,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7153604625,
+              "process_cpu_equivalents": 23.8986328031242,
+              "flsort_cpu_equivalents": 5.3709133825208255
+            },
+            {
+              "start_load_second": 159,
+              "duration_seconds": 1,
+              "device_gb_s": 2.483722204,
+              "process_cpu_equivalents": 23.858700206446883,
+              "flsort_cpu_equivalents": 5.2339974182555125
+            },
+            {
+              "start_load_second": 160,
+              "duration_seconds": 1,
+              "device_gb_s": 2.395400185,
+              "process_cpu_equivalents": 21.970707953392775,
+              "flsort_cpu_equivalents": 5.19398167626764
+            },
+            {
+              "start_load_second": 165,
+              "duration_seconds": 1,
+              "device_gb_s": 2.88857788825,
+              "process_cpu_equivalents": 22.827089729189538,
+              "flsort_cpu_equivalents": 5.242253882535806
+            },
+            {
+              "start_load_second": 167,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5606782705,
+              "process_cpu_equivalents": 23.833703423730185,
+              "flsort_cpu_equivalents": 4.836252841292321
+            },
+            {
+              "start_load_second": 168,
+              "duration_seconds": 1,
+              "device_gb_s": 2.4424089395,
+              "process_cpu_equivalents": 22.55524615036029,
+              "flsort_cpu_equivalents": 5.1400758745679695
+            },
+            {
+              "start_load_second": 259,
+              "duration_seconds": 1,
+              "device_gb_s": 2.48097782875,
+              "process_cpu_equivalents": 23.39261346771218,
+              "flsort_cpu_equivalents": 5.153196522755593
+            },
+            {
+              "start_load_second": 276,
+              "duration_seconds": 1,
+              "device_gb_s": 2.67210683675,
+              "process_cpu_equivalents": 14.970081041217782,
+              "flsort_cpu_equivalents": 0.2636518306716198
+            },
+            {
+              "start_load_second": 279,
+              "duration_seconds": 1,
+              "device_gb_s": 2.91247133,
+              "process_cpu_equivalents": 23.36538254441257,
+              "flsort_cpu_equivalents": 5.164775038109497
+            },
+            {
+              "start_load_second": 280,
+              "duration_seconds": 1,
+              "device_gb_s": 2.64469828575,
+              "process_cpu_equivalents": 23.21699008216183,
+              "flsort_cpu_equivalents": 4.967820823319698
+            },
+            {
+              "start_load_second": 287,
+              "duration_seconds": 1,
+              "device_gb_s": 2.522325751,
+              "process_cpu_equivalents": 23.873644696309384,
+              "flsort_cpu_equivalents": 4.947094557283776
+            },
+            {
+              "start_load_second": 293,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7526431935,
+              "process_cpu_equivalents": 16.684282693530804,
+              "flsort_cpu_equivalents": 1.9100796071236346
+            },
+            {
+              "start_load_second": 295,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8211961455,
+              "process_cpu_equivalents": 22.953046137447018,
+              "flsort_cpu_equivalents": 4.572316545426702
+            },
+            {
+              "start_load_second": 298,
+              "duration_seconds": 1,
+              "device_gb_s": 2.853066762,
+              "process_cpu_equivalents": 23.257034820178887,
+              "flsort_cpu_equivalents": 5.502174393955897
+            },
+            {
+              "start_load_second": 305,
+              "duration_seconds": 1,
+              "device_gb_s": 2.39308771225,
+              "process_cpu_equivalents": 23.076874102527654,
+              "flsort_cpu_equivalents": 4.8542728915856515
+            },
+            {
+              "start_load_second": 306,
+              "duration_seconds": 1,
+              "device_gb_s": 2.46136757725,
+              "process_cpu_equivalents": 22.561973443803254,
+              "flsort_cpu_equivalents": 5.214552169889203
+            },
+            {
+              "start_load_second": 311,
+              "duration_seconds": 1,
+              "device_gb_s": 2.4134018745,
+              "process_cpu_equivalents": 22.539504097202553,
+              "flsort_cpu_equivalents": 5.0405500579838645
+            },
+            {
+              "start_load_second": 314,
+              "duration_seconds": 1,
+              "device_gb_s": 2.4319347205,
+              "process_cpu_equivalents": 22.89710265985559,
+              "flsort_cpu_equivalents": 5.249481737105043
+            },
+            {
+              "start_load_second": 318,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7042716935,
+              "process_cpu_equivalents": 19.150023382700056,
+              "flsort_cpu_equivalents": 2.501612282440874
+            },
+            {
+              "start_load_second": 321,
+              "duration_seconds": 1,
+              "device_gb_s": 2.38409183775,
+              "process_cpu_equivalents": 24.21173019669186,
+              "flsort_cpu_equivalents": 5.171041690127822
+            },
+            {
+              "start_load_second": 327,
+              "duration_seconds": 1,
+              "device_gb_s": 2.51359475175,
+              "process_cpu_equivalents": 20.10028065669121,
+              "flsort_cpu_equivalents": 4.405849828212013
+            },
+            {
+              "start_load_second": 328,
+              "duration_seconds": 1,
+              "device_gb_s": 2.84821716525,
+              "process_cpu_equivalents": 22.39073179463412,
+              "flsort_cpu_equivalents": 4.7901901567270215
+            },
+            {
+              "start_load_second": 330,
+              "duration_seconds": 1,
+              "device_gb_s": 2.36355999775,
+              "process_cpu_equivalents": 22.13951887897747,
+              "flsort_cpu_equivalents": 4.807220677160103
+            },
+            {
+              "start_load_second": 335,
+              "duration_seconds": 1,
+              "device_gb_s": 2.42953844225,
+              "process_cpu_equivalents": 20.477985131517926,
+              "flsort_cpu_equivalents": 4.538511380894761
+            },
+            {
+              "start_load_second": 336,
+              "duration_seconds": 1,
+              "device_gb_s": 2.456410502,
+              "process_cpu_equivalents": 23.195094798757054,
+              "flsort_cpu_equivalents": 5.1937940975831225
+            },
+            {
+              "start_load_second": 338,
+              "duration_seconds": 1,
+              "device_gb_s": 2.3440386495,
+              "process_cpu_equivalents": 23.534078766701896,
+              "flsort_cpu_equivalents": 4.95377318208898
+            },
+            {
+              "start_load_second": 356,
+              "duration_seconds": 1,
+              "device_gb_s": 1.9465088975,
+              "process_cpu_equivalents": 16.53923924119954,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 357,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9106933465,
+              "process_cpu_equivalents": 17.481518737767146,
+              "flsort_cpu_equivalents": 2.84818667521904
+            },
+            {
+              "start_load_second": 359,
+              "duration_seconds": 1,
+              "device_gb_s": 2.53895074775,
+              "process_cpu_equivalents": 22.48381550549857,
+              "flsort_cpu_equivalents": 4.501786182996284
+            },
+            {
+              "start_load_second": 365,
+              "duration_seconds": 1,
+              "device_gb_s": 1.78046730875,
+              "process_cpu_equivalents": 12.802532225073264,
+              "flsort_cpu_equivalents": 0.8239725299663405
+            },
+            {
+              "start_load_second": 367,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8242869265,
+              "process_cpu_equivalents": 23.6261702069296,
+              "flsort_cpu_equivalents": 5.228687514643525
+            },
+            {
+              "start_load_second": 368,
+              "duration_seconds": 1,
+              "device_gb_s": 2.35901385325,
+              "process_cpu_equivalents": 23.788818250845907,
+              "flsort_cpu_equivalents": 5.13006469330935
+            },
+            {
+              "start_load_second": 371,
+              "duration_seconds": 1,
+              "device_gb_s": 2.76817754175,
+              "process_cpu_equivalents": 23.571075731150813,
+              "flsort_cpu_equivalents": 5.045855377864655
+            },
+            {
+              "start_load_second": 378,
+              "duration_seconds": 1,
+              "device_gb_s": 2.44444355725,
+              "process_cpu_equivalents": 23.259564342094563,
+              "flsort_cpu_equivalents": 5.146763562626802
+            },
+            {
+              "start_load_second": 383,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9920389395,
+              "process_cpu_equivalents": 20.165355393844038,
+              "flsort_cpu_equivalents": 4.615321568224999
+            },
+            {
+              "start_load_second": 384,
+              "duration_seconds": 1,
+              "device_gb_s": 2.367375859,
+              "process_cpu_equivalents": 23.46222262898482,
+              "flsort_cpu_equivalents": 5.023853414486666
+            },
+            {
+              "start_load_second": 386,
+              "duration_seconds": 1,
+              "device_gb_s": 2.52563157475,
+              "process_cpu_equivalents": 22.828651923738107,
+              "flsort_cpu_equivalents": 4.975791672340847
+            },
+            {
+              "start_load_second": 387,
+              "duration_seconds": 1,
+              "device_gb_s": 2.474498187,
+              "process_cpu_equivalents": 23.39604607115143,
+              "flsort_cpu_equivalents": 5.099656271409003
+            },
+            {
+              "start_load_second": 392,
+              "duration_seconds": 1,
+              "device_gb_s": 2.61252943275,
+              "process_cpu_equivalents": 23.592565426966758,
+              "flsort_cpu_equivalents": 4.635400121806924
+            },
+            {
+              "start_load_second": 569,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9772372845,
+              "process_cpu_equivalents": 13.388225849537776,
+              "flsort_cpu_equivalents": 0.00011603455095610116
+            },
+            {
+              "start_load_second": 610,
+              "duration_seconds": 1,
+              "device_gb_s": 2.71225032425,
+              "process_cpu_equivalents": 23.609134829743198,
+              "flsort_cpu_equivalents": 3.2298938952119443
+            },
+            {
+              "start_load_second": 612,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8580314065,
+              "process_cpu_equivalents": 24.751635420190723,
+              "flsort_cpu_equivalents": 3.346724693387614
+            },
+            {
+              "start_load_second": 620,
+              "duration_seconds": 1,
+              "device_gb_s": 2.86298902825,
+              "process_cpu_equivalents": 24.40941269368159,
+              "flsort_cpu_equivalents": 3.487214209115109
+            },
+            {
+              "start_load_second": 671,
+              "duration_seconds": 1,
+              "device_gb_s": 2.69870147575,
+              "process_cpu_equivalents": 22.213421053616912,
+              "flsort_cpu_equivalents": 3.099416118548561
+            },
+            {
+              "start_load_second": 704,
+              "duration_seconds": 1,
+              "device_gb_s": 2.57602459025,
+              "process_cpu_equivalents": 13.10329623722646,
+              "flsort_cpu_equivalents": 0.2182603814203503
+            },
+            {
+              "start_load_second": 781,
+              "duration_seconds": 1,
+              "device_gb_s": 2.70853668625,
+              "process_cpu_equivalents": 27.12734363671916,
+              "flsort_cpu_equivalents": 0.4219431625242578
+            },
+            {
+              "start_load_second": 795,
+              "duration_seconds": 1,
+              "device_gb_s": 2.95900583675,
+              "process_cpu_equivalents": 24.180699372174786,
+              "flsort_cpu_equivalents": 3.4679912037679514
+            },
+            {
+              "start_load_second": 808,
+              "duration_seconds": 1,
+              "device_gb_s": 2.84380296175,
+              "process_cpu_equivalents": 23.640880704202573,
+              "flsort_cpu_equivalents": 3.245138576276304
+            },
+            {
+              "start_load_second": 837,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8537725015,
+              "process_cpu_equivalents": 24.80796432482748,
+              "flsort_cpu_equivalents": 3.4616949641022075
+            },
+            {
+              "start_load_second": 862,
+              "duration_seconds": 1,
+              "device_gb_s": 2.884853905,
+              "process_cpu_equivalents": 23.410326051100128,
+              "flsort_cpu_equivalents": 3.191161920110062
+            },
+            {
+              "start_load_second": 870,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8829976665,
+              "process_cpu_equivalents": 24.889789586646657,
+              "flsort_cpu_equivalents": 3.3427441625008214
+            },
+            {
+              "start_load_second": 906,
+              "duration_seconds": 1,
+              "device_gb_s": 2.99057106875,
+              "process_cpu_equivalents": 23.968309648374998,
+              "flsort_cpu_equivalents": 3.199620841485739
+            },
+            {
+              "start_load_second": 938,
+              "duration_seconds": 1,
+              "device_gb_s": 2.92029895975,
+              "process_cpu_equivalents": 23.73495180531245,
+              "flsort_cpu_equivalents": 3.38372357569051
+            },
+            {
+              "start_load_second": 964,
+              "duration_seconds": 1,
+              "device_gb_s": 2.20139197625,
+              "process_cpu_equivalents": 14.871690441719693,
+              "flsort_cpu_equivalents": 0.0006507423672701407
+            },
+            {
+              "start_load_second": 966,
+              "duration_seconds": 1,
+              "device_gb_s": 2.79990621425,
+              "process_cpu_equivalents": 23.200189049894107,
+              "flsort_cpu_equivalents": 3.247144199547165
+            },
+            {
+              "start_load_second": 986,
+              "duration_seconds": 1,
+              "device_gb_s": 2.827444284,
+              "process_cpu_equivalents": 24.270685767682153,
+              "flsort_cpu_equivalents": 3.3280055316208745
+            },
+            {
+              "start_load_second": 988,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8508190825,
+              "process_cpu_equivalents": 24.50400580128553,
+              "flsort_cpu_equivalents": 3.417731073518098
+            },
+            {
+              "start_load_second": 1007,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9826140885,
+              "process_cpu_equivalents": 22.42154669946467,
+              "flsort_cpu_equivalents": 2.9665944084804323
+            },
+            {
+              "start_load_second": 1184,
+              "duration_seconds": 1,
+              "device_gb_s": 2.040456695,
+              "process_cpu_equivalents": 22.15789887580104,
+              "flsort_cpu_equivalents": 0.00022799216549174162
+            },
+            {
+              "start_load_second": 1185,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5486633585,
+              "process_cpu_equivalents": 12.701831404450786,
+              "flsort_cpu_equivalents": 1.246170115399309
+            },
+            {
+              "start_load_second": 1265,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6656344475,
+              "process_cpu_equivalents": 23.900186735834723,
+              "flsort_cpu_equivalents": 3.073406974656791
+            },
+            {
+              "start_load_second": 1267,
+              "duration_seconds": 1,
+              "device_gb_s": 2.78345984225,
+              "process_cpu_equivalents": 24.892290319810854,
+              "flsort_cpu_equivalents": 3.318035503648389
+            },
+            {
+              "start_load_second": 1293,
+              "duration_seconds": 1,
+              "device_gb_s": 2.89979235225,
+              "process_cpu_equivalents": 24.066975796777115,
+              "flsort_cpu_equivalents": 3.188188874501975
+            },
+            {
+              "start_load_second": 1294,
+              "duration_seconds": 1,
+              "device_gb_s": 2.999940054,
+              "process_cpu_equivalents": 23.74327155114952,
+              "flsort_cpu_equivalents": 3.198665346953476
+            },
+            {
+              "start_load_second": 1302,
+              "duration_seconds": 1,
+              "device_gb_s": 2.77101286025,
+              "process_cpu_equivalents": 22.752510710506613,
+              "flsort_cpu_equivalents": 3.2500112330358206
+            },
+            {
+              "start_load_second": 1307,
+              "duration_seconds": 1,
+              "device_gb_s": 2.73473186325,
+              "process_cpu_equivalents": 23.747024843109102,
+              "flsort_cpu_equivalents": 3.1927316636529213
+            },
+            {
+              "start_load_second": 1309,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8309430235,
+              "process_cpu_equivalents": 23.544992374150752,
+              "flsort_cpu_equivalents": 3.3709780270996816
+            },
+            {
+              "start_load_second": 1314,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6838489015,
+              "process_cpu_equivalents": 23.25927649627556,
+              "flsort_cpu_equivalents": 3.074625747761729
+            },
+            {
+              "start_load_second": 1328,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7301023495,
+              "process_cpu_equivalents": 24.038674422565236,
+              "flsort_cpu_equivalents": 3.208368982200227
+            },
+            {
+              "start_load_second": 1335,
+              "duration_seconds": 1,
+              "device_gb_s": 2.818564954,
+              "process_cpu_equivalents": 23.590890723939083,
+              "flsort_cpu_equivalents": 3.4015202305458843
+            },
+            {
+              "start_load_second": 1337,
+              "duration_seconds": 1,
+              "device_gb_s": 2.912813676,
+              "process_cpu_equivalents": 24.043697664888896,
+              "flsort_cpu_equivalents": 3.1613237652804855
+            },
+            {
+              "start_load_second": 1356,
+              "duration_seconds": 1,
+              "device_gb_s": 2.67561425825,
+              "process_cpu_equivalents": 21.529315886524273,
+              "flsort_cpu_equivalents": 2.7062657001192747
+            },
+            {
+              "start_load_second": 1370,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7037800775,
+              "process_cpu_equivalents": 23.7905824440968,
+              "flsort_cpu_equivalents": 3.2608367439020185
+            },
+            {
+              "start_load_second": 1373,
+              "duration_seconds": 1,
+              "device_gb_s": 2.980741693,
+              "process_cpu_equivalents": 23.469648791713553,
+              "flsort_cpu_equivalents": 3.0920833248937925
+            },
+            {
+              "start_load_second": 1387,
+              "duration_seconds": 1,
+              "device_gb_s": 2.736690413,
+              "process_cpu_equivalents": 24.356775201951677,
+              "flsort_cpu_equivalents": 3.507162139606862
+            },
+            {
+              "start_load_second": 1391,
+              "duration_seconds": 1,
+              "device_gb_s": 2.753476929,
+              "process_cpu_equivalents": 22.48742339042292,
+              "flsort_cpu_equivalents": 3.220700508968548
+            },
+            {
+              "start_load_second": 1399,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6458180415,
+              "process_cpu_equivalents": 22.708685357083596,
+              "flsort_cpu_equivalents": 3.227044203298192
+            },
+            {
+              "start_load_second": 1401,
+              "duration_seconds": 1,
+              "device_gb_s": 2.68968284125,
+              "process_cpu_equivalents": 24.63955895487743,
+              "flsort_cpu_equivalents": 3.5993124792967137
+            },
+            {
+              "start_load_second": 1402,
+              "duration_seconds": 1,
+              "device_gb_s": 2.7643875695,
+              "process_cpu_equivalents": 22.439130457114516,
+              "flsort_cpu_equivalents": 3.3952495986313806
+            },
+            {
+              "start_load_second": 1408,
+              "duration_seconds": 1,
+              "device_gb_s": 2.4982180015,
+              "process_cpu_equivalents": 22.36985124271814,
+              "flsort_cpu_equivalents": 2.956651275696913
+            },
+            {
+              "start_load_second": 1409,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6801494915,
+              "process_cpu_equivalents": 22.70045289299378,
+              "flsort_cpu_equivalents": 3.359590361475057
+            },
+            {
+              "start_load_second": 1428,
+              "duration_seconds": 1,
+              "device_gb_s": 1.9605224805,
+              "process_cpu_equivalents": 12.27754224315504,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1431,
+              "duration_seconds": 1,
+              "device_gb_s": 2.982427886,
+              "process_cpu_equivalents": 24.249773216102767,
+              "flsort_cpu_equivalents": 3.326654406727812
+            },
+            {
+              "start_load_second": 1436,
+              "duration_seconds": 1,
+              "device_gb_s": 2.619414743,
+              "process_cpu_equivalents": 23.02966298075262,
+              "flsort_cpu_equivalents": 3.524904220836106
+            },
+            {
+              "start_load_second": 1437,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6005115725,
+              "process_cpu_equivalents": 21.210440751514398,
+              "flsort_cpu_equivalents": 3.2551034448574683
+            },
+            {
+              "start_load_second": 1446,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9738559365,
+              "process_cpu_equivalents": 25.07923421714804,
+              "flsort_cpu_equivalents": 3.30820384542767
+            },
+            {
+              "start_load_second": 1452,
+              "duration_seconds": 1,
+              "device_gb_s": 2.665082159,
+              "process_cpu_equivalents": 22.749617322755512,
+              "flsort_cpu_equivalents": 3.3774688827693353
+            },
+            {
+              "start_load_second": 1453,
+              "duration_seconds": 1,
+              "device_gb_s": 2.79425645525,
+              "process_cpu_equivalents": 21.659966011829965,
+              "flsort_cpu_equivalents": 3.0869622442774016
+            },
+            {
+              "start_load_second": 1459,
+              "duration_seconds": 1,
+              "device_gb_s": 2.78678874025,
+              "process_cpu_equivalents": 22.438602069909393,
+              "flsort_cpu_equivalents": 3.858918483796515
+            },
+            {
+              "start_load_second": 1460,
+              "duration_seconds": 1,
+              "device_gb_s": 2.93424782675,
+              "process_cpu_equivalents": 23.480603073196107,
+              "flsort_cpu_equivalents": 3.322527847503352
+            },
+            {
+              "start_load_second": 1467,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9780281565,
+              "process_cpu_equivalents": 20.63022923768949,
+              "flsort_cpu_equivalents": 2.9102519123857746
+            },
+            {
+              "start_load_second": 1476,
+              "duration_seconds": 1,
+              "device_gb_s": 2.73625884775,
+              "process_cpu_equivalents": 19.08900276860004,
+              "flsort_cpu_equivalents": 2.6141216334422097
+            },
+            {
+              "start_load_second": 1482,
+              "duration_seconds": 1,
+              "device_gb_s": 2.38532830525,
+              "process_cpu_equivalents": 14.39931222708401,
+              "flsort_cpu_equivalents": 2.731139049858484
+            },
+            {
+              "start_load_second": 1483,
+              "duration_seconds": 1,
+              "device_gb_s": 2.046071812,
+              "process_cpu_equivalents": 12.738756824302982,
+              "flsort_cpu_equivalents": 1.9888593031546407
+            },
+            {
+              "start_load_second": 1484,
+              "duration_seconds": 1,
+              "device_gb_s": 2.22154249375,
+              "process_cpu_equivalents": 11.901149425881158,
+              "flsort_cpu_equivalents": 2.686937467066855
+            },
+            {
+              "start_load_second": 1486,
+              "duration_seconds": 1,
+              "device_gb_s": 2.41953658125,
+              "process_cpu_equivalents": 10.439676537287596,
+              "flsort_cpu_equivalents": 1.9891516560360287
+            },
+            {
+              "start_load_second": 1488,
+              "duration_seconds": 1,
+              "device_gb_s": 1.46227104175,
+              "process_cpu_equivalents": 5.26053114221213,
+              "flsort_cpu_equivalents": 1.2317111697811924
+            }
+          ]
+        },
+        "10s": {
+          "resolution_seconds": 10,
+          "unit": "decimal GB/s, physical read plus write sector deltas",
+          "excluded_start_seconds": 20,
+          "excluded_final_seconds": 5,
+          "covered_seconds": 1470,
+          "skipped_windows": 0,
+          "bins": {
+            "[0,1)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[1,2)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[2,3)": {
+              "windows": 1,
+              "seconds": 10,
+              "read_bytes": 9336350500.25,
+              "write_bytes": 13731988820.0,
+              "process_cpu_seconds": 119.23568760085618,
+              "flsort_cpu_seconds": 22.047281299308906,
+              "runqueue_seconds": 8.483121791247868,
+              "mean_process_cpu_equivalents": 11.923568760085619,
+              "mean_flsort_cpu_equivalents": 2.2047281299308907
+            },
+            "[3,4)": {
+              "windows": 22,
+              "seconds": 220,
+              "read_bytes": 331570368944.25,
+              "write_bytes": 486284986748.5,
+              "process_cpu_seconds": 4993.565665967471,
+              "flsort_cpu_seconds": 878.1460373260059,
+              "runqueue_seconds": 1231.4125851625142,
+              "mean_process_cpu_equivalents": 22.698025754397598,
+              "mean_flsort_cpu_equivalents": 3.99157289693639
+            },
+            "[4,5)": {
+              "windows": 59,
+              "seconds": 590,
+              "read_bytes": 1102840491550.75,
+              "write_bytes": 1542059342078.75,
+              "process_cpu_seconds": 12590.552194464426,
+              "flsort_cpu_seconds": 1524.5760679609648,
+              "runqueue_seconds": 2803.377241102529,
+              "mean_process_cpu_equivalents": 21.339918973668517,
+              "mean_flsort_cpu_equivalents": 2.5840272338321437
+            },
+            "[5,6)": {
+              "windows": 14,
+              "seconds": 140,
+              "read_bytes": 351806915188.75,
+              "write_bytes": 410129365179.25,
+              "process_cpu_seconds": 2331.146998037343,
+              "flsort_cpu_seconds": 191.05674480671684,
+              "runqueue_seconds": 333.8636833011129,
+              "mean_process_cpu_equivalents": 16.65104998598102,
+              "mean_flsort_cpu_equivalents": 1.3646910343336918
+            },
+            "[6,infinity)": {
+              "windows": 51,
+              "seconds": 510,
+              "read_bytes": 1593954278778.75,
+              "write_bytes": 1716802595779.5,
+              "process_cpu_seconds": 6704.304930048662,
+              "flsort_cpu_seconds": 283.7879102864444,
+              "runqueue_seconds": 558.5494881702822,
+              "mean_process_cpu_equivalents": 13.145695941271885,
+              "mean_flsort_cpu_equivalents": 0.5564468829145969
+            }
+          },
+          "low_1_to_3_gb_s_seconds": 10,
+          "low_1_to_3_gb_s_process_cpu_seconds": 119.23568760085618,
+          "low_1_to_3_gb_s_flsort_cpu_seconds": 22.047281299308906,
+          "lowest_windows": [
+            {
+              "start_load_second": 1480,
+              "duration_seconds": 10,
+              "device_gb_s": 2.306833932025,
+              "process_cpu_equivalents": 11.923568760085619,
+              "flsort_cpu_equivalents": 2.2047281299308907
+            },
+            {
+              "start_load_second": 360,
+              "duration_seconds": 10,
+              "device_gb_s": 3.270126331625,
+              "process_cpu_equivalents": 21.916880645702168,
+              "flsort_cpu_equivalents": 4.2244537001326306
+            },
+            {
+              "start_load_second": 280,
+              "duration_seconds": 10,
+              "device_gb_s": 3.28495727085,
+              "process_cpu_equivalents": 22.4386076771455,
+              "flsort_cpu_equivalents": 4.431545855340107
+            },
+            {
+              "start_load_second": 60,
+              "duration_seconds": 10,
+              "device_gb_s": 3.439508702675,
+              "process_cpu_equivalents": 23.33305476707642,
+              "flsort_cpu_equivalents": 4.732743152978969
+            },
+            {
+              "start_load_second": 370,
+              "duration_seconds": 10,
+              "device_gb_s": 3.441306896475,
+              "process_cpu_equivalents": 22.457127952788323,
+              "flsort_cpu_equivalents": 4.38171841147132
+            },
+            {
+              "start_load_second": 310,
+              "duration_seconds": 10,
+              "device_gb_s": 3.473856638025,
+              "process_cpu_equivalents": 22.91386276054491,
+              "flsort_cpu_equivalents": 4.578518652932212
+            },
+            {
+              "start_load_second": 320,
+              "duration_seconds": 10,
+              "device_gb_s": 3.53225246385,
+              "process_cpu_equivalents": 23.290176248460465,
+              "flsort_cpu_equivalents": 4.765867105289885
+            },
+            {
+              "start_load_second": 330,
+              "duration_seconds": 10,
+              "device_gb_s": 3.588044846725,
+              "process_cpu_equivalents": 23.164850389366347,
+              "flsort_cpu_equivalents": 4.639939841963292
+            },
+            {
+              "start_load_second": 290,
+              "duration_seconds": 10,
+              "device_gb_s": 3.6396150016999997,
+              "process_cpu_equivalents": 23.317975807931088,
+              "flsort_cpu_equivalents": 4.561856308429048
+            },
+            {
+              "start_load_second": 150,
+              "duration_seconds": 10,
+              "device_gb_s": 3.6534967583,
+              "process_cpu_equivalents": 23.50564775357384,
+              "flsort_cpu_equivalents": 4.6541896836397765
+            }
+          ],
+          "low_1_to_3_gb_s_windows": [
+            {
+              "start_load_second": 1480,
+              "duration_seconds": 10,
+              "device_gb_s": 2.306833932025,
+              "process_cpu_equivalents": 11.923568760085619,
+              "flsort_cpu_equivalents": 2.2047281299308907
+            }
+          ]
+        }
+      },
+      "sampling": {
+        "first_resource_utc_offset_seconds": 0.0,
+        "median_interval_seconds": 1.0000000272411853,
+        "min_interval_seconds": 0.9941008659079671,
+        "max_interval_seconds": 1.0059529929421842
+      },
+      "parsing": {
+        "incomplete_phase_lines": 0,
+        "malformed_resource_lines": 0,
+        "negative_task_deltas": 0
+      }
+    },
+    "v32_fast": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+      "native_load_runtime_seconds": 1409.37,
+      "operations": 5000000000,
+      "load_ops_s": 3547684.4263749053,
+      "resource": {
+        "sample_utc": "2026-10-23T06:34:09+00:00",
+        "sample_offset_seconds": -0.36999988555908203,
+        "process_cpu_seconds": 24319.26,
+        "device_read_gib": 3185.0069427490234,
+        "device_write_gib": 3926.7158203125,
+        "device_counter_monotonic": true,
+        "task_cpu_seconds": {
+          "ycsb_unnamed_including_observer": 8910.422124531999,
+          "axiom-flsort": 2313.3493612889974,
+          "axiom-cmp-io": 161.74619693699992,
+          "axiom-route": 5957.3730111849945,
+          "axiom-part": 5441.158632502008,
+          "axiom-lvload": 3.9292335209999956,
+          "axiom-flush": 524.8064666050019,
+          "axiom-cmpct": 27.312697010999983,
+          "axiom-mtprep": 35.82769975899995,
+          "axiom-cache": 0.12544722199999972,
+          "axiom-smooth": 0.08968638200000016,
+          "axiom-pgwr": 352.88725782100397,
+          "other_including_iou_workers": 156.14833745700034
+        },
+        "task_runqueue_seconds": {
+          "ycsb_unnamed_including_observer": 418.1986901169979,
+          "axiom-flsort": 227.39529805099983,
+          "axiom-cmp-io": 84.88376639599981,
+          "axiom-route": 694.7288995879996,
+          "axiom-part": 498.50403154999736,
+          "axiom-lvload": 5.702420549999994,
+          "axiom-flush": 136.6775474919998,
+          "axiom-cmpct": 12.077869944999946,
+          "axiom-mtprep": 2.4692844250000037,
+          "axiom-cache": 0.6306081099999994,
+          "axiom-smooth": 0.1635595819999999,
+          "axiom-pgwr": 2091.8070265940046,
+          "other_including_iou_workers": 55.51163634599996
+        },
+        "task_cpu_coverage_fraction": 0.9821506144604321
+      },
+      "physical_device_bytes": {
+        "read": 3419875164160,
+        "write": 4216279007232
+      },
+      "process_cpu_ns_per_insert": 4863.852,
+      "flsort_cpu_seconds": 2313.3493612889974,
+      "completed_flushes": {
+        "completed_logged_flushes": 8479,
+        "records": 4989672808,
+        "producer_cpu_valid_flushes": 8479,
+        "producer_cpu_valid_records": 4989672808,
+        "producer_cpu_seconds": 1301.43488894,
+        "producer_cpu_ns_per_record": 260.825697198701,
+        "witness_wait_seconds": 745.487152256,
+        "witness_wait_ns_per_record": 149.40601938082028,
+        "page_acquire_seconds": 745.100770136,
+        "page_drain_seconds": 46.026511575,
+        "queue_fields": "UNAVAILABLE",
+        "queue_logged_flushes": 0,
+        "queue_wait_ns": null,
+        "queue_wait_max_ns": null,
+        "queue_wait_mean_ns_per_lane": null,
+        "incomplete_interleaved_flush_lines": 0,
+        "excluded_interleaved_flush_prefixes": 15
+      },
+      "completed_phases": {
+        "flush.sort": {
+          "completed_intervals": 8490,
+          "union_seconds": 339.47534251213074,
+          "summed_seconds": 355.8541922569275
+        },
+        "flush.prepare": {
+          "completed_intervals": 8486,
+          "union_seconds": 128.11448073387146,
+          "summed_seconds": 128.97663736343384
+        },
+        "flush.produce": {
+          "completed_intervals": 8494,
+          "union_seconds": 637.8658215999603,
+          "summed_seconds": 917.6190981864929
+        },
+        "flush.route": {
+          "completed_intervals": 8487,
+          "union_seconds": 222.87336421012878,
+          "summed_seconds": 248.3031063079834
+        },
+        "flush.commit": {
+          "completed_intervals": 8494,
+          "union_seconds": 71.54777526855469,
+          "summed_seconds": 76.00330758094788
+        },
+        "merge.producers.complete": {
+          "completed_intervals": 1088,
+          "union_seconds": 1167.8054432868958,
+          "summed_seconds": 1473.447084903717
+        },
+        "route.drain.complete": {
+          "completed_intervals": 1088,
+          "union_seconds": 146.0496461391449,
+          "summed_seconds": 147.86537075042725
+        },
+        "merge-retire-delete": {
+          "completed_intervals": 1088,
+          "union_seconds": 39.41877007484436,
+          "summed_seconds": 39.41877007484436
+        }
+      },
+      "maximum_completed_merge_phases": {
+        "merge.producers.complete": {
+          "completed_intervals": 1088,
+          "maximum_seconds": 146.2152099609375,
+          "largest_intervals": [
+            {
+              "seconds": 146.2152099609375,
+              "begin_load_second": 965.994225025177,
+              "end_load_second": 1112.2094349861145,
+              "begin_utc": "2026-10-23T06:26:45.994225+00:00",
+              "end_utc": "2026-10-23T06:29:12.209435+00:00"
+            },
+            {
+              "seconds": 71.50648808479309,
+              "begin_load_second": 640.8821239471436,
+              "end_load_second": 712.3886120319366,
+              "begin_utc": "2026-10-23T06:21:20.882124+00:00",
+              "end_utc": "2026-10-23T06:22:32.388612+00:00"
+            },
+            {
+              "seconds": 70.60651803016663,
+              "begin_load_second": 355.95070004463196,
+              "end_load_second": 426.5572180747986,
+              "begin_utc": "2026-10-23T06:16:35.950700+00:00",
+              "end_utc": "2026-10-23T06:17:46.557218+00:00"
+            },
+            {
+              "seconds": 70.21739411354065,
+              "begin_load_second": 1117.2795310020447,
+              "end_load_second": 1187.4969251155853,
+              "begin_utc": "2026-10-23T06:29:17.279531+00:00",
+              "end_utc": "2026-10-23T06:30:27.496925+00:00"
+            },
+            {
+              "seconds": 18.58643913269043,
+              "begin_load_second": 95.32299494743347,
+              "end_load_second": 113.9094340801239,
+              "begin_utc": "2026-10-23T06:12:15.322995+00:00",
+              "end_utc": "2026-10-23T06:12:33.909434+00:00"
+            }
+          ]
+        },
+        "route.drain.complete": {
+          "completed_intervals": 1088,
+          "maximum_seconds": 2.780038833618164,
+          "largest_intervals": [
+            {
+              "seconds": 2.780038833618164,
+              "begin_load_second": 712.3886210918427,
+              "end_load_second": 715.1686599254608,
+              "begin_utc": "2026-10-23T06:22:32.388621+00:00",
+              "end_utc": "2026-10-23T06:22:35.168660+00:00"
+            },
+            {
+              "seconds": 1.8593440055847168,
+              "begin_load_second": 1112.2094480991364,
+              "end_load_second": 1114.068792104721,
+              "begin_utc": "2026-10-23T06:29:12.209448+00:00",
+              "end_utc": "2026-10-23T06:29:14.068792+00:00"
+            },
+            {
+              "seconds": 1.345149040222168,
+              "begin_load_second": 1187.496934890747,
+              "end_load_second": 1188.8420839309692,
+              "begin_utc": "2026-10-23T06:30:27.496935+00:00",
+              "end_utc": "2026-10-23T06:30:28.842084+00:00"
+            },
+            {
+              "seconds": 1.1389400959014893,
+              "begin_load_second": 426.5572249889374,
+              "end_load_second": 427.69616508483887,
+              "begin_utc": "2026-10-23T06:17:46.557225+00:00",
+              "end_utc": "2026-10-23T06:17:47.696165+00:00"
+            },
+            {
+              "seconds": 0.9617869853973389,
+              "begin_load_second": 638.2056450843811,
+              "end_load_second": 639.1674320697784,
+              "begin_utc": "2026-10-23T06:21:18.205645+00:00",
+              "end_utc": "2026-10-23T06:21:19.167432+00:00"
+            }
+          ]
+        },
+        "merge-retire-delete": {
+          "completed_intervals": 1088,
+          "maximum_seconds": 3.2803878784179688,
+          "largest_intervals": [
+            {
+              "seconds": 3.2803878784179688,
+              "begin_load_second": 428.1039400100708,
+              "end_load_second": 431.38432788848877,
+              "begin_utc": "2026-10-23T06:17:48.103940+00:00",
+              "end_utc": "2026-10-23T06:17:51.384328+00:00"
+            },
+            {
+              "seconds": 0.37430500984191895,
+              "begin_load_second": 43.55503988265991,
+              "end_load_second": 43.92934489250183,
+              "begin_utc": "2026-10-23T06:11:23.555040+00:00",
+              "end_utc": "2026-10-23T06:11:23.929345+00:00"
+            },
+            {
+              "seconds": 0.2713038921356201,
+              "begin_load_second": 1085.5594370365143,
+              "end_load_second": 1085.83074092865,
+              "begin_utc": "2026-10-23T06:28:45.559437+00:00",
+              "end_utc": "2026-10-23T06:28:45.830741+00:00"
+            },
+            {
+              "seconds": 0.2589688301086426,
+              "begin_load_second": 1361.5510370731354,
+              "end_load_second": 1361.810005903244,
+              "begin_utc": "2026-10-23T06:33:21.551037+00:00",
+              "end_utc": "2026-10-23T06:33:21.810006+00:00"
+            },
+            {
+              "seconds": 0.2523200511932373,
+              "begin_load_second": 1042.2652459144592,
+              "end_load_second": 1042.5175659656525,
+              "begin_utc": "2026-10-23T06:28:02.265246+00:00",
+              "end_utc": "2026-10-23T06:28:02.517566+00:00"
+            }
+          ]
+        }
+      },
+      "traffic": {
+        "1s": {
+          "resolution_seconds": 1,
+          "unit": "decimal GB/s, physical read plus write sector deltas",
+          "excluded_start_seconds": 20,
+          "excluded_final_seconds": 5,
+          "covered_seconds": 1384,
+          "skipped_windows": 0,
+          "bins": {
+            "[0,1)": {
+              "windows": 6,
+              "seconds": 6,
+              "read_bytes": 884946085.25,
+              "write_bytes": 1108086441.0,
+              "process_cpu_seconds": 40.89816208603588,
+              "flsort_cpu_seconds": 1.7834846225910042,
+              "runqueue_seconds": 0.42561907244248687,
+              "mean_process_cpu_equivalents": 6.816360347672647,
+              "mean_flsort_cpu_equivalents": 0.2972474370985007
+            },
+            "[1,2)": {
+              "windows": 5,
+              "seconds": 5,
+              "read_bytes": 3732868731.5,
+              "write_bytes": 4168036126.5,
+              "process_cpu_seconds": 129.65620560628304,
+              "flsort_cpu_seconds": 7.961055171786484,
+              "runqueue_seconds": 39.71423577470205,
+              "mean_process_cpu_equivalents": 25.93124112125661,
+              "mean_flsort_cpu_equivalents": 1.5922110343572968
+            },
+            "[2,3)": {
+              "windows": 40,
+              "seconds": 40,
+              "read_bytes": 43686639738.0,
+              "write_bytes": 65381818321.5,
+              "process_cpu_seconds": 732.8439384472058,
+              "flsort_cpu_seconds": 80.42038042728922,
+              "runqueue_seconds": 95.64209375552878,
+              "mean_process_cpu_equivalents": 18.321098461180146,
+              "mean_flsort_cpu_equivalents": 2.0105095106822306
+            },
+            "[3,4)": {
+              "windows": 221,
+              "seconds": 221,
+              "read_bytes": 300128157773.0,
+              "write_bytes": 507641551147.5,
+              "process_cpu_seconds": 4681.233702220612,
+              "flsort_cpu_seconds": 655.0191596355447,
+              "runqueue_seconds": 973.1313110041457,
+              "mean_process_cpu_equivalents": 21.182052951224488,
+              "mean_flsort_cpu_equivalents": 2.963887600160836
+            },
+            "[4,5)": {
+              "windows": 295,
+              "seconds": 295,
+              "read_bytes": 512981501164.25,
+              "write_bytes": 780788458285.0,
+              "process_cpu_seconds": 6298.6000736951855,
+              "flsort_cpu_seconds": 853.1328541621817,
+              "runqueue_seconds": 1464.114645082698,
+              "mean_process_cpu_equivalents": 21.351186690492153,
+              "mean_flsort_cpu_equivalents": 2.891975776820955
+            },
+            "[5,6)": {
+              "windows": 154,
+              "seconds": 154,
+              "read_bytes": 381462339146.0,
+              "write_bytes": 484485045068.5,
+              "process_cpu_seconds": 2877.28819912192,
+              "flsort_cpu_seconds": 293.83510070429986,
+              "runqueue_seconds": 654.3055600118114,
+              "mean_process_cpu_equivalents": 18.683689604687792,
+              "mean_flsort_cpu_equivalents": 1.9080201344435055
+            },
+            "[6,infinity)": {
+              "windows": 663,
+              "seconds": 663,
+              "read_bytes": 2123883941878.75,
+              "write_bytes": 2298580676670.5,
+              "process_cpu_seconds": 9095.206463987834,
+              "flsort_cpu_seconds": 359.51227786454353,
+              "runqueue_seconds": 888.027613657104,
+              "mean_process_cpu_equivalents": 13.718260126678482,
+              "mean_flsort_cpu_equivalents": 0.5422507961757821
+            }
+          },
+          "low_1_to_3_gb_s_seconds": 45,
+          "low_1_to_3_gb_s_process_cpu_seconds": 862.5001440534888,
+          "low_1_to_3_gb_s_flsort_cpu_seconds": 88.3814355990757,
+          "lowest_windows": [
+            {
+              "start_load_second": 428,
+              "duration_seconds": 1,
+              "device_gb_s": 0.0,
+              "process_cpu_equivalents": 1.3800647618882067,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 429,
+              "duration_seconds": 1,
+              "device_gb_s": 6.1274e-05,
+              "process_cpu_equivalents": 1.4100133479005308,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 427,
+              "duration_seconds": 1,
+              "device_gb_s": 0.2473525025,
+              "process_cpu_equivalents": 1.3500912430181415,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 430,
+              "duration_seconds": 1,
+              "device_gb_s": 0.4466324,
+              "process_cpu_equivalents": 1.919649897888121,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 426,
+              "duration_seconds": 1,
+              "device_gb_s": 0.647920305,
+              "process_cpu_equivalents": 26.85796526030026,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1402,
+              "duration_seconds": 1,
+              "device_gb_s": 0.65106604475,
+              "process_cpu_equivalents": 7.98037757504062,
+              "flsort_cpu_equivalents": 1.7834846225910042
+            },
+            {
+              "start_load_second": 1112,
+              "duration_seconds": 1,
+              "device_gb_s": 1.241991745,
+              "process_cpu_equivalents": 30.257656064339244,
+              "flsort_cpu_equivalents": 0.6051026637428549
+            },
+            {
+              "start_load_second": 713,
+              "duration_seconds": 1,
+              "device_gb_s": 1.30339494775,
+              "process_cpu_equivalents": 30.61284801446891,
+              "flsort_cpu_equivalents": 2.1078723592638653
+            },
+            {
+              "start_load_second": 712,
+              "duration_seconds": 1,
+              "device_gb_s": 1.554491017,
+              "process_cpu_equivalents": 29.615321587862127,
+              "flsort_cpu_equivalents": 1.967864456754569
+            },
+            {
+              "start_load_second": 1349,
+              "duration_seconds": 1,
+              "device_gb_s": 1.84544315225,
+              "process_cpu_equivalents": 15.799548492268514,
+              "flsort_cpu_equivalents": 0.00028417215071385726
+            }
+          ],
+          "low_1_to_3_gb_s_windows": [
+            {
+              "start_load_second": 184,
+              "duration_seconds": 1,
+              "device_gb_s": 2.477618807,
+              "process_cpu_equivalents": 13.1209411483851,
+              "flsort_cpu_equivalents": 0.6881463553762615
+            },
+            {
+              "start_load_second": 240,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5250522395,
+              "process_cpu_equivalents": 15.911134078492978,
+              "flsort_cpu_equivalents": 0.00030471922258357154
+            },
+            {
+              "start_load_second": 288,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6331369355,
+              "process_cpu_equivalents": 25.064899422927738,
+              "flsort_cpu_equivalents": 3.789150755640094
+            },
+            {
+              "start_load_second": 289,
+              "duration_seconds": 1,
+              "device_gb_s": 2.740491101,
+              "process_cpu_equivalents": 16.209317182572704,
+              "flsort_cpu_equivalents": 2.6816623128835317
+            },
+            {
+              "start_load_second": 304,
+              "duration_seconds": 1,
+              "device_gb_s": 2.988019369,
+              "process_cpu_equivalents": 15.024083790035547,
+              "flsort_cpu_equivalents": 0.2373368955600199
+            },
+            {
+              "start_load_second": 506,
+              "duration_seconds": 1,
+              "device_gb_s": 2.6007802335,
+              "process_cpu_equivalents": 14.52906084449205,
+              "flsort_cpu_equivalents": 5.467942639825196e-05
+            },
+            {
+              "start_load_second": 541,
+              "duration_seconds": 1,
+              "device_gb_s": 2.91080757375,
+              "process_cpu_equivalents": 23.170200529822978,
+              "flsort_cpu_equivalents": 3.347356238058751
+            },
+            {
+              "start_load_second": 556,
+              "duration_seconds": 1,
+              "device_gb_s": 2.86706104775,
+              "process_cpu_equivalents": 24.197227646136525,
+              "flsort_cpu_equivalents": 3.494178918454736
+            },
+            {
+              "start_load_second": 571,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8833038675,
+              "process_cpu_equivalents": 18.562515401623386,
+              "flsort_cpu_equivalents": 8.522821212864073e-05
+            },
+            {
+              "start_load_second": 578,
+              "duration_seconds": 1,
+              "device_gb_s": 2.55133049675,
+              "process_cpu_equivalents": 13.8535150651187,
+              "flsort_cpu_equivalents": 0.908831282871688
+            },
+            {
+              "start_load_second": 580,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9971281695,
+              "process_cpu_equivalents": 22.63040358516264,
+              "flsort_cpu_equivalents": 3.28769067410758
+            },
+            {
+              "start_load_second": 638,
+              "duration_seconds": 1,
+              "device_gb_s": 2.01980466375,
+              "process_cpu_equivalents": 13.842182746473554,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 712,
+              "duration_seconds": 1,
+              "device_gb_s": 1.554491017,
+              "process_cpu_equivalents": 29.615321587862127,
+              "flsort_cpu_equivalents": 1.967864456754569
+            },
+            {
+              "start_load_second": 713,
+              "duration_seconds": 1,
+              "device_gb_s": 1.30339494775,
+              "process_cpu_equivalents": 30.61284801446891,
+              "flsort_cpu_equivalents": 2.1078723592638653
+            },
+            {
+              "start_load_second": 719,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9701225235,
+              "process_cpu_equivalents": 21.972851401587832,
+              "flsort_cpu_equivalents": 3.275143562445919
+            },
+            {
+              "start_load_second": 747,
+              "duration_seconds": 1,
+              "device_gb_s": 2.74366221725,
+              "process_cpu_equivalents": 24.479197643939187,
+              "flsort_cpu_equivalents": 3.618164860237357
+            },
+            {
+              "start_load_second": 763,
+              "duration_seconds": 1,
+              "device_gb_s": 2.3835620635,
+              "process_cpu_equivalents": 11.2812417139412,
+              "flsort_cpu_equivalents": 0.0003208835757959605
+            },
+            {
+              "start_load_second": 765,
+              "duration_seconds": 1,
+              "device_gb_s": 2.96426526125,
+              "process_cpu_equivalents": 23.010240208115647,
+              "flsort_cpu_equivalents": 3.3422393762282354
+            },
+            {
+              "start_load_second": 829,
+              "duration_seconds": 1,
+              "device_gb_s": 2.42538228125,
+              "process_cpu_equivalents": 14.179287199764076,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 830,
+              "duration_seconds": 1,
+              "device_gb_s": 2.98351684125,
+              "process_cpu_equivalents": 17.464483058520273,
+              "flsort_cpu_equivalents": 2.2937044859331763
+            },
+            {
+              "start_load_second": 844,
+              "duration_seconds": 1,
+              "device_gb_s": 2.88509056225,
+              "process_cpu_equivalents": 22.752008455334362,
+              "flsort_cpu_equivalents": 3.4954993488324817
+            },
+            {
+              "start_load_second": 845,
+              "duration_seconds": 1,
+              "device_gb_s": 2.8763184155,
+              "process_cpu_equivalents": 20.73894797883986,
+              "flsort_cpu_equivalents": 3.151582805586031
+            },
+            {
+              "start_load_second": 859,
+              "duration_seconds": 1,
+              "device_gb_s": 2.766889262,
+              "process_cpu_equivalents": 22.3022320824457,
+              "flsort_cpu_equivalents": 3.338803212656785
+            },
+            {
+              "start_load_second": 881,
+              "duration_seconds": 1,
+              "device_gb_s": 2.77678295625,
+              "process_cpu_equivalents": 22.659307826081204,
+              "flsort_cpu_equivalents": 3.170902475942057
+            },
+            {
+              "start_load_second": 897,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5345487655,
+              "process_cpu_equivalents": 11.657174865656998,
+              "flsort_cpu_equivalents": 0.2271215730838776
+            },
+            {
+              "start_load_second": 906,
+              "duration_seconds": 1,
+              "device_gb_s": 2.95112861525,
+              "process_cpu_equivalents": 23.199854944521576,
+              "flsort_cpu_equivalents": 3.486742739997453
+            },
+            {
+              "start_load_second": 945,
+              "duration_seconds": 1,
+              "device_gb_s": 2.99744833675,
+              "process_cpu_equivalents": 23.51007718571418,
+              "flsort_cpu_equivalents": 3.4877489200873697
+            },
+            {
+              "start_load_second": 963,
+              "duration_seconds": 1,
+              "device_gb_s": 2.41922048625,
+              "process_cpu_equivalents": 24.92388123631099,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1112,
+              "duration_seconds": 1,
+              "device_gb_s": 1.241991745,
+              "process_cpu_equivalents": 30.257656064339244,
+              "flsort_cpu_equivalents": 0.6051026637428549
+            },
+            {
+              "start_load_second": 1187,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5251823355,
+              "process_cpu_equivalents": 28.61771297573432,
+              "flsort_cpu_equivalents": 0.6494047319265519
+            },
+            {
+              "start_load_second": 1215,
+              "duration_seconds": 1,
+              "device_gb_s": 2.46801684925,
+              "process_cpu_equivalents": 11.743946866710758,
+              "flsort_cpu_equivalents": 0.14162535422269684
+            },
+            {
+              "start_load_second": 1242,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9083741985,
+              "process_cpu_equivalents": 13.207234024357604,
+              "flsort_cpu_equivalents": 1.5785306031734763
+            },
+            {
+              "start_load_second": 1257,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9895940625,
+              "process_cpu_equivalents": 23.770688354758022,
+              "flsort_cpu_equivalents": 3.687027408918766
+            },
+            {
+              "start_load_second": 1266,
+              "duration_seconds": 1,
+              "device_gb_s": 1.955583996,
+              "process_cpu_equivalents": 23.370831447344244,
+              "flsort_cpu_equivalents": 3.2799315198744807
+            },
+            {
+              "start_load_second": 1310,
+              "duration_seconds": 1,
+              "device_gb_s": 2.99311919075,
+              "process_cpu_equivalents": 23.100907368319895,
+              "flsort_cpu_equivalents": 3.632976818827956
+            },
+            {
+              "start_load_second": 1312,
+              "duration_seconds": 1,
+              "device_gb_s": 2.9451980155,
+              "process_cpu_equivalents": 20.93907580205996,
+              "flsort_cpu_equivalents": 3.1541593236756853
+            },
+            {
+              "start_load_second": 1322,
+              "duration_seconds": 1,
+              "device_gb_s": 2.98430717575,
+              "process_cpu_equivalents": 15.109450172469224,
+              "flsort_cpu_equivalents": 1.4005543429771024
+            },
+            {
+              "start_load_second": 1331,
+              "duration_seconds": 1,
+              "device_gb_s": 2.77114936225,
+              "process_cpu_equivalents": 21.849328171883826,
+              "flsort_cpu_equivalents": 3.2466930966456857
+            },
+            {
+              "start_load_second": 1349,
+              "duration_seconds": 1,
+              "device_gb_s": 1.84544315225,
+              "process_cpu_equivalents": 15.799548492268514,
+              "flsort_cpu_equivalents": 0.00028417215071385726
+            },
+            {
+              "start_load_second": 1377,
+              "duration_seconds": 1,
+              "device_gb_s": 2.63760271625,
+              "process_cpu_equivalents": 12.620343869715725,
+              "flsort_cpu_equivalents": 0.49355551359167293
+            },
+            {
+              "start_load_second": 1394,
+              "duration_seconds": 1,
+              "device_gb_s": 2.86506081325,
+              "process_cpu_equivalents": 16.29981002166096,
+              "flsort_cpu_equivalents": 2.865288627515838
+            },
+            {
+              "start_load_second": 1399,
+              "duration_seconds": 1,
+              "device_gb_s": 2.32222672675,
+              "process_cpu_equivalents": 11.679975991839456,
+              "flsort_cpu_equivalents": 1.6405855754696859
+            },
+            {
+              "start_load_second": 1400,
+              "duration_seconds": 1,
+              "device_gb_s": 2.69199892725,
+              "process_cpu_equivalents": 11.01001311777145,
+              "flsort_cpu_equivalents": 1.9781236184890076
+            },
+            {
+              "start_load_second": 1401,
+              "duration_seconds": 1,
+              "device_gb_s": 2.49596740125,
+              "process_cpu_equivalents": 9.829751705412491,
+              "flsort_cpu_equivalents": 2.3623522489629067
+            },
+            {
+              "start_load_second": 1403,
+              "duration_seconds": 1,
+              "device_gb_s": 2.5981871925,
+              "process_cpu_equivalents": 12.819432762495126,
+              "flsort_cpu_equivalents": 2.266730858471874
+            }
+          ]
+        },
+        "10s": {
+          "resolution_seconds": 10,
+          "unit": "decimal GB/s, physical read plus write sector deltas",
+          "excluded_start_seconds": 20,
+          "excluded_final_seconds": 5,
+          "covered_seconds": 1380,
+          "skipped_windows": 0,
+          "bins": {
+            "[0,1)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[1,2)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[2,3)": {
+              "windows": 0,
+              "seconds": 0,
+              "read_bytes": 0.0,
+              "write_bytes": 0.0,
+              "process_cpu_seconds": 0.0,
+              "flsort_cpu_seconds": 0.0,
+              "runqueue_seconds": 0.0,
+              "mean_process_cpu_equivalents": null,
+              "mean_flsort_cpu_equivalents": null
+            },
+            "[3,4)": {
+              "windows": 2,
+              "seconds": 20,
+              "read_bytes": 35630122594.25,
+              "write_bytes": 43320547767.75,
+              "process_cpu_seconds": 307.1003849836179,
+              "flsort_cpu_seconds": 23.35406779720188,
+              "runqueue_seconds": 42.519150225225076,
+              "mean_process_cpu_equivalents": 15.355019249180895,
+              "mean_flsort_cpu_equivalents": 1.167703389860094
+            },
+            "[4,5)": {
+              "windows": 62,
+              "seconds": 620,
+              "read_bytes": 1161834945389.25,
+              "write_bytes": 1684217346866.25,
+              "process_cpu_seconds": 12765.33877009217,
+              "flsort_cpu_seconds": 1620.2916133634267,
+              "runqueue_seconds": 2826.656494998196,
+              "mean_process_cpu_equivalents": 20.589256080793824,
+              "mean_flsort_cpu_equivalents": 2.6133735699410106
+            },
+            "[5,6)": {
+              "windows": 23,
+              "seconds": 230,
+              "read_bytes": 567924492259.75,
+              "write_bytes": 686926434822.5,
+              "process_cpu_seconds": 3974.5876990854263,
+              "flsort_cpu_seconds": 352.2832754223233,
+              "runqueue_seconds": 649.9797630824216,
+              "mean_process_cpu_equivalents": 17.280816082980113,
+              "mean_flsort_cpu_equivalents": 1.5316664148796666
+            },
+            "[6,infinity)": {
+              "windows": 51,
+              "seconds": 510,
+              "read_bytes": 1598461677401.5,
+              "write_bytes": 1722161279910.25,
+              "process_cpu_seconds": 6767.060315843142,
+              "flsort_cpu_seconds": 247.34466465676977,
+              "runqueue_seconds": 594.3307912536243,
+              "mean_process_cpu_equivalents": 13.268745717339495,
+              "mean_flsort_cpu_equivalents": 0.48498953854268584
+            }
+          },
+          "low_1_to_3_gb_s_seconds": 0,
+          "low_1_to_3_gb_s_process_cpu_seconds": 0,
+          "low_1_to_3_gb_s_flsort_cpu_seconds": 0,
+          "lowest_windows": [
+            {
+              "start_load_second": 420,
+              "duration_seconds": 10,
+              "device_gb_s": 3.8990097325999997,
+              "process_cpu_equivalents": 10.351946895896436,
+              "flsort_cpu_equivalents": 0.0
+            },
+            {
+              "start_load_second": 1370,
+              "duration_seconds": 10,
+              "device_gb_s": 3.9960573035999998,
+              "process_cpu_equivalents": 20.358091602465358,
+              "flsort_cpu_equivalents": 2.335406779720188
+            },
+            {
+              "start_load_second": 710,
+              "duration_seconds": 10,
+              "device_gb_s": 4.07967058045,
+              "process_cpu_equivalents": 19.250835668380933,
+              "flsort_cpu_equivalents": 1.715092068456397
+            },
+            {
+              "start_load_second": 1390,
+              "duration_seconds": 10,
+              "device_gb_s": 4.091835004225,
+              "process_cpu_equivalents": 16.690012620346533,
+              "flsort_cpu_equivalents": 2.318500393787963
+            },
+            {
+              "start_load_second": 1350,
+              "duration_seconds": 10,
+              "device_gb_s": 4.127132571725,
+              "process_cpu_equivalents": 19.38495979671461,
+              "flsort_cpu_equivalents": 2.5515496337526202
+            },
+            {
+              "start_load_second": 830,
+              "duration_seconds": 10,
+              "device_gb_s": 4.187494564275,
+              "process_cpu_equivalents": 20.446368191449437,
+              "flsort_cpu_equivalents": 2.6746535531090103
+            },
+            {
+              "start_load_second": 850,
+              "duration_seconds": 10,
+              "device_gb_s": 4.198364559574999,
+              "process_cpu_equivalents": 21.093244016426617,
+              "flsort_cpu_equivalents": 2.742732193216284
+            },
+            {
+              "start_load_second": 770,
+              "duration_seconds": 10,
+              "device_gb_s": 4.231644218575,
+              "process_cpu_equivalents": 21.08977429401839,
+              "flsort_cpu_equivalents": 2.6718477620227987
+            },
+            {
+              "start_load_second": 1310,
+              "duration_seconds": 10,
+              "device_gb_s": 4.234165712425,
+              "process_cpu_equivalents": 20.721036704156724,
+              "flsort_cpu_equivalents": 2.8244177660922105
+            },
+            {
+              "start_load_second": 870,
+              "duration_seconds": 10,
+              "device_gb_s": 4.247057566125,
+              "process_cpu_equivalents": 20.48305075542976,
+              "flsort_cpu_equivalents": 2.7615718338872965
+            }
+          ],
+          "low_1_to_3_gb_s_windows": []
+        }
+      },
+      "sampling": {
+        "first_resource_utc_offset_seconds": 0.0,
+        "median_interval_seconds": 0.9999999268911779,
+        "min_interval_seconds": 0.9937288439832628,
+        "max_interval_seconds": 1.006257489323616
+      },
+      "parsing": {
+        "incomplete_phase_lines": 0,
+        "malformed_resource_lines": 0,
+        "negative_task_deltas": 0
+      }
+    }
+  },
+  "comparisons": {
+    "v35": {
+      "load_ops_s": {
+        "candidate": 3545370.1011848627,
+        "reference": 3337494.075948015,
+        "percent_change": 6.228506193761585
+      },
+      "native_load_runtime_seconds": {
+        "candidate": 1410.29,
+        "reference": 1498.13,
+        "percent_change": -5.8633095926254875
+      },
+      "process_cpu_ns_per_insert": {
+        "candidate": 4687.698,
+        "reference": 5458.466,
+        "percent_change": -14.120597252048473
+      },
+      "flsort_cpu_seconds": {
+        "candidate": 2294.1908737230037,
+        "reference": 3004.7130165810013,
+        "percent_change": -23.64692198346734
+      },
+      "producer_cpu_ns_per_record": {
+        "candidate": 257.54361333436265,
+        "reference": 338.27150772081376,
+        "percent_change": -23.86482235242775
+      },
+      "witness_wait_seconds": {
+        "candidate": 0.149810529,
+        "reference": 785.056103814,
+        "percent_change": -99.98091722002133
+      }
+    },
+    "v32_fast": {
+      "load_ops_s": {
+        "candidate": 3545370.1011848627,
+        "reference": 3547684.4263749053,
+        "percent_change": -0.06523480986180274
+      },
+      "native_load_runtime_seconds": {
+        "candidate": 1410.29,
+        "reference": 1409.37,
+        "percent_change": 0.06527739344530659
+      },
+      "process_cpu_ns_per_insert": {
+        "candidate": 4687.698,
+        "reference": 4863.852,
+        "percent_change": -3.621697370725907
+      },
+      "flsort_cpu_seconds": {
+        "candidate": 2294.1908737230037,
+        "reference": 2313.3493612889974,
+        "percent_change": -0.8281709579446628
+      },
+      "producer_cpu_ns_per_record": {
+        "candidate": 257.54361333436265,
+        "reference": 260.825697198701,
+        "percent_change": -1.2583437520107599
+      },
+      "witness_wait_seconds": {
+        "candidate": 0.149810529,
+        "reference": 745.487152256,
+        "percent_change": -99.97990434462261
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "sha256": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/run_ycsb_pipeline_profile_v32.py": "3f7b1fdd550cff96a85f96802ee5dd137fc72df9e2003c892cb56908428d9020",
+    "/mnt/nvme1/axiom-pressure-service.20261020/validate_size_distance_v23_full_plan.py": "5d3ce98f5752dfb3ea526214449bae5472050bd728acbf554c89ed0d28859d1a",
+    "/mnt/nvme1/axiom-pressure-service.20261020/source-v32-manifest.json": "69d3117475e3f410f9ded918538a0dd91d12b615bfbd54fdef9ede93eb3402ef",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json": "6950f7523c504f0ad4d9cf673af1f19a44c0e3a62b2b974d74a6c73d0ed9f7d7",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/followup_guards.py": "624fd1e27ae5b18e3da1a6c4e822fd904c4e52b95b4db20af91a89fda6b01bf8",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b/plan.json": "e25a384acf1cd3c31255b0e79663e4b83d1a2ad7be14a01884b89858390f7195",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/b5b/plan.json": "523fe3a0d709dfc7d6ea228574d3f76aa37a647df0d4439c104aded7315e7faf",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/c5b/plan.json": "c745ecccc2928d524c579dff8a41e0f81b74af823c93ff252028f1876c599903",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/d5b/plan.json": "8c57739135461aaeb6d17b50bfa36b5fdc03fc9f568e198cf8155fd82372d7e8",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/e5b/plan.json": "f834c51c04d8c231c2e2f6583ad45ddea9e69d8b8f0b0d44807ad7fd574322dd",
+    "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/f5b/plan.json": "d670fef0b7d479f58c6460e21effca09f05f302f678423d46bf954438367deec"
+  },
+  "frozen_followup_files": {
+    "build_tx.py": "c891bcd7499500764ef3e964467a722b953cf8703fecdc129f0b1d1b1c848030",
+    "check_staging.py": "783913c30e41051e57d029d9c55802646276933ca3a406c646be52dc555df052",
+    "commands.json": "15d4a36d206c6eb9f9873b14afbafbf2e6bb8af3110cd37cb2223c1498594318",
+    "derivation-inputs.json": "2107e612e83e91ed69ded6c916414663820e1bb7731fa3a713701c5223a0a46a",
+    "e5b/plan.json": "4b0af94003a8d7d3abe9736719fd89498d6341a30d36913ed1cdd77cb7b3ddab",
+    "e5b/workload.properties": "ba19cb9c4636e8c0101e8156825c686231106ea0c93e18362b56dca1b41da268",
+    "finish_tx.py": "c2e7b8abde4314ea0d2d0d31ddc76470b13ab644e2d51f9993b169bbfaa3755a",
+    "followup_guards.py": "624fd1e27ae5b18e3da1a6c4e822fd904c4e52b95b4db20af91a89fda6b01bf8",
+    "plan.json": "d2df75ed4564d23a22de768d98e8df4d34d480d9244351b81f3be99c68b77939",
+    "review.json": "9cac790f00d343e4287121a712d8c0677e6ba40d64e5d66ec6a1af95f7bef1ce",
+    "run_e.py": "afe8b070a1b7dc70ce3ab5eb21368d8226f2c3558203646bc00d830cffaa74b8",
+    "run_tx.py": "c0df0f97f2a48dab84042b8c2e8f5d87aae8b78ad5f1a02caf9310d2bd2842e7",
+    "semantic-source-comparison.json": "de48f7e8fecd7b83963b1aae8ddfe7e547c333d385494c25fa326934a805702c",
+    "stage-validation.json": "f73a1920dff7b3d6d4f28d01ba29d4a4d79a06cefec385186405bc5b3d956e86",
+    "tx/plan.json": "32b2c5b60422a9daf5604c90401421275afbf2d5977a1c07f23beef21a95c137",
+    "tx/relational_mixed_profile.json": "c1853541ed2ab7c47a58d7b276c03b95a6827df8a4695fef60b373ee12a630ca",
+    "tx/snapshot_production_profile.json": "6b3fa4fca9d970aa1d3c2a3bdd213cb62e09410a13d9518a35271358e83e49df"
+  },
+  "active_A_plan_sha256": "1bfd8b00f7708521f1b8c8fd63e781be6690fc2e42f410068895fab4a8e767f0",
+  "active_A_series_sha256": "9b1cb6ca0520626a3a829b8781a284c243098ad975d2b3a8191eb379ac3638de"
+}

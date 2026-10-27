@@ -1,0 +1,449 @@
+{
+  "utc": "2026-10-22T16:36:16.374462+00:00",
+  "units": "Bytes and decimal TB (10^12 bytes)",
+  "matched_5b": [
+    {
+      "workload": "A",
+      "september": {
+        "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A",
+        "records": 5000000000,
+        "operations": 1000000000,
+        "load_ops_s": 3474080.0,
+        "workload_ops_s": 1621390.0,
+        "device": {
+          "read_bytes": 4568812341248,
+          "write_bytes": 4266060083200,
+          "total_bytes": 8834872424448,
+          "source": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/A/comparison-vs-original-sharing.json",
+          "scope": "Native process sampled interval including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "Archived analysis uses wholly enclosed 250ms samples and second-resolution phase boundaries."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3124663255040,
+          "parsed_plans": 1037,
+          "completion_lines": 1038,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current": {
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b",
+        "records": 5000000000,
+        "operations": 1000000000.0,
+        "load_ops_s": 3123920.0,
+        "workload_ops_s": 1578440.0,
+        "peak_rss_kib": 8628504,
+        "reopen": "PASS",
+        "device": {
+          "read_bytes": 4841219457024,
+          "write_bytes": 4542960230400,
+          "total_bytes": 9384179687424,
+          "first_sample_utc": "2026-10-22T13:07:36Z",
+          "last_sample_utc": "2026-10-22T13:44:55Z",
+          "samples": 2240,
+          "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/a5b/resources.jsonl",
+          "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3356465778688,
+          "parsed_plans": 1171,
+          "completion_lines": 1174,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current_state": "PASS",
+      "total_io_change_pct": 6.217489473373128
+    },
+    {
+      "workload": "B",
+      "september": {
+        "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/B",
+        "records": 5000000000,
+        "operations": 1000000000,
+        "load_ops_s": 3430500.0,
+        "workload_ops_s": 922971.0,
+        "device": {
+          "read_bytes": 5496545845248,
+          "write_bytes": 4173118619648,
+          "total_bytes": 9669664464896,
+          "source": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/B/comparison-vs-original-sharing.json",
+          "scope": "Native process sampled interval including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "Archived analysis uses wholly enclosed 250ms samples and second-resolution phase boundaries."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3061605888000,
+          "parsed_plans": 970,
+          "completion_lines": 972,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current": {
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/b5b",
+        "records": 5000000000,
+        "operations": 1000000000.0,
+        "load_ops_s": 3104490.0,
+        "workload_ops_s": 900973.0,
+        "peak_rss_kib": 8374640,
+        "reopen": "PASS",
+        "device": {
+          "read_bytes": 5742134272000,
+          "write_bytes": 4408337252352,
+          "total_bytes": 10150471524352,
+          "first_sample_utc": "2026-10-22T13:48:05Z",
+          "last_sample_utc": "2026-10-22T14:33:31Z",
+          "samples": 2727,
+          "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/b5b/resources.jsonl",
+          "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3261116628992,
+          "parsed_plans": 1100,
+          "completion_lines": 1100,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current_state": "PASS",
+      "total_io_change_pct": 4.972324129771866
+    },
+    {
+      "workload": "C",
+      "september": {
+        "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/C",
+        "records": 5000000000,
+        "operations": 500000000,
+        "load_ops_s": 3453460.0,
+        "workload_ops_s": 786100.0,
+        "device": {
+          "read_bytes": 4632138033152,
+          "write_bytes": 4182178361344,
+          "total_bytes": 8814316394496,
+          "source": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/C/comparison-vs-original-sharing.json",
+          "scope": "Native process sampled interval including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "Archived analysis uses wholly enclosed 250ms samples and second-resolution phase boundaries."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3074419494912,
+          "parsed_plans": 964,
+          "completion_lines": 964,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current": {
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/c5b",
+        "records": 5000000000,
+        "operations": 500000000.0,
+        "load_ops_s": 3116520.0,
+        "workload_ops_s": 772444.0,
+        "peak_rss_kib": 8519168,
+        "reopen": "PASS",
+        "device": {
+          "read_bytes": 4836909576192,
+          "write_bytes": 4394549395456,
+          "total_bytes": 9231458971648,
+          "first_sample_utc": "2026-10-22T14:36:42Z",
+          "last_sample_utc": "2026-10-22T15:14:19Z",
+          "samples": 2258,
+          "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b/c5b/resources.jsonl",
+          "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3248810287104,
+          "parsed_plans": 1089,
+          "completion_lines": 1091,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current_state": "PASS",
+      "total_io_change_pct": 4.732557336068388
+    },
+    {
+      "workload": "D",
+      "september": {
+        "packet": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/D",
+        "records": 5000000000,
+        "operations": 1000000000,
+        "load_ops_s": 3441970.0,
+        "workload_ops_s": 1176240.0,
+        "device": {
+          "read_bytes": 5049925324800,
+          "write_bytes": 4196935036928,
+          "total_bytes": 9246860361728,
+          "source": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs/D/comparison-vs-original-sharing.json",
+          "scope": "Native process sampled interval including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "Archived analysis uses wholly enclosed 250ms samples and second-resolution phase boundaries."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3081091387392,
+          "parsed_plans": 968,
+          "completion_lines": 968,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current": null,
+      "current_state": "STOPPED_INCOMPLETE"
+    },
+    {
+      "workload": "E",
+      "september": {
+        "packet": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E",
+        "records": 5000000000,
+        "operations": 200000000,
+        "load_ops_s": 3358560.0,
+        "workload_ops_s": 169158.0,
+        "device": {
+          "read_bytes": 7112847622144,
+          "write_bytes": 4721419579392,
+          "total_bytes": 11834267201536,
+          "source": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/E/standalone-analysis.json",
+          "scope": "Native process sampled interval including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "Archived analysis uses wholly enclosed 250ms samples and second-resolution phase boundaries."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3552909430784,
+          "parsed_plans": 977,
+          "completion_lines": 978,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current": null,
+      "current_state": "PENDING"
+    },
+    {
+      "workload": "F",
+      "september": {
+        "packet": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/F",
+        "records": 5000000000,
+        "operations": 1000000000,
+        "load_ops_s": 3425440.0,
+        "workload_ops_s": 837992.0,
+        "device": {
+          "read_bytes": 5746931904512,
+          "write_bytes": 4312355848192,
+          "total_bytes": 10059287752704,
+          "source": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs/F/standalone-analysis.json",
+          "scope": "Native process sampled interval including load and cleanup; excludes separate reopen.",
+          "boundary_caveat": "Archived analysis uses wholly enclosed 250ms samples and second-resolution phase boundaries."
+        },
+        "merge_inputs": {
+          "planned_input_bytes": 3161780199424,
+          "parsed_plans": 1034,
+          "completion_lines": 1035,
+          "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+        }
+      },
+      "current": null,
+      "current_state": "PENDING"
+    }
+  ],
+  "previous_current_a": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b",
+    "records": 5000000000,
+    "operations": 1000000000.0,
+    "load_ops_s": 3302490.0,
+    "workload_ops_s": 1206070.0,
+    "peak_rss_kib": 8945336,
+    "reopen": "PASS",
+    "device": {
+      "read_bytes": 5174642614272,
+      "write_bytes": 4886744682496,
+      "total_bytes": 10061387296768,
+      "first_sample_utc": "2026-10-22T05:23:31Z",
+      "last_sample_utc": "2026-10-22T06:02:39Z",
+      "samples": 2349,
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-rolling-pressure-5b/a5b/resources.jsonl",
+      "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+      "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+    },
+    "merge_inputs": {
+      "planned_input_bytes": 3673787072512,
+      "parsed_plans": 1174,
+      "completion_lines": 1176,
+      "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+    }
+  },
+  "candidate_e_gate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b",
+    "records": 5000000000,
+    "operations": 200000000.0,
+    "load_ops_s": 3113210.0,
+    "workload_ops_s": 168973.0,
+    "peak_rss_kib": 8438016,
+    "reopen": "PASS",
+    "device": {
+      "read_bytes": 7236036751360,
+      "write_bytes": 4927519141888,
+      "total_bytes": 12163555893248,
+      "first_sample_utc": "2026-10-22T07:23:51Z",
+      "last_sample_utc": "2026-10-22T08:10:25Z",
+      "samples": 2795,
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b/resources.jsonl",
+      "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+      "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+    },
+    "merge_inputs": {
+      "planned_input_bytes": 3729432571904,
+      "parsed_plans": 1098,
+      "completion_lines": 1102,
+      "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+    }
+  },
+  "october21_1b": {
+    "A": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-a-v16.apCnLW",
+      "records": 1000000000.0,
+      "operations": 1000000000.0,
+      "engine_version": "v16",
+      "original_reopen_status": "PASS",
+      "device": {
+        "read_bytes": 1769446846464,
+        "write_bytes": 814596501504,
+        "total_bytes": 2584043347968,
+        "first_sample_utc": "2026-10-21T18:11:19.593426+00:00",
+        "last_sample_utc": "2026-10-21T18:25:48.871613+00:00",
+        "samples": 174,
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-a-v16.apCnLW/resource-samples.jsonl",
+        "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+        "boundary_caveat": "Five-second sampling misses several seconds at the edges."
+      },
+      "merge_inputs": {
+        "planned_input_bytes": 575739006976,
+        "parsed_plans": 301,
+        "completion_lines": 301,
+        "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+      }
+    },
+    "B": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-b-v16.vsW81K",
+      "records": 1000000000.0,
+      "operations": 1000000000.0,
+      "engine_version": "v16",
+      "original_reopen_status": "PASS",
+      "device": {
+        "read_bytes": 2676689829888,
+        "write_bytes": 693406461952,
+        "total_bytes": 3370096291840,
+        "first_sample_utc": "2026-10-21T18:28:29.524005+00:00",
+        "last_sample_utc": "2026-10-21T18:51:01.234496+00:00",
+        "samples": 270,
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-b-v16.vsW81K/resource-samples.jsonl",
+        "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+        "boundary_caveat": "Five-second sampling misses several seconds at the edges."
+      },
+      "merge_inputs": {
+        "planned_input_bytes": 482744852480,
+        "parsed_plans": 228,
+        "completion_lines": 228,
+        "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+      }
+    },
+    "D": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-d-v16.78sVmM",
+      "records": 1000000000.0,
+      "operations": 1000000000.0,
+      "engine_version": "v16",
+      "original_reopen_status": "FAILED",
+      "device": {
+        "read_bytes": 2030953774080,
+        "write_bytes": 711918596096,
+        "total_bytes": 2742872370176,
+        "first_sample_utc": "2026-10-21T18:51:41.284073+00:00",
+        "last_sample_utc": "2026-10-21T19:10:56.941505+00:00",
+        "samples": 180,
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-d-v16.78sVmM/resource-samples.jsonl",
+        "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+        "boundary_caveat": "Five-second sampling misses several seconds at the edges."
+      },
+      "merge_inputs": {
+        "planned_input_bytes": 493030100992,
+        "parsed_plans": 229,
+        "completion_lines": 229,
+        "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+      }
+    },
+    "E": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-e-v17.uEcbS6",
+      "records": 1000000000.0,
+      "operations": 30000000.0,
+      "engine_version": "v17",
+      "original_reopen_status": "PASS",
+      "device": {
+        "read_bytes": 1003579895808,
+        "write_bytes": 791545126912,
+        "total_bytes": 1795125022720,
+        "first_sample_utc": "2026-10-21T19:50:25.742234+00:00",
+        "last_sample_utc": "2026-10-21T19:56:57.778085+00:00",
+        "samples": 79,
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-e-v17.uEcbS6/resource-samples.jsonl",
+        "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+        "boundary_caveat": "Five-second sampling misses several seconds at the edges."
+      },
+      "merge_inputs": {
+        "planned_input_bytes": 577867055104,
+        "parsed_plans": 223,
+        "completion_lines": 223,
+        "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+      }
+    },
+    "F": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-f-v17.hNITyN",
+      "records": 1000000000.0,
+      "operations": 1000000000.0,
+      "engine_version": "v17",
+      "original_reopen_status": "PASS",
+      "device": {
+        "read_bytes": 2919840100352,
+        "write_bytes": 810543075328,
+        "total_bytes": 3730383175680,
+        "first_sample_utc": "2026-10-21T19:59:33.459193+00:00",
+        "last_sample_utc": "2026-10-21T20:23:50.695563+00:00",
+        "samples": 291,
+        "source": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/waloff-f-v17.hNITyN/resource-samples.jsonl",
+        "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+        "boundary_caveat": "Five-second sampling misses several seconds at the edges."
+      },
+      "merge_inputs": {
+        "planned_input_bytes": 568321990656,
+        "parsed_plans": 300,
+        "completion_lines": 301,
+        "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+      }
+    }
+  },
+  "september_engine_rerun_state": "MEASURED_PASS_REOPEN_SKIPPED",
+  "september_engine_rerun": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b",
+    "records": 5000000000,
+    "operations": 1000000000.0,
+    "load_ops_s": 3467860.0,
+    "workload_ops_s": 1618400.0,
+    "peak_rss_kib": 9132520,
+    "reopen": "STOPPED_AT_USER_REQUEST",
+    "device": {
+      "read_bytes": 4623288791040,
+      "write_bytes": 4320858902528,
+      "total_bytes": 8944147693568,
+      "first_sample_utc": "2026-10-22T15:52:15Z",
+      "last_sample_utc": "2026-10-22T16:26:42Z",
+      "samples": 2068,
+      "source": "/mnt/nvme1/axiom-pressure-service.20261020/september-control/a5b/resources.jsonl",
+      "scope": "Native process first-to-last sample, including load and cleanup; excludes separate reopen.",
+      "boundary_caveat": "One-second sampling; final interval before process exit may be omitted."
+    },
+    "merge_inputs": {
+      "planned_input_bytes": 3174805098496,
+      "parsed_plans": 1036,
+      "completion_lines": 1037,
+      "scope": "Planned input payload counted once per merge; not read-plus-write device traffic. Interleaved log lines can leave small coverage gaps."
+    }
+  },
+  "caveats": [
+    "September used scheduler OFF and FPR2.5%; the current engine uses scheduler ON and FPR5%. Other representative settings match.",
+    "October21 runs used 1B initial records and rolling bottom OFF; do not compare their raw totals as matched 5B engine efficiency.",
+    "October21 E used 30M operations versus 200M at5B; October21 read-only C was retained from the WAL-ON series and is not in this WAL-OFF set.",
+    "October21 D originally failed reopening; the preserved assessment records its later recovery. Do not relabel the original as passing.",
+    "The E gate is separate from the requested full-matrix E rerun. Interrupted D has no complete total.",
+    "These are host-device read/write bytes, not NAND bytes. Counters include metadata and all engine I/O classes."
+  ]
+}

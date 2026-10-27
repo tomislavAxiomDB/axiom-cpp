@@ -1,0 +1,185 @@
+{
+  "utc": "2026-10-23T03:00:09.155414+00:00",
+  "scope": "Read retained profiling only. No engine edits, builds, benchmark launches or tracing of active PID.",
+  "aggregate_compaction_route_stats": {
+    "september": {
+      "group": 631.0835069999995,
+      "insert": 3885.693376999999,
+      "remove": 2323.224908,
+      "fill": 443.06858899999986,
+      "fill-read": 1693.3675190000006,
+      "scatter": 2379.23158,
+      "scatter-wait": 1475.6729420000001,
+      "inner-partition": 144.01642609999962,
+      "publish-wait": 14.49,
+      "publish-hold": 90.50064601899999,
+      "insert-locks": 376685396.0,
+      "insert-resident-read": 204918021009.0,
+      "insert-result-written": 225388880961.0,
+      "insert-allocated-bytes": 332811841648.0,
+      "insert-inplace-chunks": 5783372.0,
+      "insert-stream-chunks": 370803720.0,
+      "remove-locks": 271700615.0,
+      "remove-resident-read": 97972445074.0,
+      "remove-result-written": 76583963518.0,
+      "remove-allocated-bytes": 102451527472.0,
+      "tasks": 83216.0,
+      "inner-tasks": 605496.0,
+      "inner-batches": 82853.0,
+      "source-routes": 20728160584.0
+    },
+    "control": {
+      "group": 750.9967959999997,
+      "insert": 4259.008289999999,
+      "remove": 2679.4178300000003,
+      "fill": 436.8632719999998,
+      "fill-read": 1461.452262,
+      "scatter": 1896.2184309999996,
+      "scatter-wait": 1169.907034,
+      "inner-partition": 177.3434092999995,
+      "publish-wait": 18.31,
+      "publish-hold": 109.57077876599999,
+      "insert-locks": 447697421.0,
+      "insert-resident-read": 207142104310.0,
+      "insert-result-written": 226760124766.0,
+      "insert-allocated-bytes": 306264909696.0,
+      "insert-inplace-chunks": 14165659.0,
+      "insert-stream-chunks": 433291072.0,
+      "remove-locks": 233771559.0,
+      "remove-resident-read": 96210462436.0,
+      "remove-result-written": 75610094620.0,
+      "remove-allocated-bytes": 92678316784.0,
+      "tasks": 89671.0,
+      "inner-tasks": 614408.0,
+      "inner-batches": 89627.0,
+      "source-routes": 20119259744.0
+    },
+    "capacity": {
+      "group": 822.2819819999999,
+      "insert": 4649.827755999999,
+      "remove": 2857.622202,
+      "fill": 436.73145699999986,
+      "fill-read": 1542.4653540000006,
+      "scatter": 2013.52313,
+      "scatter-wait": 1243.4303000000004,
+      "inner-partition": 189.20870449999978,
+      "publish-wait": 28.040000000000003,
+      "publish-hold": 145.12213641999998,
+      "insert-locks": 400755920.0,
+      "insert-resident-read": 211386246764.0,
+      "insert-result-written": 232468102819.0,
+      "insert-allocated-bytes": 309949451360.0,
+      "insert-inplace-chunks": 16786354.0,
+      "insert-stream-chunks": 383920414.0,
+      "remove-locks": 278485528.0,
+      "remove-resident-read": 106928997841.0,
+      "remove-result-written": 85240182455.0,
+      "remove-allocated-bytes": 103574921488.0,
+      "tasks": 83212.0,
+      "inner-tasks": 586386.0,
+      "inner-batches": 82795.0,
+      "source-routes": 21502679840.0
+    }
+  },
+  "completed_load_records_by_input_run_count": {
+    "september": {
+      "8": 6207946744,
+      "11": 43707136,
+      "2": 2979689616,
+      "4": 3069350576,
+      "15": 7135505056,
+      "5": 1382754912
+    },
+    "control": {
+      "8": 5152793536,
+      "11": 38426688,
+      "2": 2923373568,
+      "4": 2720816800,
+      "15": 7858654640,
+      "5": 1537755840
+    },
+    "capacity": {
+      "8": 5515392576,
+      "11": 50843360,
+      "2": 3483090944,
+      "4": 3157085600,
+      "15": 7478454112,
+      "5": 1870671920
+    }
+  },
+  "unchanged_hot_source_hashes": {
+    "include/packed_route_stream.h": {
+      "september": "40981df472517d9d9b750af9829efecc5954a6f6c8ba70b219e18dd4a69fb7be",
+      "current": "40981df472517d9d9b750af9829efecc5954a6f6c8ba70b219e18dd4a69fb7be"
+    },
+    "include/published_route_sort.h": {
+      "september": "648e8471835dab0cf01e2c76bfa0080d30d435f1edc961ec12b26dc74031a96b",
+      "current": "648e8471835dab0cf01e2c76bfa0080d30d435f1edc961ec12b26dc74031a96b"
+    },
+    "include/packed_route_insert.h": {
+      "september": "47f8c31e8ef3c3e065230ce2cb58c4a7a4f68fdb6a34422476d890063cc512be",
+      "current": "47f8c31e8ef3c3e065230ce2cb58c4a7a4f68fdb6a34422476d890063cc512be"
+    },
+    "include/published_route_provenance.h": {
+      "september": "181a2784283bf4ef0b01229a4b469bde86de218cd3e4cfe3cd5ee8b2ef98cafe",
+      "current": "181a2784283bf4ef0b01229a4b469bde86de218cd3e4cfe3cd5ee8b2ef98cafe"
+    },
+    "include/streaming_route_batch_reader.h": {
+      "september": "ec3b12c9faecf209d6a88a83d326deac1716e486e4fa72357c540ef3e80537a8",
+      "current": "ec3b12c9faecf209d6a88a83d326deac1716e486e4fa72357c540ef3e80537a8"
+    },
+    "lib/rinne/src/pool_allocator.cpp": {
+      "september": "6986615c3f6930e07ab884306900e63f7932936dedec3a5c26b879717024845c",
+      "current": "6986615c3f6930e07ab884306900e63f7932936dedec3a5c26b879717024845c"
+    },
+    "lib/rinne/include/handle_table.h": {
+      "september": "a8d300d1b8f6f5ce38a85baa3fb2f8b5f87a539de896bad72f9540ba2f067bd6",
+      "current": "a8d300d1b8f6f5ce38a85baa3fb2f8b5f87a539de896bad72f9540ba2f067bd6"
+    }
+  },
+  "findings": [
+    {
+      "confidence": "high measured profile, causal fraction unresolved",
+      "text": "Compaction route loop and packed copying/sorting implementations are nearly unchanged. Insertion/removal source changes concern per-level migrations, registration and optional discard actions. Empty load inputs disable may_discard; no evidence of unconditional transactional action classification."
+    },
+    {
+      "confidence": "high within explicit parse coverage",
+      "text": "v29 destination chunk-lock count grows18.85% and destination streaming rebuild count16.85%; source removal lock count falls13.96%. Destination resident entries copied grows1.09%, destination output entries0.61%, source resident entries declines1.80%. Higher small-chunk activity can raise per-operation overhead despite similar total routing bytes."
+    },
+    {
+      "confidence": "high within explicit parse coverage",
+      "text": "15-input fused output records grow7,135,505,056 ->7,858,654,640 (+10.13%). Including11-input records:7,179,212,192 ->7,897,081,328 (+10.00%). Fusion skips a data level, but route source masks now touch two physical levels with two-byte provenance more often."
+    },
+    {
+      "confidence": "high source/profile observation; not full708CPU-second attribution",
+      "text": "MutatePublishedRoutesBySortedProvenanceWidthFrozen lines13795-13796 scan every level_inputs position per record when mask_bytes>1. One-byte path uses AND+popcount. These loop lines occupy108/4286 early v29 route CPU samples (2.52%). Other multi-byte contributes/projection scans add work at chunk/slot boundaries. Preserve fusion and avoid interpreting this as evidence for more data passes."
+    },
+    {
+      "confidence": "high about available evidence",
+      "text": "Existing per-job timings are summed elapsed intervals, and no matched September route CPU stacks exist here. The full708 routeCPU-second difference cannot currently be assigned to one source change. The new capture should separate actual instructions/branches/cache stalls, runnable delay, allocator contention and differing batch/geometry shape."
+    }
+  ],
+  "specific_hotpaths": [
+    {
+      "source": "src/trl_map.cpp:13795",
+      "role": "For mask_bytes>1, counts group_sources by iterating level_inputs for every record. Existing1-byte branch already supplies the desired constant-time bitset projection."
+    },
+    {
+      "source": "src/trl_map.cpp:13677",
+      "role": "hash_contributes_to_level scans source-bit positions for multi-byte masks, repeated during slot/chunk discovery; use one precomputed mask perphysicallevel if selected."
+    },
+    {
+      "source": "include/packed_route_stream.h:64",
+      "role": "PackedRouteStreamWriter::Append,4.20%/4.22% early/deep route samples; identical old/current, so profile driven optimization opportunity rather than introduced code regression."
+    },
+    {
+      "source": "lib/rinne/include/handle_table.h:416",
+      "role": "Shared live_handles/retired_handles atomics appear in retained samples; allocator unchanged, could be sensitive to changed number of chunk rewrites/concurrency."
+    }
+  ],
+  "candidate_if_new_profile_confirms": {
+    "change": "Precompute a bitset of source positions for each physical level. Test intersection for contributes and use popcount of intersected packed source mask for source multiplicity, extending the existing one-byte algorithm to multi-byte masks. Preserve every provenance position including repeated logical values. Derive mask extent from input count, use bounded loads, no entry-scaled state or new locks.",
+    "validation": "Test 8/9/15/16input transitions, duplicate logical values, mixedphysicallevels, zero/padding masks, discardbitclearing and stable-value refresh; verify same exactsourcecounts and routingremovals. Keep full typed record, lifetime, and memory contracts."
+  },
+  "next_capture_request": "Current planned CPUwindow should separately attribute axiom-route leaf instructions at provenance scans, packing, sorting, allocation; correlate profile window with fused/nonfused jobs and route input widths. No extra trace request from this subagent."
+}

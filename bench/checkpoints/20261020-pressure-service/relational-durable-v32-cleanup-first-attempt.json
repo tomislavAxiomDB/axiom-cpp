@@ -1,0 +1,14 @@
+{
+  "state": "FAILED",
+  "namespace": "axiom-durable-tx-v32.20261023",
+  "started_utc": "2026-10-23T05:59:34Z",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v32-completed.tar.gz",
+    "sha256": "25f1844d40ace00c34316580aaf74f8e250039edfd46310e30c4b7c57759579e",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx"
+  },
+  "error": "AssertionError()",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-23T05:59:39Z"
+}

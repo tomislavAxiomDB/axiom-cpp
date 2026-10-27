@@ -1,0 +1,14 @@
+{
+  "state": "STOPPED_INCOMPLETE",
+  "user_direction": "Match the September 23 settings; stop the mismatched current B run before correcting the comparison.",
+  "request_utc": "2026-10-22T05:17:58Z",
+  "unit": "axiom-ycsb-eval-static-b5b-durability-waloff-final.service",
+  "controller_pid": 1439773,
+  "native_pid": 1439850,
+  "native_start_ticks": 305662871,
+  "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/b5b/tracked-service.status",
+  "scope": "Only this B run; no stop applies to replacement runs.",
+  "stop_helper_returncode": 0,
+  "consumed": true,
+  "finished_utc": "2026-10-22T05:18:12.066488+00:00"
+}

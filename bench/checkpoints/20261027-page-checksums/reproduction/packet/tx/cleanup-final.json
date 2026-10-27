@@ -1,0 +1,10 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-durable-tx-page-checksums.20261027",
+  "started_utc": "2026-10-27T19:32:29Z",
+  "retained_entries": 5905,
+  "retained_allocated_bytes": 184707710976,
+  "other_files_unchanged": true,
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-27T19:32:37Z"
+}

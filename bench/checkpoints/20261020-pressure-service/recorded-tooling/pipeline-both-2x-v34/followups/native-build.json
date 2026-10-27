@@ -1,0 +1,44 @@
+{
+  "state": "PASS",
+  "steps": [
+    {
+      "name": "build-native",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-workload",
+        "-j4",
+        "--target",
+        "axiom-relational-mixed"
+      ],
+      "returncode": 0,
+      "seconds": 64.08526173606515
+    },
+    {
+      "name": "validate-native-driver",
+      "argv": [
+        "/usr/bin/python3",
+        "/home/ubuntu/axiom-pressure-service/bench/workloads/validate_relational_mixed.py",
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/native-driver-check/diagnostic.jsonl",
+        "--durable-transactions"
+      ],
+      "returncode": 0,
+      "seconds": 0.036406118888407946
+    }
+  ],
+  "qualification_reuse": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/qualification-status.json",
+  "scope": "Existing AXIOM_INSTRUMENT=0 native target and one inherited driver correctness check; no repeated full sanitizer cycle.",
+  "compile_flags_sha256_before": {
+    "/mnt/ebs-archive/axiom-durability-workload/engine/CMakeFiles/axiom_core.dir/flags.make": "5b050574d4db52bf816d5b7df6f298681afd323db7ccf2e9c39bd2aa3bcab7c6",
+    "/mnt/ebs-archive/axiom-durability-workload/CMakeFiles/axiom-relational-mixed.dir/flags.make": "91f0f638ae3e56b64d33e1455464ad6407febf0fd431270e372fe66362303fd6"
+  },
+  "utc": "2026-10-23T05:10:52.628073+00:00",
+  "current": "validate-native-driver",
+  "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/axiom-relational-mixed",
+  "binary_sha256": "a18bcaec80000e3213c5bdfdb8e301de643a78cdeb2d2c2f15e10011ff969405",
+  "core_sha256": "ba19226441fa84da3ee84dbda8a75216915a5a0b9b1c1b06a6251e11bf1846fd",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v32-manifest.json",
+  "qualification": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/qualification-status.json",
+  "production_preflight": "PASS",
+  "next": "Explicit TX launch only; no automatic advancement."
+}

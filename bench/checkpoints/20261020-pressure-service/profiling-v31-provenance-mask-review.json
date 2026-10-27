@@ -1,0 +1,70 @@
+{
+  "utc": "2026-10-23T03:09:20.013044+00:00",
+  "state": "STAGED_NOT_APPLIED_NOT_BUILT",
+  "patch": "/mnt/nvme1/axiom-pressure-service.20261020/profiling-v31/provenance-mask.patch",
+  "patch_sha256": "ada38b2cc1857195af58780a6ce872eaf4b117a3522dc2de595041d50808451e",
+  "source_manifest": {
+    "src/trl_map.cpp": {
+      "original_sha256": "986d17ebe69504cf90534bf648774a8e865b41c4ff70bd9baf6cc1f6957874fc",
+      "staged_sha256": "a3d422537ee420bba58ee41fd1b13dcc8c2c4040580cb370842f2d4d235a7ee4"
+    },
+    "tests/test_trl_packed_retire.cpp": {
+      "original_sha256": "34a35bef4fc8016113f09f78922d85609763a3957710ba7f074c400e924d6202",
+      "staged_sha256": "16dae08f0599aca95d1252a7c96cee0f3875917a5d8cdc81186714fcfa2342b5"
+    },
+    "tests/test_trl_frontier_multiplicity.cpp": {
+      "original_sha256": "6ced41b1be3c7c55e83764c5f02b41fef1397cf5a145d0c0f4ab452af5bfaa75",
+      "staged_sha256": "a59196f512071ebb701954316ad43d578aa5482d4545c74dd74db412111e757e"
+    }
+  },
+  "read_scope": [
+    "Complete MutatePublishedRoutesBySortedProvenanceWidthFrozen including initial validation/counting, level iteration, chunk sizing, per-position consumption, delta fallback, refresh path and final conservation checks",
+    "Complete RelocatePublishedHashBatchWidthFrozen caller, discard classification, stable-value action and source accounting",
+    "PublishedRelocationScratchUpperBound and existing one-bit transient accounting contract",
+    "Bounded portable LoadPackedRouteWord implementation",
+    "test_trl_packed_retire.cpp scalar exact-image oracle and allocator/recovery checks; frontier multiplicity source-width/discard/stable-refresh coverage"
+  ],
+  "algorithm": {
+    "before": "For multiple provenance bytes, chunk grouping counts contributors by looping over every source input in this level; slot contribution scans source bits and resolves their physical levels. Existing one-byte path already uses precomputed intersection/popcount.",
+    "after": "Construct one uint64 mask of source positions for the level once. For at most64 source positions, load only source bits using existing bounded loader, intersect, use nonzero for contribution or popcount for multiplicity. Preserve direct one-byte code and existing wider-source fallback.",
+    "machine_word_boundary": "64 is the representation width derived from sizeof(uint64_t), not a benchmark capacity or policy threshold. Arbitrarily larger input vectors retain exact existing behavior."
+  },
+  "invariants": [
+    "Bit i still denotes physical input position i. Equal logical values at distinct positions remain distinct witnesses; popcount counts both.",
+    "Actual per-position consume(hi,vi), lowest-input-first matching and prefix equality are unchanged. The projection is recomputed from current mask bytes at every use, so consumed bits do not remain cached.",
+    "Initial padding validation executes before projection and still rejects every source bit beyond values.size(). Discard classification clears its bit before mutation; it is excluded from projection.",
+    "A64-source mask with enabled discard has9-byte stride but8 source bytes. The bounded loader reads8 bytes and skips no actual source position.",
+    "LoadPackedRouteWord reads exactly ceil(source_bits/8) bytes with constant-size memcpy fragments on little endian and a bounded portable fallback elsewhere. No alignment, readable padding, or host-endian assumptions added.",
+    "No lock, RCU lifetime, width-freeze registration, queue, source/destination publication, retry or ordering changes. No parallelism or resource-capacity changes.",
+    "All expected-source counts, packed bytes, allocation classes, destination-before-source behavior and final conservation assertions remain unchanged."
+  ],
+  "memory": {
+    "heap_delta_bytes": 0,
+    "entry_scaled_delta_bytes": 0,
+    "input_scaled_heap_delta_bytes": 0,
+    "fixed_stack_change": "Replace the one-byte level projection with one8-byte word, retain a narrowed byte view, plus a boolean, uint32 source width and lambda captures. Actual optimized stack placement is compiler dependent; all new state is fixed per existing invocation, with no allocation or per-entry state.",
+    "admission_budget": "PublishedRelocationScratchUpperBound unchanged because all dynamic workspace and map overlap are unchanged. Existing worker-stack reservation is unchanged. No mask vector/heap allocation or extra per-record buffer."
+  },
+  "test_changes": [
+    {
+      "file": "tests/test_trl_packed_retire.cpp",
+      "coverage": "Extend the existing exact scalar checkpoint/byte/padding/candidate/allocation oracle to9,15,16,17,25,33,41,49,57,63,64,65,129 inputs across two physical source levels, repeated logical values, aliases and progressively consumed masks. Includes every1\u20138-byte source-mask width and arbitrary-width fallback."
+    },
+    {
+      "file": "tests/test_trl_frontier_multiplicity.cpp",
+      "coverage": "Guarded final-record mask against PROT_NONE page and1-byte-shifted address;8,9,15,16,17,25,33,41,49,57,63,64,65,129 source positions. Sparse and dense masks, duplicate physical witnesses of two logical values in two levels, no discard flag, enabled-but-clear flag and set discard flag. Check exact source/remove/destination counts, no remaining bits and untouched alias neighbors."
+    },
+    {
+      "file": "existing test_trl_frontier_multiplicity.cpp",
+      "coverage": "Existing stable reuse/refresh, source-domain frontiers,65 identical physical fragments,9-byte provenance, arbitrary multiplicity and scratch budget assertions remain required."
+    }
+  ],
+  "checks_completed": [
+    "git apply --check succeeds against current worktree without modifying it",
+    "Staged source/test files and original hashes preserved outside worktree"
+  ],
+  "checks_not_run": [
+    "No compilation, sanitizer execution, engine qualification, live profiling or representative benchmark run by this subagent. Parent must select and apply candidate before these checks."
+  ],
+  "acceptance": "Release and ASAN/UBSAN route/packed/compaction gates pass unchanged memory/route assertions; new fresh-profile attribution and end-to-end same-configA determine whether to retain candidate. Do not claim recovery from source simplification alone."
+}

@@ -1,0 +1,166 @@
+{
+  "state": "STAGED_NOT_LAUNCHED",
+  "scope": "Full fresh 5B A-F campaign after accepted candidate A, E and original synchronous TX. No builds, engine edits, launches, extra controls, queues or automatic advancement during preparation.",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b",
+  "derivation": {
+    "plans": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23-full5b",
+    "validator": "/mnt/nvme1/axiom-pressure-service.20261020/validate_size_distance_v23_full_plan.py",
+    "lifecycle": "/mnt/nvme1/axiom-pressure-service.20261020/run_ycsb_pipeline_profile_v32.py",
+    "september_ABCD": "/home/ubuntu/axiom-shared-cache-idle.20260923.tdwb42h0/runs",
+    "september_EF": "/home/ubuntu/axiom-shared-cache-ef.20260923.3pt1_wi1/runs",
+    "allowed_configuration_differences": [
+      "AXIOM_IO_SCHED_MODE=pressure with existing AXIOM_IO_PRESSURE_FLUSH_EXEMPT=1",
+      "axiom.trlmap_governor_fpr=0.05 instead of September 0.025"
+    ],
+    "bookkeeping_differences": [
+      "same qualified v32 binary for all arms",
+      "new per-arm result and sample paths",
+      "fresh unique namespace"
+    ],
+    "properties": "Byte-identical historical properties; historical command-line overrides supply the full scale, workload mix, sharing, WAL and FPR. Preserve the old comments and defaults; do not treat their small default counts as effective benchmark configuration."
+  },
+  "binary": {
+    "path": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+    "sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+    "qualification": "Reuse completed v32 qualification and frozen build manifest; no rebuild or additional correctness/sanitizer cycle."
+  },
+  "configuration": {
+    "records_each": 5000000000,
+    "load_threads": 16,
+    "run_threads": 96,
+    "WAL": "off during load and measurement, including writing arms",
+    "rolling_bottom": true,
+    "cache_sharing": true,
+    "cache_floor_bytes": 65536,
+    "pipeline_bytes": 637534208,
+    "memtable_bytes_per_shard": 11960320,
+    "allocator": "glibc, MALLOC_ARENA_MAX=16",
+    "storage": "raw /dev/nvme2n1",
+    "other_parameters": "All remaining exact historical command/environment/property values, including worker counts, K, routing policy and record serialization."
+  },
+  "arms": [
+    {
+      "name": "a5b",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "mix": {
+        "readproportion": "0.5",
+        "updateproportion": "0.5",
+        "insertproportion": "0",
+        "scanproportion": "0",
+        "readmodifywriteproportion": "0"
+      },
+      "distribution": "zipfian",
+      "fresh_namespace": "axiom-ycsb-a5b-pipeline-profile-v32-full.20261023",
+      "scan_lengths": "not used",
+      "F_semantics": null
+    },
+    {
+      "name": "b5b",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "mix": {
+        "readproportion": "0.95",
+        "updateproportion": "0.05",
+        "insertproportion": "0",
+        "scanproportion": "0",
+        "readmodifywriteproportion": "0"
+      },
+      "distribution": "zipfian",
+      "fresh_namespace": "axiom-ycsb-b5b-pipeline-profile-v32-full.20261023",
+      "scan_lengths": "not used",
+      "F_semantics": null
+    },
+    {
+      "name": "c5b",
+      "records": 5000000000,
+      "operations": 500000000,
+      "mix": {
+        "readproportion": "1",
+        "updateproportion": "0",
+        "insertproportion": "0",
+        "scanproportion": "0",
+        "readmodifywriteproportion": "0"
+      },
+      "distribution": "zipfian",
+      "fresh_namespace": "axiom-ycsb-c5b-pipeline-profile-v32-full.20261023",
+      "scan_lengths": "not used",
+      "F_semantics": null
+    },
+    {
+      "name": "d5b",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "mix": {
+        "readproportion": "0.95",
+        "updateproportion": "0",
+        "insertproportion": "0.05",
+        "scanproportion": "0",
+        "readmodifywriteproportion": "0"
+      },
+      "distribution": "latest",
+      "fresh_namespace": "axiom-ycsb-d5b-pipeline-profile-v32-full.20261023",
+      "scan_lengths": "not used",
+      "F_semantics": null
+    },
+    {
+      "name": "e5b",
+      "records": 5000000000,
+      "operations": 200000000,
+      "mix": {
+        "readproportion": "0",
+        "updateproportion": "0",
+        "insertproportion": "0.05",
+        "scanproportion": "0.95",
+        "readmodifywriteproportion": "0"
+      },
+      "distribution": "zipfian",
+      "fresh_namespace": "axiom-ycsb-e5b-pipeline-profile-v32-full.20261023",
+      "scan_lengths": "uniform 1..100",
+      "F_semantics": null
+    },
+    {
+      "name": "f5b",
+      "records": 5000000000,
+      "operations": 1000000000,
+      "mix": {
+        "readproportion": "0.5",
+        "updateproportion": "0",
+        "insertproportion": "0",
+        "scanproportion": "0",
+        "readmodifywriteproportion": "0.5"
+      },
+      "distribution": "zipfian",
+      "fresh_namespace": "axiom-ycsb-f5b-pipeline-profile-v32-full.20261023",
+      "scan_lengths": "not used",
+      "F_semantics": "One logical RMW is separate Read then Update, not atomic; preserve inherited logical-count reconstruction."
+    }
+  ],
+  "gates": [
+    "Explicit ACCEPTED v32 A and E receipts; exact predecessor identities gone, native/reopen PASS, archive SHA verified, namespace retired, permissions restored.",
+    "Explicit ACCEPTED original synchronous TX; exact original plan, model validation and summary PASS, native build hash, inactive service/process, archive and retirement verified.",
+    "Each later full5B arm requires its immediate earlier arm to have native/reopen/memory/counter validation PASS, no live identity, verified archive and child-only retirement. A failed arm cannot silently advance.",
+    "Nonblocking common benchmark lock, exact frozen sources/binary and effective preconstruction configuration, expected device serial/permissions, no device opener, fresh namespace and inherited free-space guard before every launch."
+  ],
+  "lifecycle": [
+    "One explicit systemd launch per arm; no coordinator, retry, automatic successor or optimization step.",
+    "Native resource collection, exact counts and read/scan errors, sharing/memory checks, cleanup and 10000-read clean reopen reuse existing qualified lifecycle.",
+    "Archive and SHA-verify each completed arm before deleting only its child namespace. Preserve retained root files. A-E children retired; final F retained after archive as in the previous full campaign.",
+    "Tracked status records the exact unit/controller PID/start UTC/result path; existing stop guard must bind any new stop request to that launch.",
+    "Device ownership/mode restored in finally; incomplete or failed execution remains failed evidence."
+  ],
+  "prior_A_E_reuse": {
+    "semantically_eligible": true,
+    "evidence": "Staging checks prove identical binary, exact command excluding paths/namespaces, environment, effective configuration and property hashes for the preceding v32 A and E acceptance arms.",
+    "conditions": "Only completed, accepted arms with full native/reopen/resource/archive evidence can populate their corresponding same-version result-table slots. Do not present them as new post-TX measurements.",
+    "staged_default": "Explicit fresh A-B-C-D-E-F after all three acceptance checks because the user requested the full rerun. No automatic reuse or omission. Root may choose a different presentation explicitly; this tooling does not initiate redundant control-engine runs."
+  },
+  "validation": {
+    "result": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/stage-validation.json",
+    "checks": 19,
+    "state": "PASS",
+    "scope": "Read-only Python syntax, exact plan, guard rejection, unchanged packet and A/E semantic-equivalence checks. No binary execution, device access, build or launch."
+  },
+  "preservation": "Frozen E/TX preparation files and active A plan/series hashes match their pre-staging values; this preparation writes only full5b.",
+  "next_action": "Root reviews this frozen packet. After A/E/TX acceptance and retirement, explicitly launch only the next requested arm using commands.json."
+}

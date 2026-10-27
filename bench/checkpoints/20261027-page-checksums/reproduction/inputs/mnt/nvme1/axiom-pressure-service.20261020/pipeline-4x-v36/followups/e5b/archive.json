@@ -1,0 +1,6 @@
+{
+  "state": "VERIFIED",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-pipeline-4x-v36-completed.tar.gz",
+  "sha256": "a8301c336945dfaad02f06aaa15e5f85725def9820254fe70a7cd38de7d79abd",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-4x-v36/followups/e5b"
+}

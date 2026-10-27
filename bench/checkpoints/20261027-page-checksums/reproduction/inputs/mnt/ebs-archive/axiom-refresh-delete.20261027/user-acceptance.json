@@ -1,0 +1,53 @@
+{
+  "state": "USER_ACCEPTED_AND_INTEGRATED",
+  "recorded_utc": "2026-10-27T16:44:38.724157+00:00",
+  "user_instruction": "Ok hmm honestly this'll probably work. Let's add it - the repeat varying that much seems to suggest that there was something wonky going on with the machine state",
+  "scope": "Accept and retain the tested refresh-related deletion fix in the active project working tree.",
+  "worktree": "/home/ubuntu/axiom-pressure-service",
+  "branch": "fix/pressure-service-20261020",
+  "integration": "/mnt/ebs-archive/axiom-refresh-delete.20261027/integration.json",
+  "source_verification": {
+    "state": "PASS",
+    "qualified_manifest_files_checked": 996,
+    "final_integrated_hashes_checked": {
+      "CMakeLists.txt": "95d2b0d8753a8a7907312bdcdc23797f4d07f123629de811150a724b28caf8c5",
+      "include/trl_map.h": "4c9e768681f29fa767204d87e9ee360759c20ddab75304dc4a0f180499b0ba84",
+      "src/trl_map.cpp": "d2aa2a497b109f091d25b3f5d18672234ae996f671da057e556fcfba0db8b036",
+      "tests/test_database_delete.cpp": "63916fcb92ecaaafcc477e07f1f808feb5c7ae90aa99c62a99e1799902cadb7d",
+      "tests/test_database_range_delete.cpp": "2ac0d54309f538088aab2e9794b9a8d0c6537b7dcc1b835cb0019170a3796c66",
+      "tests/test_trl_widen_batch_routes.cpp": "392fcbe14994646801f6c8d060be6a851f05de137eefb6cc5023a6c886d82817",
+      "tests/test_stable_refresh_mutation_provenance.cpp": "0cdb8f638aa03798b4a057014ea9354085376673d2d7689a92ea2f7eb013d48d",
+      "AGENTS.md": "12aa5586d132e42ebfa4586d2aafa52816448c86a6dfd856da304fa7255b0484"
+    },
+    "nonfunctional_exceptions": {
+      "tests/test_stable_refresh_mutation_provenance.cpp": "Removed redundant blank line at EOF after git apply reported it; all test tokens unchanged.",
+      "AGENTS.md": "Recorded user directive: routine same-configuration performance analysis and necessary controls do not require another permission ask."
+    },
+    "production_code_unchanged_since_qualification": true,
+    "git_diff_check": "PASS"
+  },
+  "correctness": "Existing qualification: 54/54 registered tests in release and ASan/UBSan, including 48 directed provenance/geometry scenarios; all five native/reopen benchmark lifecycles PASS.",
+  "performance_report": "/mnt/ebs-archive/axiom-refresh-delete.20261027/performance-analysis.json",
+  "performance_interpretation": "User accepts the existing fix after reviewing the varying E results. Machine-state effects remain plausible, not established. This decision does not turn the measurements into proof of zero regression.",
+  "e_replicate_mean_change_percent": -3.8133792579007397,
+  "retained_performance_limits": [
+    "Two independently seeded runs per binary do not establish statistical equivalence or a zero-regression guarantee. Do not describe the repeat as proof of universal no-regression or as a deletion-fix speedup.",
+    "Candidate maximum scan latencies were 1.101s and 1.669s versus control maxima 0.686s and 0.428s, all first observed in the first ten workload seconds. The captures begin later and cannot attribute these individual cold-start outliers. Maximum-latency safety is not established by this analysis.",
+    "TX comparison uses retained v32 source, a stated attribution gap; committed throughput is -0.874%. A single-run A throughput difference is +10.561%.",
+    "Read-only 20-second diagnostic windows sampled at 1 Hz, each consuming 0.20-0.28 CPU seconds. Executable stack entries are heuristic candidates, corroborated by stable mutex ownership and disassembly, not a full unwind."
+  ],
+  "validated_configuration_changed": false,
+  "new_code_changes": false,
+  "new_benchmarks_started": false,
+  "evidence_hashes_preserved": {
+    "performance-analysis.json": "988880016c7305a6f4ff9e5857b98cba1a84b2002a51bbf783b442ddf46d1a82",
+    "initial-performance-assessment.json": "93215f26a81f56986dd1c046fbc255cd22f80041fb454c69426b036e20f57868",
+    "final-assessment.json": "db6664aae8e4ccf31cb896e05a5fea5bd286a57d6214ebe00f0574072b0ff291",
+    "qualification-status.json": "104d41491d9821707cf9aff51db68b1de78f6a93d8be47650cc9836fb1c873d9",
+    "candidate-only.patch": "67a22db074d776e14b213dc02f2ef725b7cb1e725fa2cb4c9ea75dea97a55575",
+    "e5b/acceptance.json": "e8c235cd8a25adfbc7245acaaa9baa1e0ea17c8c1e8fb52c5e6375132314d937"
+  },
+  "committed": false,
+  "pushed": false,
+  "next_action": null
+}

@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "previous_qualified_manifest_files": 996,
+  "unrelated_qualified_files_changed": [],
+  "scoped_files": 27,
+  "patch_reverse_check": "PASS",
+  "whitespace": "PASS",
+  "committed": false
+}

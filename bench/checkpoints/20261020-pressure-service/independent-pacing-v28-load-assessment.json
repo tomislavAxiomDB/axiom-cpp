@@ -1,0 +1,25 @@
+{
+  "utc": "2026-10-22T21:29:19.890977+00:00",
+  "state": "LOAD_COMPLETE_A_RUNNING",
+  "load_lines": [
+    "Load threads: 16",
+    "Load runtime(sec): 1576.21",
+    "Load operations(ops): 5000000000",
+    "Load throughput(ops/sec): 3.17216e+06"
+  ],
+  "load_ops_s": 3172160,
+  "load_vs_v27_percent": 2.721729472071921,
+  "load_vs_v24_percent": -1.0237225309441267,
+  "load_vs_september_control_percent": -8.526872480434623,
+  "sampled_load_cpu_seconds": 29692.1,
+  "sampled_cpu_vs_v27_percent": -9.027431390884155,
+  "sampled_device_bytes": 7632681975808,
+  "sampled_io_vs_v27_percent": -0.0880024993851869,
+  "caller_cpu_seconds_sampled": 10312.998141297,
+  "limitations": [
+    "Native process and A workload remain active; final RSS, cleanup and reopen validation pending.",
+    "Three read-only debugger invocations during load remain included in elapsed. Separate status files retain total invocation time; this includes symbol loading before attach.",
+    "CPU/I/O cutoff uses nearest one-second resource sample. Different control compaction timing and random streams remain visible."
+  ],
+  "next": "Finish A then qualify prepared cache-line separation; E/original synchronous TX wait for recovered load/A."
+}

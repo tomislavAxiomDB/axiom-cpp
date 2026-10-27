@@ -1,0 +1,23 @@
+
+=== Bucket Metadata Summary ===
+Total buckets: 1
+
+Bucket: 3
+  Bucket number: 3
+  Prefix length: 2 bytes
+  Total pages: 3
+  Valid pages: 2 / 3
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 1
+    Inter-chunk separators: 0
+    Compressed chunk data: 25 bytes (0.0244141 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 1 bytes (0.000976562 KB)
+    Chunks: 65 bytes (0.0634766 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 74 bytes (0.0722656 KB, 7.05719e-05 MB)
+

@@ -1,0 +1,25 @@
+{
+  "state": "STOPPED_INCOMPLETE",
+  "phase": "load",
+  "reason": "User requires rolling-bottom ON for the September comparison, retaining pressure scheduling and 5% FPR.",
+  "stop": {
+    "state": "STOPPED_INCOMPLETE",
+    "user_direction": "Match the September 23 settings; stop the mismatched current B run before correcting the comparison.",
+    "request_utc": "2026-10-22T05:17:58Z",
+    "unit": "axiom-ycsb-eval-static-b5b-durability-waloff-final.service",
+    "controller_pid": 1439773,
+    "native_pid": 1439850,
+    "native_start_ticks": 305662871,
+    "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-waloff-final/b5b/tracked-service.status",
+    "scope": "Only this B run; no stop applies to replacement runs.",
+    "stop_helper_returncode": 0,
+    "consumed": true,
+    "finished_utc": "2026-10-22T05:18:12.066488+00:00"
+  },
+  "last_reported_utc": "2026-10-22 05:18:06",
+  "last_reported_seconds": 60,
+  "last_reported_operations": 254121960,
+  "sampled_peak_rss_kib": 1085312,
+  "native_exit_status": null,
+  "reopen": "NOT_RUN"
+}

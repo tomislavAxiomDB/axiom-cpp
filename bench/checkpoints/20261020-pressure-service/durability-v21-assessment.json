@@ -1,0 +1,17 @@
+{
+  "state": "UNMET",
+  "correctness": "PASS",
+  "committed_s": 61654.40379096092,
+  "peak_rss_kib": 5303396,
+  "change_from_v20_percent": -1.5750498347090525,
+  "change_from_wal_off_percent": -24.68523359249343,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v21-completed.tar.gz",
+    "sha256": "3155a7fda212b79f6bb2c9053d8bc2c9b938f9f07b9dc12a8b6c6ccc392dd6c0",
+    "bytes": 48425124,
+    "files": 24,
+    "utc": "2026-10-22T02:28:25.928346+00:00"
+  },
+  "next": "Qualify bounded short-tail publication at barrier claim; preserve early successor/full-buffer overlap and all durability checks. A1B,E1B,5B A-F remain pending."
+}

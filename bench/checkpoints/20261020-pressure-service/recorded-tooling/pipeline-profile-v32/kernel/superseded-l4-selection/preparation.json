@@ -1,0 +1,38 @@
+{
+  "utc": "2026-10-23T03:34:11.274347+00:00",
+  "state": "PREPARED_NOT_LAUNCHED",
+  "scripts": {
+    "capture_kernel.py": "63180ee7794fda9d1273fc9d2cc46e800654900b1ff38dc47198cba074541fd9",
+    "summarize_kernel.py": "b6df266aa9e6fc8281ffa8a33e9fb5f28f993a15af36428591172ab3000d5730",
+    "watch_deep_merge.py": "4dfd650640e46d672d0614f33454ec53aa91e664084dfd4a71c70b14c5507441"
+  },
+  "mechanics": "Python AST checks and offline immutable-log replay only; no BPF attach, benchmark, build, or native execution.",
+  "selection": "Explicit destination-fold input count >=2, plan input >=100 GiB, active ranges/producers both8, streaming plan, current producer body age>=20s. Selects the first matching job; does not infer levels from recycled bucket IDs or use record threshold.",
+  "offline_replay": {
+    "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-profiling-v31/a5b/run.log",
+    "first_selected": {
+      "out": "bucket-56",
+      "plan_line": 109879,
+      "plan": "[tiering] cooperative-plan out=bucket-56 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=207762935808 reader-prefetch=uring-shared async-depth=64",
+      "tasks": 128,
+      "workers": 8,
+      "active_ranges": 8,
+      "input_bytes": 207762935808,
+      "ordinary_inputs": 4,
+      "inputs": 5,
+      "input_evidence_line": 109804,
+      "input_evidence": "[tiering] destination-fold-memory out=bucket-56 ordinary-inputs=4 fused-inputs=5 ranges=128 reader-chunk-bytes=835584 route-limit=171190412",
+      "streaming_plan": "[tiering] streaming-route-plan out=bucket-56 producers=128 domains=64 active-producers=8 extra-control-per-producer=8220 records-per-buffer=4004676 fixed-bytes=10755584 projected-buffers=3 projected-inner-lanes=4 projected-map-headroom=37658235 memory-limit=171190412 scratch-io=direct mode=hash-spool frontier=per-producer",
+      "domains": 64,
+      "producers": 128,
+      "active_producers": 8,
+      "producer_begin_ns": 3134699294246000,
+      "producer_begin_line": 109882,
+      "body_age_seconds": 20.0
+    },
+    "completed_producer_seconds": 73.534132
+  },
+  "identity_guards": "Required candidate binary and completed PASS build manifest SHA, PID/startticks, packet native-identity and RUNNING status, exact /proc/PID/exe and inode/size/mtime/ctime through capture; expected nvme2n1 dev259:5 serial preserved.",
+  "capture": "Exactly one8s bounded aggregate kernel/device capture at 1/16 blocked stacks. Reuse corrected exited-thread handling and map/error/loss reporting. Optional --defer-while-file suppresses overlap with coordinator CPU capture. No automatic retry for incomplete phase overlap.",
+  "analysis_requirement": "Identify true producer TIDs by sampled MergePartition/ScatterStreamingProducerBlock stacks; compare their full running/blocked/runnable totals and separate append-mutex, pending-write CV, direct read/write and other sampled dependencies. Do not treat idle async writers with matching comm as producers or use scatter-wait alone."
+}

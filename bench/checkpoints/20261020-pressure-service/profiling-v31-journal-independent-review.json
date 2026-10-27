@@ -1,0 +1,23 @@
+{
+  "utc": "2026-10-23T03:29:33.961030+00:00",
+  "reviewer": "io_profiles",
+  "scope": "Independent read-only concurrency/error/recovery review; no engine edits, builds, tests, or captures performed during this review.",
+  "files": {
+    "include/streaming_route_journal.h": "5410621be9ed8dd03bf7946064a8f6691b8e356417be53071cd46848d2bc429d",
+    "src/compaction.cpp": "719353d76fb3475df82bdfbf7dcf28e8bc254e4841c9e13c0debe3b26288f73a"
+  },
+  "conclusion": "No additional correctness blocker found in the reviewed revision after the stale Consume authority fix. Runtime qualification remains pending.",
+  "checked": [
+    "A full pending block is immutable and has exactly one synchronous I/O owner; at most one pending write exists per domain. The external append mutex protects mutable append state and is released during I/O and CV waits.",
+    "An alternate buffer is lent only after atomic exclusion of a reader and only while sealed unread records are below the existing nonfinal admission minimum. Only the pending writer can grow that prefix, and it restores read storage before publishing growth.",
+    "Acquire/release generation transitions synchronize the physical read pointer and force cache invalidation after a swap; all plain consumer cache fields remain under the single-reader ownership protocol.",
+    "Successful admission retains its lease through queueing. Submit publishes through the queue mutex, parent Keep touches only its local guard, and domain.active prevents a second admission. Worker cleanup precedes clearing active under route_mutex.",
+    "Parallel helpers see immutable extent/control state and join before Commit or abandonment. Commit releases the reader lease only after the cursor has advanced; later guard cleanup touches consumer cache fields, not the producer-owned read block.",
+    "Failed write restores buffer roles, saves the original exception under the append mutex, clears pending, and wakes waiters without publishing any successful-prefix count. Subsequent append, Seal, and Finish rethrow the sticky error.",
+    "Per-producer final frontier follows synchronous Flush. Final journal Finish requires all producer frontiers complete; drain follows joined range tasks. Executor drains submitted tasks on exception, and transfer destruction waits for route consumers before journal destruction.",
+    "Scratch-file on-disk format, output-page frontier proof, durable source retention/recovery ordering, coalesced batch sizing, journal mappings (two 64 KiB blocks), and memory-budget settings are unchanged. Partial append cursors advance exactly the consumed prefix."
+  ],
+  "review_fix_confirmed": "Root identified successful Peek followed by failed lower-frontier Peek retaining stale Consume authority; current ReleaseReadBufferLease clears read_valid_, and Consume/extent validation require read_lease_. Corresponding staged regression is present.",
+  "measurement_caveat": "stream_scatter_wait_ns times append mutex acquisition only. New internal write_completed_ CV waits fall in stream_scatter_ns; compare total producer blocked time from kernel samples, not a reduction in scatter-wait alone.",
+  "validation_boundary": "Read staged tests for overlap, FIFO/provenance conservation, retries/cancellation, eligible/queued/active/legacy reader ownership, cache generations, and stale Consume. No runtime pass claimed."
+}

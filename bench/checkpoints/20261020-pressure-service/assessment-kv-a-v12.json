@@ -1,0 +1,1020 @@
+{
+  "state": "A_COMPLETE_CORRECTNESS_CHECKS_PASS_SCHEDULER_DELAY_MEASURED",
+  "created_utc": "2026-10-20T16:26:31.571383+00:00",
+  "commit": "01f027855c62eb353b8bcb34a02b6a31d13a99e4",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/committed-v12.wn3AlM",
+  "historical_reference": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/axiom-A.vr2ub1Qg",
+  "current": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/kv/runs/committed-v12.wn3AlM",
+    "kind": "kv",
+    "phases": {
+      "load": {
+        "seconds": 261.5,
+        "operations": 1000000000.0,
+        "ops_s": 3824100.0
+      },
+      "run": {
+        "seconds": 716.459,
+        "operations": 1000000000.0,
+        "ops_s": 1395750.0,
+        "cleanup_seconds": 0.645675
+      }
+    },
+    "effective_configuration": "AXIOM_CONFIG wal=enabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=0 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=0 memory_sampler=pagemap",
+    "final_latency_line": "[READ: Count=499996324 Max=16039.93 Min=0.89 Avg=131.07 90=237.31 99=695.81 99.9=1332.22 99.99=3362.82] [UPDATE: Count=500003676 Max=23724.03 Min=0.62 Avg=4.93 90=2.73 99=43.49 99.9=369.41 99.99=700.41]",
+    "peak_rss_kib": 2268768,
+    "exit_status": 0,
+    "axiom-ycsb-read-failures": {
+      "not_found": "0",
+      "get_error": "0",
+      "decode_error": "0"
+    },
+    "axiom-scan": {
+      "phase": "foreground",
+      "scans": "0",
+      "items": "0",
+      "adapter_scans": "0",
+      "adapter_items": "0",
+      "items_per_scan": "0.00",
+      "pages_per_scan": "0.00",
+      "pages_decoded_per_scan": "0.00",
+      "waves_per_scan": "0.00",
+      "bytes_per_scan": "0.00",
+      "runs_per_scan": "0.00",
+      "deferred_runs": "0",
+      "resumed_runs": "0",
+      "memtable_items_per_scan": "0.00",
+      "disk_items_per_scan": "0.00",
+      "memtable_cursors_per_scan": "0.00",
+      "tail_records_per_scan": "0.00",
+      "index_builds": "0",
+      "scan_errors": "0",
+      "db_errors": "0",
+      "decode_errors": "0",
+      "admission_rate": "0",
+      "admission_requests": "0",
+      "admission_wait_ns": "0",
+      "admission_up": "0",
+      "admission_down": "0",
+      "cache_pages_per_scan": "0.00"
+    },
+    "axiom-tiers": {
+      "phase": "foreground",
+      "runs_per_tier": "12,6,2,0,1,1",
+      "total": "22",
+      "idle_folds": "0",
+      "idle_l0_closes": "0"
+    },
+    "axiom-storage": {
+      "phase": "settled",
+      "capacity_bytes": "2199023255552",
+      "usable_bytes": "2198753771520",
+      "allocated_bytes": "176400891904",
+      "peak_allocated_bytes": "295623983104",
+      "reserved_bytes": "269484032",
+      "peak_occupied_bytes": "295893467136",
+      "peak_scope": "mount_lifetime",
+      "logical_bytes": "175280207298",
+      "retired_pinned_bytes": "0",
+      "files": "5414",
+      "extent_map_bytes": "7285272",
+      "write_tail_bytes": "0",
+      "catalog_commits": "244351",
+      "catalog_checkpoints": "17"
+    },
+    "axiom-wal-sync": {
+      "requests": "181729",
+      "completions": "181728",
+      "busy_skips": "20835",
+      "errors": "0",
+      "busy": "1"
+    },
+    "errors": [],
+    "workload": "A",
+    "operation_counts": {
+      "READ": 499996324,
+      "UPDATE": 500003676
+    },
+    "read_failures": [
+      [
+        "0",
+        "0",
+        "0"
+      ]
+    ],
+    "commit": "01f027855c62eb353b8bcb34a02b6a31d13a99e4",
+    "source_manifest_sha256": "4b9e5e01ddd1024993bc011cd1ff8aa323780128f0a1bf77e9a731a4e9d7e247"
+  },
+  "historical_summary": {
+    "engine": "axiom",
+    "workload": "A",
+    "records": 5000000000,
+    "transactions": 1000000000,
+    "cache_capacity_bytes": 65536,
+    "metrics": {
+      "Load threads": 16.0,
+      "Load operations(ops)": 5000000000.0,
+      "Load runtime(sec)": 1500.59,
+      "Load throughput(ops/sec)": 3332030.0,
+      "Run threads": 96.0,
+      "Run operations(ops)": 1000000000.0,
+      "Run runtime(sec)": 651.563,
+      "Run throughput(ops/sec)": 1534770.0,
+      "Run cleanup(sec)": 8.82922
+    },
+    "workload_calls": {
+      "READ": 499976463,
+      "UPDATE": 500023537
+    },
+    "final_workload_histogram": "2026-09-18 21:36:38 651 sec: 1000000000 operations; [READ: Count=499976463 Max=105447.42 Min=0.24 Avg=121.45 90=224.90 99=448.00 99.9=1562.62 99.99=3446.78] [UPDATE: Count=500023537 Max=36667.39 Min=0.15 Avg=2.09 90=1.45 99=12.56 99.9=310.01 99.99=807.93]",
+    "validation": "PASS",
+    "whole_process_resources": {
+      "User time (seconds)": 33125.59,
+      "System time (seconds)": 5712.61,
+      "Maximum resident set size (kbytes)": 8115588.0,
+      "Minor (reclaiming a frame) page faults": 1414634691.0,
+      "Major (requiring I/O) page faults": 0.0
+    }
+  },
+  "throughput_change_percent": -9.058034754393162,
+  "run_plus_cleanup_seconds": 717.1046749999999,
+  "historical_run_plus_cleanup_seconds": 660.39222,
+  "current_read_io": {
+    "disk_reads": 283359689,
+    "disk_reads_per_logical_read": 0.5667235445514995,
+    "disk_reads_s": 395500.21564388194,
+    "mean_disk_read_us": 191.6803376169784,
+    "disk_time_per_logical_read_us": 108.62976035512213,
+    "scheduler_wait_seconds": 4753.361934958,
+    "scheduler_wait_per_disk_read_us": 16.77501112361116,
+    "scheduler_wait_per_logical_read_us": 9.506793763863753,
+    "average_reads_in_io": 75.80961486220706,
+    "average_reads_waiting_for_scheduler": 6.6345205168167345
+  },
+  "historical_read_io": {
+    "disk_reads": 279445587,
+    "disk_reads_per_logical_read": 0.5589174844816645,
+    "disk_reads_s": 428884.98426092335,
+    "mean_disk_read_us": 190.25974299782374,
+    "disk_time_per_logical_read_us": 106.33949695447163,
+    "scheduler_wait_seconds": 0.0,
+    "scheduler_wait_per_disk_read_us": 0.0,
+    "scheduler_wait_per_logical_read_us": 0.0,
+    "average_reads_in_io": 81.59954688110896,
+    "average_reads_waiting_for_scheduler": 0.0
+  },
+  "current_latency_us": {
+    "READ": {
+      "Count": 499996324.0,
+      "Max": 16039.93,
+      "Min": 0.89,
+      "Avg": 131.07,
+      "90": 237.31,
+      "99": 695.81,
+      "99.9": 1332.22,
+      "99.99": 3362.82
+    },
+    "UPDATE": {
+      "Count": 500003676.0,
+      "Max": 23724.03,
+      "Min": 0.62,
+      "Avg": 4.93,
+      "90": 2.73,
+      "99": 43.49,
+      "99.9": 369.41,
+      "99.99": 700.41
+    }
+  },
+  "historical_latency_us": {
+    "READ": {
+      "Count": 499976463.0,
+      "Max": 105447.42,
+      "Min": 0.24,
+      "Avg": 121.45,
+      "90": 224.9,
+      "99": 448.0,
+      "99.9": 1562.62,
+      "99.99": 3446.78
+    },
+    "UPDATE": {
+      "Count": 500023537.0,
+      "Max": 36667.39,
+      "Min": 0.15,
+      "Avg": 2.09,
+      "90": 1.45,
+      "99": 12.56,
+      "99.9": 310.01,
+      "99.99": 807.93
+    }
+  },
+  "routing": {
+    "peak_live_bytes_without_fences": 1572196706,
+    "peak_live_accounting_entries": 1147359217,
+    "peak_live_bpe_without_fences": 10.962193410435644,
+    "peak_live_duplicates": 0,
+    "peak_live_migrating": 0,
+    "final": {
+      "state": "rollback-requires-reopen",
+      "metrics_suppressed": "1",
+      "durable_sources_retained": "1"
+    },
+    "measured_negative_query_fpr": null,
+    "note": "Live routing peak is not settled routing. Normal close rolled back unfinished compaction and retained its durable inputs; the engine suppressed final routing/FPR metrics. The separate reopen/read-decode check passed."
+  },
+  "properties_byte_identical": true,
+  "environment_difference": {
+    "AXIOM_IO_SCHED_MODE": {
+      "old": "off",
+      "new": "pressure"
+    },
+    "AXIOM_IO_PRESSURE_FLUSH_EXEMPT": {
+      "old": null,
+      "new": "1"
+    }
+  },
+  "comparisons": [
+    "Different engine revisions and fresh-load topology.",
+    "Current 1B loaded keys; historical 5B. Both execute 1B A operations.",
+    "Historical scheduler off; current pressure scheduling and flush exemption.",
+    "Historical routing and memory samplers ran at 250ms; current disabled.",
+    "Independent random streams. This is not an isolated scheduler experiment.",
+    "Current measurements include two 20s read-only /proc and existing-counter captures. No debugger attach, target suspension, configuration change, or added in-process instrumentation."
+  ],
+  "normal_interval": {
+    "seconds": 19.502989123109728,
+    "classes": {
+      "get": {
+        "grants": 8531311,
+        "grants_s": 437436.07434467424,
+        "mean_queue_us": 6.836054378981143,
+        "mean_service_us": 183.72847229822005,
+        "average_admission_waiters": 2.9903367915482315,
+        "average_service_concurrency": 80.3694616674776,
+        "sampled_waiters_mean": 2.525,
+        "sampled_inflight_mean": 81.4,
+        "blocker_seconds": [
+          0.0,
+          52.337447355,
+          1.171646273,
+          1.252047489
+        ]
+      },
+      "merge_read": {
+        "grants": 2701,
+        "grants_s": 138.49159136326938,
+        "mean_queue_us": 1.2049359496482785,
+        "mean_service_us": 566.1449992595335,
+        "average_admission_waiters": 0.0001668734971576023,
+        "average_service_concurrency": 0.07840632188980975,
+        "sampled_waiters_mean": 0,
+        "sampled_inflight_mean": 0.8,
+        "blocker_seconds": [
+          0.003206966,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "merge_write": {
+        "grants": 2005,
+        "grants_s": 102.80475404789156,
+        "mean_queue_us": 0.11990523690773067,
+        "mean_service_us": 235.33451670822944,
+        "average_admission_waiters": 1.2326828389353423e-05,
+        "average_service_concurrency": 0.024193507109168955,
+        "sampled_waiters_mean": 0,
+        "sampled_inflight_mean": 0,
+        "blocker_seconds": [
+          0.000220348,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "flush": {
+        "grants": 39207,
+        "grants_s": 2010.307227908072,
+        "mean_queue_us": 0.0,
+        "mean_service_us": 174.17327352258525,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.3501417906708628,
+        "sampled_waiters_mean": 0,
+        "sampled_inflight_mean": 0.875,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wal_write": {
+        "grants": 35481,
+        "grants_s": 1819.2595902110927,
+        "mean_queue_us": 0.0,
+        "mean_service_us": 170.473046334658,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.3101347244168265,
+        "sampled_waiters_mean": 0,
+        "sampled_inflight_mean": 0.4,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wal_fsync": {
+        "grants": 3885,
+        "grants_s": 199.20023415264774,
+        "mean_queue_us": 0.0,
+        "mean_service_us": 225.089905019305,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.044837961785242804,
+        "sampled_waiters_mean": 0,
+        "sampled_inflight_mean": 0,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "scan": {
+        "grants": 0,
+        "grants_s": 0.0,
+        "mean_queue_us": null,
+        "mean_service_us": null,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.0,
+        "sampled_waiters_mean": 0,
+        "sampled_inflight_mean": 0,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "birth_clusters": {
+      "292267791": 1,
+      "292267792": 42,
+      "292267794": 23,
+      "292267820": 48,
+      "292267903": 1,
+      "292293941": 25,
+      "292293942": 72,
+      "292329367": 1
+    },
+    "provisional_client_count": 98,
+    "provisional_client_states": {
+      "S": 124,
+      "D": 2963,
+      "R": 796
+    },
+    "provisional_client_syscalls": {
+      "202": 125,
+      "17": 2997,
+      "running": 736,
+      "157": 3,
+      "9": 21,
+      "-1": 1
+    },
+    "provisional_client_wchans": {
+      "futex_do_wait": 128,
+      "0": 837,
+      "submit_bio_wait": 2890,
+      "lock_timer_base": 2,
+      "madvise_lock": 3,
+      "vm_mmap_pgoff": 21,
+      "lock_mm_and_find_vma": 1,
+      "futex_wait": 1
+    },
+    "provisional_client_futexes": [
+      {
+        "address": "0x7ffc6ea38310",
+        "op": "0x89",
+        "samples": 40
+      },
+      {
+        "address": "0x73daa82b3734",
+        "op": "0x189",
+        "samples": 16
+      },
+      {
+        "address": "0x5662179e9e24",
+        "op": "0x189",
+        "samples": 4
+      },
+      {
+        "address": "0x73daa82b3818",
+        "op": "0x80",
+        "samples": 4
+      },
+      {
+        "address": "0x73da5c1a4c1c",
+        "op": "0x189",
+        "samples": 3
+      },
+      {
+        "address": "0x73da5c03b95c",
+        "op": "0x189",
+        "samples": 3
+      },
+      {
+        "address": "0x73da5c1b55ec",
+        "op": "0x189",
+        "samples": 3
+      },
+      {
+        "address": "0x73da5c06ab6c",
+        "op": "0x189",
+        "samples": 3
+      },
+      {
+        "address": "0x73da5c19123c",
+        "op": "0x189",
+        "samples": 3
+      },
+      {
+        "address": "0x73da5c0f587c",
+        "op": "0x189",
+        "samples": 3
+      },
+      {
+        "address": "0x73da557ed104",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x5662179e9e20",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x5662179e9ce8",
+        "op": "0x80",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c0f961c",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c0bd3ac",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c0f51dc",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c0622cc",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c1b59ac",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c16d91c",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c15343c",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c12998c",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c0b1b9c",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da5c116c7c",
+        "op": "0x189",
+        "samples": 2
+      },
+      {
+        "address": "0x73da557ed100",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73daa82b3b70",
+        "op": "0x80",
+        "samples": 1
+      },
+      {
+        "address": "0x73daa4005158",
+        "op": "0x80",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c08f4dc",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c16d11c",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c097a2c",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c1003fc",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c13c0cc",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c11a53c",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c1872bc",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c137b7c",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c12115c",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c04682c",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c0908dc",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c0dd5cc",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c10f55c",
+        "op": "0x189",
+        "samples": 1
+      },
+      {
+        "address": "0x73da5c12febc",
+        "op": "0x189",
+        "samples": 1
+      }
+    ],
+    "capture_mean_s": 0.014302531408611685,
+    "device_inflight_mean": [
+      73.275,
+      1.3
+    ],
+    "client_tids": [
+      "3983916",
+      "3983917",
+      "3983918",
+      "3983919",
+      "3983920",
+      "3983921",
+      "3983922",
+      "3983923",
+      "3983924",
+      "3983925",
+      "3983926",
+      "3983927",
+      "3983928",
+      "3983929",
+      "3983930",
+      "3983931",
+      "3983932",
+      "3983933",
+      "3983934",
+      "3983935",
+      "3983936",
+      "3983937",
+      "3983938",
+      "3983939",
+      "3983940",
+      "3983941",
+      "3983942",
+      "3983943",
+      "3983944",
+      "3983945",
+      "3983946",
+      "3983947",
+      "3983948",
+      "3983949",
+      "3983950",
+      "3983951",
+      "3983952",
+      "3983953",
+      "3983954",
+      "3983955",
+      "3983956",
+      "3983957",
+      "3983958",
+      "3983959",
+      "3983960",
+      "3983961",
+      "3983962",
+      "3983963",
+      "3983964",
+      "3983965",
+      "3983966",
+      "3983967",
+      "3983968",
+      "3983969",
+      "3983970",
+      "3983971",
+      "3983972",
+      "3983973",
+      "3983974",
+      "3983975",
+      "3983976",
+      "3983977",
+      "3983978",
+      "3983979",
+      "3983980",
+      "3983981",
+      "3983982",
+      "3983983",
+      "3983984",
+      "3983985",
+      "3983986",
+      "3983987",
+      "3983988",
+      "3983989",
+      "3983990",
+      "3983991",
+      "3983992",
+      "3983993",
+      "3983994",
+      "3983995",
+      "3983996",
+      "3983997",
+      "3983998",
+      "3983999",
+      "3984000",
+      "3984001",
+      "3984002",
+      "3984003",
+      "3984004",
+      "3984005",
+      "3984006",
+      "3984007",
+      "3984008",
+      "3984009",
+      "3984010",
+      "3984011"
+    ],
+    "client_observations": {
+      "observations": 3840,
+      "state_D": 2963,
+      "state_R": 796,
+      "state_S": 81,
+      "scheduler_condition_futex": 6,
+      "other_futex": 74,
+      "scheduler_mutex_futex": 2
+    },
+    "client_kernel_waits": {
+      "0": 837,
+      "submit_bio_wait": 2890,
+      "lock_timer_base": 2,
+      "futex_do_wait": 85,
+      "madvise_lock": 3,
+      "vm_mmap_pgoff": 21,
+      "lock_mm_and_find_vma": 1,
+      "futex_wait": 1
+    },
+    "client_syscalls": {
+      "17": 2997,
+      "running": 736,
+      "202": 82,
+      "157": 3,
+      "9": 21,
+      "-1": 1
+    },
+    "classification": "96 threads born at workload start; excluded one status thread consistently blocked on a stack-address futex. Near-simultaneous /proc reads can disagree at state/syscall transitions; not an atomic process snapshot.",
+    "older_reference": {
+      "packet": "/home/ubuntu/axiom-5b-af64-uncapped.20260918.4thYq5Bm/runs/axiom-A.vr2ub1Qg",
+      "workload_ops_s": 1534770.0,
+      "load_keys": 5000000000,
+      "wal": "on",
+      "scheduler": "off",
+      "get_io_ops": 279445587,
+      "read_operations": 499976463,
+      "io_ops_per_read": 0.5589174844816645,
+      "io_ops_s": 428884.98426092335,
+      "mean_io_service_us": 190.25974299782374,
+      "average_read_service_concurrency": 81.59954688110896,
+      "mean_read_us": 121.45,
+      "mean_update_us": 2.09,
+      "comparison_limits": "Different engine, 5B vs 1B loaded keys, old routing/memory sampling every 250ms, independent streams, whole old run versus one 19.5s current interval; no isolated scheduler effect."
+    }
+  },
+  "slow_interval": {
+    "seconds": 19.50510678626597,
+    "classes": {
+      "get": {
+        "grants": 2886938,
+        "grants_s": 148009.34091951576,
+        "mean_queue_us": 165.9595977523591,
+        "mean_service_us": 441.00858291657113,
+        "average_admission_waiters": 24.563570682594612,
+        "average_service_concurrency": 65.27338969733131,
+        "sampled_waiters_mean": 27.2,
+        "blocker_seconds": [
+          0.0,
+          431.289209121,
+          29.416426012,
+          0.488935176
+        ]
+      },
+      "merge_read": {
+        "grants": 137519,
+        "grants_s": 7050.410003232105,
+        "mean_queue_us": 11.263745446083814,
+        "mean_service_us": 1023.6729910339662,
+        "average_admission_waiters": 0.07941402356692938,
+        "average_service_concurrency": 7.217314296024403,
+        "sampled_waiters_mean": 0.25,
+        "blocker_seconds": [
+          0.981634617,
+          0.0,
+          0.556000243,
+          0.0
+        ]
+      },
+      "merge_write": {
+        "grants": 80483,
+        "grants_s": 4126.252723551869,
+        "mean_queue_us": 37.69775480536262,
+        "mean_service_us": 475.01863376116694,
+        "average_admission_waiters": 0.15555046343741807,
+        "average_service_concurrency": 1.9600469312949031,
+        "sampled_waiters_mean": 0.55,
+        "blocker_seconds": [
+          0.530907322,
+          2.480354626,
+          0.0,
+          0.002364112
+        ]
+      },
+      "flush": {
+        "grants": 12416,
+        "grants_s": 636.5512445562417,
+        "mean_queue_us": 0.0,
+        "mean_service_us": 555.1786968427834,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.3533996904263863,
+        "sampled_waiters_mean": 0,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wal_write": {
+        "grants": 12537,
+        "grants_s": 642.7547481476806,
+        "mean_queue_us": 0.0,
+        "mean_service_us": 378.15202464704475,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.2430590093635468,
+        "sampled_waiters_mean": 0,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "wal_fsync": {
+        "grants": 3831,
+        "grants_s": 196.41010131241643,
+        "mean_queue_us": 0.0,
+        "mean_service_us": 595.4242461498303,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.11694733651015735,
+        "sampled_waiters_mean": 0,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "scan": {
+        "grants": 0,
+        "grants_s": 0.0,
+        "mean_queue_us": null,
+        "mean_service_us": null,
+        "average_admission_waiters": 0.0,
+        "average_service_concurrency": 0.0,
+        "sampled_waiters_mean": 0,
+        "blocker_seconds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "client_count": 96,
+    "client_tids": [
+      "3983916",
+      "3983917",
+      "3983918",
+      "3983919",
+      "3983920",
+      "3983921",
+      "3983922",
+      "3983923",
+      "3983924",
+      "3983925",
+      "3983926",
+      "3983927",
+      "3983928",
+      "3983929",
+      "3983930",
+      "3983931",
+      "3983932",
+      "3983933",
+      "3983934",
+      "3983935",
+      "3983936",
+      "3983937",
+      "3983938",
+      "3983939",
+      "3983940",
+      "3983941",
+      "3983942",
+      "3983943",
+      "3983944",
+      "3983945",
+      "3983946",
+      "3983947",
+      "3983948",
+      "3983949",
+      "3983950",
+      "3983951",
+      "3983952",
+      "3983953",
+      "3983954",
+      "3983955",
+      "3983956",
+      "3983957",
+      "3983958",
+      "3983959",
+      "3983960",
+      "3983961",
+      "3983962",
+      "3983963",
+      "3983964",
+      "3983965",
+      "3983966",
+      "3983967",
+      "3983968",
+      "3983969",
+      "3983970",
+      "3983971",
+      "3983972",
+      "3983973",
+      "3983974",
+      "3983975",
+      "3983976",
+      "3983977",
+      "3983978",
+      "3983979",
+      "3983980",
+      "3983981",
+      "3983982",
+      "3983983",
+      "3983984",
+      "3983985",
+      "3983986",
+      "3983987",
+      "3983988",
+      "3983989",
+      "3983990",
+      "3983991",
+      "3983992",
+      "3983993",
+      "3983994",
+      "3983995",
+      "3983996",
+      "3983997",
+      "3983998",
+      "3983999",
+      "3984000",
+      "3984001",
+      "3984002",
+      "3984003",
+      "3984004",
+      "3984005",
+      "3984006",
+      "3984007",
+      "3984008",
+      "3984009",
+      "3984010",
+      "3984011"
+    ],
+    "client_states": {
+      "D": 2357,
+      "R": 1014,
+      "S": 469
+    },
+    "client_syscalls": {
+      "17": 2383,
+      "running": 998,
+      "202": 459
+    },
+    "client_wchans": {
+      "submit_bio_wait": 2302,
+      "0": 1125,
+      "futex_do_wait": 412,
+      "deactivate_task": 1
+    },
+    "client_futexes": [
+      {
+        "address": "0x5662179e9e24",
+        "op": "0x189",
+        "samples": 215
+      },
+      {
+        "address": "0x5662179e9e20",
+        "op": "0x189",
+        "samples": 201
+      },
+      {
+        "address": "0x73daa82b3b70",
+        "op": "0x80",
+        "samples": 26
+      },
+      {
+        "address": "0x5662179e9ce8",
+        "op": "0x80",
+        "samples": 13
+      },
+      {
+        "address": "0x73daa82b3818",
+        "op": "0x80",
+        "samples": 2
+      },
+      {
+        "address": "0x5662179e9e18",
+        "op": "0x80",
+        "samples": 2
+      }
+    ],
+    "capture_mean_s": 0.015270068275276572,
+    "device_inflight_mean": [
+      67.9,
+      6.9
+    ]
+  },
+  "findings": [
+    "Scheduler waiting is a measured added delay. Its 9.51us per logical read is close to the 9.62us increase in mean read latency; disk service time is nearly unchanged over the full run.",
+    "During the slow compaction interval, about 24.6 callers waited before issuing reads, mostly for compaction reads to finish. About 65.3 point reads were concurrently in their I/O scopes.",
+    "The compaction I/O worker was observed running or waiting for I/O/events, with no sampled futex wait. Client samples show scheduler condition waiting, with few waits for its mutex.",
+    "This evidence does not establish a device capacity ceiling, prove all scheduling delay unnecessary, or measure the speedup from removing it.",
+    "The committed candidate is unchanged. Broader performance work remains unresolved; this run and diagnosis do not declare that objective complete."
+  ],
+  "next_discriminating_question": "Can foreground reads proceed during the measured delay without delaying the compaction reads/writes they currently wait for? Preserve required compaction progress, memory limits, and both existing KV/TX results.",
+  "archive": {
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a-v12-completed.tar.gz",
+    "sha256": "70927bf4e8f5a9a3c88312b3c35b2aa3aebdcfdadc2d8e2871d38d715699c8ce",
+    "bytes": 31034727,
+    "verified_files": 98,
+    "catalog_sha256": "926ce85b960db0a24f27bf76f345320eb6975044d8e44807cbd3a8d129cff21d"
+  }
+}

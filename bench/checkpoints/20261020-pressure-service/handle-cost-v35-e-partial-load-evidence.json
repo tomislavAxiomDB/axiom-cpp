@@ -1,0 +1,313 @@
+{
+  "state": "STOPPED_INCOMPLETE",
+  "utc": "2026-10-23T19:29:35.656659+00:00",
+  "scope": "Existing interrupted E load evidence at matched1.5B inserts; no completed load/workload result or performance acceptance.",
+  "target_records": 1500000000,
+  "workload_started": false,
+  "captures_added": false,
+  "runs": {
+    "v35_E_interrupted": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/followups/e5b",
+      "target": {
+        "unix_seconds": 1792783657.8439498,
+        "estimated_phase_elapsed_seconds": 349.8439497947693,
+        "native_exact_phase_seconds_if_complete": null,
+        "heartbeat_bracket": [
+          {
+            "unix_seconds": 1792783648.0,
+            "elapsed_seconds_integer": 340,
+            "operations": 1452884286
+          },
+          {
+            "unix_seconds": 1792783658.0,
+            "elapsed_seconds_integer": 350,
+            "operations": 1500746897
+          }
+        ]
+      },
+      "sampled_phase_work": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792783308.0,
+          1792783657.8439498
+        ],
+        "covered_unix_seconds": [
+          1792783308.0,
+          1792783657.8439498
+        ],
+        "covered_seconds": 349.8439497947693,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792783308.0,
+          1792783308.0
+        ],
+        "end_bracket": [
+          1792783657.0,
+          1792783658.0
+        ],
+        "cpu_seconds": 7196.888136315346,
+        "device_read_bytes": 754836833436.5,
+        "device_write_bytes": 982443235487.25
+      },
+      "producer": {
+        "cutoff_unix_seconds": 1792783657.8439498,
+        "completed_profiles": 2550,
+        "emitted_records": 1494127424,
+        "producer_cpu_seconds": 500.23603761,
+        "producer_cpu_ns_per_emitted_record": 334.80145640509977,
+        "invalid_cpu_profiles": 0,
+        "malformed_profiles": 0,
+        "thread_sample_utc": "2026-10-23T19:27:37Z",
+        "sampled_process_cpu_seconds": 7179.68,
+        "sampled_thread_runtime_seconds_by_name": {
+          "ycsb": 2991.6014475670004,
+          "axiom-flsort": 868.484415905,
+          "axiom-cmp-io": 44.727969424,
+          "axiom-route": 1338.8554204680001,
+          "axiom-part": 1441.23773787,
+          "axiom-lvload": 0.883798812,
+          "axiom-flush": 186.98302212899986,
+          "axiom-cmpct": 6.860789002000001,
+          "axiom-mtprep": 12.428031169,
+          "axiom-cache": 0.040236213,
+          "axiom-smooth": 0.025068898,
+          "axiom-pgwr": 110.117423885,
+          "iou-wrk-2790165": 37.669818267
+        },
+        "sampled_flsort_runtime_seconds": 868.484415905,
+        "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+      }
+    },
+    "v35_A": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b",
+      "target": {
+        "unix_seconds": 1792781189.2567296,
+        "estimated_phase_elapsed_seconds": 384.2567296028137,
+        "native_exact_phase_seconds_if_complete": null,
+        "heartbeat_bracket": [
+          {
+            "unix_seconds": 1792781185.0,
+            "elapsed_seconds_integer": 380,
+            "operations": 1481068848
+          },
+          {
+            "unix_seconds": 1792781195.0,
+            "elapsed_seconds_integer": 390,
+            "operations": 1525542314
+          }
+        ]
+      },
+      "sampled_phase_work": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792780805.0,
+          1792781189.2567296
+        ],
+        "covered_unix_seconds": [
+          1792780805.0,
+          1792781189.2567296
+        ],
+        "covered_seconds": 384.2567296028137,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792780805.0,
+          1792780805.0
+        ],
+        "end_bracket": [
+          1792781189.0,
+          1792781190.0
+        ],
+        "cpu_seconds": 8124.272876482009,
+        "device_read_bytes": 753807905469.5,
+        "device_write_bytes": 980735709195.5
+      },
+      "producer": {
+        "cutoff_unix_seconds": 1792781189.2567296,
+        "completed_profiles": 2554,
+        "emitted_records": 1492389808,
+        "producer_cpu_seconds": 726.076351776,
+        "producer_cpu_ns_per_emitted_record": 486.5192377245182,
+        "invalid_cpu_profiles": 0,
+        "malformed_profiles": 0,
+        "thread_sample_utc": "2026-10-23T18:46:29Z",
+        "sampled_process_cpu_seconds": 8118.25,
+        "sampled_thread_runtime_seconds_by_name": {
+          "ycsb": 3318.2766078569994,
+          "axiom-flsort": 1292.701138272,
+          "axiom-cmp-io": 50.062663505,
+          "axiom-route": 1364.8848272629996,
+          "axiom-part": 1510.3066070870018,
+          "axiom-lvload": 1.928247081,
+          "axiom-flush": 253.21601761100004,
+          "axiom-cmpct": 7.258057753000001,
+          "axiom-mtprep": 15.11153747,
+          "axiom-cache": 0.065408806,
+          "axiom-smooth": 0.034485768,
+          "axiom-pgwr": 113.093547323,
+          "iou-wrk-2745678": 37.89353259200001
+        },
+        "sampled_flsort_runtime_seconds": 1292.701138272,
+        "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+      }
+    },
+    "v32_E_control": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+      "target": {
+        "unix_seconds": 1792729544.4005282,
+        "estimated_phase_elapsed_seconds": 353.40052819252014,
+        "native_exact_phase_seconds_if_complete": null,
+        "heartbeat_bracket": [
+          {
+            "unix_seconds": 1792729541.0,
+            "elapsed_seconds_integer": 350,
+            "operations": 1483279805
+          },
+          {
+            "unix_seconds": 1792729551.0,
+            "elapsed_seconds_integer": 360,
+            "operations": 1532449211
+          }
+        ]
+      },
+      "sampled_phase_work": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792729191.0,
+          1792729544.4005282
+        ],
+        "covered_unix_seconds": [
+          1792729191.0,
+          1792729544.4005282
+        ],
+        "covered_seconds": 353.40052819252014,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792729191.0,
+          1792729191.0
+        ],
+        "end_bracket": [
+          1792729544.0,
+          1792729545.0
+        ],
+        "cpu_seconds": 7607.530607955456,
+        "device_read_bytes": 752819952720.0,
+        "device_write_bytes": 979825000506.75
+      },
+      "producer": {
+        "cutoff_unix_seconds": 1792729544.4005282,
+        "completed_profiles": 2548,
+        "emitted_records": 1490688192,
+        "producer_cpu_seconds": 465.194664455,
+        "producer_cpu_ns_per_emitted_record": 312.0670485964378,
+        "invalid_cpu_profiles": 0,
+        "malformed_profiles": 0,
+        "thread_sample_utc": "2026-10-23T04:25:44Z",
+        "sampled_process_cpu_seconds": 7597.97,
+        "sampled_thread_runtime_seconds_by_name": {
+          "ycsb": 3250.825699058,
+          "axiom-flsort": 806.44998925,
+          "axiom-cmp-io": 44.367059323,
+          "axiom-route": 1460.8528007889997,
+          "axiom-part": 1523.8589452689982,
+          "axiom-lvload": 0.967332328,
+          "axiom-flush": 186.95691392499995,
+          "axiom-cmpct": 7.154863649999999,
+          "axiom-mtprep": 12.456475857,
+          "axiom-cache": 0.04300415,
+          "axiom-smooth": 0.025057926,
+          "axiom-pgwr": 116.92543895899996,
+          "iou-wrk-2509855": 39.51464973699999
+        },
+        "sampled_flsort_runtime_seconds": 806.44998925,
+        "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+      }
+    },
+    "v32_A_control": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+      "target": {
+        "unix_seconds": 1792736164.2081726,
+        "estimated_phase_elapsed_seconds": 324.20817255973816,
+        "native_exact_phase_seconds_if_complete": null,
+        "heartbeat_bracket": [
+          {
+            "unix_seconds": 1792736160.0,
+            "elapsed_seconds_integer": 320,
+            "operations": 1476323568
+          },
+          {
+            "unix_seconds": 1792736170.0,
+            "elapsed_seconds_integer": 330,
+            "operations": 1532586546
+          }
+        ]
+      },
+      "sampled_phase_work": {
+        "state": "SAMPLED",
+        "requested_unix_seconds": [
+          1792735840.0,
+          1792736164.2081726
+        ],
+        "covered_unix_seconds": [
+          1792735840.0,
+          1792736164.2081726
+        ],
+        "covered_seconds": 324.20817255973816,
+        "omitted_start_seconds": 0.0,
+        "omitted_end_seconds": 0.0,
+        "start_bracket": [
+          1792735840.0,
+          1792735840.0
+        ],
+        "end_bracket": [
+          1792736164.0,
+          1792736165.0
+        ],
+        "cpu_seconds": 6216.2995262146,
+        "device_read_bytes": 753184719610.5,
+        "device_write_bytes": 980725602870.0
+      },
+      "producer": {
+        "cutoff_unix_seconds": 1792736164.2081726,
+        "completed_profiles": 2548,
+        "emitted_records": 1490681744,
+        "producer_cpu_seconds": 390.639119042,
+        "producer_cpu_ns_per_emitted_record": 262.05400355530213,
+        "invalid_cpu_profiles": 0,
+        "malformed_profiles": 0,
+        "thread_sample_utc": "2026-10-23T06:16:04Z",
+        "sampled_process_cpu_seconds": 6211.37,
+        "sampled_thread_runtime_seconds_by_name": {
+          "ycsb": 2539.97560018,
+          "axiom-flsort": 692.4989497930001,
+          "axiom-cmp-io": 36.845580654,
+          "axiom-route": 1261.943370238,
+          "axiom-part": 1243.3062686449982,
+          "axiom-lvload": 0.687913819,
+          "axiom-flush": 155.00373075599995,
+          "axiom-cmpct": 6.848180438,
+          "axiom-mtprep": 10.773619104,
+          "axiom-cache": 0.029643391,
+          "axiom-smooth": 0.019123947,
+          "axiom-pgwr": 104.74403554299998,
+          "iou-wrk-2580395": 34.847742759
+        },
+        "sampled_flsort_runtime_seconds": 692.4989497930001,
+        "limits": "Completed valid producer counters are divided by their own emitted records. Thread totals accumulate retained maximum schedstat per TID and include exited threads only through their last sample; no thread start IDs are recorded. Producer CPU is already included in worker CPU, so these counters must not be added."
+      }
+    }
+  },
+  "last_reported_load_progress": {
+    "elapsed_seconds": 370,
+    "records": 1609331957
+  },
+  "last_sampled_memory": {
+    "unix_ms": 1792783687453,
+    "vmrss_after_kib": 2949108,
+    "vmhwm_kib": 3135888,
+    "physical_rss_kib": 2787376,
+    "routing_entries": 1657982375
+  }
+}

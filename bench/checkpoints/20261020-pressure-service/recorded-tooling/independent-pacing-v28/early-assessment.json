@@ -1,0 +1,28 @@
+{
+  "utc": "2026-10-22T21:07:53.678227+00:00",
+  "state": "PARTIAL_LOAD_MECHANISM_EVIDENCE",
+  "parent_complete": false,
+  "record_count": 1000000000,
+  "elapsed_seconds_approx": {
+    "v28": 240.9641499748,
+    "v27": 252.3102577328,
+    "v24": 241.6671462879,
+    "september": 203.8404120986
+  },
+  "caller_cpu_seconds_sampled": {
+    "v28": 1953.055351329,
+    "v27": 2453.386711682,
+    "v24": 2467.023778492
+  },
+  "pacing_samples": {
+    "v28_inclusive": 515,
+    "v28_caller_samples": 6539,
+    "v28_with_futex": 5,
+    "v28_native_pair_update_first_inline": 29,
+    "v27_inclusive": 2008,
+    "v27_caller_samples": 11544,
+    "v27_refill_mutex_acquisition_release": 1304
+  },
+  "limits": "Profiles cover different intervals; CPU samples are executing work, not elapsed waiting. Equal-record comparison interpolates progress and uses sampled thread lifetimes. No A/E/TX or final-load performance acceptance yet.",
+  "next": "Complete immutable load/A. Scheduled deep CPU and hardware profile plus one read-only address capture determines whether adjacent PartitionOutput workers exchange cache lines."
+}

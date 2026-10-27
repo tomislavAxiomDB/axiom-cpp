@@ -1,0 +1,55 @@
+{
+  "state": "ACCEPTED",
+  "reviewer": "root",
+  "utc": "2026-10-23T19:21:17.659972+00:00",
+  "scope": "Proceed to already requested original1x E and original synchronousTX cross-workload checks; not final release or uniform-performance acceptance",
+  "candidate_binding_sha256": "62450298c45f941860ef26caae156c072ccd39b5f672ee355135d3787542040b",
+  "summary_sha256": "d292a7bb952b7d3347358ec6fb98819b442bf51b04ae4381e1e923cae8972f38",
+  "run_status_sha256": "fe4e990e460658fbda3e2ca7ccf2d1e26becb4ea4a9180e62d80bc7d2bc748bf",
+  "control": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+  "measured": {
+    "load_ops_s": [
+      3547680,
+      3337500
+    ],
+    "A_ops_s": [
+      1586200,
+      1561140
+    ],
+    "native_HWM_KiB": [
+      8753500,
+      8586068
+    ],
+    "native_route_and_fence_bits_per_route": [
+      12.219972701,
+      11.920016815
+    ],
+    "reopened_route_and_fence_bits_per_route": [
+      11.647664474,
+      11.508249067
+    ],
+    "FPR": [
+      0.035683,
+      0.035683
+    ],
+    "read_p99_us": [
+      411.9,
+      421.38
+    ],
+    "update_p99_us": [
+      15.78,
+      21.34
+    ],
+    "update_p9999_us": [
+      1123.33,
+      3215.36
+    ]
+  },
+  "retained_issues": [
+    "Load throughput5.92%below latercontrol; totalCPUwithinexisting same-binaryrunspread but specificflushsorting/productionCPUincreaseunresolved.",
+    "Athroughput1.58%belowcontrol; updatep99/p99.99andmeanworse though readp99.9andupdatep99.9better.",
+    "Nativeplusreopenelapsed and CPUhigher; no claimcostfreeoruniformwin.",
+    "Boundedlate-loadprofilingrequestedbyuser;intervalrecordedinCPUdiagnosis."
+  ],
+  "rationale": "Correctness/reopen/memory/configuration/archive/retirement allPASS. Missing allocatorhandlemodelcost corrected, three excesslevel6widensavoided, memorylowerwithsameFPR. E/TXneededtoestablishcross-workloadbehavior; keep residualCPUandtails explicit, no intervening optimization."
+}

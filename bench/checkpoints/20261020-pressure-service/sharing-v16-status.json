@@ -1,0 +1,158 @@
+{
+  "state": "SHARING_COMPLETE_AWAITING_REVIEW",
+  "pid": 931154,
+  "stages": {
+    "A": {
+      "started_utc": "2026-10-21T15:43:17.928201+00:00",
+      "predecessor": {
+        "workload": "F",
+        "version": "f-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-f-v16-completed.tar.gz",
+        "archive_sha256": "fe8324f4543484ad9a6f916da3cba355b96fa3c37eb78b612f75d0e8bbeb3b2e",
+        "catalog_sha256": "cf8c869b63558478492e708d52bb6c448705305258d67e2886ba81fde384fdd4"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_sharing_a_v16.py"
+      ],
+      "pid": 918643,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T16:00:45.658448+00:00"
+    },
+    "B": {
+      "started_utc": "2026-10-21T16:04:23.147932+00:00",
+      "predecessor": {
+        "workload": "A",
+        "version": "sharing-a-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-a-v16-completed.tar.gz",
+        "archive_sha256": "e53715a561187386a06297170d74694d063a5eed1b930086157a8df2c1254670",
+        "catalog_sha256": "e2f63b0bbf18570a7155dd84a4de0897e03ec0c06099ab6a09004b0b0b64dbc3"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_sharing_b_v16.py"
+      ],
+      "pid": 931160,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T16:29:48.902311+00:00"
+    },
+    "C": {
+      "started_utc": "2026-10-21T16:29:48.968877+00:00",
+      "predecessor": {
+        "workload": "B",
+        "version": "sharing-b-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-b-v16-completed.tar.gz",
+        "archive_sha256": "cd58ee91bcfafebe6d782a996ecdf9d0c21b742c25b2ef404e2e8ffe1e716930",
+        "catalog_sha256": "e388227da9a03e6cebcbf3938ad0d636ffe42d048ff08379c7cf90dbb2b70634"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_sharing_c_v16.py"
+      ],
+      "pid": 940829,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T16:57:53.516267+00:00"
+    },
+    "D": {
+      "started_utc": "2026-10-21T16:57:53.582832+00:00",
+      "predecessor": {
+        "workload": "C",
+        "version": "sharing-c-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-c-v16-completed.tar.gz",
+        "archive_sha256": "2baa841051938c0a6aab1f010c7bcf164427edf1cc47c6ba17ab7c58e96d7c26",
+        "catalog_sha256": "506e08f4dd7a67952538c7305ec0f634bf4d97e1f64d7f4f9ec010f71400341e"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_sharing_d_v16.py"
+      ],
+      "pid": 950263,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T17:17:58.816435+00:00"
+    },
+    "E": {
+      "started_utc": "2026-10-21T17:17:58.882802+00:00",
+      "predecessor": {
+        "workload": "D",
+        "version": "sharing-d-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-d-v16-completed.tar.gz",
+        "archive_sha256": "97d8efb348ecb9cf31050f406c446894302d2271097f43a2b2ff44b8bf5ca751",
+        "catalog_sha256": "6e98650394284939204bd8fac264bc11434f2978eb0862dc4d7e3868cb407d4b"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_sharing_e_v16.py"
+      ],
+      "pid": 960330,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T17:27:42.006764+00:00"
+    },
+    "F": {
+      "started_utc": "2026-10-21T17:27:42.072701+00:00",
+      "predecessor": {
+        "workload": "E",
+        "version": "sharing-e-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-e-v16-completed.tar.gz",
+        "archive_sha256": "1cea4d832269f828cafa13fcd1f980a4aa41010e7e83d56d0e92ca2a5353860d",
+        "catalog_sha256": "e396b6232e6fe6699c2c48f86e065e3f3bcf8ff8b1706bed84ca8d7b22fc8d19"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_sharing_f_v16.py"
+      ],
+      "pid": 969433,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T17:55:09.527870+00:00"
+    }
+  },
+  "completed": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F"
+  ],
+  "order": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F"
+  ],
+  "stop_authorization": null,
+  "updated_utc": "2026-10-21T17:55:09.528343+00:00",
+  "current": "F",
+  "error": null,
+  "failed_attempts": {
+    "B": [
+      {
+        "started_utc": "2026-10-21T16:00:45.725071+00:00",
+        "predecessor": {
+          "workload": "A",
+          "version": "sharing-a-v16",
+          "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-a-v16-completed.tar.gz",
+          "archive_sha256": "e53715a561187386a06297170d74694d063a5eed1b930086157a8df2c1254670",
+          "catalog_sha256": "e2f63b0bbf18570a7155dd84a4de0897e03ec0c06099ab6a09004b0b0b64dbc3"
+        },
+        "argv": [
+          "python3",
+          "-B",
+          "/mnt/nvme1/axiom-pressure-service.20261020/launch_sharing_b_v16.py"
+        ],
+        "pid": 930615,
+        "returncode": 1,
+        "finished_utc": "2026-10-21T16:00:48.148937+00:00"
+      }
+    ]
+  },
+  "resumed_after_path_repair": true,
+  "finished_utc": "2026-10-21T17:55:09.528339+00:00"
+}

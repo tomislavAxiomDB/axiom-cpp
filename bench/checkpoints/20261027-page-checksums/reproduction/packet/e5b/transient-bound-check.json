@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "profile_records_checked": 272,
+  "failures": [],
+  "peak_recorded_bytes": 615263940,
+  "maximum_fraction_of_limit": 0.9999952863070326,
+  "bound": "Existing max(ceil(involved_entries / 8), 8 MiB) for streaming route work; the fixed floor is overtaken at 64 Mi entries.",
+  "coverage": "Recorded route profiles after removing complete interleaved [axiom-phase] records. Reported line numbers refer to this normalized view. Remaining parse gaps fail the check."
+}

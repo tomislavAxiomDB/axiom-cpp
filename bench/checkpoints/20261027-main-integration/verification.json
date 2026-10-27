@@ -1,0 +1,34 @@
+{
+  "state": "PASS",
+  "scope": "Precommit verification of the qualified source, preserved documentation and copied evidence; no native source changes or benchmark reruns.",
+  "utc": "2026-10-27T21:03:41.296857+00:00",
+  "main_previous_commit": "5980e6df76ccb9c216e2e9bae204fcab6fcc993c",
+  "pressure_previous_commit": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+  "candidate_manifest_sha256": "876add3aa934503ec5506e7a2fe973fbd04e4a15888cbb8e89439710e7b6b499",
+  "qualified_source_files": 1012,
+  "non_documentation_files_matching_qualification": 1004,
+  "integration_documentation_sha256": {
+    "docs/production/ACTIVE.md": "b0d74290986fe515f333fe8a3262d074c3267f3f22a24caeb64e7ccc699a98fd"
+  },
+  "prior_documentation_delta_receipt": "../20261027-page-checksums/final-verification.json",
+  "preserved_main_notes": {
+    "path": "bench/checkpoints/20260923-comprehensive-evaluation/history/main-before-20261027-integration.md",
+    "sha256": "8fd925a75fd334b4ebc7f799faec805973ddecb08251861d73ca74a6896b7fb9",
+    "bytes": 1299101
+  },
+  "preserved_main_roadmap": {
+    "path": "docs/production_readiness_plan.md",
+    "sha256": "2565c74142e0fc14ca8b7453f9906229f26bc8acbe45a485f607a49e76df9495",
+    "method": "Main and qualified working copies are identical."
+  },
+  "main_untracked_files_excluded": 2388,
+  "release_tests": 107,
+  "sanitizer_tests": 107,
+  "final_compatibility": "PASS, four cases",
+  "benchmark_binary_identity": "PASS",
+  "source_diff_check": "PASS",
+  "stop_helper_shell_syntax": "PASS",
+  "reproduction_manifest_sha256": "5fdd5156f9f07db5a6ac80ad0c5e6eb8847d092d0cc059f1d0bdc78bae1ea048",
+  "backup_packet": "/mnt/ebs-archive/axiom-main-integration.20261027",
+  "parent_product_complete": false
+}

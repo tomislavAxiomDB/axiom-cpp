@@ -1,0 +1,71 @@
+{
+  "state": "ACCEPTED",
+  "utc": "2026-10-23T05:09:40.572440+00:00",
+  "scope": "E acceptance for the required original synchronous TX check. No claim of uniform improvement or parent completion.",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+  "native_identity": {
+    "native_pid": 2509826,
+    "native_start_ticks": 313959371
+  },
+  "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+  "load_ops_s": 3422500.0,
+  "e_ops_s": 158851.0,
+  "cleanup_seconds": 5.4477,
+  "peak_rss_kib": 8539288,
+  "change_percent": {
+    "v24": {
+      "including_cleanup_ops_s": -3.402982093064244,
+      "peak_rss_kib": -0.6035983100737274,
+      "whole_process_cpu_seconds": -10.299042130660785,
+      "load_ops_s": 6.272647951088195,
+      "e_ops_s": -3.4850869145193752,
+      "device_bytes": 1.956753496932695,
+      "logical_pages_per_scan": 6.902467447323879
+    },
+    "september_original": {
+      "including_cleanup_ops_s": -5.981958543368993,
+      "peak_rss_kib": -4.0604033933541395,
+      "whole_process_cpu_seconds": 1.62044051948933,
+      "load_ops_s": 1.903792101376789,
+      "e_ops_s": -6.093120041617894,
+      "device_bytes": 3.5905102912062947,
+      "logical_pages_per_scan": 3.3020306190948645
+    }
+  },
+  "assessment": "E is 3.485% below v24 and 6.093% below September; load is 6.273% above v24 and 1.904% above September. E remains above 150k ops/s with slightly lower RSS. Proceed to the original synchronous TX workload as ordered, without inserting another optimization.",
+  "latency_microseconds": {
+    "INSERT": {
+      "Count": 9994943.0,
+      "Max": 17317.89,
+      "Min": 0.25,
+      "Avg": 2.34,
+      "90": 3.02,
+      "99": 9.54,
+      "99.9": 22.51,
+      "99.99": 87.42
+    },
+    "SCAN": {
+      "Count": 190005057.0,
+      "Max": 215089.15,
+      "Min": 6.1,
+      "Avg": 604.53,
+      "90": 967.68,
+      "99": 3735.55,
+      "99.9": 13172.74,
+      "99.99": 29917.18
+    }
+  },
+  "scan_work": "Runs/scan 4.03 versus 3.67; pages/scan 6.13 versus 5.74; physical scan bytes +7.7%. Existing L0-close timing left an additional run. Exact rejection was not logged; the timing mechanism is a high-confidence source inference. Preserve the throughput and scan-tail regression.",
+  "correctness": "Native/reopen/runtime memory and counters PASS; qualified engine unchanged. Archive verified, own child retired, original namespace unchanged, permissions restored.",
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-pipeline-profile-v32-completed.tar.gz",
+    "sha256": "6e14a11b93a13316d632c232a8a8604cdd7a97a0d5e84e33d1f4a9914312a9fc",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b"
+  },
+  "evidence": [
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/completed-e-comparison.json",
+    "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/e-extra-run-review.json"
+  ],
+  "next": "Original synchronous TX build and run, reusing qualification and inherited small driver checks. Full fresh 5B A-F after accepted TX."
+}

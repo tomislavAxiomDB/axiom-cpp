@@ -1,0 +1,12 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-ycsb-a5b-durable.20261022",
+  "removed_entries": 23276,
+  "other_files_unchanged": true,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-a5b-wal-on-load-workload-user-stopped.tar.gz",
+    "sha256": "efb58070776a1c5b14f720b8410cfd22ea8b9df7ba680dcd46d7b5e8f3af38ea",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a5b"
+  }
+}

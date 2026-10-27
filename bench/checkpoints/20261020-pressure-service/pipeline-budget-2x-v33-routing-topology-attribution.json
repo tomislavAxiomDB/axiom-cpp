@@ -1,0 +1,2505 @@
+{
+  "created_utc": "2026-10-23T06:54:55.072533+00:00",
+  "scope": "Read-only attribution using already-recorded completed September and v32 A logs/TSVs plus source inspection. This writes evidence only: no engine/configuration/source edit, new process capture, build, test or benchmark run.",
+  "conclusion": "The v32 gate settled named topology RSS increase is exactly 241 additional populated chunk segments. Live per-level populations cross the unchanged resident-byte model threshold, particularly disk tier3/routing L6. Cache, transaction metadata, migration duplication and larger Chunk objects do not explain this named topology delta.",
+  "source_provenance": {
+    "repository": "/home/ubuntu/axiom-pressure-service",
+    "current_head": "65b0332288d3220180fe152939b6ccf5e4ff8862",
+    "worktree_has_preexisting_changes": true,
+    "current_source_file_sha256": {
+      "include/bucket_metadata.h": "30087c8b90a69c680220068b6a1555a9cf6f2579d8aa1bcef57e02b8ae8610e8",
+      "include/database.h": "56197b908fd314ef844092d735a2182cad0a1f465039a734d3a273fa7f859ba6",
+      "include/record_format.h": "a6ed1031422b00e9ea0392c635cb0cf7419c3bee26a6c680c6d92048507e5f4e",
+      "include/shared_page_cache.h": "198c709484bdf7fb23958892336771cb48b830a8ac43d2b10dd603401b9082a8",
+      "include/trl_map.h": "657cbf75549600ae004604e9f5a8918332a3d7956a92fd82224b9a2e8edaef77",
+      "src/bucket_metadata.cpp": "e55b0ac93960e1610fe4721fe122ff9702dcf8997352046cdb9672f6c5693213",
+      "src/database.cpp": "a829700cef81394cc5f0b99c7a54e29d4abe8cc8ccca604db18c65ffc0272946",
+      "src/flush.cpp": "0834c7734dc57f2b422e08456e2489453e8d0c7ec97bd4db6b5e4f9ed4006478",
+      "src/process_memory.cpp": "4de4b4ce1300e587d45b3450b3b1879faae4b9e9723482d053897fcfa909b92a",
+      "src/trl_map.cpp": "a3d422537ee420bba58ee41fd1b13dcc8c2c4040580cb370842f2d4d235a7ee4"
+    },
+    "september_commit": "bb5a2cc49d26645e4fbb2412b9296fed4edeabd1",
+    "september_commit_evidence": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x/run-identity.env",
+    "september_trl_map_cpp_sha256": "cdbf1636f6e1197aa140182aa4e6b4198ce21044ccf40bdb8269f27191a3be82",
+    "process_memory_cpp_diff_from_september_is_empty": true
+  },
+  "source_refs": {
+    "chunk_fields_and_size": {
+      "path": "include/trl_map.h",
+      "lines": [
+        120,
+        122,
+        123,
+        124,
+        167
+      ]
+    },
+    "segment_geometry": {
+      "path": "include/trl_map.h",
+      "lines": [
+        1397,
+        1398
+      ]
+    },
+    "segment_mmap_and_name": {
+      "path": "src/trl_map.cpp",
+      "lines": [
+        1639,
+        1640,
+        1643,
+        1646,
+        1648
+      ]
+    },
+    "physical_component_accounting": {
+      "path": "src/trl_map.cpp",
+      "lines": [
+        860,
+        862,
+        870,
+        897,
+        903,
+        913,
+        915,
+        917,
+        1020,
+        1024
+      ]
+    },
+    "level_mapping": {
+      "path": "src/database.cpp",
+      "lines": [
+        2294,
+        2296
+      ]
+    },
+    "current_sizing_objective": {
+      "path": "src/trl_map.cpp",
+      "lines": [
+        7766,
+        7783,
+        7786,
+        7792,
+        7794,
+        7797,
+        7799,
+        7800,
+        7803
+      ]
+    },
+    "baseline_sizing_objective": {
+      "git_commit": "bb5a2cc49d26645e4fbb2412b9296fed4edeabd1",
+      "path": "src/trl_map.cpp",
+      "lines": [
+        7087,
+        7102,
+        7105,
+        7111,
+        7113,
+        7116,
+        7118,
+        7119,
+        7122
+      ]
+    },
+    "live_governor_population_sizing": {
+      "path": "src/trl_map.cpp",
+      "lines": [
+        8144,
+        8172,
+        8275,
+        8313
+      ]
+    },
+    "incoming_population_birth_sizing": {
+      "path": "src/database.cpp",
+      "lines": [
+        8455,
+        8456,
+        8458,
+        8464,
+        8468,
+        8469,
+        8484,
+        8506
+      ]
+    },
+    "named_vma_classifier": {
+      "path": "src/process_memory.cpp",
+      "lines": [
+        434,
+        474,
+        478,
+        484,
+        497,
+        512
+      ]
+    },
+    "disjoint_and_overlapping_totals": {
+      "path": "src/process_memory.cpp",
+      "lines": [
+        289,
+        295,
+        307,
+        311,
+        319
+      ]
+    },
+    "stack_heuristic": {
+      "path": "src/process_memory.cpp",
+      "lines": [
+        109,
+        117,
+        123
+      ]
+    },
+    "cache_unnamed_mapping_and_lazy_payload": {
+      "path": "include/shared_page_cache.h",
+      "lines": [
+        141,
+        149,
+        151,
+        191,
+        200,
+        201,
+        225,
+        238,
+        251
+      ]
+    },
+    "fence_image_allocation": {
+      "path": "include/bucket_metadata.h",
+      "lines": [
+        408,
+        415,
+        420,
+        426,
+        434
+      ]
+    },
+    "fence_allocation_counters": {
+      "path": "src/bucket_metadata.cpp",
+      "lines": [
+        39,
+        47,
+        60,
+        61,
+        63
+      ]
+    },
+    "typed_record_default": {
+      "path": "include/database.h",
+      "lines": [
+        108
+      ]
+    },
+    "typed_record_encoding": {
+      "path": "include/record_format.h",
+      "lines": [
+        70,
+        75,
+        79,
+        83,
+        84,
+        85
+      ]
+    },
+    "flush_header_and_page_alignment": {
+      "path": "src/flush.cpp",
+      "lines": [
+        785,
+        796,
+        896,
+        901
+      ]
+    }
+  },
+  "runs": {
+    "september22_1x": {
+      "packet": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x",
+      "source_sha256": {
+        "run.log": "18caa341465f6805b6bb32916ee40a5f92dd6711241df3677b626ed4517fbdac",
+        "memory-samples.tsv": "7c0373b3294e1e03e7a2ff8709c352190e37d06f52414fe8818e28dc08c0b577",
+        "routing-samples.tsv": "7085812f6b1252ea4edf3231bdbd0f9821547f05d00838fc071cb4727320ca16"
+      },
+      "settled_memory": {
+        "sequence": 3043,
+        "elapsed_ms": 2066955,
+        "label": "settled",
+        "memory_source": "smaps",
+        "full_details_valid": 1,
+        "physical_rss_kib": 7887872,
+        "vmrss_before_kib": 7888024,
+        "vmrss_after_kib": 7888024,
+        "vmhwm_kib": 8274712,
+        "rinne_total_rss_kib": 6030924,
+        "axiom_named_total_rss_kib": 992800,
+        "axiom_trl_topology_rss_kib": 992800,
+        "axiom_trl_topology_va_kib": 992800,
+        "glibc_arena_total_rss_kib": 831364,
+        "routing_entries": 5174400612,
+        "routing_duplicate_entries": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "routing_buffer_cap_bytes": 5521373536,
+        "routing_table_bytes": 1016627200,
+        "routing_main_table_bytes": 1016627200,
+        "routing_staging_table_bytes": 0,
+        "routing_empty_table_bytes": 0,
+        "routing_segment_slack_bytes": 0,
+        "routing_lock_bytes": 7520256,
+        "routing_chunk_segment_allocation_bytes": 1016627200,
+        "routing_chunk_directory_allocation_bytes": 14864,
+        "routing_lock_allocation_bytes": 7520416,
+        "routing_migration_authority_allocation_bytes": 0,
+        "routing_migration_retirement_allocation_bytes": 0,
+        "routing_topology_malloc_allocation_bytes": 7535280,
+        "routing_topology_allocation_bytes": 1024162480,
+        "routing_migrating": 0,
+        "cache_pipeline_reserved_now": null,
+        "malloc_inuse": 633787824,
+        "malloc_free": 535489104
+      },
+      "last_routing_sample": {
+        "sequence": 3041,
+        "entries": 5174400612,
+        "accounting_entries": 5174400612,
+        "duplicate_entries": 0,
+        "staging_entries": 0,
+        "retiring_entries": 0,
+        "buffer_used_bytes": 5446883091,
+        "buffer_cap_bytes": 5521373536,
+        "table_bytes": 1016627200,
+        "empty_table_bytes": 0,
+        "segment_slack_bytes": 0,
+        "attached_segments": 1825,
+        "useful_segments": 1825,
+        "segment_bytes": 557056,
+        "segment_allocs": 14737,
+        "segment_frees": 12912,
+        "migrating": 0,
+        "migration_flips_during_walk": 0,
+        "fence_encoded_bytes": 523574993,
+        "fence_overhead_bytes": 32035651,
+        "fence_inter_chunk_bytes": 774033,
+        "fence_bitmap_bytes": 23934130,
+        "fence_sstable_id_bytes": 93568,
+        "fence_chunk_struct_bytes": 7233920,
+        "fence_chunks": 180848,
+        "fence_buckets": 14,
+        "bucket_metadata_allocation_bytes": 569287792,
+        "bucket_metadata_fence_image_allocation_bytes": 527861024,
+        "bucket_metadata_fence_image_requested_bytes": 525654000,
+        "bucket_metadata_unique_fence_images": 180848
+      },
+      "final_levels": {
+        "0": {
+          "level": 0,
+          "entries": 1890828,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 297063,
+          "disk_tier": null,
+          "slot_fill": 0.4508085250854492,
+          "mean_routes_per_nominal_chunk": 461.6279296875,
+          "nominal_payload_bytes_before_chunk_rounding": 4490716.5,
+          "attached_segments_from_nonempty_final_geometry": 1,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 557056
+        },
+        "1": {
+          "level": 1,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 297064,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "2": {
+          "level": 2,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 297065,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "3": {
+          "level": 3,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 297066,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "4": {
+          "level": 4,
+          "entries": 0,
+          "bsp": 25,
+          "lookahead": 12,
+          "contract_k": 37,
+          "packed_bpe": 16,
+          "value_width_min": 12,
+          "value_width_max": 12,
+          "chunks": 32768,
+          "log_line": 297067,
+          "disk_tier": 1,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "5": {
+          "level": 5,
+          "entries": 108032519,
+          "bsp": 27,
+          "lookahead": 10,
+          "contract_k": 37,
+          "packed_bpe": 14,
+          "value_width_min": 10,
+          "value_width_max": 10,
+          "chunks": 131072,
+          "log_line": 297068,
+          "disk_tier": 2,
+          "slot_fill": 0.8049049898982048,
+          "mean_routes_per_nominal_chunk": 824.2227096557617,
+          "nominal_payload_bytes_before_chunk_rounding": 189056908.25,
+          "attached_segments_from_nonempty_final_geometry": 32,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 17825792
+        },
+        "6": {
+          "level": 6,
+          "entries": 956577169,
+          "bsp": 30,
+          "lookahead": 7,
+          "contract_k": 37,
+          "packed_bpe": 11,
+          "value_width_min": 7,
+          "value_width_max": 7,
+          "chunks": 1048576,
+          "log_line": 297069,
+          "disk_tier": 3,
+          "slot_fill": 0.8908819118514657,
+          "mean_routes_per_nominal_chunk": 912.2630777359009,
+          "nominal_payload_bytes_before_chunk_rounding": 1315293607.375,
+          "attached_segments_from_nonempty_final_geometry": 256,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 142606336
+        },
+        "7": {
+          "level": 7,
+          "entries": 1361467264,
+          "bsp": 31,
+          "lookahead": 6,
+          "contract_k": 37,
+          "packed_bpe": 9,
+          "value_width_min": 6,
+          "value_width_max": 6,
+          "chunks": 2097152,
+          "log_line": 297070,
+          "disk_tier": 4,
+          "slot_fill": 0.6339825987815857,
+          "mean_routes_per_nominal_chunk": 649.1981811523438,
+          "nominal_payload_bytes_before_chunk_rounding": 1531650672.0,
+          "attached_segments_from_nonempty_final_geometry": 512,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 285212672
+        },
+        "8": {
+          "level": 8,
+          "entries": 2746432832,
+          "bsp": 32,
+          "lookahead": 5,
+          "contract_k": 37,
+          "packed_bpe": 7,
+          "value_width_min": 5,
+          "value_width_max": 5,
+          "chunks": 4194304,
+          "log_line": 297071,
+          "disk_tier": 5,
+          "slot_fill": 0.63945372402668,
+          "mean_routes_per_nominal_chunk": 654.8006134033203,
+          "nominal_payload_bytes_before_chunk_rounding": 2403128728.0,
+          "attached_segments_from_nonempty_final_geometry": 1024,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 570425344
+        }
+      },
+      "foreground_tier_snapshot": {
+        "log_line": 293946,
+        "text": "[axiom-tiers] phase=foreground runs_per_tier=3,0,5,3,1,1 total=13 idle_folds=0 idle_l0_closes=0"
+      },
+      "retained_tier3_outputs": [
+        {
+          "bucket": 49,
+          "routes": 258824097,
+          "log_line": 282556,
+          "removed_values": [
+            42,
+            43,
+            41,
+            40,
+            44,
+            45,
+            46,
+            37,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38
+          ]
+        },
+        {
+          "bucket": 50,
+          "routes": 353132256,
+          "log_line": 248097,
+          "removed_values": [
+            47,
+            42,
+            43,
+            41,
+            40,
+            44,
+            45,
+            46
+          ]
+        },
+        {
+          "bucket": 51,
+          "routes": 344620816,
+          "log_line": 264547,
+          "removed_values": [
+            46,
+            45,
+            44,
+            40,
+            41,
+            43,
+            42,
+            38,
+            37,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39
+          ]
+        }
+      ],
+      "completed_output_history_at_phase_boundaries": [
+        {
+          "boundary": "Load runtime(sec): 1436.85",
+          "log_line": 273204,
+          "tier3_completed_outputs": [
+            {
+              "bucket": 50,
+              "routes": 353132256,
+              "log_line": 248097,
+              "removed_values": [
+                47,
+                42,
+                43,
+                41,
+                40,
+                44,
+                45,
+                46
+              ]
+            },
+            {
+              "bucket": 51,
+              "routes": 344620816,
+              "log_line": 264547,
+              "removed_values": [
+                46,
+                45,
+                44,
+                40,
+                41,
+                43,
+                42,
+                38,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39
+              ]
+            }
+          ],
+          "tier4_completed_outputs": [
+            {
+              "bucket": 57,
+              "routes": 1361467264,
+              "log_line": 247928,
+              "removed_values": [
+                48,
+                49,
+                51,
+                50
+              ]
+            }
+          ],
+          "bottom_bucket65_completed_output": {
+            "bucket": 65,
+            "routes": 2746432832,
+            "log_line": 237528,
+            "removed_values": [
+              56,
+              57
+            ]
+          }
+        },
+        {
+          "boundary": "Run runtime(sec): 628.633",
+          "log_line": 293939,
+          "tier3_completed_outputs": [
+            {
+              "bucket": 49,
+              "routes": 258824097,
+              "log_line": 282556,
+              "removed_values": [
+                42,
+                43,
+                41,
+                40,
+                44,
+                45,
+                46,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38
+              ]
+            },
+            {
+              "bucket": 50,
+              "routes": 353132256,
+              "log_line": 248097,
+              "removed_values": [
+                47,
+                42,
+                43,
+                41,
+                40,
+                44,
+                45,
+                46
+              ]
+            },
+            {
+              "bucket": 51,
+              "routes": 344620816,
+              "log_line": 264547,
+              "removed_values": [
+                46,
+                45,
+                44,
+                40,
+                41,
+                43,
+                42,
+                38,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39
+              ]
+            }
+          ],
+          "tier4_completed_outputs": [
+            {
+              "bucket": 57,
+              "routes": 1361467264,
+              "log_line": 247928,
+              "removed_values": [
+                48,
+                49,
+                51,
+                50
+              ]
+            }
+          ],
+          "bottom_bucket65_completed_output": {
+            "bucket": 65,
+            "routes": 2746432832,
+            "log_line": 237528,
+            "removed_values": [
+              56,
+              57
+            ]
+          }
+        }
+      ],
+      "route_flip_parser": {
+        "skipped_interleaved_or_incomplete_lines": 6,
+        "limitation": "History uses complete route-flip lines only. All final tier3 output sums were independently reconciled to final routing-level counts; intermediate live maps are not certified complete."
+      },
+      "final_routing_summary": {
+        "log_line": 297062,
+        "bytes": 7199828656,
+        "bytes_without_fences": 7199828656,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 6175666176,
+        "topology_allocation_bytes": 1024162480,
+        "topology_malloc_allocation_bytes": 7535280,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 286207344,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 90589889,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 978468,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 343302690,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 1016627200,
+        "chunk_segment_allocation_bytes": 1016627200,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 14688,
+        "chunk_directory_allocation_bytes": 14864,
+        "chunk_directory_allocator_overhead_bytes": 176,
+        "lock_requested_bytes": 7520256,
+        "lock_allocation_bytes": 7520416,
+        "lock_allocator_overhead_bytes": 160,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 6545520992,
+        "logical_fence_bytes": 555610644,
+        "fence_encoded_bytes": 523574993,
+        "fence_overhead_bytes": 32035651,
+        "fence_inter_chunk_bytes": 774033,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 23934130,
+        "fence_sstable_id_bytes": 93568,
+        "fence_chunk_struct_bytes": 7233920,
+        "fence_chunks": 180848,
+        "fence_buckets": 14,
+        "bucket_metadata_requested_bytes": 562034963,
+        "bucket_metadata_usable_bytes": 566393768,
+        "bucket_metadata_allocation_bytes": 569287792,
+        "bucket_metadata_allocations": 361753,
+        "bucket_metadata_fence_image_requested_bytes": 525654000,
+        "bucket_metadata_fence_image_usable_bytes": 526414240,
+        "bucket_metadata_fence_image_allocation_bytes": 527861024,
+        "bucket_metadata_unique_fence_images": 180848,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 7769116448,
+        "physical_routes": 5174400612,
+        "distinct_hashes": 5067126962,
+        "bpe_physical_route": "11.131459191",
+        "bpe_without_fences": "11.131459191",
+        "fence_bpe_physical": "0.880160366",
+        "logical_fence_bits_per_route": "0.859014500",
+        "bpe_with_fences": "12.011619556",
+        "buffer_used_bytes": 5446883091,
+        "buffer_cap_bytes": 5521373536,
+        "table_bytes": 1016627200,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 7520256,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    },
+    "v32_gate": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+      "source_sha256": {
+        "run.log": "4ffacbbcbd996e0014a271ef0c23b4633be343a4ec5eb85f2eb65ba436b4eb36",
+        "memory-samples.tsv": "46b8bf49dcf5e6a2683a063f218d335966dc89e69e0ccbe148c41749bf6b9a17",
+        "routing-samples.tsv": "035147344e8ab925bbdb6e977be887fd4fa317a9770c3cdf92afb5689daa564b"
+      },
+      "settled_memory": {
+        "sequence": 2966,
+        "elapsed_ms": 2159482,
+        "label": "settled",
+        "memory_source": "smaps",
+        "full_details_valid": 1,
+        "physical_rss_kib": 8059184,
+        "vmrss_before_kib": 8059184,
+        "vmrss_after_kib": 8059184,
+        "vmhwm_kib": 8796192,
+        "rinne_total_rss_kib": 5996008,
+        "axiom_named_total_rss_kib": 1123904,
+        "axiom_trl_topology_rss_kib": 1123904,
+        "axiom_trl_topology_va_kib": 1123904,
+        "glibc_arena_total_rss_kib": 905576,
+        "routing_entries": 5153662831,
+        "routing_duplicate_entries": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "routing_buffer_cap_bytes": 5440218448,
+        "routing_table_bytes": 1150877696,
+        "routing_main_table_bytes": 1150877696,
+        "routing_staging_table_bytes": 0,
+        "routing_empty_table_bytes": 0,
+        "routing_segment_slack_bytes": 0,
+        "routing_lock_bytes": 8474624,
+        "routing_chunk_segment_allocation_bytes": 1150877696,
+        "routing_chunk_directory_allocation_bytes": 16752,
+        "routing_lock_allocation_bytes": 8474768,
+        "routing_migration_authority_allocation_bytes": 0,
+        "routing_migration_retirement_allocation_bytes": 0,
+        "routing_topology_malloc_allocation_bytes": 8491520,
+        "routing_topology_allocation_bytes": 1159369216,
+        "routing_migrating": 0,
+        "cache_pipeline_reserved_now": 0,
+        "malloc_inuse": 673200176,
+        "malloc_free": 562677712
+      },
+      "last_routing_sample": {
+        "sequence": 2964,
+        "entries": 5153662831,
+        "accounting_entries": 5153662831,
+        "duplicate_entries": 0,
+        "staging_entries": 0,
+        "retiring_entries": 0,
+        "buffer_used_bytes": 5363853450,
+        "buffer_cap_bytes": 5440218448,
+        "table_bytes": 1150877696,
+        "empty_table_bytes": 0,
+        "segment_slack_bytes": 0,
+        "attached_segments": 2066,
+        "useful_segments": 2066,
+        "segment_bytes": 557056,
+        "segment_allocs": 13823,
+        "segment_frees": 11757,
+        "migrating": 0,
+        "migration_flips_during_walk": 0,
+        "fence_encoded_bytes": 545072852,
+        "fence_overhead_bytes": 33316680,
+        "fence_inter_chunk_bytes": 793701,
+        "fence_bitmap_bytes": 24947323,
+        "fence_sstable_id_bytes": 97536,
+        "fence_chunk_struct_bytes": 7478120,
+        "fence_chunks": 186953,
+        "fence_buckets": 18,
+        "bucket_metadata_allocation_bytes": 592523952,
+        "bucket_metadata_fence_image_allocation_bytes": 549508560,
+        "bucket_metadata_fence_image_requested_bytes": 547223016,
+        "bucket_metadata_unique_fence_images": 186953
+      },
+      "final_levels": {
+        "0": {
+          "level": 0,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357411,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "1": {
+          "level": 1,
+          "entries": 3130598,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357412,
+          "disk_tier": null,
+          "slot_fill": 0.7463927268981934,
+          "mean_routes_per_nominal_chunk": 764.30615234375,
+          "nominal_payload_bytes_before_chunk_rounding": 7435170.25,
+          "attached_segments_from_nonempty_final_geometry": 1,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 557056
+        },
+        "2": {
+          "level": 2,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357413,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "3": {
+          "level": 3,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357414,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "4": {
+          "level": 4,
+          "entries": 3132217,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357415,
+          "disk_tier": 1,
+          "slot_fill": 0.7467787265777588,
+          "mean_routes_per_nominal_chunk": 764.701416015625,
+          "nominal_payload_bytes_before_chunk_rounding": 7439015.375,
+          "attached_segments_from_nonempty_final_geometry": 1,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 557056
+        },
+        "5": {
+          "level": 5,
+          "entries": 39127531,
+          "bsp": 26,
+          "lookahead": 11,
+          "contract_k": 37,
+          "packed_bpe": 15,
+          "value_width_min": 11,
+          "value_width_max": 11,
+          "chunks": 65536,
+          "log_line": 357416,
+          "disk_tier": 2,
+          "slot_fill": 0.5830456465482712,
+          "mean_routes_per_nominal_chunk": 597.0387420654297,
+          "nominal_payload_bytes_before_chunk_rounding": 73364120.625,
+          "attached_segments_from_nonempty_final_geometry": 16,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 8912896
+        },
+        "6": {
+          "level": 6,
+          "entries": 1334375109,
+          "bsp": 31,
+          "lookahead": 6,
+          "contract_k": 37,
+          "packed_bpe": 10,
+          "value_width_min": 6,
+          "value_width_max": 6,
+          "chunks": 2097152,
+          "log_line": 357417,
+          "disk_tier": 3,
+          "slot_fill": 0.6213668310083449,
+          "mean_routes_per_nominal_chunk": 636.2796349525452,
+          "nominal_payload_bytes_before_chunk_rounding": 1667968886.25,
+          "attached_segments_from_nonempty_final_geometry": 512,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 285212672
+        },
+        "7": {
+          "level": 7,
+          "entries": 1207656480,
+          "bsp": 31,
+          "lookahead": 6,
+          "contract_k": 37,
+          "packed_bpe": 9,
+          "value_width_min": 6,
+          "value_width_max": 6,
+          "chunks": 2097152,
+          "log_line": 357418,
+          "disk_tier": 4,
+          "slot_fill": 0.5623588711023331,
+          "mean_routes_per_nominal_chunk": 575.8554840087891,
+          "nominal_payload_bytes_before_chunk_rounding": 1358613540.0,
+          "attached_segments_from_nonempty_final_geometry": 512,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 285212672
+        },
+        "8": {
+          "level": 8,
+          "entries": 2566240896,
+          "bsp": 32,
+          "lookahead": 5,
+          "contract_k": 37,
+          "packed_bpe": 7,
+          "value_width_min": 5,
+          "value_width_max": 5,
+          "chunks": 4194304,
+          "log_line": 357419,
+          "disk_tier": 5,
+          "slot_fill": 0.5974995195865631,
+          "mean_routes_per_nominal_chunk": 611.8395080566406,
+          "nominal_payload_bytes_before_chunk_rounding": 2245460784.0,
+          "attached_segments_from_nonempty_final_geometry": 1024,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 570425344
+        }
+      },
+      "foreground_tier_snapshot": {
+        "log_line": 354368,
+        "text": "[axiom-tiers] phase=foreground runs_per_tier=7,1,2,5,1,1 total=17 idle_folds=0 idle_l0_closes=0"
+      },
+      "retained_tier3_outputs": [
+        {
+          "bucket": 48,
+          "routes": 299753872,
+          "log_line": 308573,
+          "removed_values": [
+            47,
+            40,
+            41,
+            43,
+            42,
+            44,
+            45,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37
+          ]
+        },
+        {
+          "bucket": 49,
+          "routes": 302649912,
+          "log_line": 327834,
+          "removed_values": [
+            45,
+            44,
+            42,
+            43,
+            41,
+            40,
+            47,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37,
+            36
+          ]
+        },
+        {
+          "bucket": 50,
+          "routes": 316435872,
+          "log_line": 269339,
+          "removed_values": [
+            47,
+            40,
+            41,
+            43,
+            42,
+            44,
+            45,
+            38,
+            37,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39
+          ]
+        },
+        {
+          "bucket": 51,
+          "routes": 298603312,
+          "log_line": 288957,
+          "removed_values": [
+            45,
+            44,
+            42,
+            43,
+            41,
+            40,
+            47,
+            37,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38
+          ]
+        },
+        {
+          "bucket": 55,
+          "routes": 116932141,
+          "log_line": 348709,
+          "removed_values": [
+            47,
+            40,
+            41,
+            43,
+            42,
+            44,
+            45,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37,
+            36,
+            32
+          ]
+        }
+      ],
+      "completed_output_history_at_phase_boundaries": [
+        {
+          "boundary": "Load runtime(sec): 1509.83",
+          "log_line": 327269,
+          "tier3_completed_outputs": [
+            {
+              "bucket": 48,
+              "routes": 299753872,
+              "log_line": 308573,
+              "removed_values": [
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                45,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37
+              ]
+            },
+            {
+              "bucket": 50,
+              "routes": 316435872,
+              "log_line": 269339,
+              "removed_values": [
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                45,
+                38,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39
+              ]
+            },
+            {
+              "bucket": 51,
+              "routes": 298603312,
+              "log_line": 288957,
+              "removed_values": [
+                45,
+                44,
+                42,
+                43,
+                41,
+                40,
+                47,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38
+              ]
+            }
+          ],
+          "tier4_completed_outputs": [
+            {
+              "bucket": 57,
+              "routes": 1207656480,
+              "log_line": 263576,
+              "removed_values": [
+                49,
+                48,
+                51,
+                50
+              ]
+            }
+          ],
+          "bottom_bucket65_completed_output": {
+            "bucket": 65,
+            "routes": 2566240896,
+            "log_line": 257220,
+            "removed_values": [
+              56,
+              57
+            ]
+          }
+        },
+        {
+          "boundary": "Run runtime(sec): 647.874",
+          "log_line": 354361,
+          "tier3_completed_outputs": [
+            {
+              "bucket": 48,
+              "routes": 299753872,
+              "log_line": 308573,
+              "removed_values": [
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                45,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37
+              ]
+            },
+            {
+              "bucket": 49,
+              "routes": 302649912,
+              "log_line": 327834,
+              "removed_values": [
+                45,
+                44,
+                42,
+                43,
+                41,
+                40,
+                47,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37,
+                36
+              ]
+            },
+            {
+              "bucket": 50,
+              "routes": 316435872,
+              "log_line": 269339,
+              "removed_values": [
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                45,
+                38,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39
+              ]
+            },
+            {
+              "bucket": 51,
+              "routes": 298603312,
+              "log_line": 288957,
+              "removed_values": [
+                45,
+                44,
+                42,
+                43,
+                41,
+                40,
+                47,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38
+              ]
+            },
+            {
+              "bucket": 55,
+              "routes": 116932141,
+              "log_line": 348709,
+              "removed_values": [
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                45,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37,
+                36,
+                32
+              ]
+            }
+          ],
+          "tier4_completed_outputs": [
+            {
+              "bucket": 57,
+              "routes": 1207656480,
+              "log_line": 263576,
+              "removed_values": [
+                49,
+                48,
+                51,
+                50
+              ]
+            }
+          ],
+          "bottom_bucket65_completed_output": {
+            "bucket": 65,
+            "routes": 2566240896,
+            "log_line": 257220,
+            "removed_values": [
+              56,
+              57
+            ]
+          }
+        }
+      ],
+      "route_flip_parser": {
+        "skipped_interleaved_or_incomplete_lines": 18,
+        "limitation": "History uses complete route-flip lines only. All final tier3 output sums were independently reconciled to final routing-level counts; intermediate live maps are not certified complete."
+      },
+      "final_routing_summary": {
+        "log_line": 357410,
+        "bytes": 7299281408,
+        "bytes_without_fences": 7299281408,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 6139912192,
+        "topology_allocation_bytes": 1159369216,
+        "topology_malloc_allocation_bytes": 8491520,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 260373928,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 78860647,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 1659608,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 327629347,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 1150877696,
+        "chunk_segment_allocation_bytes": 1150877696,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 16552,
+        "chunk_directory_allocation_bytes": 16752,
+        "chunk_directory_allocator_overhead_bytes": 200,
+        "lock_requested_bytes": 8474624,
+        "lock_allocation_bytes": 8474768,
+        "lock_allocator_overhead_bytes": 144,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 6599570768,
+        "logical_fence_bytes": 578389532,
+        "fence_encoded_bytes": 545072852,
+        "fence_overhead_bytes": 33316680,
+        "fence_inter_chunk_bytes": 793701,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 24947323,
+        "fence_sstable_id_bytes": 97536,
+        "fence_chunk_struct_bytes": 7478120,
+        "fence_chunks": 186953,
+        "fence_buckets": 18,
+        "bucket_metadata_requested_bytes": 585034504,
+        "bucket_metadata_usable_bytes": 589532120,
+        "bucket_metadata_allocation_bytes": 592523952,
+        "bucket_metadata_allocations": 373979,
+        "bucket_metadata_fence_image_requested_bytes": 547223016,
+        "bucket_metadata_fence_image_usable_bytes": 548012936,
+        "bucket_metadata_fence_image_allocation_bytes": 549508560,
+        "bucket_metadata_unique_fence_images": 186953,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 7891805360,
+        "physical_routes": 5153662831,
+        "distinct_hashes": 5067126962,
+        "bpe_physical_route": "11.330630889",
+        "bpe_without_fences": "11.330630889",
+        "fence_bpe_physical": "0.919771388",
+        "logical_fence_bits_per_route": "0.897830612",
+        "bpe_with_fences": "12.250402277",
+        "buffer_used_bytes": 5363853450,
+        "buffer_cap_bytes": 5440218448,
+        "table_bytes": 1150877696,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 8474624,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    },
+    "v32_full5b_a_repeat": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+      "source_sha256": {
+        "run.log": "ce768bd173c5e7d69cf80e32541548338a379075f2feedbc879c8af14e505466",
+        "memory-samples.tsv": "3ea81d98a063417cc18175fbe2678ca64cc47ff797fff337c934cce98360cd9b",
+        "routing-samples.tsv": "e5f4c1601d81738ca7eb1d43e223f5f56f85a35cede493dfdfa22bdea3d29623"
+      },
+      "settled_memory": {
+        "sequence": 3013,
+        "elapsed_ms": 2041578,
+        "label": "settled",
+        "memory_source": "smaps",
+        "full_details_valid": 1,
+        "physical_rss_kib": 8043192,
+        "vmrss_before_kib": 8043192,
+        "vmrss_after_kib": 8043192,
+        "vmhwm_kib": 8753500,
+        "rinne_total_rss_kib": 5972040,
+        "axiom_named_total_rss_kib": 1124448,
+        "axiom_trl_topology_rss_kib": 1124448,
+        "axiom_trl_topology_va_kib": 1124448,
+        "glibc_arena_total_rss_kib": 913152,
+        "routing_entries": 5150609791,
+        "routing_duplicate_entries": 0,
+        "routing_staging_entries": 0,
+        "routing_retiring_entries": 0,
+        "routing_buffer_cap_bytes": 5437407552,
+        "routing_table_bytes": 1151434752,
+        "routing_main_table_bytes": 1151434752,
+        "routing_staging_table_bytes": 0,
+        "routing_empty_table_bytes": 0,
+        "routing_segment_slack_bytes": 0,
+        "routing_lock_bytes": 8478720,
+        "routing_chunk_segment_allocation_bytes": 1151434752,
+        "routing_chunk_directory_allocation_bytes": 16736,
+        "routing_lock_allocation_bytes": 8478864,
+        "routing_migration_authority_allocation_bytes": 0,
+        "routing_migration_retirement_allocation_bytes": 0,
+        "routing_topology_malloc_allocation_bytes": 8495600,
+        "routing_topology_allocation_bytes": 1159930352,
+        "routing_migrating": 0,
+        "cache_pipeline_reserved_now": 0,
+        "malloc_inuse": 672981968,
+        "malloc_free": 574553136
+      },
+      "last_routing_sample": {
+        "sequence": 3011,
+        "entries": 5150609791,
+        "accounting_entries": 5150609791,
+        "duplicate_entries": 0,
+        "staging_entries": 0,
+        "retiring_entries": 0,
+        "buffer_used_bytes": 5361012101,
+        "buffer_cap_bytes": 5437407552,
+        "table_bytes": 1151434752,
+        "empty_table_bytes": 0,
+        "segment_slack_bytes": 0,
+        "attached_segments": 2067,
+        "useful_segments": 2067,
+        "segment_bytes": 557056,
+        "segment_allocs": 12599,
+        "segment_frees": 10532,
+        "migrating": 0,
+        "migration_flips_during_walk": 0,
+        "fence_encoded_bytes": 544766474,
+        "fence_overhead_bytes": 33322719,
+        "fence_inter_chunk_bytes": 792984,
+        "fence_bitmap_bytes": 24963039,
+        "fence_sstable_id_bytes": 97576,
+        "fence_chunk_struct_bytes": 7469120,
+        "fence_chunks": 186728,
+        "fence_buckets": 14,
+        "bucket_metadata_allocation_bytes": 592239568,
+        "bucket_metadata_fence_image_allocation_bytes": 549193648,
+        "bucket_metadata_fence_image_requested_bytes": 546913248,
+        "bucket_metadata_unique_fence_images": 186728
+      },
+      "final_levels": {
+        "0": {
+          "level": 0,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357203,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "1": {
+          "level": 1,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357204,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "2": {
+          "level": 2,
+          "entries": 778906,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357205,
+          "disk_tier": null,
+          "slot_fill": 0.18570566177368164,
+          "mean_routes_per_nominal_chunk": 190.16259765625,
+          "nominal_payload_bytes_before_chunk_rounding": 1849901.75,
+          "attached_segments_from_nonempty_final_geometry": 1,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 557056
+        },
+        "3": {
+          "level": 3,
+          "entries": 0,
+          "bsp": 22,
+          "lookahead": 15,
+          "contract_k": 37,
+          "packed_bpe": 19,
+          "value_width_min": 15,
+          "value_width_max": 15,
+          "chunks": 4096,
+          "log_line": 357206,
+          "disk_tier": null,
+          "slot_fill": 0.0,
+          "mean_routes_per_nominal_chunk": 0.0,
+          "nominal_payload_bytes_before_chunk_rounding": 0.0,
+          "attached_segments_from_nonempty_final_geometry": 0,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 0
+        },
+        "4": {
+          "level": 4,
+          "entries": 6264660,
+          "bsp": 23,
+          "lookahead": 14,
+          "contract_k": 37,
+          "packed_bpe": 18,
+          "value_width_min": 14,
+          "value_width_max": 14,
+          "chunks": 8192,
+          "log_line": 357207,
+          "disk_tier": 1,
+          "slot_fill": 0.7468056678771973,
+          "mean_routes_per_nominal_chunk": 764.72900390625,
+          "nominal_payload_bytes_before_chunk_rounding": 14095485.0,
+          "attached_segments_from_nonempty_final_geometry": 2,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 1114112
+        },
+        "5": {
+          "level": 5,
+          "entries": 39381035,
+          "bsp": 26,
+          "lookahead": 11,
+          "contract_k": 37,
+          "packed_bpe": 15,
+          "value_width_min": 11,
+          "value_width_max": 11,
+          "chunks": 65536,
+          "log_line": 357208,
+          "disk_tier": 2,
+          "slot_fill": 0.5868231505155563,
+          "mean_routes_per_nominal_chunk": 600.9069061279297,
+          "nominal_payload_bytes_before_chunk_rounding": 73839440.625,
+          "attached_segments_from_nonempty_final_geometry": 16,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 8912896
+        },
+        "6": {
+          "level": 6,
+          "entries": 1333734422,
+          "bsp": 31,
+          "lookahead": 6,
+          "contract_k": 37,
+          "packed_bpe": 10,
+          "value_width_min": 6,
+          "value_width_max": 6,
+          "chunks": 2097152,
+          "log_line": 357209,
+          "disk_tier": 3,
+          "slot_fill": 0.6210684878751636,
+          "mean_routes_per_nominal_chunk": 635.9741315841675,
+          "nominal_payload_bytes_before_chunk_rounding": 1667168027.5,
+          "attached_segments_from_nonempty_final_geometry": 512,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 285212672
+        },
+        "7": {
+          "level": 7,
+          "entries": 1205365952,
+          "bsp": 31,
+          "lookahead": 6,
+          "contract_k": 37,
+          "packed_bpe": 9,
+          "value_width_min": 6,
+          "value_width_max": 6,
+          "chunks": 2097152,
+          "log_line": 357210,
+          "disk_tier": 4,
+          "slot_fill": 0.5612922608852386,
+          "mean_routes_per_nominal_chunk": 574.7632751464844,
+          "nominal_payload_bytes_before_chunk_rounding": 1356036696.0,
+          "attached_segments_from_nonempty_final_geometry": 512,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 285212672
+        },
+        "8": {
+          "level": 8,
+          "entries": 2565084816,
+          "bsp": 32,
+          "lookahead": 5,
+          "contract_k": 37,
+          "packed_bpe": 7,
+          "value_width_min": 5,
+          "value_width_max": 5,
+          "chunks": 4194304,
+          "log_line": 357211,
+          "disk_tier": 5,
+          "slot_fill": 0.5972303487360477,
+          "mean_routes_per_nominal_chunk": 611.5638771057129,
+          "nominal_payload_bytes_before_chunk_rounding": 2244449214.0,
+          "attached_segments_from_nonempty_final_geometry": 1024,
+          "attached_chunk_bytes_from_nonempty_final_geometry": 570425344
+        }
+      },
+      "foreground_tier_snapshot": {
+        "log_line": 354108,
+        "text": "[axiom-tiers] phase=foreground runs_per_tier=2,2,2,5,1,1 total=13 idle_folds=0 idle_l0_closes=0"
+      },
+      "retained_tier3_outputs": [
+        {
+          "bucket": 48,
+          "routes": 299185280,
+          "log_line": 308277,
+          "removed_values": [
+            46,
+            47,
+            40,
+            41,
+            43,
+            42,
+            44,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37,
+            36
+          ]
+        },
+        {
+          "bucket": 49,
+          "routes": 303808380,
+          "log_line": 327494,
+          "removed_values": [
+            44,
+            42,
+            43,
+            41,
+            40,
+            47,
+            46,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37,
+            36,
+            32
+          ]
+        },
+        {
+          "bucket": 50,
+          "routes": 315864048,
+          "log_line": 269097,
+          "removed_values": [
+            46,
+            47,
+            40,
+            41,
+            43,
+            42,
+            44,
+            37,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38
+          ]
+        },
+        {
+          "bucket": 51,
+          "routes": 298607920,
+          "log_line": 288692,
+          "removed_values": [
+            44,
+            42,
+            43,
+            41,
+            40,
+            47,
+            46,
+            36,
+            32,
+            33,
+            34,
+            35,
+            39,
+            38,
+            37
+          ]
+        },
+        {
+          "bucket": 55,
+          "routes": 116268794,
+          "log_line": 348312,
+          "removed_values": [
+            46,
+            47,
+            40,
+            41,
+            43,
+            42,
+            44,
+            34,
+            35,
+            39,
+            38,
+            37,
+            36,
+            32,
+            33
+          ]
+        }
+      ],
+      "completed_output_history_at_phase_boundaries": [
+        {
+          "boundary": "Load runtime(sec): 1409.37",
+          "log_line": 327058,
+          "tier3_completed_outputs": [
+            {
+              "bucket": 48,
+              "routes": 299185280,
+              "log_line": 308277,
+              "removed_values": [
+                46,
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37,
+                36
+              ]
+            },
+            {
+              "bucket": 50,
+              "routes": 315864048,
+              "log_line": 269097,
+              "removed_values": [
+                46,
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38
+              ]
+            },
+            {
+              "bucket": 51,
+              "routes": 298607920,
+              "log_line": 288692,
+              "removed_values": [
+                44,
+                42,
+                43,
+                41,
+                40,
+                47,
+                46,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37
+              ]
+            }
+          ],
+          "tier4_completed_outputs": [
+            {
+              "bucket": 57,
+              "routes": 1205365952,
+              "log_line": 264111,
+              "removed_values": [
+                49,
+                48,
+                51,
+                50
+              ]
+            }
+          ],
+          "bottom_bucket65_completed_output": {
+            "bucket": 65,
+            "routes": 2565084816,
+            "log_line": 258296,
+            "removed_values": [
+              56,
+              57
+            ]
+          }
+        },
+        {
+          "boundary": "Run runtime(sec): 630.437",
+          "log_line": 354101,
+          "tier3_completed_outputs": [
+            {
+              "bucket": 48,
+              "routes": 299185280,
+              "log_line": 308277,
+              "removed_values": [
+                46,
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37,
+                36
+              ]
+            },
+            {
+              "bucket": 49,
+              "routes": 303808380,
+              "log_line": 327494,
+              "removed_values": [
+                44,
+                42,
+                43,
+                41,
+                40,
+                47,
+                46,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37,
+                36,
+                32
+              ]
+            },
+            {
+              "bucket": 50,
+              "routes": 315864048,
+              "log_line": 269097,
+              "removed_values": [
+                46,
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                37,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38
+              ]
+            },
+            {
+              "bucket": 51,
+              "routes": 298607920,
+              "log_line": 288692,
+              "removed_values": [
+                44,
+                42,
+                43,
+                41,
+                40,
+                47,
+                46,
+                36,
+                32,
+                33,
+                34,
+                35,
+                39,
+                38,
+                37
+              ]
+            },
+            {
+              "bucket": 55,
+              "routes": 116268794,
+              "log_line": 348312,
+              "removed_values": [
+                46,
+                47,
+                40,
+                41,
+                43,
+                42,
+                44,
+                34,
+                35,
+                39,
+                38,
+                37,
+                36,
+                32,
+                33
+              ]
+            }
+          ],
+          "tier4_completed_outputs": [
+            {
+              "bucket": 57,
+              "routes": 1205365952,
+              "log_line": 264111,
+              "removed_values": [
+                49,
+                48,
+                51,
+                50
+              ]
+            }
+          ],
+          "bottom_bucket65_completed_output": {
+            "bucket": 65,
+            "routes": 2565084816,
+            "log_line": 258296,
+            "removed_values": [
+              56,
+              57
+            ]
+          }
+        }
+      ],
+      "route_flip_parser": {
+        "skipped_interleaved_or_incomplete_lines": 17,
+        "limitation": "History uses complete route-flip lines only. All final tier3 output sums were independently reconciled to final routing-level counts; intermediate live maps are not certified complete."
+      },
+      "final_routing_summary": {
+        "log_line": 357202,
+        "bytes": 7275299312,
+        "bytes_without_fences": 7275299312,
+        "physical_accounting_valid": 1,
+        "numerator": "rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved",
+        "allin_numerator": "route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "rinne_rss_bytes": 6115368960,
+        "topology_allocation_bytes": 1159930352,
+        "topology_malloc_allocation_bytes": 8495600,
+        "route_scratch_reserved_bytes": 0,
+        "route_scratch_reserved_peak_bytes": 278772984,
+        "route_map_debt_reserved_bytes": 0,
+        "route_map_debt_reserved_peak_bytes": 94421564,
+        "route_map_transient_reserved_bytes": 0,
+        "route_map_transient_reserved_peak_bytes": 1268592,
+        "route_gate_reserved_bytes": 0,
+        "route_gate_reserved_peak_bytes": 328977678,
+        "map_reservations_in_numerator": 0,
+        "chunk_segment_requested_bytes": 1151434752,
+        "chunk_segment_allocation_bytes": 1151434752,
+        "chunk_segment_allocator_overhead_bytes": 0,
+        "chunk_directory_requested_bytes": 16560,
+        "chunk_directory_allocation_bytes": 16736,
+        "chunk_directory_allocator_overhead_bytes": 176,
+        "lock_requested_bytes": 8478720,
+        "lock_allocation_bytes": 8478864,
+        "lock_allocator_overhead_bytes": 144,
+        "migration_authority_requested_bytes": 0,
+        "migration_authority_allocation_bytes": 0,
+        "migration_authority_allocator_overhead_bytes": 0,
+        "migration_retirement_requested_bytes": 0,
+        "migration_retirement_allocation_bytes": 0,
+        "migration_retirement_allocator_overhead_bytes": 0,
+        "migration_old_segments_detached": 0,
+        "migration_old_segment_bytes_detached": 0,
+        "logical_route_allocation_bytes": 6597321024,
+        "logical_fence_bytes": 578089193,
+        "fence_encoded_bytes": 544766474,
+        "fence_overhead_bytes": 33322719,
+        "fence_inter_chunk_bytes": 792984,
+        "fence_pointer_bytes": 0,
+        "fence_bitmap_bytes": 24963039,
+        "fence_sstable_id_bytes": 97576,
+        "fence_chunk_struct_bytes": 7469120,
+        "fence_chunks": 186728,
+        "fence_buckets": 14,
+        "bucket_metadata_requested_bytes": 584723967,
+        "bucket_metadata_usable_bytes": 589251464,
+        "bucket_metadata_allocation_bytes": 592239568,
+        "bucket_metadata_allocations": 373513,
+        "bucket_metadata_fence_image_requested_bytes": 546913248,
+        "bucket_metadata_fence_image_usable_bytes": 547699824,
+        "bucket_metadata_fence_image_allocation_bytes": 549193648,
+        "bucket_metadata_unique_fence_images": 186728,
+        "run_metadata_io_allocation_bytes": 0,
+        "bytes_with_fences": 7867538880,
+        "physical_routes": 5150609791,
+        "distinct_hashes": 5067126962,
+        "bpe_physical_route": "11.300097825",
+        "bpe_without_fences": "11.300097825",
+        "fence_bpe_physical": "0.919874876",
+        "logical_fence_bits_per_route": "0.897896314",
+        "bpe_with_fences": "12.219972701",
+        "buffer_used_bytes": 5361012101,
+        "buffer_cap_bytes": 5437407552,
+        "table_bytes": 1151434752,
+        "segment_slack_bytes": 0,
+        "lock_bytes": 8478720,
+        "duplicate_entries": 0,
+        "fences_included": 0,
+        "paired_fence_accounting": 1,
+        "fence_numerator": "bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint",
+        "migrating": 0,
+        "migration_walk_flips": 0
+      }
+    }
+  },
+  "exact_segment_decomposition": {
+    "chunk_bytes": 136,
+    "slots_per_chunk": 1024,
+    "chunks_per_segment": 4096,
+    "segment_bytes": 557056,
+    "old_segments": 1825,
+    "new_segments": 2066,
+    "delta_segments": 241,
+    "segment_delta_bytes": 134250496,
+    "segment_delta_kib": 131104,
+    "observed_named_topology_rss_delta_kib": 131104,
+    "additional_topology_malloc_bytes": 956240,
+    "total_topology_allocation_delta_bytes": 135206736,
+    "explanation": "L6 +256 segments, L5 -16, L4 +1; moving the live L0 generation does not change its one segment. All settled attached segments are useful; zero staging, migration, retiring, empty-table and segment-slack bytes. Useful means some live routes, not high occupancy."
+  },
+  "per_level_gate_minus_september": [
+    {
+      "level": 0,
+      "disk_tier": null,
+      "old_routes": 1890828,
+      "new_routes": 0,
+      "route_delta": -1890828,
+      "old_bsp": 22,
+      "new_bsp": 22,
+      "old_attached_segments": 1,
+      "new_attached_segments": 0,
+      "segment_delta": -1,
+      "old_slot_fill": 0.4508085250854492,
+      "new_slot_fill": 0.0,
+      "nominal_payload_byte_delta_before_chunk_rounding": -4490716.5
+    },
+    {
+      "level": 1,
+      "disk_tier": null,
+      "old_routes": 0,
+      "new_routes": 3130598,
+      "route_delta": 3130598,
+      "old_bsp": 22,
+      "new_bsp": 22,
+      "old_attached_segments": 0,
+      "new_attached_segments": 1,
+      "segment_delta": 1,
+      "old_slot_fill": 0.0,
+      "new_slot_fill": 0.7463927268981934,
+      "nominal_payload_byte_delta_before_chunk_rounding": 7435170.25
+    },
+    {
+      "level": 2,
+      "disk_tier": null,
+      "old_routes": 0,
+      "new_routes": 0,
+      "route_delta": 0,
+      "old_bsp": 22,
+      "new_bsp": 22,
+      "old_attached_segments": 0,
+      "new_attached_segments": 0,
+      "segment_delta": 0,
+      "old_slot_fill": 0.0,
+      "new_slot_fill": 0.0,
+      "nominal_payload_byte_delta_before_chunk_rounding": 0.0
+    },
+    {
+      "level": 3,
+      "disk_tier": null,
+      "old_routes": 0,
+      "new_routes": 0,
+      "route_delta": 0,
+      "old_bsp": 22,
+      "new_bsp": 22,
+      "old_attached_segments": 0,
+      "new_attached_segments": 0,
+      "segment_delta": 0,
+      "old_slot_fill": 0.0,
+      "new_slot_fill": 0.0,
+      "nominal_payload_byte_delta_before_chunk_rounding": 0.0
+    },
+    {
+      "level": 4,
+      "disk_tier": 1,
+      "old_routes": 0,
+      "new_routes": 3132217,
+      "route_delta": 3132217,
+      "old_bsp": 25,
+      "new_bsp": 22,
+      "old_attached_segments": 0,
+      "new_attached_segments": 1,
+      "segment_delta": 1,
+      "old_slot_fill": 0.0,
+      "new_slot_fill": 0.7467787265777588,
+      "nominal_payload_byte_delta_before_chunk_rounding": 7439015.375
+    },
+    {
+      "level": 5,
+      "disk_tier": 2,
+      "old_routes": 108032519,
+      "new_routes": 39127531,
+      "route_delta": -68904988,
+      "old_bsp": 27,
+      "new_bsp": 26,
+      "old_attached_segments": 32,
+      "new_attached_segments": 16,
+      "segment_delta": -16,
+      "old_slot_fill": 0.8049049898982048,
+      "new_slot_fill": 0.5830456465482712,
+      "nominal_payload_byte_delta_before_chunk_rounding": -115692787.625
+    },
+    {
+      "level": 6,
+      "disk_tier": 3,
+      "old_routes": 956577169,
+      "new_routes": 1334375109,
+      "route_delta": 377797940,
+      "old_bsp": 30,
+      "new_bsp": 31,
+      "old_attached_segments": 256,
+      "new_attached_segments": 512,
+      "segment_delta": 256,
+      "old_slot_fill": 0.8908819118514657,
+      "new_slot_fill": 0.6213668310083449,
+      "nominal_payload_byte_delta_before_chunk_rounding": 352675278.875
+    },
+    {
+      "level": 7,
+      "disk_tier": 4,
+      "old_routes": 1361467264,
+      "new_routes": 1207656480,
+      "route_delta": -153810784,
+      "old_bsp": 31,
+      "new_bsp": 31,
+      "old_attached_segments": 512,
+      "new_attached_segments": 512,
+      "segment_delta": 0,
+      "old_slot_fill": 0.6339825987815857,
+      "new_slot_fill": 0.5623588711023331,
+      "nominal_payload_byte_delta_before_chunk_rounding": -173037132.0
+    },
+    {
+      "level": 8,
+      "disk_tier": 5,
+      "old_routes": 2746432832,
+      "new_routes": 2566240896,
+      "route_delta": -180191936,
+      "old_bsp": 32,
+      "new_bsp": 32,
+      "old_attached_segments": 1024,
+      "new_attached_segments": 1024,
+      "segment_delta": 0,
+      "old_slot_fill": 0.63945372402668,
+      "new_slot_fill": 0.5974995195865631,
+      "nominal_payload_byte_delta_before_chunk_rounding": -157667944.0
+    }
+  ],
+  "unchanged_sizing_threshold": {
+    "model_bits": "N * (K - bsp) + 8 * 136 * segment_rounded_chunks + 8 * nominal_chunks",
+    "K": 37,
+    "comparing_bsp": [
+      30,
+      31
+    ],
+    "crossover_routes": 1149239296,
+    "additional_chunk_and_lock_bytes_bsp31": 143654912,
+    "gate_saved_payload_bytes_bsp31": 166796888.625,
+    "gate_modeled_net_byte_saving_bsp31": 23141976.625,
+    "september_modeled_net_byte_saving_bsp31": -24082765.875,
+    "claim": "The baseline and current objectives choose BSP30 for the September L6 population and BSP31 for the gate/repeat population. Larger BSP31 is byte-model-optimal at the current population; forcing BSP30 preserves K only by adding one payload bit per route. This is a model comparison, not a measured forced-layout experiment. Bounds, allocator quantization and RSS can differ from nominal packed costs."
+  },
+  "payload_vs_topology": {
+    "buffer_used_delta_bytes": -83029641,
+    "buffer_capacity_delta_bytes": -81155088,
+    "nominal_per_level_payload_delta_before_rounding_bytes": -83339115.625,
+    "total_physical_route_delta": -20737781,
+    "same_distinct_hash_estimate": 5067126962,
+    "explanation": "L6 gains routes while L5,L7,L8 lose routes. Smaller remainder bits and the populations of those levels reduce total payload despite a larger chunk skeleton. Zero duplicate_entries excludes transient publication duplication, not all persistent older versions."
+  },
+  "history_conclusion": {
+    "level_semantics": "Four L0 generation routing levels are followed by one level per disk tier: L4=tier1,L5=tier2,L6=tier3,L7=tier4,L8=tier5 bottom. L6 must not be called bottom.",
+    "observed": "Three September versus five v32 gate/repeat surviving tier3 outputs exactly reconcile to the final L6 population. The major bottom/tier4 population difference already exists at load completion and those outputs remain unchanged through workload completion. The fourth v32 tier3 output completes just after load reporting; it is not evidence of another bottom rewrite.",
+    "causal_limit": "This identifies retained tree distribution and its direct sizing consequence. It does not isolate one growth/scheduler change as the cause of that history; record/memtable footprint, changed growth policy and timing can alter run formation. Source paths use actual incoming population and governor live counts rather than a fixed 5B-per-level allocation."
+  },
+  "repeat_conclusion": {
+    "same_binary_completed_full5b_a": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+    "segments": 2067,
+    "named_topology_rss_kib": 1124448,
+    "l6_routes": 1333734422,
+    "l6_bsp": 31,
+    "settled_physical_rss_kib": 8043192,
+    "one_segment_above_gate_reason": "L4 has 6,264,660 routes and BSP23 rather than gate 3,132,217/BSP22. The deep tier geometry closely repeats."
+  },
+  "fence_allocation_decomposition": {
+    "fields": {
+      "fence_encoded_bytes": {
+        "old": 523574993,
+        "new": 545072852,
+        "delta": 21497859
+      },
+      "fence_overhead_bytes": {
+        "old": 32035651,
+        "new": 33316680,
+        "delta": 1281029
+      },
+      "fence_inter_chunk_bytes": {
+        "old": 774033,
+        "new": 793701,
+        "delta": 19668
+      },
+      "fence_bitmap_bytes": {
+        "old": 23934130,
+        "new": 24947323,
+        "delta": 1013193
+      },
+      "fence_sstable_id_bytes": {
+        "old": 93568,
+        "new": 97536,
+        "delta": 3968
+      },
+      "fence_chunk_struct_bytes": {
+        "old": 7233920,
+        "new": 7478120,
+        "delta": 244200
+      },
+      "fence_chunks": {
+        "old": 180848,
+        "new": 186953,
+        "delta": 6105
+      },
+      "fence_buckets": {
+        "old": 14,
+        "new": 18,
+        "delta": 4
+      },
+      "bucket_metadata_allocation_bytes": {
+        "old": 569287792,
+        "new": 592523952,
+        "delta": 23236160
+      },
+      "bucket_metadata_fence_image_allocation_bytes": {
+        "old": 527861024,
+        "new": 549508560,
+        "delta": 21647536
+      },
+      "bucket_metadata_fence_image_requested_bytes": {
+        "old": 525654000,
+        "new": 547223016,
+        "delta": 21569016
+      },
+      "bucket_metadata_unique_fence_images": {
+        "old": 180848,
+        "new": 186953,
+        "delta": 6105
+      }
+    },
+    "metadata_delta_bytes": 23236160,
+    "fence_image_allocation_delta_bytes": 21647536,
+    "remaining_metadata_delta_bytes": 1588624,
+    "image_fraction_of_metadata_delta": 0.931631388318896,
+    "fence_image_count_growth_percent": 3.3757630717508627,
+    "causal_limit": "These are measured allocation components. The route total falls, so more total retained versions cannot explain the fence increase. More encoded fence images and page geometry explain the allocated objects; assigning exact growth to record density needs per-SST page/fence-density data."
+  },
+  "record_density_existing_evidence": {
+    "path": "/home/ubuntu/axiom-pressure-service/bench/checkpoints/20261020-pressure-service/record-format-size-diagnosis.json",
+    "sha256": "c2abe74d14b71109fe3735f91dca614a6bbcc7892dfa58ece9205a220ba0861b",
+    "recorded_observations": {
+      "september": {
+        "completed_L1_jobs": 831,
+        "input_sst_page_bytes": 652387241984,
+        "records": 4459318840,
+        "sst_bytes_per_record": 146.29750986453348,
+        "first_examples": [
+          [
+            1043005440,
+            7129472
+          ],
+          [
+            764575744,
+            5226176
+          ],
+          [
+            764567552,
+            5226176
+          ],
+          [
+            764592128,
+            5226176
+          ]
+        ]
+      },
+      "v24": {
+        "completed_L1_jobs": 933,
+        "input_sst_page_bytes": 668354105344,
+        "records": 4405266556,
+        "sst_bytes_per_record": 151.71706339397275,
+        "first_examples": [
+          [
+            950976512,
+            6268288
+          ],
+          [
+            697114624,
+            4594848
+          ],
+          [
+            697114624,
+            4594848
+          ],
+          [
+            697122816,
+            4594848
+          ]
+        ]
+      },
+      "control_v29": {
+        "completed_L1_jobs": 937,
+        "input_sst_page_bytes": 670854164480,
+        "records": 4421746864,
+        "sst_bytes_per_record": 151.71699898558464,
+        "first_examples": [
+          [
+            950976512,
+            6268288
+          ],
+          [
+            697126912,
+            4594848
+          ],
+          [
+            697126912,
+            4594848
+          ],
+          [
+            697106432,
+            4594848
+          ]
+        ]
+      },
+      "capacity_v30": {
+        "completed_L1_jobs": 811,
+        "input_sst_page_bytes": 673116221440,
+        "records": 4436708688,
+        "sst_bytes_per_record": 151.71521701674544,
+        "first_examples": [
+          [
+            1081647104,
+            7129520
+          ],
+          [
+            989499392,
+            6522144
+          ],
+          [
+            891203584,
+            5874160
+          ],
+          [
+            891621376,
+            5876944
+          ]
+        ]
+      }
+    },
+    "page_density": {
+      "september": 28,
+      "current_typical": 27,
+      "page_bytes": 4096,
+      "data_bytes_per_page": 4094
+    },
+    "extra_sst_bytes_per_record": 5.419489121051157,
+    "sst_expansion_percent": 3.704430188913954,
+    "format": {
+      "september": "key-length varint, key, value-length varint, value",
+      "current": "key-length-plus-one varint, key, sequence/type varint, value-length varint, value",
+      "scope": "Current default typed format applies to KV even with WAL disabled. Scan index RAM reservation is separate."
+    },
+    "original_source_refs_as_recorded": [
+      "include/record_format.h:71",
+      "include/database.h:108",
+      "src/flush.cpp:785",
+      "src/flush.cpp:901",
+      "src/compaction.cpp:8821",
+      "september-control/source/src/flush.cpp:655"
+    ],
+    "limitations": [
+      "SST page bytes from completed first-level load merges; metadata/routing side files excluded.",
+      "Load uses unique keys, so output-record count is the input record count; parser coverage is recorded.",
+      "Per-level execution/extra-merge effects and metadata decode/re-encode CPU are not isolated by this byte measurement.",
+      "For unchanged passes, expansion multiplies total bytes by1+epsilon, not(1+epsilon)^levels; extra passes/thresholds can increase the total further.",
+      "The recorded current observations are v24,v29,v30, not a new v32 page-density measurement. The current typed record encoder/default and small-record alignment are source-verified. Original historical line references can move; current verified references are supplied separately.",
+      "The 3.7044% measured page-byte expansion and 3.3758% growth in settled fence images are consistent with page-density effects after route-population change, but their agreement is not a full per-SST causal decomposition."
+    ]
+  },
+  "classification": {
+    "topology": "Only AllocChunkSegment names the axiom-trl-topology VMA. The category is distinct from Rinne entry payload and unnamed cache mappings. Both settled topology VA and RSS equal segment bytes.",
+    "cache": "Elastic cache reserves unnamed mmap regions. Growing touches slab metadata, demand fills payload; charge is capacity rather than measured RSS. MADV_DONTNEED precedes returning charge. The anonymous guard heuristic can classify some cache mappings as thread stacks.",
+    "overlap": "AnonymousOtherTotal includes glibc_nonmain_arenas and overlaps GlibcArenaTotal. Do not sum those aggregates. Topology allocation includes malloc locks/directories already inside glibc RSS, so do not add all topology allocation to physical RSS.",
+    "disjoint_anonymous_residual_formula": "physical_rss - rinne_total_rss - axiom_named_total_rss - glibc_arena_total_rss - file_backed_rss - special_rss",
+    "periodic_limit": "Pagemap-scan rows are sequential captures under concurrent mutation, not simultaneous native-HWM decompositions; full settled smaps rows have full_details_valid=1."
+  },
+  "remaining_smallest_diagnostic": {
+    "topology_delta": "None required: per-level segments reconcile exactly to named topology RSS.",
+    "fence_density": "Reuse existing per-SST data-page and fence counts if available; no new capture or run is needed to preserve the current qualified inference.",
+    "specific_scheduler_cause": "Compare recorded formation histories of the last load tier4/bottom outputs and upstream cohort sizes; do not infer one policy cause solely from the final population."
+  }
+}

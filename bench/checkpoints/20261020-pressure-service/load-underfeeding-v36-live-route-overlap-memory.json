@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "created_utc": "2026-10-23T20:07:41.731672+00:00",
+  "state": "READ_ONLY_REVIEWED_PROPOSAL_NOT_IMPLEMENTED",
+  "scope": "Transient allocation proof for ordinary parallel memtable flush. No engine, build, benchmark configuration, process, or run changes were made for this artifact.",
+  "primary_design": {
+    "summary": "Release completed snapshots; encode and compress the final witness; destroy its raw image; overlap the existing whole PutHashBatch with compressed write/fsync on the external coordinator.",
+    "steps": [
+      "Retain current synchronous intermediate-SST and streaming witness paths.",
+      "Establish that all producers finished successfully, all their snapshot readers and lane writers are destroyed, and this is the final unpersisted witness for the whole flush. Prior witnesses must already be durable.",
+      "After the final AppendHashesToSegment finishes reading original hash order, release the owned snapshot pointer arrays and obsolete range controls through an explicit ownership API; memtable arenas remain live.",
+      "Encode/compress only the existing final witness. Preserve the single raw/compressed witness workspace and existing compression format/level.",
+      "Explicitly destroy the raw image after successful compression, before route work becomes eligible. Keep compressed capacity, bytes, and retry ownership alive.",
+      "Allow the external coordinator to perform the existing compressed write/fsync/retry while existing executor work performs the original metadata assembly, in-place hash-gap compaction, and exactly one unchanged whole PutHashBatch. Preserve assembly-before-route ordering and its existing allocation lifetimes.",
+      "Join routing and witness persistence before canonical metadata publication, success, or releasing borrowed hashes/memtable arenas. Failure/cancellation must drain both activities and preserve current cleanup/retry behavior."
+    ],
+    "unchanged_behavior": [
+      "The whole routing batch retains its original per-value accounting, cardinality observation, arrival-order duplication sampling, sorting, chunk-aligned sections, migration behavior, and existing fan-out limits.",
+      "No per-lane routing calls, extra hash array, split routing API, new budget, changed allocator, changed worker count, or new capacity is required.",
+      "Do not occupy an executor worker waiting for the terminal condition; schedule eligible route work after readiness.",
+      "Concurrent completion/error state must have separate ownership or synchronization; existing shared error objects cannot be written concurrently."
+    ],
+    "limits": "This removes the final witness write/fsync dependency from routing. Compression still precedes routing; earlier witnesses remain serial. Performance benefit requires measurement."
+  },
+  "symbols": {
+    "N": "Sum of physical records in all input snapshots, before cross-shard deduplication/history collapse.",
+    "E": "Emitted distinct hash count; E <= N.",
+    "L": "Accepted lane count, 2 or 4.",
+    "c": "Hash records in the last pending witness, no greater than its lane physical-record count.",
+    "S": "Requested bytes of released snapshot backing: sum(snapshot.capacity()*sizeof(MemtableRecord)) >= 8N in this 64-bit build.",
+    "C": "Retained compressed allocation capacity, not compressed.size(); include mmap page rounding when comparing mapping bounds.",
+    "R": "The complete existing route-stage workspace and fixed routing metadata/control lifetime, without trying to bound it by 8E.",
+    "H": "Existing whole-flush hash array and other unchanged common storage."
+  },
+  "proof": {
+    "old_route_envelope": "H + S + R. Current outer FlushMemtables keeps snapshots allocated through route insertion.",
+    "new_route_envelope": "H + C + R after raw is destroyed and snapshot ownership released. Keeping existing metadata assembly order avoids retaining a different lane-metadata image inside R.",
+    "substitution": "C <= 8N <= S, therefore H+C+R <= H+S+R. No independent bound on R is needed and routing implementation is unchanged.",
+    "compression_phase": "Before route eligibility the new path has at most the same single raw/compressed witness workspace as today, with snapshots and lane writers released earlier. No second witness image is introduced.",
+    "lane_bound": "c <= N - (L-1)*floor(N/(2L)). For L=2 this is <= 3N/4 + 3/4. L=4 gives <= 5N/8 + 21/8 and is tighter for every accepted N.",
+    "raw_bound": "b=raw.size() <= 9c: one width byte and 0..8 hash payload bytes per emitted witness record, with no larger per-record header.",
+    "compressed_bound": "z(b)=b+floor(b/256)+(b<131072 ? floor((131072-b)/2048) : 0) <= 257b/256+64, using the installed Zstandard bound.",
+    "uniform_bound": "For both accepted lane counts: z <= (6939/1024)N + 6939/1024 + 64. With 4096-byte pages, round_up(z,4096) < (6939/1024)N + 4165.776368 < 8N for N >= 65536.",
+    "empty_final_witness": "c=0 remains valid: an empty Zstandard frame is still persisted; its small allocation also fits S. Do not skip the recovery-distinguishable empty witness.",
+    "why_not_start_full_route_after_append": "Raw plus compressed can exceed released snapshot bytes. Furthermore deferred-vector growth and ordinary chunk replacement prevent a universal claim that complete route scratch is only 8E.",
+    "arithmetic_examples": [
+      {
+        "N": 65536,
+        "lanes": 2,
+        "max_last_witness_records": 49152,
+        "max_raw_bytes": 442368,
+        "compressed_capacity_bound": 444096,
+        "compressed_mapping_bound": 446464,
+        "released_snapshot_requested_bytes_at_least": 524288,
+        "remaining_margin_bytes": 77824
+      },
+      {
+        "N": 65537,
+        "lanes": 2,
+        "max_last_witness_records": 49153,
+        "max_raw_bytes": 442377,
+        "compressed_capacity_bound": 444105,
+        "compressed_mapping_bound": 446464,
+        "released_snapshot_requested_bytes_at_least": 524296,
+        "remaining_margin_bytes": 77832
+      },
+      {
+        "N": 65539,
+        "lanes": 2,
+        "max_last_witness_records": 49155,
+        "max_raw_bytes": 442395,
+        "compressed_capacity_bound": 444123,
+        "compressed_mapping_bound": 446464,
+        "released_snapshot_requested_bytes_at_least": 524312,
+        "remaining_margin_bytes": 77848
+      },
+      {
+        "N": 65543,
+        "lanes": 2,
+        "max_last_witness_records": 49158,
+        "max_raw_bytes": 442422,
+        "compressed_capacity_bound": 444150,
+        "compressed_mapping_bound": 446464,
+        "released_snapshot_requested_bytes_at_least": 524344,
+        "remaining_margin_bytes": 77880
+      },
+      {
+        "N": 590000,
+        "lanes": 2,
+        "max_last_witness_records": 442500,
+        "max_raw_bytes": 3982500,
+        "compressed_capacity_bound": 3998056,
+        "compressed_mapping_bound": 4001792,
+        "released_snapshot_requested_bytes_at_least": 4720000,
+        "remaining_margin_bytes": 718208
+      },
+      {
+        "N": 65536,
+        "lanes": 4,
+        "max_last_witness_records": 40960,
+        "max_raw_bytes": 368640,
+        "compressed_capacity_bound": 370080,
+        "compressed_mapping_bound": 372736,
+        "released_snapshot_requested_bytes_at_least": 524288,
+        "remaining_margin_bytes": 151552
+      },
+      {
+        "N": 65537,
+        "lanes": 4,
+        "max_last_witness_records": 40961,
+        "max_raw_bytes": 368649,
+        "compressed_capacity_bound": 370089,
+        "compressed_mapping_bound": 372736,
+        "released_snapshot_requested_bytes_at_least": 524296,
+        "remaining_margin_bytes": 151560
+      },
+      {
+        "N": 65539,
+        "lanes": 4,
+        "max_last_witness_records": 40963,
+        "max_raw_bytes": 368667,
+        "compressed_capacity_bound": 370107,
+        "compressed_mapping_bound": 372736,
+        "released_snapshot_requested_bytes_at_least": 524312,
+        "remaining_margin_bytes": 151576
+      },
+      {
+        "N": 65543,
+        "lanes": 4,
+        "max_last_witness_records": 40967,
+        "max_raw_bytes": 368703,
+        "compressed_capacity_bound": 370143,
+        "compressed_mapping_bound": 372736,
+        "released_snapshot_requested_bytes_at_least": 524344,
+        "remaining_margin_bytes": 151608
+      },
+      {
+        "N": 590000,
+        "lanes": 4,
+        "max_last_witness_records": 368750,
+        "max_raw_bytes": 3318750,
+        "compressed_capacity_bound": 3331713,
+        "compressed_mapping_bound": 3334144,
+        "released_snapshot_requested_bytes_at_least": 4720000,
+        "remaining_margin_bytes": 1385856
+      }
+    ],
+    "arithmetic_checks": "Exact rational uniform inequality checked at minimum accepted N; its margin grows monotonically. Exact integer examples cover both lane counts and floor-boundary residues."
+  },
+  "assumptions_and_required_checks": [
+    "This target has 8-byte pointers and MemtableRecord remains pointer-sized; the reviewed minimum N and lane-balance checks remain unchanged.",
+    "Each witness is appended once for its unique SST identifier; the last pending witness is contained in one accepted lane. Physical snapshot counts bound emitted hashes even with versions or duplicate keys.",
+    "The current compressed vector constructor allocates max_compressed elements; resize(output_size) does not release capacity. Account actual capacity if a later implementation changes allocator/vector behavior.",
+    "The page-rounded numeric bound assumes this target uses 4096-byte pages. A portable implementation should derive its page size or compare actual backing bounds.",
+    "Successful producer completion must be established, not merely descriptor submission. Results and borrowed key spans remain valid because memtable arenas stay live.",
+    "Snapshot release must actually destroy/deallocate backing, not merely clear vector size. The current const-borrow FlushSortedRanges API requires an explicit ownership/release change; no const_cast.",
+    "All original hash consumers must finish before memmove/sort. The terminal condition must not be awaited from an intermediate-SST callback, which can deadlock producers.",
+    "Do not include a second metadata assembly image or an additional per-record descriptor array in R. Preserve the current assembly sequence and release obsolete controls.",
+    "ZSTD compression has returned before raw destruction and routing eligibility; temporary compression context allocation is not retained intentionally into route work.",
+    "This is an allocation-envelope proof, not an unconditional instantaneous RSS guarantee: malloc can retain freed small blocks. The >=64KiB mappings used by representative per-shard snapshots are deterministically unmapped; physical memory acceptance still requires measurement.",
+    "New fixed synchronization/task bookkeeping, if any, must be accounted in existing control workspace; the proof grants no new record-scaled capacity.",
+    "Routing visibility, abort cleanup, crash replay, and durable publication ordering require their own correctness review and concurrency tests; this artifact does not independently certify a future implementation."
+  ],
+  "optional_later_design": {
+    "summary": "Overlap whole-batch sorting with compression after snapshot release, then allow route mutation only after raw is destroyed.",
+    "memory_argument": "Sort auxiliary 8E <= released 8N. Subsequent compressed persistence uses the same C <= S substitution.",
+    "not_needed_for_first_implementation": "This requires separating or gating the existing route stages while preserving observations exactly once before sorting. It is not a prerequisite for the primary whole-call design and should not expand the first patch."
+  },
+  "runtime_abi_observed": {
+    "pointer_bytes": 8,
+    "page_bytes": 4096
+  },
+  "source_references": [
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/flush.cpp",
+      "line": 331,
+      "reason": "FlushMemtables owns snapshots through the current complete parallel flush call."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/include/memtable.h",
+      "line": 112,
+      "reason": "Each MemtableRecord contains one pointer; snapshots borrow keys and values in immutable memtable arenas."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/memtable.cpp",
+      "line": 785,
+      "reason": "SnapshotSorted creates the pointer arrays."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/memtable.cpp",
+      "line": 1131,
+      "reason": "Memory accounting includes the flush snapshot reservation."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 58,
+      "reason": "Parallel ordinary flush requires at least 65536 physical snapshot records."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 125,
+      "reason": "Accepted lane balance requires each lane to contain at least floor(N/(2L)) physical records."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 167,
+      "reason": "Hash capacity does not exceed physical snapshot count; history can reduce it further."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 231,
+      "reason": "ProducerFinished occurs after WriteFlushRange returns, including writer and cursor destruction."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/include/async_page_writer.h",
+      "line": 252,
+      "reason": "Writer destruction drains outstanding completions and unmaps all owned page buffers."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 248,
+      "reason": "Current external coordinator appends original hashes and persists one witness workspace at a time."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 330,
+      "reason": "Existing lane metadata assembly precedes the single routing batch."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 375,
+      "reason": "Original whole-flush hash storage is compacted only after all original-span readers finish."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp",
+      "line": 390,
+      "reason": "Current route insertion is one whole PutHashBatch call."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp",
+      "line": 14815,
+      "reason": "Witness serialization reads hashes synchronously; each record uses one width byte and at most eight payload bytes."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_segment_io.cpp",
+      "line": 25,
+      "reason": "Raw segment is moved into one owner and compressed allocation uses ZSTD_compressBound(raw.size())."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_segment_io.cpp",
+      "line": 47,
+      "reason": "resize(compressed_size) does not shrink capacity; account the compression bound, not actual output size."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_segment_io.cpp",
+      "line": 63,
+      "reason": "Write/fsync/retry reads compressed bytes only; raw is no longer needed after compression."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp",
+      "line": 8958,
+      "reason": "Whole public routing call updates per-value accounting exactly once and retains its existing delta/direct behavior."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp",
+      "line": 10062,
+      "reason": "Direct routing observes cardinality and arrival-order duplication before its unchanged in-place sort."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp",
+      "line": 10117,
+      "reason": "Sort allocates one 8E auxiliary array and destroys it before routing sections."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp",
+      "line": 10834,
+      "reason": "Only lazy dense replacements have an explicit 8n credit; do not assume all routing work is capped at 8E."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp",
+      "line": 10889,
+      "reason": "Deferred fallback uses vector growth, so capacity and reallocating overlap can exceed its current element count."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/include/mmap_large_allocator.h",
+      "line": 43,
+      "reason": "Allocations below 64KiB use malloc; larger allocations use mmap and deallocation munmaps them."
+    },
+    {
+      "path": "/home/ubuntu/axiom-pressure-service/include/flush_workspace.h",
+      "line": 35,
+      "reason": "Existing control/metadata workspace estimate is retained; no additional configured allowance is proposed."
+    },
+    {
+      "path": "/usr/include/zstd.h",
+      "line": 249,
+      "reason": "Installed ZSTD_COMPRESSBOUND formula: b + floor(b/256) + max(0,floor((131072-b)/2048)) when b < 131072."
+    }
+  ],
+  "source_sha256_at_review": {
+    "/home/ubuntu/axiom-pressure-service/include/async_page_writer.h": "4004af1db3532dd46e4f202ae88169a69cac1b0b5a97c24023205c8741746e95",
+    "/home/ubuntu/axiom-pressure-service/include/flush_workspace.h": "1c619dc8e613a8d5397693c0c481449b13ca09fb4ed8e52b32f42bdbb13a60df",
+    "/home/ubuntu/axiom-pressure-service/include/memtable.h": "87786b3af2ed1ca33d19aaf92c99f11705cf38a3532d3301c2be6965ad8bbd76",
+    "/home/ubuntu/axiom-pressure-service/include/mmap_large_allocator.h": "ab10608a83dd03429bd7607545041456412bd95586992c66f74365db194ab652",
+    "/home/ubuntu/axiom-pressure-service/src/flush.cpp": "0834c7734dc57f2b422e08456e2489453e8d0c7ec97bd4db6b5e4f9ed4006478",
+    "/home/ubuntu/axiom-pressure-service/src/memtable.cpp": "67a0ee9e14ff50bc9bdd605e8ed5f5e6a10aaa9cd737bf5b2b50caac57000338",
+    "/home/ubuntu/axiom-pressure-service/src/parallel_flush.cpp": "28d9455d0f2f77c0606a4d2634eb62563924be716a7cb2c7a3b98e5162c153e1",
+    "/home/ubuntu/axiom-pressure-service/src/trl_map.cpp": "c83a5bea908dacd7aaed9973827d1af5c92f6d7d683a9c1e85d9db7febef4da0",
+    "/home/ubuntu/axiom-pressure-service/src/trl_segment_io.cpp": "39879564f21285dbfeada6bd9a2b3db08451c1efbcb39fecd7d2d349cfe288e6",
+    "/usr/include/zstd.h": "9b4bc8245565c98ccfc61c07749928b57e7c0f6fddb0530c4f6aa1971893d88b"
+  }
+}

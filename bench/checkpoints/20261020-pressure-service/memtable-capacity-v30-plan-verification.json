@@ -1,0 +1,27 @@
+{
+  "state": "PASS",
+  "exact_plan": "PASS",
+  "drift_rejections": [
+    {
+      "name": "pipeline-unapproved",
+      "state": "REJECTED_AS_REQUIRED"
+    },
+    {
+      "name": "workers",
+      "state": "REJECTED_AS_REQUIRED"
+    },
+    {
+      "name": "cache",
+      "state": "REJECTED_AS_REQUIRED"
+    },
+    {
+      "name": "allocator",
+      "state": "REJECTED_AS_REQUIRED"
+    },
+    {
+      "name": "effective-config",
+      "state": "REJECTED_AS_REQUIRED"
+    }
+  ],
+  "syntax": "PASS"
+}

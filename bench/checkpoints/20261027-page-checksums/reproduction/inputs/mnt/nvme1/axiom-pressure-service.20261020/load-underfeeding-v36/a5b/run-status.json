@@ -1,0 +1,9 @@
+{
+  "state": "PASS",
+  "unit": "axiom-ycsb-eval-static-a5b-load-underfeeding-v36.service",
+  "controller_pid": 2829420,
+  "started_utc": "2026-10-23T19:55:49Z",
+  "native_and_reopen": "PASS",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-23T20:32:53Z"
+}

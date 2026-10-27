@@ -1,0 +1,158 @@
+{
+  "state": "PASS",
+  "pid": 2805637,
+  "steps": [
+    {
+      "name": "diff-check",
+      "argv": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 0.03138853330165148
+    },
+    {
+      "name": "regenerate-release",
+      "argv": [
+        "cmake",
+        "-S",
+        "/home/ubuntu/axiom-pressure-service",
+        "-B",
+        "/mnt/ebs-archive/axiom-durability-build"
+      ],
+      "returncode": 0,
+      "seconds": 0.6015813681297004
+    },
+    {
+      "name": "build-release",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-build",
+        "-j4",
+        "--target",
+        "test_async_page_writer",
+        "test_io_retry_close",
+        "test_flush_executor_coordinator",
+        "test_flush_witness_coordinator",
+        "test_flush_range_writer",
+        "test_parallel_flush",
+        "test_flush_workspace",
+        "test_flush_pipeline",
+        "test_flush_metadata_commit",
+        "test_flush_compaction_handoff",
+        "test_flush_version_groups",
+        "test_wal_flush_coverage",
+        "test_database_write_stalls",
+        "test_database_nowal_rotation",
+        "test_replay_bulk",
+        "test_transactions",
+        "test_sst_file_writer",
+        "test_ingest"
+      ],
+      "returncode": 0,
+      "seconds": 104.34276436688378
+    },
+    {
+      "name": "release-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(async_page_writer|database_nowal_rotation|database_write_stalls|database_write_stalls_coalesced|database_write_stalls_fused|flush_compaction_handoff|flush_executor_coordinator|flush_metadata_commit|flush_pipeline|flush_pipeline_restart|flush_range_writer|flush_version_groups|flush_witness_coordinator|flush_workspace|ingest|ingest_streaming|io_retry_close|parallel_flush|parallel_flush_metadata_commit|replay_bulk|replay_bulk_parallel|sst_file_writer|transactions|transactions_streaming|typed_flush_metadata_commit|typed_parallel_flush_metadata_commit|wal_flush_coverage)$"
+      ],
+      "returncode": 0,
+      "seconds": 20.497996455058455
+    },
+    {
+      "name": "regenerate-sanitizer",
+      "argv": [
+        "cmake",
+        "-S",
+        "/home/ubuntu/axiom-pressure-service",
+        "-B",
+        "/mnt/ebs-archive/axiom-durability-sanitizer"
+      ],
+      "returncode": 0,
+      "seconds": 0.6025945609435439
+    },
+    {
+      "name": "build-sanitizer",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/ebs-archive/axiom-durability-sanitizer",
+        "-j4",
+        "--target",
+        "test_async_page_writer",
+        "test_io_retry_close",
+        "test_flush_executor_coordinator",
+        "test_flush_witness_coordinator",
+        "test_flush_range_writer",
+        "test_parallel_flush",
+        "test_flush_workspace",
+        "test_flush_pipeline",
+        "test_flush_metadata_commit",
+        "test_flush_compaction_handoff",
+        "test_flush_version_groups",
+        "test_wal_flush_coverage",
+        "test_database_write_stalls",
+        "test_database_nowal_rotation",
+        "test_replay_bulk",
+        "test_transactions",
+        "test_sst_file_writer",
+        "test_ingest"
+      ],
+      "returncode": 0,
+      "seconds": 138.73056078376248
+    },
+    {
+      "name": "sanitizer-gates",
+      "argv": [
+        "ctest",
+        "--output-on-failure",
+        "-j4",
+        "-R",
+        "^(async_page_writer|database_nowal_rotation|database_write_stalls|database_write_stalls_coalesced|database_write_stalls_fused|flush_compaction_handoff|flush_executor_coordinator|flush_metadata_commit|flush_pipeline|flush_pipeline_restart|flush_range_writer|flush_version_groups|flush_witness_coordinator|flush_workspace|ingest|ingest_streaming|io_retry_close|parallel_flush|parallel_flush_metadata_commit|replay_bulk|replay_bulk_parallel|sst_file_writer|transactions|transactions_streaming|typed_flush_metadata_commit|typed_parallel_flush_metadata_commit|wal_flush_coverage)$"
+      ],
+      "returncode": 0,
+      "seconds": 144.36779581708834
+    }
+  ],
+  "scope": "Focused flush ownership, concurrency, failure, durability/recovery and KV/TX progress checks. Unchanged v35 routing-model qualification retained.",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v36-manifest.json",
+  "source_manifest_sha256": "6f8026a285dabe60591c36a3f440066ecf248fefe10ecf59832915a519d242b8",
+  "current": "sanitizer-gates",
+  "utc": "2026-10-23T19:54:49.370884+00:00",
+  "selected_tests": [
+    "async_page_writer",
+    "database_nowal_rotation",
+    "database_write_stalls",
+    "database_write_stalls_coalesced",
+    "database_write_stalls_fused",
+    "flush_compaction_handoff",
+    "flush_executor_coordinator",
+    "flush_metadata_commit",
+    "flush_pipeline",
+    "flush_pipeline_restart",
+    "flush_range_writer",
+    "flush_version_groups",
+    "flush_witness_coordinator",
+    "flush_workspace",
+    "ingest",
+    "ingest_streaming",
+    "io_retry_close",
+    "parallel_flush",
+    "parallel_flush_metadata_commit",
+    "replay_bulk",
+    "replay_bulk_parallel",
+    "sst_file_writer",
+    "transactions",
+    "transactions_streaming",
+    "typed_flush_metadata_commit",
+    "typed_parallel_flush_metadata_commit",
+    "wal_flush_coverage"
+  ]
+}

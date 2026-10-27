@@ -1,0 +1,31 @@
+{
+  "state": "LAUNCHED",
+  "utc": "2026-10-23T18:39:59.989258+00:00",
+  "unit": "axiom-ycsb-eval-static-a5b-handle-cost-v35.service",
+  "controller_pid": 2745593,
+  "controller_start_ticks": 319120177,
+  "systemd_status": {
+    "ActiveState": "active",
+    "InvocationID": "4f03a72ee66d401e8f66f120b4743272",
+    "MainPID": "2745593"
+  },
+  "command": {
+    "unit": "axiom-ycsb-eval-static-a5b-handle-cost-v35.service",
+    "argv": [
+      "systemd-run",
+      "--user",
+      "--unit=axiom-ycsb-eval-static-a5b-handle-cost-v35.service",
+      "--property=WorkingDirectory=/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35",
+      "--property=StandardOutput=append:/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/controller.log",
+      "--property=StandardError=append:/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/controller.log",
+      "/usr/bin/python3",
+      "-B",
+      "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/run_arm.py",
+      "a5b"
+    ],
+    "state": "STAGED_NOT_EXECUTED"
+  },
+  "candidate_binding_sha256": "62450298c45f941860ef26caae156c072ccd39b5f672ee355135d3787542040b",
+  "staging_manifest_sha256": "78d43ff0f974b43941db471b16b37ec539eb5542627408dbb2849f691b6315f9",
+  "prior_startup": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/startup-attempt1/preservation.json"
+}

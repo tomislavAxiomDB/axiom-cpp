@@ -1,0 +1,961 @@
+{
+  "capture": "/mnt/nvme1/axiom-pressure-service.20261020/profiling-v31/load-l5-body-kernel",
+  "identity": {
+    "pid": 2379937,
+    "start_ticks": "313429711",
+    "exe": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb"
+  },
+  "wall_seconds": 8.004202051,
+  "producer_tids": [
+    2379991,
+    2379992,
+    2379993,
+    2379994,
+    2379995,
+    2379996,
+    2379997,
+    2379998
+  ],
+  "identification": "TIDs with sampled MergePartition or ScatterStreamingProducerBlock frames; full states include all work on these TIDs during the window.",
+  "producer_seconds": {
+    "running": 36.220471653,
+    "blocked": 27.328731874,
+    "runnable": 0.471853818,
+    "unknown": 0.0
+  },
+  "producer_equivalent_cpus": 4.5251820758916015,
+  "producer_blocked_fraction": 0.4267872628006951,
+  "producer_runnable_fraction": 0.007368845373241315,
+  "observed_state_fraction": 0.9998038676603868,
+  "per_thread_seconds": {
+    "2379991": {
+      "running": 4.601079468,
+      "blocked": 3.339237813,
+      "runnable": 0.063190418,
+      "unknown": 0.0
+    },
+    "2379992": {
+      "running": 4.485556981,
+      "blocked": 3.453484079,
+      "runnable": 0.063478011,
+      "unknown": 0.0
+    },
+    "2379993": {
+      "running": 4.517200326,
+      "blocked": 3.432558336,
+      "runnable": 0.053971754,
+      "unknown": 0.0
+    },
+    "2379994": {
+      "running": 4.492857344,
+      "blocked": 3.455509737,
+      "runnable": 0.055314122,
+      "unknown": 0.0
+    },
+    "2379995": {
+      "running": 4.486279428,
+      "blocked": 3.447686882,
+      "runnable": 0.069312457,
+      "unknown": 0.0
+    },
+    "2379996": {
+      "running": 4.587217572,
+      "blocked": 3.345914062,
+      "runnable": 0.063834838,
+      "unknown": 0.0
+    },
+    "2379997": {
+      "running": 4.546410258,
+      "blocked": 3.406306174,
+      "runnable": 0.050753337,
+      "unknown": 0.0
+    },
+    "2379998": {
+      "running": 4.503870276,
+      "blocked": 3.448034791,
+      "runnable": 0.051998881,
+      "unknown": 0.0
+    }
+  },
+  "sample_one_in": 16,
+  "wait_categories": {
+    "journal_owner_direct_write": {
+      "sampled_blocked_seconds": 0.6756578179999999,
+      "expanded_blocked_seconds_estimate": 10.810525087999999,
+      "sampled_events": 1434
+    },
+    "scatter_mutex_wait_requires_callsite_check": {
+      "sampled_blocked_seconds": 0.65432886,
+      "expanded_blocked_seconds_estimate": 10.46926176,
+      "sampled_events": 1503
+    },
+    "mapping_system_call": {
+      "sampled_blocked_seconds": 0.20367022899999998,
+      "expanded_blocked_seconds_estimate": 3.2587236639999997,
+      "sampled_events": 342
+    },
+    "other_direct_write_or_sync": {
+      "sampled_blocked_seconds": 0.115046501,
+      "expanded_blocked_seconds_estimate": 1.840744016,
+      "sampled_events": 431
+    },
+    "other_condition_wait_requires_callsite_check": {
+      "sampled_blocked_seconds": 0.04823452,
+      "expanded_blocked_seconds_estimate": 0.77175232,
+      "sampled_events": 43
+    },
+    "other_mutex_wait": {
+      "sampled_blocked_seconds": 0.009585404999999998,
+      "expanded_blocked_seconds_estimate": 0.15336647999999997,
+      "sampled_events": 41
+    },
+    "source_direct_read": {
+      "sampled_blocked_seconds": 0.014624697,
+      "expanded_blocked_seconds_estimate": 0.233995152,
+      "sampled_events": 18
+    },
+    "other": {
+      "sampled_blocked_seconds": 0.0032693359999999994,
+      "expanded_blocked_seconds_estimate": 0.05230937599999999,
+      "sampled_events": 15
+    },
+    "prefetch_completion_wait": {
+      "sampled_blocked_seconds": 0.000124365,
+      "expanded_blocked_seconds_estimate": 0.00198984,
+      "sampled_events": 13
+    }
+  },
+  "wait_sites": [
+    {
+      "category": "journal_owner_direct_write",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x162 [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x20b [ycsb]",
+        "axiom::detail::StreamingRouteJournal::Seal()+0x3c3 [ycsb]",
+        "axiom::detail::StreamingRouteJournal::AppendProducerRecords(unsigned char const*, unsigned long, unsigned long)+0x5d9 [ycsb]",
+        "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x792 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.6621436409999999,
+      "expanded_blocked_seconds_estimate": 10.594298255999998,
+      "sampled_events": 1380
+    },
+    {
+      "category": "scatter_mutex_wait_requires_callsite_check",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x943 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.65432886,
+      "expanded_blocked_seconds_estimate": 10.46926176,
+      "sampled_events": 1503
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "mmap+0x2c [libc.so.6]",
+        "std::vector<unsigned char, axiom::MmapLargeAllocator<unsigned char> >::_M_default_append(unsigned long)+0xd4 [ycsb]",
+        "axiom::TRLMap::AppendHashesToSegment(unsigned long const*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x366 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.07820194099999998,
+      "expanded_blocked_seconds_estimate": 1.2512310559999997,
+      "sampled_events": 106
+    },
+    {
+      "category": "other_direct_write_or_sync",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x420 [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x17d [ycsb]",
+        "axiom::storage::write(int, void const*, unsigned long)+0x60 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2a7 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.069506738,
+      "expanded_blocked_seconds_estimate": 1.112107808,
+      "sampled_events": 298
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "__munmap+0xb [libc.so.6]",
+        "axiom::TRLMap::AppendHashesToSegment(unsigned long const*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x366 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.05132896599999999,
+      "expanded_blocked_seconds_estimate": 0.8212634559999998,
+      "sampled_events": 65
+    },
+    {
+      "category": "other_condition_wait_requires_callsite_check",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "__GI___futex_abstimed_wait_cancelable64+0x47 [libc.so.6]",
+        "pthread_cond_wait@@GLIBC_2.3.2+0x197 [libc.so.6]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.045945832,
+      "expanded_blocked_seconds_estimate": 0.735133312,
+      "sampled_events": 40
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "__prctl_time64+0xe [libc.so.6]",
+        "axiom::TRLMap::AppendHashesToSegment(unsigned long const*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x366 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.026473313,
+      "expanded_blocked_seconds_estimate": 0.423573008,
+      "sampled_events": 94
+    },
+    {
+      "category": "other_direct_write_or_sync",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x162 [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x17d [ycsb]",
+        "axiom::storage::write(int, void const*, unsigned long)+0x60 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2a7 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.023685198999999997,
+      "expanded_blocked_seconds_estimate": 0.37896318399999995,
+      "sampled_events": 46
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "mmap+0x2c [libc.so.6]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x10f [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.023523793,
+      "expanded_blocked_seconds_estimate": 0.376380688,
+      "sampled_events": 13
+    },
+    {
+      "category": "source_direct_read",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pread+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.0]+0x59 [ycsb]",
+        "axiom::storage::pread(int, void*, unsigned long, long)+0x274 [ycsb]",
+        "axiom::SortedRunReader::RefillBuffer()+0xe9f [ycsb]",
+        "axiom::SortedRunReader::RefillBuffer()+0x268d [ycsb]",
+        "axiom::SortedRunReader::NextView(axiom::SortedRunReader::RecordView&, std::vector<unsigned char, std::allocator<unsigned char> >&, std::vector<unsigned char, std::allocator<unsigned char> >&)+0xe3 [ycsb]",
+        "axiom::(anonymous namespace)::RunCursor::Advance()+0x140 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.014624697,
+      "expanded_blocked_seconds_estimate": 0.233995152,
+      "sampled_events": 18
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "mmap+0x2c [libc.so.6]",
+        "axiom::SortedRunReader::Open(std::vector<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::allocator<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, bool, unsigned long, bool, axiom::CompactionReadPipeline*, unsigned long, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long)+0x1339 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.011084423,
+      "expanded_blocked_seconds_estimate": 0.177350768,
+      "sampled_events": 2
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "__munmap+0xb [libc.so.6]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.009803466,
+      "expanded_blocked_seconds_estimate": 0.156855456,
+      "sampled_events": 21
+    },
+    {
+      "category": "other_direct_write_or_sync",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0x6b8 [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.009186902000000002,
+      "expanded_blocked_seconds_estimate": 0.14699043200000003,
+      "sampled_events": 26
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::TRLMap::AppendHashesToSegment(unsigned long const*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0xb2 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.00866761,
+      "expanded_blocked_seconds_estimate": 0.13868176,
+      "sampled_events": 2
+    },
+    {
+      "category": "journal_owner_direct_write",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x162 [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x20b [ycsb]",
+        "axiom::detail::StreamingRouteJournal::Seal()+0x3c3 [ycsb]",
+        "axiom::detail::StreamingRouteJournal::AppendProducerRecords(unsigned char const*, unsigned long, unsigned long)+0x499 [ycsb]",
+        "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x792 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.007651682,
+      "expanded_blocked_seconds_estimate": 0.122426912,
+      "sampled_events": 19
+    },
+    {
+      "category": "other_direct_write_or_sync",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0xaaa [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.005568873,
+      "expanded_blocked_seconds_estimate": 0.089101968,
+      "sampled_events": 21
+    },
+    {
+      "category": "other_direct_write_or_sync",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0x6b8 [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2c6 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.004790623,
+      "expanded_blocked_seconds_estimate": 0.076649968,
+      "sampled_events": 20
+    },
+    {
+      "category": "journal_owner_direct_write",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x162 [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x20b [ycsb]",
+        "axiom::detail::StreamingRouteJournal::Seal()+0x3c3 [ycsb]",
+        "axiom::detail::StreamingRouteJournal::AppendProducerRecords(unsigned char const*, unsigned long, unsigned long)+0x5d9 [ycsb]",
+        "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x9a9 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.003663008,
+      "expanded_blocked_seconds_estimate": 0.058608128,
+      "sampled_events": 6
+    },
+    {
+      "category": "other_direct_write_or_sync",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pwrite+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0xaaa [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2c6 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.0023081660000000004,
+      "expanded_blocked_seconds_estimate": 0.036930656000000006,
+      "sampled_events": 20
+    },
+    {
+      "category": "other_condition_wait_requires_callsite_check",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "__GI___futex_abstimed_wait_cancelable64+0x47 [libc.so.6]",
+        "pthread_cond_wait@@GLIBC_2.3.2+0x197 [libc.so.6]",
+        "axiom::AsyncPageWriter::Drain()+0x5b [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.002288688,
+      "expanded_blocked_seconds_estimate": 0.036619008,
+      "sampled_events": 3
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "__mprotect+0xb [libc.so.6]",
+        "__libc_malloc2+0x4d [libc.so.6]",
+        "operator new(unsigned long)+0x24 [libstdc++.so.6.0.35]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.002123426,
+      "expanded_blocked_seconds_estimate": 0.033974816,
+      "sampled_events": 18
+    },
+    {
+      "category": "journal_owner_direct_write",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x18b [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x20b [ycsb]",
+        "axiom::detail::StreamingRouteJournal::Seal()+0x3c3 [ycsb]",
+        "axiom::detail::StreamingRouteJournal::AppendProducerRecords(unsigned char const*, unsigned long, unsigned long)+0x5d9 [ycsb]",
+        "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x792 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.00184112,
+      "expanded_blocked_seconds_estimate": 0.02945792,
+      "sampled_events": 28
+    },
+    {
+      "category": "other",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pread+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.0]+0x59 [ycsb]",
+        "axiom::storage::pread(int, void*, unsigned long, long)+0x274 [ycsb]",
+        "axiom::detail::StreamingRouteJournal::ReadBlock(unsigned long, unsigned long)+0x472 [ycsb]",
+        "axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)+0x22f [ycsb]",
+        "axiom::(anonymous namespace)::SubmitStreamingReadyDomainsLocked(axiom::(anonymous namespace)::InlineRouteTransfer&)+0x1a8 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.001335621,
+      "expanded_blocked_seconds_estimate": 0.021369936,
+      "sampled_events": 3
+    },
+    {
+      "category": "mapping_system_call",
+      "frames": [
+        "__prctl_time64+0xe [libc.so.6]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.001130901,
+      "expanded_blocked_seconds_estimate": 0.018094416,
+      "sampled_events": 23
+    },
+    {
+      "category": "other",
+      "frames": [
+        "__memset_avx512_unaligned_erms+0xd8 [libc.so.6]",
+        "axiom::TRLMap::AppendHashesToSegment(unsigned long const*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x366 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.001110938,
+      "expanded_blocked_seconds_estimate": 0.017775008,
+      "sampled_events": 3
+    },
+    {
+      "category": "other",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "pread+0x1c [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.0]+0x59 [ycsb]",
+        "axiom::storage::pread(int, void*, unsigned long, long)+0x274 [ycsb]",
+        "axiom::detail::StreamingRouteJournal::ReadBlock(unsigned long, unsigned long)+0x472 [ycsb]",
+        "axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)+0x22f [ycsb]",
+        "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0xbd2 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.0007452369999999999,
+      "expanded_blocked_seconds_estimate": 0.011923791999999999,
+      "sampled_events": 4
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x18b [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x17d [ycsb]",
+        "axiom::storage::write(int, void const*, unsigned long)+0x60 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2a7 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.000484696,
+      "expanded_blocked_seconds_estimate": 0.007755136,
+      "sampled_events": 5
+    },
+    {
+      "category": "journal_owner_direct_write",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::EnsureUnits(axiom::storage::(anonymous namespace)::Description&, unsigned long)+0x9f [ycsb]",
+        "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x77 [ycsb]",
+        "axiom::storage::pwrite(int, void const*, unsigned long, long)+0x20b [ycsb]",
+        "axiom::detail::StreamingRouteJournal::Seal()+0x3c3 [ycsb]",
+        "axiom::detail::StreamingRouteJournal::AppendProducerRecords(unsigned char const*, unsigned long, unsigned long)+0x5d9 [ycsb]",
+        "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x792 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.000358367,
+      "expanded_blocked_seconds_estimate": 0.005733872,
+      "sampled_events": 1
+    },
+    {
+      "category": "prefetch_completion_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::CompactionReadPipeline::Wait(unsigned long)+0x5e [ycsb]",
+        "axiom::SortedRunReader::CollectPrefetch()+0x4f [ycsb]",
+        "axiom::SortedRunReader::RefillBuffer()+0x1b43 [ycsb]",
+        "axiom::SortedRunReader::NextView(axiom::SortedRunReader::RecordView&, std::vector<unsigned char, std::allocator<unsigned char> >&, std::vector<unsigned char, std::allocator<unsigned char> >&)+0xe3 [ycsb]",
+        "axiom::(anonymous namespace)::RunCursor::Advance()+0x140 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.000124365,
+      "expanded_blocked_seconds_estimate": 0.00198984,
+      "sampled_events": 13
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__lll_lock_wait_private+0x2b [libc.so.6]",
+        "axiom::BucketMetadata::~BucketMetadata()+0x18f [ycsb]",
+        "std::_Sp_counted_base<(__gnu_cxx::_Lock_policy)2>::_M_release()+0x57 [ycsb]",
+        "axiom::Database::PublishBucketMetadataLocked(unsigned short, axiom::BucketMetadata)+0x254 [ycsb]",
+        "axiom::Database::PublishCompactionSealLocked(axiom::BucketMetadata, std::vector<unsigned short, std::allocator<unsigned short> > const&, bool)+0x217 [ycsb]",
+        "void std::__invoke_impl<void, axiom::Database::TryCompactOneTier(int, bool)::{lambda(axiom::BucketMetadata)#1}&, axiom::BucketMetadata>(std::__invoke_other, axiom::Database::TryCompactOneTier(int, bool)::{lambda(axiom::BucketMetadata)#1}&, axiom::BucketMetadata&&) [clone .isra.0]+0x43a [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.00010539899999999998,
+      "expanded_blocked_seconds_estimate": 0.0016863839999999998,
+      "sampled_events": 12
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0x4c [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 0.000103984,
+      "expanded_blocked_seconds_estimate": 0.001663744,
+      "sampled_events": 2
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::CompactionReadPipeline::Submit(int, void*, unsigned long, long, axiom::OptionalCompactionIo*)+0x2ff [ycsb]",
+        "axiom::SortedRunReader::IssuePrefetch(int, long, unsigned long)+0xf6 [ycsb]",
+        "axiom::SortedRunReader::RefillBuffer()+0x2083 [ycsb]",
+        "axiom::SortedRunReader::NextView(axiom::SortedRunReader::RecordView&, std::vector<unsigned char, std::allocator<unsigned char> >&, std::vector<unsigned char, std::allocator<unsigned char> >&)+0xe3 [ycsb]",
+        "axiom::(anonymous namespace)::RunCursor::Advance()+0x140 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 7.035099999999999e-05,
+      "expanded_blocked_seconds_estimate": 0.0011256159999999999,
+      "sampled_events": 9
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0x4c [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2c6 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 5.12e-05,
+      "expanded_blocked_seconds_estimate": 0.0008192,
+      "sampled_events": 2
+    },
+    {
+      "category": "other",
+      "frames": [
+        "__memset_avx512_unaligned_erms+0xd8 [libc.so.6]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 4.1257e-05,
+      "expanded_blocked_seconds_estimate": 0.000660112,
+      "sampled_events": 3
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__lll_lock_wait_private+0x2b [libc.so.6]",
+        "axiom::storage::close(int)+0x84 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 3.6421e-05,
+      "expanded_blocked_seconds_estimate": 0.000582736,
+      "sampled_events": 1
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::CompactionReadPipeline::Submit(int, void*, unsigned long, long, axiom::OptionalCompactionIo*)+0x51c [ycsb]",
+        "axiom::SortedRunReader::IssuePrefetch(int, long, unsigned long)+0xf6 [ycsb]",
+        "axiom::SortedRunReader::RefillBuffer()+0x2083 [ycsb]",
+        "axiom::SortedRunReader::NextView(axiom::SortedRunReader::RecordView&, std::vector<unsigned char, std::allocator<unsigned char> >&, std::vector<unsigned char, std::allocator<unsigned char> >&)+0xe3 [ycsb]",
+        "axiom::(anonymous namespace)::RunCursor::Advance()+0x140 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 2.9637e-05,
+      "expanded_blocked_seconds_estimate": 0.000474192,
+      "sampled_events": 3
+    },
+    {
+      "category": "other",
+      "frames": [
+        "__syscall_cancel_arch+0x32 [libc.so.6]",
+        "__GI___futex_abstimed_wait_cancelable64+0x47 [libc.so.6]",
+        "__pthread_clockjoin_ex+0x129 [libc.so.6]",
+        "std::thread::join()+0x23 [libstdc++.so.6.0.35]",
+        "axiom::AsyncPageWriter::~AsyncPageWriter()+0x26d [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 2.7746e-05,
+      "expanded_blocked_seconds_estimate": 0.000443936,
+      "sampled_events": 1
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__GI___lll_lock_wait+0x30 [libc.so.6]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0xb36 [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2c6 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 9.215e-06,
+      "expanded_blocked_seconds_estimate": 0.00014744,
+      "sampled_events": 1
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__lll_lock_wait_private+0x2b [libc.so.6]",
+        "std::_Hashtable<unsigned long, unsigned long, std::allocator<unsigned long>, std::__detail::_Identity, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, true, true> >::_M_erase(unsigned long, std::__detail::_Hash_node_base*, std::__detail::_Hash_node<unsigned long, false>*)+0x4f [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0xc26 [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2c6 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 8.888e-06,
+      "expanded_blocked_seconds_estimate": 0.000142208,
+      "sampled_events": 1
+    },
+    {
+      "category": "other",
+      "frames": [
+        "brk+0xb [libc.so.6]",
+        "__glibc_morecore+0x16 [libc.so.6]",
+        "_int_malloc+0x14f6 [libc.so.6]",
+        "__libc_malloc2+0x4d [libc.so.6]",
+        "operator new(unsigned long)+0x24 [libstdc++.so.6.0.35]",
+        "std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > >::reserve(unsigned long)+0x6c [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 8.537e-06,
+      "expanded_blocked_seconds_estimate": 0.000136592,
+      "sampled_events": 1
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__lll_lock_wait_private+0x2b [libc.so.6]",
+        "std::_Hashtable<unsigned long, unsigned long, std::allocator<unsigned long>, std::__detail::_Identity, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, true, true> >::_M_erase(unsigned long, std::__detail::_Hash_node_base*, std::__detail::_Hash_node<unsigned long, false>*)+0x4f [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::ReclaimLocked()+0x333 [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0xc43 [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x2c6 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 6.181e-06,
+      "expanded_blocked_seconds_estimate": 9.8896e-05,
+      "sampled_events": 1
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__lll_lock_wait_private+0x2b [libc.so.6]",
+        "operator new(unsigned long)+0x24 [libstdc++.so.6.0.35]",
+        "axiom::BucketMetadataVector<unsigned char>* std::__uninitialized_copy_a<__gnu_cxx::__normal_iterator<axiom::BucketMetadataVector<unsigned char>*, std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > > >, __gnu_cxx::__normal_iterator<axiom::BucketMetadataVector<unsigned char>*, std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > > >, axiom::BucketMetadataVector<unsigned char>*, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > >(__gnu_cxx::__normal_iterator<axiom::BucketMetadataVector<unsigned char>*, std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > > >, __gnu_cxx::__normal_iterator<axiom::BucketMetadataVector<unsigned char>*, std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > > >, axiom::BucketMetadataVector<unsigned char>*, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> >&)+0x81 [ycsb]",
+        "void std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > >::_M_assign_aux<__gnu_cxx::__normal_iterator<axiom::BucketMetadataVector<unsigned char>*, std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > > > >(__gnu_cxx::__normal_iterator<axiom::BucketMetadataVector<unsigned char>*, std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > > >, __gnu_cxx::__normal_iterator<axiom::BucketMetadataVector<unsigned char>*, std::vector<axiom::BucketMetadataVector<unsigned char>, axiom::BucketMetadataAllocator<axiom::BucketMetadataVector<unsigned char> > > >, std::forward_iterator_tag) [clone .isra.0]+0x9b [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 6.016e-06,
+      "expanded_blocked_seconds_estimate": 9.6256e-05,
+      "sampled_events": 1
+    },
+    {
+      "category": "other_mutex_wait",
+      "frames": [
+        "__lll_lock_wait_private+0x2b [libc.so.6]",
+        "std::_Hashtable<unsigned long, unsigned long, std::allocator<unsigned long>, std::__detail::_Identity, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, true, true> >::_M_erase(unsigned long, std::__detail::_Hash_node_base*, std::__detail::_Hash_node<unsigned long, false>*)+0x4f [ycsb]",
+        "axiom::storage::(anonymous namespace)::Volume::Sync(bool)+0xc26 [ycsb]",
+        "axiom::storage::fsync(int)+0x32 [ycsb]",
+        "axiom::CompactionExecutor::Execute(axiom::CompactionExecutor::WorkItem const&)+0x7f [ycsb]",
+        "axiom::CompactionExecutor::WorkerMain()+0x2bd [ycsb]",
+        "[unknown] [libstdc++.so.6.0.35]",
+        "start_thread+0x2fb [libc.so.6]",
+        "__clone3+0x2c [libc.so.6]"
+      ],
+      "sampled_blocked_seconds": 5.807e-06,
+      "expanded_blocked_seconds_estimate": 9.2912e-05,
+      "sampled_events": 1
+    }
+  ],
+  "device": {
+    "io": {
+      "0": {
+        "issued": 189076,
+        "complete": 189075,
+        "bytes": 24537632768,
+        "service_ns": 135381131453,
+        "errors": 0,
+        "max_ns": 3615476,
+        "GB_per_sec": 3.0655938732749015,
+        "mean_us": 716.01814863414,
+        "mean_request_bytes": 129777.24589713076
+      },
+      "1": {
+        "issued": 247900,
+        "complete": 247900,
+        "bytes": 27809132544,
+        "service_ns": 119452706299,
+        "errors": 0,
+        "max_ns": 7433026,
+        "GB_per_sec": 3.474316661025028,
+        "mean_us": 481.8584360588947,
+        "mean_request_bytes": 112178.83236789028
+      }
+    },
+    "average_dispatched_concurrency": 31.837571680010555,
+    "depth_max": 166,
+    "events": {
+      "0": 436976,
+      "1": 436975,
+      "2": 0,
+      "3": 24,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0,
+      "8": 0,
+      "9": 129975,
+      "10": 330793,
+      "11": 0
+    }
+  },
+  "all_native_cpu_equivalent": 8.596404788582717,
+  "all_native_runnable_equivalent": 0.592972493167764,
+  "diagnostics": {
+    "0": 0,
+    "1": 0,
+    "2": 0,
+    "3": 1333,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 44,
+    "8": 0,
+    "9": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0
+  },
+  "limitations": [
+    "Thread state sums are observed totals; stack categories are 1/N random-event estimates and can differ from total blocked time.",
+    "Scatter/condition callsites need verification against each matching binary before assigning a particular mutex/CV owner.",
+    "Different merge input counts, sizes, concurrent work, and body ages preclude treating this summary alone as a controlled speedup measurement."
+  ]
+}

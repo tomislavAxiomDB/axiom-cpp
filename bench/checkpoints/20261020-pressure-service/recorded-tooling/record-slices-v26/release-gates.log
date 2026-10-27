@@ -1,0 +1,43 @@
+Test project /mnt/ebs-archive/axiom-durability-build
+      Start  56: flush_version_groups
+      Start  29: database_snapshots
+      Start  60: database_write_stalls
+      Start  61: database_write_stalls_coalesced
+ 1/19 Test  #60: database_write_stalls .............   Passed    2.94 sec
+      Start  62: database_write_stalls_fused
+ 2/19 Test  #61: database_write_stalls_coalesced ...   Passed    2.94 sec
+      Start  34: wal_durability
+ 3/19 Test  #62: database_write_stalls_fused .......   Passed    3.64 sec
+      Start  18: manual_compaction
+ 4/19 Test  #18: manual_compaction .................   Passed    2.76 sec
+      Start 194: compaction_reader_lifetime
+ 5/19 Test  #34: wal_durability ....................   Passed    7.70 sec
+      Start  20: compaction_filter
+ 6/19 Test #194: compaction_reader_lifetime ........   Passed    1.59 sec
+      Start  44: compaction_versions
+ 7/19 Test  #20: compaction_filter .................   Passed    0.94 sec
+      Start  25: transactions_streaming
+ 8/19 Test  #44: compaction_versions ...............   Passed    0.75 sec
+      Start  24: transactions
+ 9/19 Test  #25: transactions_streaming ............   Passed    0.63 sec
+      Start  22: database_merge
+10/19 Test  #24: transactions ......................   Passed    0.63 sec
+      Start 166: optional_compaction_io
+11/19 Test  #29: database_snapshots ................   Passed   12.53 sec
+      Start 112: sorted_run_reader_view
+12/19 Test  #22: database_merge ....................   Passed    0.63 sec
+      Start 109: flush_compaction_handoff
+13/19 Test #166: optional_compaction_io ............   Passed    0.62 sec
+      Start 231: io_scheduler_pressure
+14/19 Test #231: io_scheduler_pressure .............   Passed    0.00 sec
+      Start 185: write_pace_sleep
+15/19 Test #185: write_pace_sleep ..................   Passed    0.02 sec
+      Start 186: batched_write_pacer
+16/19 Test #112: sorted_run_reader_view ............   Passed    0.47 sec
+17/19 Test #186: batched_write_pacer ...............   Passed    0.04 sec
+18/19 Test #109: flush_compaction_handoff ..........   Passed    0.21 sec
+19/19 Test  #56: flush_version_groups ..............   Passed   14.87 sec
+
+100% tests passed, 0 tests failed out of 19
+
+Total Test time (real) =  14.87 sec

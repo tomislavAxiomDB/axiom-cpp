@@ -1,0 +1,20 @@
+{
+  "(128, 1, 7164)": {
+    "count": 20383,
+    "ns": 10576717561,
+    "max_unread_blocks": 540,
+    "unread_blocks_countweighted": 6695664,
+    "below_min_not_busy_count": 20383,
+    "below_min_not_busy_ns": 10576717561,
+    "full_target_blocks": 1082,
+    "minimum_blocks": 541
+  },
+  "(8, 1, 7271)": {
+    "count": 624,
+    "ns": 222440282,
+    "max_unread_blocks": 34,
+    "unread_blocks_countweighted": 9833,
+    "busy_count": 5,
+    "busy_ns": 966408
+  }
+}

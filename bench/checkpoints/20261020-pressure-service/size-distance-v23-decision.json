@@ -1,0 +1,26 @@
+{
+  "utc": "2026-10-22T06:21:12.661463+00:00",
+  "objective": "Implement user size-distance criterion; establish healthy5B A before E and synchronous TX regression checks, then full5B A-F only on success.",
+  "observed": "Current rolling A1,206,070/s vsSeptember1,621,390/s. Five mandatory resident-growth jobs reprocessed228.348GB; first two residents were2.16% below inferred reference/fanout but matched actual upstream merge output.",
+  "change": "Mandatory growth with a free destination slot compares resident R to current shallow run size s and independent full-merge size S:2R<s+S. Infer s from same-tier source payload/count and S from its existing fanout. Use the same predicate for candidate and immutable-snapshot revalidation.",
+  "preserve": [
+    "Full-destination progress and small-bottom-sibling protection.",
+    "Optional scan-funded merges retain measured read-benefit/full-I/O-cost admission; size preference alone must not mandate them.",
+    "Route identity, temporal ordering, immutable snapshots, commit and crash recovery, bounded memory.",
+    "All validated benchmark settings; schedulerON,FPR5%,rollingON,WALOFF,sharingON for KV; original synchronous TX profile."
+  ],
+  "validation": [
+    "New real-engine near-peer regression fails against old core.",
+    "Boundary/overflow tests for strict size comparison.",
+    "Release compaction, sizing, scan, recovery, write progress, transactions checks; relevant ASan/UBSan checks.",
+    "Representative A5B first; do not advance on substantial regression."
+  ],
+  "source_before": {
+    "include/rolling_fold_policy.h": "554dc9795028d762be3cc3447797034e5368203998ea774f659d6db01a943b20",
+    "src/database.cpp": "c84501707f9afdeee9504c9f7b66f77d7b3af16873643e2cd7a7f631a6f36643",
+    "tests/test_rolling_sizing.cpp": "7760777f0bf30abb01372c8b31ecce9e4ce767afb3dcc26054cf19bf805d2c6f",
+    "tests/test_scan_fold_policy.cpp": "1f286f7dc4e548fd6fed912d5d57bafc36cbfb24d814ffa8a04c4ecdf5d78293",
+    "CMakeLists.txt": "1f7be5b149e80d0ca12e7aec15db2dadc87398dd6b0ddc0629f5fbe3c3aa1598"
+  },
+  "no_new_control": true
+}

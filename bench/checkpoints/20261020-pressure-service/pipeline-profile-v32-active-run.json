@@ -1,0 +1,31 @@
+{
+  "state": "RUNNING",
+  "coordinator": {
+    "unit": "axiom-ycsb-eval-static-v32-full5b-sequence.service",
+    "pid": 2580305,
+    "start_ticks": 314623922,
+    "started_utc": "2026-10-23T06:10:37Z"
+  },
+  "completed": [],
+  "active": {
+    "name": "a5b",
+    "unit": "axiom-ycsb-eval-static-a5b-pipeline-profile-v32-full5b.service",
+    "launch_requested_utc": "2026-10-23T06:10:37Z",
+    "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/tracked-service.status",
+    "controller_pid": 2580315,
+    "started_utc": "2026-10-23T06:10:38Z",
+    "state": "RUNNING",
+    "controller_start_ticks": 314623958,
+    "native": {
+      "native_pid": 2580366,
+      "native_start_ticks": 314624253
+    }
+  },
+  "history": [],
+  "utc": "2026-10-23T06:11:32Z",
+  "scope": "Authorized full fresh5B YCSB A-F; frozen v32 engine and original settings. Automatic advance only after each complete native/reopen/archive/retirement validation.",
+  "canonical_status": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/series-status.json",
+  "comparison": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/comparison.json",
+  "preserved_comparison": "/home/ubuntu/axiom-pressure-service-results.20261020/v32-full5b-comparison.json",
+  "stop_control": "Use full5b/coordinator.py control stop with exact coordinator PID/startticks, active arm/controller PID and new request UTC; it records durable no-successor state before exact leaf stop guard. No stop request applies."
+}

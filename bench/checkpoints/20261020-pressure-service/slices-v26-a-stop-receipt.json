@@ -1,0 +1,28 @@
+{
+  "state": "STOPPED_BY_USER",
+  "verified_utc": "2026-10-22T19:58:07.186084+00:00",
+  "stop_request": "/mnt/nvme1/axiom-pressure-service.20261020/slices-v26-a-stop-request.json",
+  "unit": "axiom-ycsb-eval-static-a5b-record-slices-v26.service",
+  "controller_pid": 2094560,
+  "native_pid": 2094608,
+  "both_processes_absent": true,
+  "device_openers": [],
+  "permission_repair": {
+    "state": "PASS",
+    "uid": 0,
+    "gid": 6,
+    "mode": "660",
+    "original_controller_failure_preserved": true
+  },
+  "measurement_complete": false,
+  "last_progress": [
+    "2026-10-22 19:56:55 280 sec: 422408565 operations; [READ: Count=211209202 Max=93978.62 Min=0.44 Avg=120.29 90=224.13 99=492.29 99.9=1337.34 99.99=3477.50] [UPDATE: Count=211199363 Max=55803.90 Min=0.22 Avg=5.48 90=2.57 99=202.11 99.9=355.84 99.99=3035.14]",
+    "2026-10-22 19:57:05 290 sec: 438617371 operations; [READ: Count=219313188 Max=93978.62 Min=0.44 Avg=120.08 90=224.00 99=487.17 99.9=1325.06 99.99=3469.31] [UPDATE: Count=219304183 Max=55803.90 Min=0.22 Avg=5.36 90=2.54 99=174.72 99.9=354.30 99.99=3016.70]"
+  ],
+  "phase_results": [
+    "Load operations(ops): 5000000000",
+    "Load throughput(ops/sec): 3.01649e+06"
+  ],
+  "namespace_retained": "axiom-ycsb-a5b-slices-v26.20261022",
+  "next": "Apply qualified buffer reuse and recover original-profile5Bload; no replacement stopped by this request."
+}

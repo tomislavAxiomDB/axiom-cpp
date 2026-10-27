@@ -1,0 +1,12 @@
+{
+  "state": "PASS",
+  "namespace": "axiom-ycsb-e5b-page-checksums.20261027",
+  "removed_entries": 22872,
+  "other_files_unchanged": true,
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/mnt/ebs-archive/axiom-page-checksums.20261027/archives/kv-e5b-page-checksums-20261027-completed.tar.gz",
+    "sha256": "42ac61f35c68fbaf88c056d82ad732ef8686605b5ac375b6829e2c3dfd1f0c24",
+    "packet": "/mnt/ebs-archive/axiom-page-checksums.20261027/e5b"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "state": "READ_VERIFIED",
+  "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-d-v16-reopen-hang-20261021.tar.gz",
+  "sha256": "169da440a7c22c24966335ad4688182e288823fde71a9a8a077088f79b73a687",
+  "bytes": 2018601,
+  "members": 28,
+  "scope": "Evidence copy only; raw database remains live and original reopen remains hung."
+}

@@ -1,0 +1,15 @@
+{
+  "state": "COMPLETE",
+  "plan": "/mnt/nvme1/axiom-pressure-service.20261020/rocks-scratch-retirement-plan.json",
+  "removed": [
+    "/mnt/nvme1/axiom-bftree-tuning.sp_qsbzs/database.wal",
+    "/mnt/nvme1/axiom-bftree-screen.mz9nn9u_/database.wal",
+    "/mnt/nvme1/axiom-bftree-screen._l1u4be6/database.wal",
+    "/mnt/nvme1/axiom-bftree-screen.0bbyj03p/database.wal",
+    "/mnt/nvme1/axiom-bftree-screen.rdb31m_2/database.wal",
+    "/mnt/nvme1/axiom-bftree-tuning.q5yaoe17/database.wal"
+  ],
+  "preserved": "All source, profiles, logs, results, pool images and current Axiom databases",
+  "utc": "2026-10-21T23:21:59.181207+00:00",
+  "reclaimed_bytes": 450811318272
+}

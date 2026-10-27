@@ -1,0 +1,812 @@
+{
+  "utc": "2026-10-23T19:12:18.160623+00:00",
+  "scope": "Read-only existing benchmark evidence; only this analysis artifact written. No new run, capture, build, source or configuration change.",
+  "runs": {
+    "v32_early_A": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b",
+      "identity": {
+        "native_pid": 2465916,
+        "native_start_ticks": 313716791
+      },
+      "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+      "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+      "recorded_build_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+      "binary_matches_build": true,
+      "build_record": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+      "build_record_sha256": "6950f7523c504f0ad4d9cf673af1f19a44c0e3a62b2b974d74a6c73d0ed9f7d7",
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap",
+      "configuration_sha256": "f73bf877486e6fb7979fd753fce6019df310d5a3dc14fd054ce4ad9886d19ced",
+      "load": {
+        "seconds": 1509.83,
+        "operations": 5000000000,
+        "ops_s": 3311630.0
+      },
+      "at": {
+        "3000000000": {
+          "target_unix": 1792727606.7196848,
+          "elapsed_seconds_interpolated": 840.7196847502456,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 03:53:26+00:00",
+              "timestamp": 1792727606.0,
+              "seconds": 840,
+              "records": 2996936928,
+              "line": 196415
+            },
+            {
+              "utc": "2026-10-23 03:53:36+00:00",
+              "timestamp": 1792727616.0,
+              "seconds": 850,
+              "records": 3039498230,
+              "line": 199262
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 5178,
+            "cpu_seconds": 971.565484371,
+            "emitted_records": 3038855904,
+            "cpu_ns_per_emitted_record": 319.71423294278054
+          },
+          "resource_utc": "2026-10-23T03:53:27Z",
+          "resource_monotonic_ns": 3138008914232331,
+          "sample_error_seconds": 0.2803151607513428,
+          "process_cpu_seconds": 16906.07,
+          "cpu_ns_per_insert": 5635.356666666667,
+          "worker_cpu_seconds": {
+            "ycsb": 6496.406096764,
+            "axiom-flsort": 1649.8240988630002,
+            "axiom-part": 3724.8787489530023,
+            "axiom-route": 3856.7315806439997,
+            "axiom-flush": 383.1304673499997,
+            "axiom-mtprep": 25.068206777,
+            "axiom-cmp-io": 110.083710346,
+            "axiom-lvload": 2.62545462,
+            "other": 353.90468219800005
+          },
+          "sampled_thread_cpu_seconds": 16602.653046515003,
+          "sampled_thread_cpu_fraction": 0.9820527802449063,
+          "read_bytes": 1882929418240,
+          "write_bytes": 2352725245952,
+          "top16_ycsb_threads_cpu_seconds": 6130.560938379,
+          "ycsb_thread_count": 20,
+          "producer_at_resource_utc": {
+            "completed_profiles": 5112,
+            "cpu_seconds": 959.225779452,
+            "emitted_records": 3000381664,
+            "cpu_ns_per_emitted_record": 319.7012536642405
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 690.5983194110003,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 230.19943980366673
+        },
+        "5000000000": {
+          "target_unix": 1792728275.0,
+          "elapsed_seconds_interpolated": 1509.0,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 04:04:26+00:00",
+              "timestamp": 1792728266.0,
+              "seconds": 1500,
+              "records": 4970492768,
+              "line": 325548
+            },
+            {
+              "utc": "2026-10-23 04:04:35+00:00",
+              "timestamp": 1792728275.0,
+              "seconds": 1509,
+              "records": 5000000000,
+              "line": 327268
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 8491,
+            "cpu_seconds": 1593.598922529,
+            "emitted_records": 4998814568,
+            "cpu_ns_per_emitted_record": 318.7953665515924
+          },
+          "resource_utc": "2026-10-23T04:04:35Z",
+          "resource_monotonic_ns": 3138676914196546,
+          "sample_error_seconds": 0.0,
+          "process_cpu_seconds": 29481.17,
+          "cpu_ns_per_insert": 5896.234,
+          "worker_cpu_seconds": {
+            "ycsb": 11032.639868314,
+            "axiom-flsort": 2747.250625992,
+            "axiom-part": 6657.532813154016,
+            "axiom-route": 7046.135604259,
+            "axiom-flush": 639.8432180890002,
+            "axiom-mtprep": 41.727543294,
+            "axiom-cmp-io": 194.524573571,
+            "axiom-lvload": 5.399132355,
+            "other": 602.3803224229999
+          },
+          "sampled_thread_cpu_seconds": 28967.433701451017,
+          "sampled_thread_cpu_fraction": 0.9825740871699128,
+          "read_bytes": 3422466650112,
+          "write_bytes": 4218448388096,
+          "top16_ycsb_threads_cpu_seconds": 10402.081276545,
+          "ycsb_thread_count": 20,
+          "producer_at_resource_utc": {
+            "completed_profiles": 8490,
+            "cpu_seconds": 1593.423993434,
+            "emitted_records": 4998237784,
+            "cpu_ns_per_emitted_record": 318.7971565768148
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 1153.826632558,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 230.7653265116
+        }
+      },
+      "producer_full_load": {
+        "completed_profiles": 8491,
+        "cpu_seconds": 1593.598922529,
+        "emitted_records": 4998814568,
+        "cpu_ns_per_emitted_record": 318.7953665515924
+      },
+      "producer_after_3B_upper_progress": {
+        "completed_profiles": 3313,
+        "cpu_seconds": 622.033438158,
+        "emitted_records": 1959958664,
+        "cpu_ns_per_emitted_record": 317.3706923433361
+      },
+      "evidence": {
+        "log": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b/run.log",
+          "prefix_bytes_through_load_throughput": 81947593,
+          "prefix_sha256": "7f42fd56c446b57f703cb44d8d42991701064b4416650198c500dd8ee10d6786"
+        },
+        "resources": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b/resources.jsonl",
+          "prefix_bytes": 30519412,
+          "prefix_sha256": "096a8a43090907169491b7f30ac89f0fe212a9e1c61113fae6b39c292d265043",
+          "malformed_rows": 0
+        },
+        "command": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b/command.json",
+          "sha256": "ae11a6e6956a71b8d956728c0912fbad50de7d969a0aa75993b82424e7046cbc"
+        },
+        "environment": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-pipeline-profile-v32/a5b/environment.json",
+          "sha256": "3f87a2ce3e6336ceb561a45d5a2624b7b10f74de23f0874bfc6074128685b0c0"
+        }
+      }
+    },
+    "v32_later_A": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+      "identity": {
+        "native_pid": 2580366,
+        "native_start_ticks": 314624253
+      },
+      "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+      "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+      "recorded_build_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+      "binary_matches_build": true,
+      "build_record": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+      "build_record_sha256": "6950f7523c504f0ad4d9cf673af1f19a44c0e3a62b2b974d74a6c73d0ed9f7d7",
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap",
+      "configuration_sha256": "f73bf877486e6fb7979fd753fce6019df310d5a3dc14fd054ce4ad9886d19ced",
+      "load": {
+        "seconds": 1409.37,
+        "operations": 5000000000,
+        "ops_s": 3547680.0
+      },
+      "at": {
+        "3000000000": {
+          "target_unix": 1792736623.170545,
+          "elapsed_seconds_interpolated": 783.1705450615028,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 06:23:40+00:00",
+              "timestamp": 1792736620.0,
+              "seconds": 780,
+              "records": 2983235113,
+              "line": 195415
+            },
+            {
+              "utc": "2026-10-23 06:23:50+00:00",
+              "timestamp": 1792736630.0,
+              "seconds": 790,
+              "records": 3036112100,
+              "line": 198894
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 5176,
+            "cpu_seconds": 793.073815355,
+            "emitted_records": 3035412544,
+            "cpu_ns_per_emitted_record": 261.2738149622011
+          },
+          "resource_utc": "2026-10-23T06:23:43Z",
+          "resource_monotonic_ns": 3147025533107355,
+          "sample_error_seconds": -0.17054510116577148,
+          "process_cpu_seconds": 13974.36,
+          "cpu_ns_per_insert": 4658.12,
+          "worker_cpu_seconds": {
+            "ycsb": 5233.55141566,
+            "axiom-flsort": 1385.8319479820002,
+            "axiom-part": 3053.3064260869974,
+            "axiom-route": 3300.9731884719995,
+            "axiom-flush": 314.1477028490002,
+            "axiom-mtprep": 21.521889487,
+            "axiom-cmp-io": 90.90149443,
+            "axiom-lvload": 2.046255191,
+            "other": 314.744312606
+          },
+          "sampled_thread_cpu_seconds": 13717.024632763998,
+          "sampled_thread_cpu_fraction": 0.9815851769071354,
+          "read_bytes": 1884663750656,
+          "write_bytes": 2354182627328,
+          "top16_ycsb_threads_cpu_seconds": 4925.253270138,
+          "ycsb_thread_count": 20,
+          "producer_at_resource_utc": {
+            "completed_profiles": 5112,
+            "cpu_seconds": 783.447792065,
+            "emitted_records": 2998085632,
+            "cpu_ns_per_emitted_record": 261.31601569444433
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 602.3841559170002,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 200.79471863900005
+        },
+        "5000000000": {
+          "target_unix": 1792737250.0,
+          "elapsed_seconds_interpolated": 1409.0,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 06:34:00+00:00",
+              "timestamp": 1792737240.0,
+              "seconds": 1400,
+              "records": 4970579858,
+              "line": 325487
+            },
+            {
+              "utc": "2026-10-23 06:34:10+00:00",
+              "timestamp": 1792737250.0,
+              "seconds": 1409,
+              "records": 5000000000,
+              "line": 327057
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 8494,
+            "cpu_seconds": 1303.497602701,
+            "emitted_records": 4998280536,
+            "cpu_ns_per_emitted_record": 260.78920406979734
+          },
+          "resource_utc": "2026-10-23T06:34:10Z",
+          "resource_monotonic_ns": 3147652536283870,
+          "sample_error_seconds": 0.0,
+          "process_cpu_seconds": 24329.24,
+          "cpu_ns_per_insert": 4865.848,
+          "worker_cpu_seconds": {
+            "ycsb": 8914.177647024997,
+            "axiom-flsort": 2314.003547962,
+            "axiom-part": 5445.401460301963,
+            "axiom-route": 5957.9421357910005,
+            "axiom-flush": 524.814191769,
+            "axiom-mtprep": 35.831367697,
+            "axiom-cmp-io": 161.913376144,
+            "axiom-lvload": 3.93009753,
+            "other": 536.7137256429999
+          },
+          "sampled_thread_cpu_seconds": 23894.72754986296,
+          "sampled_thread_cpu_fraction": 0.9821403196262176,
+          "read_bytes": 3423212793856,
+          "write_bytes": 4219517702144,
+          "top16_ycsb_threads_cpu_seconds": 8412.660422539,
+          "ycsb_thread_count": 117,
+          "producer_at_resource_utc": {
+            "completed_profiles": 8494,
+            "cpu_seconds": 1303.497602701,
+            "emitted_records": 4998280536,
+            "cpu_ns_per_emitted_record": 260.78920406979734
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 1010.5059452610001,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 202.10118905220003
+        }
+      },
+      "producer_full_load": {
+        "completed_profiles": 8494,
+        "cpu_seconds": 1303.497602701,
+        "emitted_records": 4998280536,
+        "cpu_ns_per_emitted_record": 260.78920406979734
+      },
+      "producer_after_3B_upper_progress": {
+        "completed_profiles": 3318,
+        "cpu_seconds": 510.423787346,
+        "emitted_records": 1962867992,
+        "cpu_ns_per_emitted_record": 260.0397935196449
+      },
+      "evidence": {
+        "log": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/run.log",
+          "prefix_bytes_through_load_throughput": 83105199,
+          "prefix_sha256": "c66bb25c7fc013d069f7a64fca7a40fb20c333cc0b6b90eafaa078ab05880871"
+        },
+        "resources": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/resources.jsonl",
+          "prefix_bytes": 28600437,
+          "prefix_sha256": "eb9a148a0c2a4475d3d079e568bdb1d5098f5291bcccf2996141f901f704ff8d",
+          "malformed_rows": 0
+        },
+        "command": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/command.json",
+          "sha256": "7d0499330f93cee360e138ceeffe59b9edeebe952bd34b8b49965352b00c1dc8"
+        },
+        "environment": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b/environment.json",
+          "sha256": "3f87a2ce3e6336ceb561a45d5a2624b7b10f74de23f0874bfc6074128685b0c0"
+        }
+      }
+    },
+    "v32_E_load": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b",
+      "identity": {
+        "native_pid": 2509826,
+        "native_start_ticks": 313959371
+      },
+      "binary": "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/ycsb",
+      "binary_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+      "recorded_build_sha256": "bb982ba6a6c0c3dccf6de3502bc827d409fffbc5e05ed7eaf2b2cb904d7a24fd",
+      "binary_matches_build": true,
+      "build_record": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/benchmark-build.json",
+      "build_record_sha256": "6950f7523c504f0ad4d9cf673af1f19a44c0e3a62b2b974d74a6c73d0ed9f7d7",
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap",
+      "configuration_sha256": "f73bf877486e6fb7979fd753fce6019df310d5a3dc14fd054ce4ad9886d19ced",
+      "load": {
+        "seconds": 1460.92,
+        "operations": 5000000000,
+        "ops_s": 3422500.0
+      },
+      "at": {
+        "3000000000": {
+          "target_unix": 1792730022.4329832,
+          "elapsed_seconds_interpolated": 831.432983084121,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 04:33:41+00:00",
+              "timestamp": 1792730021.0,
+              "seconds": 830,
+              "records": 2992909326,
+              "line": 196189
+            },
+            {
+              "utc": "2026-10-23 04:33:51+00:00",
+              "timestamp": 1792730031.0,
+              "seconds": 840,
+              "records": 3042391236,
+              "line": 199417
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 5185,
+            "cpu_seconds": 910.468127111,
+            "emitted_records": 3041734816,
+            "cpu_ns_per_emitted_record": 299.3252805345803
+          },
+          "resource_utc": "2026-10-23T04:33:42Z",
+          "resource_monotonic_ns": 3140424713383921,
+          "sample_error_seconds": -0.4329831600189209,
+          "process_cpu_seconds": 16462.69,
+          "cpu_ns_per_insert": 5487.563333333333,
+          "worker_cpu_seconds": {
+            "ycsb": 6539.674709481001,
+            "axiom-flsort": 1565.6654400650002,
+            "axiom-part": 3557.726302780019,
+            "axiom-route": 3662.5981688829993,
+            "axiom-flush": 366.69683577600006,
+            "axiom-mtprep": 24.223561285,
+            "axiom-cmp-io": 104.128163182,
+            "axiom-lvload": 2.556102469,
+            "other": 345.137923151
+          },
+          "sampled_thread_cpu_seconds": 16168.40720707202,
+          "sampled_thread_cpu_fraction": 0.9821242583728431,
+          "read_bytes": 1882143145984,
+          "write_bytes": 2351460864000,
+          "top16_ycsb_threads_cpu_seconds": 6182.589236935,
+          "ycsb_thread_count": 20,
+          "producer_at_resource_utc": {
+            "completed_profiles": 5099,
+            "cpu_seconds": 897.202686337,
+            "emitted_records": 2991202096,
+            "cpu_ns_per_emitted_record": 299.9471976623675
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 668.4627537280002,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 222.82091790933336
+        },
+        "5000000000": {
+          "target_unix": 1792730652.0,
+          "elapsed_seconds_interpolated": 1460.0,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 04:44:12+00:00",
+              "timestamp": 1792730652.0,
+              "seconds": 1460,
+              "records": 4998639482,
+              "line": 327385
+            },
+            {
+              "utc": "2026-10-23 04:44:12+00:00",
+              "timestamp": 1792730652.0,
+              "seconds": 1460,
+              "records": 5000000000,
+              "line": 327464
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 8506,
+            "cpu_seconds": 1423.847668446,
+            "emitted_records": 4999410996,
+            "cpu_ns_per_emitted_record": 284.8030837203047
+          },
+          "resource_utc": "2026-10-23T04:44:12Z",
+          "resource_monotonic_ns": 3141054713370570,
+          "sample_error_seconds": 0.0,
+          "process_cpu_seconds": 27289.7,
+          "cpu_ns_per_insert": 5457.94,
+          "worker_cpu_seconds": {
+            "ycsb": 10726.034169119994,
+            "axiom-flsort": 2498.6265865919995,
+            "axiom-part": 5962.687797427989,
+            "axiom-route": 6263.311554309,
+            "axiom-flush": 580.8824568649999,
+            "axiom-mtprep": 38.572478015,
+            "axiom-cmp-io": 175.614464902,
+            "axiom-lvload": 4.451792515,
+            "other": 567.57046523
+          },
+          "sampled_thread_cpu_seconds": 26817.751764975983,
+          "sampled_thread_cpu_fraction": 0.9827059940188416,
+          "read_bytes": 3420130652160,
+          "write_bytes": 4216461758464,
+          "top16_ycsb_threads_cpu_seconds": 10108.031018031,
+          "ycsb_thread_count": 117,
+          "producer_at_resource_utc": {
+            "completed_profiles": 8504,
+            "cpu_seconds": 1423.387451519,
+            "emitted_records": 4997683640,
+            "cpu_ns_per_emitted_record": 284.8094345401583
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 1075.2391350729995,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 215.0478270145999
+        }
+      },
+      "producer_full_load": {
+        "completed_profiles": 8506,
+        "cpu_seconds": 1423.847668446,
+        "emitted_records": 4999410996,
+        "cpu_ns_per_emitted_record": 284.8030837203047
+      },
+      "producer_after_3B_upper_progress": {
+        "completed_profiles": 3321,
+        "cpu_seconds": 513.379541335,
+        "emitted_records": 1957676180,
+        "cpu_ns_per_emitted_record": 262.23925416255514
+      },
+      "evidence": {
+        "log": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/run.log",
+          "prefix_bytes_through_load_throughput": 82832743,
+          "prefix_sha256": "0b12e047465759068fe4f0e50b3fae20cfc977534b4c8215562233033a6e4d69"
+        },
+        "resources": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/resources.jsonl",
+          "prefix_bytes": 29801050,
+          "prefix_sha256": "a46727e241e893ecd9f6afbf6855eecfbf00b8f900342b67f75d581591e032b2",
+          "malformed_rows": 0
+        },
+        "command": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/command.json",
+          "sha256": "5ce2569113c437813434c57dc74439bad9782588b3a30f3a7227aa86482795c0"
+        },
+        "environment": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/e5b/environment.json",
+          "sha256": "3f87a2ce3e6336ceb561a45d5a2624b7b10f74de23f0874bfc6074128685b0c0"
+        }
+      }
+    },
+    "v35": {
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b",
+      "identity": {
+        "native_pid": 2745649,
+        "native_start_ticks": 319120720
+      },
+      "binary": "/mnt/ebs-archive/axiom-handle-cost-v35-bin/ycsb",
+      "binary_sha256": "a79d3e34453ee7b794e36136bd83b2b779776f17cb6c038bb80cdb8ff4e601ee",
+      "recorded_build_sha256": "a79d3e34453ee7b794e36136bd83b2b779776f17cb6c038bb80cdb8ff4e601ee",
+      "binary_matches_build": true,
+      "build_record": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/benchmark-build.json",
+      "build_record_sha256": "ff63cf93bb7957c7b6386b24795f74f1b8f371654152343d28ed5f780c21d95e",
+      "effective_configuration": "AXIOM_CONFIG wal=disabled storage_backend=raw storage_path=/dev/nvme2n1 align_small_records=1 wal_max_bytes=65536 wal_max_entries=1000 memtable_shards=32 adaptive_memtable_shards=1 memtable_bytes_per_shard=11960320 memtable_pipeline_budget_bytes=637534208 resident_pipeline_budget_bytes=0 expected_entry_bytes=128 adaptive_memtable_bytes=0 max_immutable_sets=4 l0_max_generations=4 l0_full_speed_generations=2 delayed_write_bps=33554432 flush_slowdown_sets=2 flush_stop_sets=4 flush_threads=8 flush_sort_threads=auto compaction_threads=4 merge_partitions=2 lsm_k=8 lsm_k_l0=8 lsm_k_general=8 rolling_bottom=1 fused_l0_promotion=0 coalesced_l0_flush=0 trl_initial_bsp=24 trl_initial_lookahead=8 trl_governor_fill=0.785 trl_governor_fpr=0.05 trl_governor_poll_ms=100 malloc_arena_max=16 lazy_segments=1 memory_sample_ms=250 memory_sampler=pagemap",
+      "configuration_sha256": "f73bf877486e6fb7979fd753fce6019df310d5a3dc14fd054ce4ad9886d19ced",
+      "load": {
+        "seconds": 1498.13,
+        "operations": 5000000000,
+        "ops_s": 3337500.0
+      },
+      "at": {
+        "3000000000": {
+          "target_unix": 1792781652.932905,
+          "elapsed_seconds_interpolated": 847.9329050174059,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 18:54:05+00:00",
+              "timestamp": 1792781645.0,
+              "seconds": 840,
+              "records": 2959130235,
+              "line": 194779
+            },
+            {
+              "utc": "2026-10-23 18:54:15+00:00",
+              "timestamp": 1792781655.0,
+              "seconds": 850,
+              "records": 3010649527,
+              "line": 198074
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 5133,
+            "cpu_seconds": 1142.907657945,
+            "emitted_records": 3008982928,
+            "cpu_ns_per_emitted_record": 379.8318851561793
+          },
+          "resource_utc": "2026-10-23T18:54:13Z",
+          "resource_monotonic_ns": 3192055206375694,
+          "sample_error_seconds": 0.06709504127502441,
+          "process_cpu_seconds": 16342.95,
+          "cpu_ns_per_insert": 5447.65,
+          "worker_cpu_seconds": {
+            "ycsb": 6505.203819614,
+            "axiom-flsort": 2023.3055049299999,
+            "axiom-part": 3354.6342654149953,
+            "axiom-route": 3280.4252842769997,
+            "axiom-flush": 423.20355964,
+            "axiom-mtprep": 25.930898266,
+            "axiom-cmp-io": 105.142192128,
+            "axiom-lvload": 3.096058837,
+            "other": 329.558637816
+          },
+          "sampled_thread_cpu_seconds": 16050.500220922995,
+          "sampled_thread_cpu_fraction": 0.9821054473594422,
+          "read_bytes": 1885550534656,
+          "write_bytes": 2354289655808,
+          "top16_ycsb_threads_cpu_seconds": 6144.367638411,
+          "ycsb_thread_count": 20,
+          "producer_at_resource_utc": {
+            "completed_profiles": 5112,
+            "cpu_seconds": 1139.581645352,
+            "emitted_records": 2996350784,
+            "cpu_ns_per_emitted_record": 380.3231755898444
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 883.723859578,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 294.5746198593333
+        },
+        "5000000000": {
+          "target_unix": 1792782303.0,
+          "elapsed_seconds_interpolated": 1498.0,
+          "progress_bracket": [
+            {
+              "utc": "2026-10-23 19:04:55+00:00",
+              "timestamp": 1792782295.0,
+              "seconds": 1490,
+              "records": 4991302259,
+              "line": 327859
+            },
+            {
+              "utc": "2026-10-23 19:05:03+00:00",
+              "timestamp": 1792782303.0,
+              "seconds": 1498,
+              "records": 5000000000,
+              "line": 328413
+            }
+          ],
+          "producer_at_upper_progress": {
+            "completed_profiles": 8495,
+            "cpu_seconds": 1691.22191788,
+            "emitted_records": 4999359488,
+            "cpu_ns_per_emitted_record": 338.28771904470017
+          },
+          "resource_utc": "2026-10-23T19:05:03Z",
+          "resource_monotonic_ns": 3192705206475999,
+          "sample_error_seconds": 0.0,
+          "process_cpu_seconds": 27292.33,
+          "cpu_ns_per_insert": 5458.466,
+          "worker_cpu_seconds": {
+            "ycsb": 10837.460362001,
+            "axiom-flsort": 3004.7130165810004,
+            "axiom-part": 5847.435499628044,
+            "axiom-route": 5693.568037183999,
+            "axiom-flush": 648.7649148119997,
+            "axiom-mtprep": 40.433912485,
+            "axiom-cmp-io": 179.767608754,
+            "axiom-lvload": 4.624372456,
+            "other": 558.6409640139999
+          },
+          "sampled_thread_cpu_seconds": 26815.408687915045,
+          "sampled_thread_cpu_fraction": 0.9825254453509482,
+          "read_bytes": 3443963789312,
+          "write_bytes": 4240082132992,
+          "top16_ycsb_threads_cpu_seconds": 10207.428796716,
+          "ycsb_thread_count": 20,
+          "producer_at_resource_utc": {
+            "completed_profiles": 8494,
+            "cpu_seconds": 1690.993452227,
+            "emitted_records": 4998781154,
+            "cpu_ns_per_emitted_record": 338.28115297143495
+          },
+          "flsort_minus_completed_producer_cpu_seconds_approx": 1313.7195643540003,
+          "flsort_minus_completed_producer_ns_per_insert_approx": 262.74391287080005
+        }
+      },
+      "producer_full_load": {
+        "completed_profiles": 8495,
+        "cpu_seconds": 1691.22191788,
+        "emitted_records": 4999359488,
+        "cpu_ns_per_emitted_record": 338.28771904470017
+      },
+      "producer_after_3B_upper_progress": {
+        "completed_profiles": 3362,
+        "cpu_seconds": 548.314259935,
+        "emitted_records": 1990376560,
+        "cpu_ns_per_emitted_record": 275.4826754666966
+      },
+      "evidence": {
+        "log": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/run.log",
+          "prefix_bytes_through_load_throughput": 79680590,
+          "prefix_sha256": "d769f0341475b279ed5f2871683c770b6ce3caa53559f77e337de34140d441e1"
+        },
+        "resources": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/resources.jsonl",
+          "prefix_bytes": 30293201,
+          "prefix_sha256": "5901e7ed44b1d096a6bc8c7e288dd5b8c713509835493b28802c6c486510ab2f",
+          "malformed_rows": 0
+        },
+        "command": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/command.json",
+          "sha256": "7389cc9bb88fbea197737109ab3f147410c2aa11cf90a730e26a63912343c052"
+        },
+        "environment": {
+          "path": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/environment.json",
+          "sha256": "3f87a2ce3e6336ceb561a45d5a2624b7b10f74de23f0874bfc6074128685b0c0"
+        }
+      }
+    }
+  },
+  "configuration_proof": {
+    "AXIOM_CONFIG_byte_identical": true,
+    "v32_recorded_and_current_binary_hashes_identical": true,
+    "note": "E has different subsequent measured-workload proportions/counts. Its initial 5B load is corroborating all-insert evidence, not another A measured phase."
+  },
+  "candidate_changes_percent": {
+    "v32_early_A": {
+      "3000000000": {
+        "process_cpu_percent": -3.3308746503474707,
+        "elapsed_percent": 0.8579816076631053,
+        "worker_cpu_percent": {
+          "ycsb": 0.13542445960055272,
+          "axiom-flsort": 22.637650057626722,
+          "axiom-part": -9.939772768229737,
+          "axiom-route": -14.942867666999216,
+          "axiom-flush": 10.459385432637092,
+          "axiom-mtprep": 3.441376946800667,
+          "axiom-cmp-io": -4.488873242433867,
+          "axiom-lvload": 17.92467534632154,
+          "other": -6.879265973762704
+        },
+        "completed_producer_cpu_per_record_percent": 18.96205323901259,
+        "flsort_minus_completed_producer_cpu_percent_approx": 27.964959476257235
+      },
+      "5000000000": {
+        "process_cpu_percent": -7.424535729077231,
+        "elapsed_percent": -0.7289595758780631,
+        "worker_cpu_percent": {
+          "ycsb": -1.7691097384004983,
+          "axiom-flsort": 9.371638253646175,
+          "axiom-part": -12.168130991789837,
+          "axiom-route": -19.195877613502756,
+          "axiom-flush": 1.3943566909477623,
+          "axiom-mtprep": -3.1001844510362364,
+          "axiom-cmp-io": -7.58616998670032,
+          "axiom-lvload": -14.349711176880387,
+          "other": -7.2610868550725405
+        },
+        "completed_producer_cpu_per_record_percent": 6.111722138251086,
+        "flsort_minus_completed_producer_cpu_percent_approx": 13.857621871799086
+      }
+    },
+    "v32_later_A": {
+      "3000000000": {
+        "process_cpu_percent": 16.949541875262987,
+        "elapsed_percent": 8.269253786966324,
+        "worker_cpu_percent": {
+          "ycsb": 24.298077977201494,
+          "axiom-flsort": 45.99934053160386,
+          "axiom-part": 9.868902667400082,
+          "axiom-route": -0.6224801905922561,
+          "axiom-flush": 34.714835028865096,
+          "axiom-mtprep": 20.48616029583834,
+          "axiom-cmp-io": 15.666076545052032,
+          "axiom-lvload": 51.30365218460182,
+          "other": 4.7067809064892385
+        },
+        "completed_producer_cpu_per_record_percent": 45.54147191443276,
+        "flsort_minus_completed_producer_cpu_percent_approx": 46.70436645743457
+      },
+      "5000000000": {
+        "process_cpu_percent": 12.179130955179861,
+        "elapsed_percent": 6.3165365507452,
+        "worker_cpu_percent": {
+          "ycsb": 21.57554842557885,
+          "axiom-flsort": 29.849110180808715,
+          "axiom-part": 7.38300090924402,
+          "axiom-route": -4.437339144649178,
+          "axiom-flush": 23.61802043218324,
+          "axiom-mtprep": 12.845015649194313,
+          "axiom-cmp-io": 11.027027559552005,
+          "axiom-lvload": 17.66559024808729,
+          "other": 4.085462570335885
+        },
+        "completed_producer_cpu_per_record_percent": 29.71440063174462,
+        "flsort_minus_completed_producer_cpu_percent_approx": 30.0061192628297
+      }
+    },
+    "v32_E_load": {
+      "3000000000": {
+        "process_cpu_percent": -0.7273416434373625,
+        "elapsed_percent": 1.9845161629359565,
+        "worker_cpu_percent": {
+          "ycsb": -0.5271040441357955,
+          "axiom-flsort": 29.22974814121211,
+          "axiom-part": -5.708478395494532,
+          "axiom-route": -10.434474845012897,
+          "axiom-flush": 15.409656793034765,
+          "axiom-mtprep": 7.048249268191786,
+          "axiom-cmp-io": 0.9738277474727441,
+          "axiom-lvload": 21.1242066602769,
+          "other": -4.513930313066172
+        },
+        "completed_producer_cpu_per_record_percent": 26.79670907209186,
+        "flsort_minus_completed_producer_cpu_percent_approx": 32.20240838393673
+      },
+      "5000000000": {
+        "process_cpu_percent": 0.009637335698098326,
+        "elapsed_percent": 2.602739726027403,
+        "worker_cpu_percent": {
+          "ycsb": 1.0388386902756563,
+          "axiom-flsort": 20.254584366657102,
+          "axiom-part": -1.9328917044702298,
+          "axiom-route": -9.096522058415434,
+          "axiom-flush": 11.68609193559722,
+          "axiom-mtprep": 4.825809918865276,
+          "axiom-cmp-io": 2.3649212804410125,
+          "axiom-lvload": 3.8766393630993212,
+          "other": -1.5732850391328101
+        },
+        "completed_producer_cpu_per_record_percent": 18.774560090542614,
+        "flsort_minus_completed_producer_cpu_percent_approx": 22.179292168789043
+      }
+    }
+  },
+  "same_v32_A_early_vs_later_cpu_percent": {
+    "3000000000": 20.979207634553564,
+    "5000000000": 21.1758772571605
+  },
+  "findings": [
+    "The candidate total CPU at 3B and full load lies within the observed span of two preceding A loads using the identical v32 binary and configuration. Therefore the +17% versus the faster repeat is not uniquely attributable to the handle-cost model. This does not prove hardware or scheduling variability caused the difference.",
+    "The candidate flsort CPU is above every control at both thresholds. Its record-production CPU per emitted record is also above every control at both thresholds. The remaining flsort CPU is an approximate sorting/executor residual, not a separately measured sorting counter.",
+    "Candidate producer CPU/record decreases within its unchanged run, from about380ns in the early3B to about275ns for the remaining roughly2B. The two preceding A controls are about320/317ns and261/260ns in those same broad portions.",
+    "Candidate caller CPU approximately matches the earlier A and E-load controls, while the later A repeat has appreciably lower caller CPU. Thus caller excess relative to only the later repeat cannot establish new routing instructions on the caller."
+  ],
+  "method": [
+    "Find the two progress lines bracketing3B and interpolate their record count to elapsed time and UTC. Full load uses the first5B progress line and retains separately the official Load runtime/throughput.",
+    "Choose the nearest one-second resource UTC. Process CPU is the cumulative cpu_ticks delta divided by SC_CLK_TCK.",
+    "Worker CPU is the greatest observed lifetime schedstat execution time perTID through the chosen resource row, summed byname. This includes exited sampled workers; unsampled short-lived threads/exit tails are not recovered.",
+    "Producer CPU is the measured producer_cpu_ns counter from completed axiom-flush-ranges records, normalized by their own emitted records. Both upper-progress-cut and resource-UTC-cut counters are preserved.",
+    "The flsort residual subtracts completed producer CPU through the resource UTC from cumulative flsort schedstat CPU. It includes snapshot sorting, executor overhead, and uncompleted producer tail; it is not an exact isolated sorting measurement."
+  ],
+  "limits": [
+    "Progress timestamps and resources UTC are second-resolution. The producer cutoff uses microsecond event endtimes versus that rounded resource timestamp; residual estimates can differ by a short running-task tail.",
+    "Record-matched snapshots need not have identical in-flight compaction work. Physical device counters are whole-device counters.",
+    "Candidate had a30-second perf capture late in load (after the3B threshold); the completed-load result includes that interval. Earlier v32 profiling history is retained in its packet.",
+    "The observations constrain causal attribution; they do not identify the source of the execution-cost differences or excuse a performance regression."
+  ]
+}

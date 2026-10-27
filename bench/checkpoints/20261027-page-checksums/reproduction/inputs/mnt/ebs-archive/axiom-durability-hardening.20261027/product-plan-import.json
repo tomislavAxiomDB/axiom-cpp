@@ -1,0 +1,6 @@
+{
+  "source": "/home/ubuntu/axiom-cpp/docs/production_readiness_plan.md",
+  "destination": "/home/ubuntu/axiom-pressure-service/docs/production_readiness_plan.md",
+  "sha256": "2565c74142e0fc14ca8b7453f9906229f26bc8acbe45a485f607a49e76df9495",
+  "reason": "Preserve author-approved 2026-10-19 relational/graph product scope and durability-before-publication order already recorded on main."
+}

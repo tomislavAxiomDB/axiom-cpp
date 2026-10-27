@@ -1,0 +1,116 @@
+{
+  "created_utc": "2026-10-23T03:13:58.168160+00:00",
+  "status": "staged design only; no source edit, build, or benchmark launch; no performance claim",
+  "decision": {
+    "question": "Can independent producer appends proceed during journal write completion without increasing the 128 KiB/domain mapping or blocking an eligible consumer?",
+    "answer": "Yes, for a bounded subset of writes: temporarily loan the unused reader block only while unread records are below the existing minimum nonfinal batch size. Retain synchronous ownership of the write and restore a reader block before publishing its completion.",
+    "next_observation": "Exact L5 threshold is now matched and all sampled completed L5 writes were below it. Correlate write owners/append waiters with useful SST production or actual issue gaps to quantify critical-path relevance; summed Seal time and reader-idle snapshots alone cannot predict throughput gain.",
+    "implementation_condition": "Proceed only if opportunity covers a consequential producer dependency; the measured deep device rate already approaches historical achieved sequential rates and the same journal serialization existed in September."
+  },
+  "observed": [
+    {
+      "evidence": "load-1727m-kernel/partition-waits-by-thread.json (io_profiles analysis)",
+      "detail": "Eight producers over approximately 5.35 s: 26.52 aggregate CPU s, 15.92 blocked s, 0.346 runnable s. Sampled estimates 5.32 append-mutex s and 5.90 journal-write-wait s. These are aggregate worker times, not critical-path duration."
+    },
+    {
+      "evidence": "journal-3200m/metadata.json and seal-snapshots.json",
+      "detail": "10830 Seal entries/returns over 8.0286 s, no missing entries or probe/read/map failures. Existing batch_read_records was usually zero; this is not an ownership guarantee and exact batch targets remain to be matched."
+    },
+    {
+      "evidence": "September/current streaming_route_journal.h diff",
+      "detail": "Both write synchronously from Seal while their caller holds the append mutex. Current changes add retry/cancellation/accounting and remove older scan timing. This is a pre-existing serial dependency, not itself proof of the September regression."
+    },
+    {
+      "evidence": "journal-l5-body/summary.json and metadata.json; exact target supplied by io_profiles from live plan",
+      "detail": "In 8.027017599 s, all 20,383 completed 128-producer/mask1/block7164 Seal calls had unread 0..540 blocks, below minimum541 (fulltarget1082, records7751448), and batch_read_records0. Summed instrumented Seal time10.576717561 s (approximately519 us/call). All calls in this population satisfy the unread threshold; explicit lease still required for correctness. Across the whole capture, two calls remained open and three unmatched returns occurred at attachment; no user-read, invalid-snapshot, pending-map or aggregate-map failures. This establishes overlap opportunity, not critical-path gain."
+    }
+  ],
+  "current_dependency_chain": [
+    "Producer fills its existing 64 KiB staging block; scatter partitions it in place by hash domain.",
+    "Ready-first domain traversal acquires that domain append mutex, then copies compact hash/mask records into its sole 64 KiB append block.",
+    "A full append block triggers synchronous Seal -> Transfer -> aligned pwrite, with append mutex still held; other producers for this domain wait while the sealing producer waits on the kernel.",
+    "After success, Seal publishes sealed-record and written-byte prefix; scatter releases append mutex before taking route_mutex for admission.",
+    "Admission requires a complete existing target (or the existing opportunistic half-target rounded up to physical blocks), per-producer published frontiers, and the unchanged route-memory gate.",
+    "BatchPublished probes a target header using the independent 64 KiB read block. An admitted task keeps exclusive consumer ownership across queued dispatch and parallel read helpers; Commit advances consumed only after helpers join. Mutation then uses existing reserved scratch."
+  ],
+  "hard_invariants": [
+    "Every input hash/provenance is represented exactly once. Requirements in each block summarize all preceding contributions by each producer; copy these cumulative requirement words when changing active append blocks.",
+    "A submitted direct-I/O block remains aligned and immutable until all retries/partial aligned transfers finish. A failed or incomplete write never becomes part of the readable prefix.",
+    "Readers observe a contiguous successfully completed prefix. Use at most one pending write per domain in this design so no completion-hole data structure or new ordering queue is necessary.",
+    "Published producer output frontiers and readable metadata still precede corresponding route mutation; old source ownership and recovery authority are retained until the existing retirement/commit boundary.",
+    "Exactly two 64 KiB journal blocks per domain and the existing producer 64 KiB block remain. Existing mutation scratch, domain count, targets, worker counts, route limit and admission policy do not change.",
+    "An eligible consumer retains independent read storage; helpers, header caches, legacy Peek pointers and terminal-tail bytes retain valid lifetimes.",
+    "The sealing producer stays synchronously responsible for its pending write. Finish, producer completion, teardown and error propagation cannot outrun it.",
+    "Keep existing lock order: never hold append mutex while acquiring route_mutex; no global lock, worker, unbounded queue or per-record atomic is introduced."
+  ],
+  "representation_artifacts": [
+    "The first half of the 128 KiB mapping need not permanently be the append block and the second half permanently be the reader block.",
+    "Append mutex ownership across kernel I/O is required by the current single mutable append-buffer representation, not by visibility, durability or per-producer ordering.",
+    "A static read allocation remains idle while no legal batch can be admitted; these bytes can have another temporary owner if ownership is explicit and restored before admission becomes possible."
+  ],
+  "bounded_design": [
+    "Compute minimum_records from the unchanged target: ceil((target/block_records)/2) * block_records. Do not hardcode measured sizes.",
+    "Represent both buffers with explicit role/lease/generation state. Consumer claims cover header probes and any admitted-but-not-yet-started batch through completion of all read helpers; the current batch_read_records field alone is insufficient. Retain legacy semantics or disable loan mode for legacy Peek consumers.",
+    "Under the short append lock, borrow the reader block only when no read lease exists, no write is pending, final/drain is false, and readable_records < minimum_records. Reader ownership and this role transition must be atomic with respect to one another; do not take the append mutex around consumer I/O.",
+    "Finish the current header and remember its immutable record count/offset/end requirements separately. Copy only cumulative producer requirement words into the other block, make that block the new append destination, mark the former append block as pending I/O, and release the append mutex.",
+    "The same sealing producer performs synchronous Transfer on the immutable block. Other producers may now append independent records to the alternate block. No extra journal-body copy and no separate write worker are needed.",
+    "If the alternate block fills before completion, any wait for the pending write must occur outside append_mutex and permit the existing ready-first traversal to service unrelated domains. Capacity is still bounded; this design does not claim to remove the necessary wait when both blocks are occupied.",
+    "On successful completion, under short state ownership, designate the completed block as the available reader and update its generation BEFORE release-publishing the completed prefix. New consumer admission then always has storage.",
+    "Do not mutate consumer cached-header fields concurrently. The consumer detects a new generation on lease acquisition and invalidates its own cached offset/header state before reuse.",
+    "If loan eligibility is absent, retain the existing separate reader/write ownership and synchronous writer behavior. Never take an eligible reader buffer to make appends progress.",
+    "On retry or cancellation, keep immutable bytes/offset and wake waiters into the existing compaction error path without publishing a hole. A scope guard must retire pending ownership safely before destruction."
+  ],
+  "why_no_new_reader_barrier": [
+    "Before the loan, readable_records is strictly below the smallest legal nonfinal batch. Advancing producer frontiers alone cannot make a smaller batch legal.",
+    "No other writer can publish for this domain while the one pending write is outstanding. Consumption can only decrease unread count.",
+    "The current write restores a read buffer before publishing the increment that could make a batch eligible.",
+    "Final frontier follows synchronous producer-buffer Flush at compaction.cpp:5621, which includes this pending write. A sealing producer cannot report finished first.",
+    "The only drain_domains assignment is in FlushAndWaitInlineRoutes at compaction.cpp:1617; its call at 10898 follows all MergePartition tasks completing. Executor Run/RunGated wait on batch.remaining==0, and legacy workers join at 10492."
+  ],
+  "rejected_shortcuts": [
+    "Simply unlock around Transfer: other appenders overwrite immutable bytes, or an added single-buffer wait merely recreates the existing serial dependency.",
+    "Always use the reader as a second writer: this can delay a ready consumer and relocate the stall to reads.",
+    "Add a third 64 KiB block or a permanent producer buffer: violates the existing fixed-memory accounting.",
+    "Fund every reader/header probe from mutation scratch without analysis: header readiness currently precedes reservation, lane-zero scratch is already credited as fixed memory, and this can reduce task admission/read width.",
+    "Reserve offsets by a global atomic and allow many writes without a publication-prefix proof: moves serialization and risks visibility holes."
+  ],
+  "measurement_acceptance": {
+    "before_edit": [
+      "Bind each journal address/producers/mask to exact target from its live plan; report eligible write count and duration at unread<minimum.",
+      "Join append-wait intervals to the holding producer and exact Seal/pwrite interval; distinguish overlapping summed waits from elapsed merge critical path.",
+      "Correlate releases with subsequent useful SST production/actual I/O submissions and request gaps. Device utilization alone does not identify this dependency as limiting throughput."
+    ],
+    "deterministic_tests": [
+      "Delay the first eligible journal write; prove a second producer appends to the same domain before the first write is released.",
+      "While delayed, prove readable prefix and route visibility do not include the pending block; release and verify byte/provenance order and cumulative per-producer frontiers.",
+      "If a consumer is already eligible or owns header/read storage, prove loan refusal and that the read still reaches its execution boundary.",
+      "Fill the second block while the first is delayed; prove waiting does not retain append_mutex or obstruct unrelated domains.",
+      "Exercise cache-generation changes, queued reader ownership, partial tail Finish, multiple producer requirements, short aligned I/O, retries, cancellation and cleanup. Assert unchanged fixed and transient memory bounds."
+    ],
+    "existing_tests": [
+      "streaming_route_journal",
+      "streaming_route_admission",
+      "streaming_route_batch_reader",
+      "streaming_route_crash_recovery",
+      "streaming_route_finish_crash_recovery"
+    ],
+    "performance": "A concurrency property passing tests is not a performance result. Representative A/load, E and transactional evidence with unchanged configuration and cleanup/resource accounting is required by the parent objective."
+  },
+  "source_locations": {
+    "scatter": "src/compaction.cpp:1232",
+    "admission": "src/compaction.cpp:981",
+    "consumer": "src/compaction.cpp:1090",
+    "frontier_finish": "src/compaction.cpp:1279",
+    "producer_flush_before_frontier": "src/compaction.cpp:5621",
+    "all_producers_join": "src/compaction.cpp:10462",
+    "drain_call": "src/compaction.cpp:10898",
+    "seal": "include/streaming_route_journal.h:184",
+    "batch_header": "include/streaming_route_journal.h:269",
+    "batch_read": "include/streaming_route_journal.h:297",
+    "append": "include/streaming_route_journal.h:396",
+    "transfer": "include/streaming_route_journal.h:489",
+    "minimum_batch": "include/streaming_route_admission.h:14",
+    "fixed_memory": "src/compaction.cpp:7306"
+  },
+  "staged_emitter_patch": "profiling-v31/emitter-hoist.patch remains staged only and unchanged"
+}

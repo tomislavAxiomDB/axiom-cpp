@@ -1,0 +1,3294 @@
+{
+  "utc": "2026-10-23T05:27:11.603968+00:00",
+  "mode": "live",
+  "candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx",
+    "state": "RUNNING",
+    "run_status": {
+      "started_utc": "2026-10-23T05:11:55Z",
+      "unit": "axiom-ycsb-eval-relational-durable-v32.service",
+      "controller_pid": 2553336,
+      "native_pid": 2553351,
+      "native_start_ticks": 314272177,
+      "state": "RUNNING"
+    },
+    "live_identity": {
+      "state": "MATCH",
+      "pid": 2553351,
+      "recorded_start_ticks": 314272177,
+      "observed_start_ticks": 314272177
+    },
+    "native_config": {
+      "adaptive_memtable_bytes": 0,
+      "adaptive_memtable_shards": true,
+      "align_small_records": true,
+      "allocator": "glibc",
+      "cache_bytes": 65536,
+      "cache_idle_tail_policy": 0,
+      "cache_share_pipeline": true,
+      "coalesced_l0_flush": false,
+      "compaction_threads": 4,
+      "compression": "none",
+      "customers": 3000,
+      "delayed_write_bps": 33554432,
+      "direct_flush_compaction": true,
+      "direct_reads": true,
+      "districts": 10,
+      "driver": "relational-mixed-v1",
+      "engine": "axiom",
+      "engine_config": {
+        "adaptive_memtable_bytes": 0,
+        "adaptive_memtable_shards": true,
+        "align_small_records": true,
+        "allocator": "glibc",
+        "cache_bytes": 65536,
+        "cache_idle_tail_policy": 0,
+        "cache_share_pipeline": true,
+        "coalesced_l0_flush": false,
+        "compaction_threads": 4,
+        "compression": "none",
+        "delayed_write_bps": 33554432,
+        "direct_flush_compaction": true,
+        "direct_reads": true,
+        "engine": "axiom",
+        "engine_timing_instrumentation": false,
+        "expected_entry_bytes": 128,
+        "flush_slowdown_sets": 2,
+        "flush_sort_threads": 0,
+        "flush_stop_sets": 4,
+        "flush_threads": 8,
+        "fold_idle_ms": 3000,
+        "fold_l0_min_runs": 1,
+        "fold_min_runs": 2,
+        "fused_l0_promotion": false,
+        "k_general": 8,
+        "k_l0": 8,
+        "l0_full_speed_generations": 2,
+        "l0_max_generations": 4,
+        "malloc_trim_interval_ms": 1000,
+        "max_immutable_sets": 4,
+        "memtable_bytes": 637534208,
+        "memtable_shards": 32,
+        "merge_partitions": 2,
+        "resident_pipeline_bytes": 0,
+        "rolling_bottom": true,
+        "routing_fill_target": 0.785,
+        "routing_fpr_target": 0.05,
+        "routing_initial_bits": 24,
+        "routing_lookahead_bits": 8,
+        "routing_poll_ms": 100,
+        "size_tiered": true,
+        "storage_backend": "raw",
+        "storage_path": "/dev/nvme2n1",
+        "transaction_sync": true,
+        "wal": "on",
+        "wal_max_bytes": 65536,
+        "wal_max_entries": 1000,
+        "write_buffer_bytes": 11960320
+      },
+      "engine_timing_instrumentation": false,
+      "event": "config",
+      "expected_entry_bytes": 128,
+      "flush_slowdown_sets": 2,
+      "flush_sort_threads": 0,
+      "flush_stop_sets": 4,
+      "flush_threads": 8,
+      "fold_idle_ms": 3000,
+      "fold_l0_min_runs": 1,
+      "fold_min_runs": 2,
+      "fused_l0_promotion": false,
+      "initial_orders": 3000,
+      "isolation": "snapshot-with-tracked-point-write-conflicts",
+      "items": 100000,
+      "k_general": 8,
+      "k_l0": 8,
+      "l0_full_speed_generations": 2,
+      "l0_max_generations": 4,
+      "lines": 10,
+      "malloc_trim_interval_ms": 1000,
+      "max_immutable_sets": 4,
+      "memtable_bytes": 637534208,
+      "memtable_shards": 32,
+      "merge_partitions": 2,
+      "mixed_profile": {
+        "measurement_seconds": 1800,
+        "profile": "relational-mixed-v1",
+        "sample_seconds": 1,
+        "seed": 20261007,
+        "transaction_callers": 96,
+        "warmup_seconds": 600,
+        "weights": {
+          "delivery": 4,
+          "new-order": 45,
+          "order-status": 4,
+          "payment": 43,
+          "stock-level": 4
+        }
+      },
+      "phase_seconds": 1800,
+      "point_read_execution": "independent-point-and-update-batches-v2",
+      "profile": "validated-production-v1",
+      "public_api": true,
+      "queries": 10000,
+      "read_callers": 96,
+      "records": 999561142,
+      "resident_pipeline_bytes": 0,
+      "rolling_bottom": true,
+      "routing_fill_target": 0.785,
+      "routing_fpr_target": 0.05,
+      "routing_initial_bits": 24,
+      "routing_lookahead_bits": 8,
+      "routing_poll_ms": 100,
+      "secondary_index_entries": 57660000,
+      "size_tiered": true,
+      "stock_threshold": 20,
+      "stock_window": 20,
+      "storage_backend": "raw",
+      "storage_namespace": "axiom-durable-tx-v32.20261023",
+      "storage_path": "/dev/nvme2n1",
+      "table_rows": 941901142,
+      "target_records": 1000000000,
+      "tpc_c_compliant": false,
+      "transaction_callers": 96,
+      "transaction_sync": true,
+      "validation_keys": 10000,
+      "value_bytes": 128,
+      "wal": "on",
+      "wal_max_bytes": 65536,
+      "wal_max_entries": 1000,
+      "warehouses": 1922,
+      "workload": "continuous-mixed-transactions",
+      "write_buffer_bytes": 11960320,
+      "writers": 16
+    },
+    "plan": {
+      "state": "PREPARED_NOT_LAUNCHED",
+      "argv": [
+        "/mnt/ebs-archive/axiom-pipeline-profile-v32-bin/axiom-relational-mixed",
+        "--db",
+        "/mnt/nvme1/axiom-snapshot-throughput.20261006.ide_rx2y/axiom/representative/db/axiom-durable-tx-v32.20261023",
+        "--profile",
+        "validated-production-v1",
+        "--profile-lock",
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/snapshot_production_profile.json",
+        "--target-records",
+        "1000000000",
+        "--districts",
+        "10",
+        "--customers",
+        "3000",
+        "--items",
+        "100000",
+        "--orders",
+        "3000",
+        "--lines",
+        "10",
+        "--stock-window",
+        "20",
+        "--stock-threshold",
+        "20",
+        "--writers",
+        "16",
+        "--readers",
+        "96",
+        "--seconds",
+        "1800",
+        "--queries",
+        "10000",
+        "--value-bytes",
+        "128",
+        "--validation-keys",
+        "10000",
+        "--mixed-profile",
+        "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/relational_mixed_profile.json",
+        "--durability",
+        "sync"
+      ],
+      "environment": {
+        "AXIOM_EXACT_COHORT_CARRY": "1",
+        "AXIOM_FUSE_UPPER_COHORTS": "0",
+        "AXIOM_IO_SCHED_MODE": "pressure",
+        "AXIOM_OPTIONAL_COMPACTION_MODE": "paced",
+        "AXIOM_PACE_COALESCE": "1",
+        "AXIOM_PACE_COMPENSATE": "1",
+        "AXIOM_PHASE_TRACE": "1",
+        "AXIOM_PRETERMINAL_FOLD": "1",
+        "AXIOM_PUBLISHED_SORT_SMALL_LEAVES": "1",
+        "AXIOM_ROLLING_OVERSIZED_FOLD": "1",
+        "AXIOM_ROUTE_INNER_PARALLEL": "1",
+        "AXIOM_ROUTE_STREAMING": "1",
+        "AXIOM_RUNMETA_PRUNE_SYNC": "0",
+        "AXIOM_SCAN_DEFER_COVERED": "1",
+        "AXIOM_SCAN_IO_SCHED": "0",
+        "AXIOM_SCAN_MERGE_ADMISSION": "1",
+        "AXIOM_SCAN_PROGRESS": "1",
+        "AXIOM_TRLMAP_LAZY_SEGS": "1",
+        "AXIOM_TRLMAP_PARALLEL_REMOVE": "1",
+        "AXIOM_WAL_FSYNC_MS": "5",
+        "LC_ALL": "C",
+        "MALLOC_ARENA_MAX": "16",
+        "TZ": "UTC",
+        "TMPDIR": "/mnt/nvme1"
+      },
+      "source": "/home/ubuntu/axiom-pressure-service",
+      "binary_sha256": "a18bcaec80000e3213c5bdfdb8e301de643a78cdeb2d2c2f15e10011ff969405",
+      "baseline": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/summary.json",
+      "baseline_committed_s": 62379.10970320848,
+      "baseline_peak_rss_kib": 5177920,
+      "source_difference_caveat": "Exact original v23 synchronous TX workload, resources, durability, isolation and fresh-load lifecycle; candidate uses frozen v32 engine, including intervening qualified engine changes since v23. Independent runs; no statistical equivalence claim.",
+      "preserve": "Retain original F root and backup; allocate only fresh v32 transaction child; archive and retire only that child after verified completion.",
+      "september_operations": {
+        "A": 1000000000,
+        "B": 1000000000,
+        "C": 500000000,
+        "D": 1000000000,
+        "E": 200000000,
+        "F": 1000000000
+      },
+      "next_order": [
+        "explicit TX native build only after accepted A and E",
+        "explicit original synchronous TX launch",
+        "full5B A-F only after accepted TX; no automatic advancement"
+      ],
+      "derived_from": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/plan.json"
+    },
+    "phases": {
+      "load": {
+        "caller_calls": [
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571
+        ],
+        "callers": 16,
+        "calls": 999561142,
+        "calls_s": 3615478.4904442723,
+        "event": "phase",
+        "latency": {
+          "count": 999561142,
+          "max_us": 279678.51,
+          "mean_us": 3.9887821888208217,
+          "p50_upper_us": 1.439,
+          "p95_upper_us": 3.583,
+          "p999_upper_us": 466.943,
+          "p99_upper_us": 11.775
+        },
+        "measurement": "aggregate-closed-loop",
+        "phase": "load",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1026562326528,
+        "process_write_bytes": 900949917696,
+        "records": 999561142,
+        "seconds": 276.467179833
+      }
+    },
+    "maintenance": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 35995648,
+        "process_write_bytes": 3969024,
+        "seconds": 0.046547727
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1026562326528,
+        "process_write_bytes": 901046460416,
+        "seconds": 0.224390953
+      }
+    ],
+    "validations": [
+      {
+        "event": "validation",
+        "mode": "sampled",
+        "point_checks": 10000,
+        "scanned_records": 0,
+        "seconds": 0.867371735,
+        "stage": "loaded",
+        "status": "PASS"
+      }
+    ],
+    "completion": null,
+    "peak_rss_kib": null,
+    "acceptance": null,
+    "archive": null,
+    "resource_coverage": {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/resources.jsonl",
+      "file_size_bytes": 26283592,
+      "tail_limit_bytes": 3000000,
+      "parsed_rows": 88,
+      "invalid_rows": []
+    },
+    "diagnostic_coverage": {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/diagnostic.jsonl",
+      "file_size_bytes": 817179,
+      "tail_limit_bytes": null,
+      "parsed_rows": 694,
+      "invalid_rows": []
+    },
+    "resource_windows": {
+      "recent_60s": {
+        "state": "SAMPLED",
+        "samples": 61,
+        "seconds": 59.999959307,
+        "begin_monotonic_ns": 3143572774563943,
+        "end_monotonic_ns": 3143632774523250,
+        "requested_begin_monotonic_ns": 3143572774523250,
+        "requested_end_monotonic_ns": 3143632774523250,
+        "excluded_begin_seconds": 4.0693e-05,
+        "excluded_end_seconds": 0.0,
+        "sample_gaps_over_2_5s": [],
+        "process_cpu_seconds": 1356.49,
+        "process_cpu_cores": 22.608181999912503,
+        "sampled_peak_rss_kib": 3044892,
+        "hwm_at_last_sample_kib": 3228792,
+        "process_io_delta": {
+          "read_bytes": 128043143168,
+          "write_bytes": 39616393216,
+          "cancelled_write_bytes": 0
+        },
+        "device": {
+          "counts_valid": true,
+          "time_counters_valid": false,
+          "counter_issues": [
+            {
+              "utc": "2026-10-23T05:26:20Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1151339790
+            },
+            {
+              "utc": "2026-10-23T05:26:20Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1151338943
+            },
+            {
+              "utc": "2026-10-23T05:26:24Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1151316831
+            },
+            {
+              "utc": "2026-10-23T05:26:24Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1151308539
+            }
+          ],
+          "inflight_sample_mean": 55.622950819672134,
+          "inflight_sample_max": 221,
+          "read_bytes": 106538889216,
+          "write_bytes": 39615455232,
+          "read_MB_s": 1775.6493578749887,
+          "write_MB_s": 660.2580349980037,
+          "read_completed_requests": 18298789,
+          "write_completed_requests": 884803,
+          "read_merged_requests": 752387,
+          "write_merged_requests": 0,
+          "read_requests_s": 304980.02350920165,
+          "write_requests_s": 14746.726668142472,
+          "read_request_mean_ms": null,
+          "write_request_mean_ms": null,
+          "weighted_inflight_mean": null,
+          "io_busy_fraction": null
+        },
+        "thread_cpu_and_runqueue_seconds": {
+          "axiom-cache": {
+            "cpu_seconds": 0.01,
+            "runnable_wait_seconds": 0.006540323000000002
+          },
+          "axiom-cmp-io": {
+            "cpu_seconds": 1.0500000000000003,
+            "runnable_wait_seconds": 0.3611019770000001
+          },
+          "axiom-cmpct": {
+            "cpu_seconds": 0.6800000000000004,
+            "runnable_wait_seconds": 0.26234082899999994
+          },
+          "axiom-flsort": {
+            "cpu_seconds": 26.219999999999928,
+            "runnable_wait_seconds": 0.3230940340000002
+          },
+          "axiom-flush": {
+            "cpu_seconds": 5.949999999999994,
+            "runnable_wait_seconds": 1.1235080899999992
+          },
+          "axiom-lvload": {
+            "cpu_seconds": 0.09,
+            "runnable_wait_seconds": 0.03731286499999999
+          },
+          "axiom-mtprep": {
+            "cpu_seconds": 0.6100000000000003,
+            "runnable_wait_seconds": 0.004254779999999999
+          },
+          "axiom-part": {
+            "cpu_seconds": 34.830000000000005,
+            "runnable_wait_seconds": 1.9907297049999986
+          },
+          "axiom-pgwr": {
+            "cpu_seconds": 2.9699999999999815,
+            "runnable_wait_seconds": 10.711055117999988
+          },
+          "axiom-relationa": {
+            "cpu_seconds": 1208.580000000058,
+            "runnable_wait_seconds": 564.1501888570001
+          },
+          "axiom-route": {
+            "cpu_seconds": 25.630000000000003,
+            "runnable_wait_seconds": 3.9439693109999965
+          },
+          "axiom-smooth": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.002563099
+          },
+          "axiom-wal": {
+            "cpu_seconds": 17.860000000000003,
+            "runnable_wait_seconds": 11.121109589999998
+          },
+          "axiom-walret": {
+            "cpu_seconds": 0.02,
+            "runnable_wait_seconds": 0.0028957889999999997
+          },
+          "axiom-walsync": {
+            "cpu_seconds": 20.42,
+            "runnable_wait_seconds": 6.189387163
+          },
+          "axiom-walwrite": {
+            "cpu_seconds": 5.559999999999986,
+            "runnable_wait_seconds": 8.05688768
+          },
+          "iou-wrk-2553368": {
+            "cpu_seconds": 0.7500000000000004,
+            "runnable_wait_seconds": 0.175224987
+          },
+          "iou-wrk-2562057": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00041075399999999994
+          },
+          "iou-wrk-2562063": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00032791
+          },
+          "iou-wrk-2562067": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00018639099999999997
+          },
+          "iou-wrk-2562070": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00058701
+          },
+          "iou-wrk-2562071": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00023590299999999998
+          },
+          "iou-wrk-2562073": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 8.3359e-05
+          },
+          "iou-wrk-2562075": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000372147
+          },
+          "iou-wrk-2562076": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.001027752
+          },
+          "iou-wrk-2562077": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "iou-wrk-2562081": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0013106359999999998
+          },
+          "iou-wrk-2562082": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "iou-wrk-2562083": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 7.9446e-05
+          },
+          "iou-wrk-2562085": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000104386
+          },
+          "iou-wrk-2562087": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000401112
+          },
+          "iou-wrk-2562088": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000156476
+          },
+          "iou-wrk-2562090": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0022777630000000004
+          },
+          "iou-wrk-2562100": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0008387789999999999
+          },
+          "iou-wrk-2562102": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0033586399999999995
+          },
+          "iou-wrk-2562113": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000383695
+          },
+          "iou-wrk-2562117": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000192047
+          },
+          "iou-wrk-2562122": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 5.5957e-05
+          },
+          "iou-wrk-2562125": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "iou-wrk-2562126": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00018273099999999997
+          },
+          "iou-wrk-2562128": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00044987099999999996
+          },
+          "iou-wrk-2562132": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0011563979999999999
+          },
+          "iou-wrk-2562134": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000151701
+          },
+          "iou-wrk-2562143": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00026466
+          }
+        },
+        "thread_coverage": "Adjacent samples with the same TID and comm; creation/exit tails are missed. Process CPU is authoritative."
+      }
+    },
+    "sampled_work": {
+      "warmup": {
+        "begin_monotonic_ns": 3142999536631823,
+        "end_monotonic_ns": 3143598739249194,
+        "seconds": 599.202617371,
+        "committed": 37538887,
+        "attempts": 37665745,
+        "committed_s": 62648.06913678344,
+        "conflicts": 126858,
+        "excluded_begin_seconds": 0.0,
+        "excluded_end_seconds": 0.797382629,
+        "process_read_bytes": 1722440359936,
+        "process_read_bytes_per_commit": 45884.16166776601,
+        "process_write_bytes": 729954672640,
+        "process_write_bytes_per_commit": 19445.29342705339,
+        "get_device_ops_per_commit": 0.7301898961468943,
+        "get_mean_device_us": 189.12834652758818,
+        "scan_device_ops_per_commit": 1.4187542374391655,
+        "scan_mean_device_us": 209.81930595312988,
+        "wal_counter_delta": {
+          "requests": 1212670,
+          "completions": 1212668,
+          "submitted_blocks": 2781674,
+          "completed_blocks": 2781673,
+          "errors": 0,
+          "pipeline_errors": 0
+        },
+        "wal_block_bytes": 4096
+      },
+      "measurement": {
+        "begin_monotonic_ns": 3143599739524457,
+        "end_monotonic_ns": 3143632751935755,
+        "seconds": 33.012411298,
+        "committed": 2361701,
+        "attempts": 2369495,
+        "committed_s": 71539.79085869076,
+        "conflicts": 7794,
+        "excluded_begin_seconds": 0.202892634,
+        "excluded_end_seconds": 0.0,
+        "process_read_bytes": 67544891392,
+        "process_read_bytes_per_commit": 28600.102803868907,
+        "process_write_bytes": 19981660160,
+        "process_write_bytes_per_commit": 8460.706990427661,
+        "get_device_ops_per_commit": 0.7379253343247092,
+        "get_mean_device_us": 168.27708771092273,
+        "scan_device_ops_per_commit": 1.5133185784313934,
+        "scan_mean_device_us": 189.7937410737419,
+        "wal_counter_delta": {
+          "requests": 73888,
+          "completions": 73889,
+          "submitted_blocks": 171580,
+          "completed_blocks": 171580,
+          "errors": 0,
+          "pipeline_errors": 0
+        },
+        "wal_block_bytes": 4096
+      }
+    },
+    "routing": [],
+    "calibration": {
+      "state": "NOT_RECORDED_IN_TX_PACKET",
+      "note": "No device ceiling or matched calibration conclusion is drawn from throughput alone."
+    },
+    "provenance": {
+      "plan.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/plan.json",
+        "size_bytes": 3104,
+        "sha256": "12cb75303755e7dcc8abd658598d8bfd486208f09c347292a143564244043c7d"
+      },
+      "snapshot_production_profile.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/snapshot_production_profile.json",
+        "size_bytes": 6460,
+        "sha256": "6b3fa4fca9d970aa1d3c2a3bdd213cb62e09410a13d9518a35271358e83e49df"
+      },
+      "relational_mixed_profile.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/relational_mixed_profile.json",
+        "size_bytes": 290,
+        "sha256": "c1853541ed2ab7c47a58d7b276c03b95a6827df8a4695fef60b373ee12a630ca"
+      },
+      "run-status.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/followups/tx/run-status.json",
+        "size_bytes": 215,
+        "sha256": "c02cd3393ca749b03bad7fa6b0e722da6c2210f58a59549eaa91cc2d4def62b3"
+      },
+      "summary.json": null,
+      "acceptance.json": null,
+      "validation.log": null,
+      "archive.json": null,
+      "native-build.json": null
+    },
+    "progress": {
+      "phase": "measurement",
+      "seconds": 33.215303932,
+      "committed": 2378982,
+      "committed_s": 71623.06883809851,
+      "attempts": 2386832,
+      "conflicts": 7850
+    },
+    "recent_sampled_work": {
+      "begin_monotonic_ns": 3143599739524457,
+      "end_monotonic_ns": 3143632751935755,
+      "seconds": 33.012411298,
+      "committed": 2361701,
+      "attempts": 2369495,
+      "committed_s": 71539.79085869076,
+      "conflicts": 7794,
+      "excluded_begin_seconds": 0.202892634,
+      "excluded_end_seconds": 0.0,
+      "process_read_bytes": 67544891392,
+      "process_read_bytes_per_commit": 28600.102803868907,
+      "process_write_bytes": 19981660160,
+      "process_write_bytes_per_commit": 8460.706990427661,
+      "get_device_ops_per_commit": 0.7379253343247092,
+      "get_mean_device_us": 168.27708771092273,
+      "scan_device_ops_per_commit": 1.5133185784313934,
+      "scan_mean_device_us": 189.7937410737419,
+      "wal_counter_delta": {
+        "requests": 73888,
+        "completions": 73889,
+        "submitted_blocks": 171580,
+        "completed_blocks": 171580,
+        "errors": 0,
+        "pipeline_errors": 0
+      },
+      "wal_block_bytes": 4096
+    },
+    "latest_resource_utc": "2026-10-23T05:27:10Z",
+    "latest_rss_kib": 2895824,
+    "latest_hwm_kib": 3228792,
+    "observed_phase": "measurement"
+  },
+  "baseline": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23",
+    "state": "PASS",
+    "run_status": {
+      "started_utc": "2026-10-22T08:17:00Z",
+      "unit": "axiom-ycsb-eval-relational-durable-v23.service",
+      "controller_pid": 1654574,
+      "native_pid": 1654592,
+      "native_start_ticks": 306742697,
+      "state": "PASS",
+      "returncode": 0,
+      "native_finished_utc": "2026-10-22T09:03:54Z",
+      "permission_restore": "PASS",
+      "finished_utc": "2026-10-22T09:03:56Z"
+    },
+    "live_identity": {
+      "state": "PROCESS_EXITED",
+      "pid": 1654592
+    },
+    "native_config": {
+      "adaptive_memtable_bytes": 0,
+      "adaptive_memtable_shards": true,
+      "align_small_records": true,
+      "allocator": "glibc",
+      "cache_bytes": 65536,
+      "cache_idle_tail_policy": 0,
+      "cache_share_pipeline": true,
+      "coalesced_l0_flush": false,
+      "compaction_threads": 4,
+      "compression": "none",
+      "customers": 3000,
+      "delayed_write_bps": 33554432,
+      "direct_flush_compaction": true,
+      "direct_reads": true,
+      "districts": 10,
+      "driver": "relational-mixed-v1",
+      "engine": "axiom",
+      "engine_config": {
+        "adaptive_memtable_bytes": 0,
+        "adaptive_memtable_shards": true,
+        "align_small_records": true,
+        "allocator": "glibc",
+        "cache_bytes": 65536,
+        "cache_idle_tail_policy": 0,
+        "cache_share_pipeline": true,
+        "coalesced_l0_flush": false,
+        "compaction_threads": 4,
+        "compression": "none",
+        "delayed_write_bps": 33554432,
+        "direct_flush_compaction": true,
+        "direct_reads": true,
+        "engine": "axiom",
+        "engine_timing_instrumentation": false,
+        "expected_entry_bytes": 128,
+        "flush_slowdown_sets": 2,
+        "flush_sort_threads": 0,
+        "flush_stop_sets": 4,
+        "flush_threads": 8,
+        "fold_idle_ms": 3000,
+        "fold_l0_min_runs": 1,
+        "fold_min_runs": 2,
+        "fused_l0_promotion": false,
+        "k_general": 8,
+        "k_l0": 8,
+        "l0_full_speed_generations": 2,
+        "l0_max_generations": 4,
+        "malloc_trim_interval_ms": 1000,
+        "max_immutable_sets": 4,
+        "memtable_bytes": 637534208,
+        "memtable_shards": 32,
+        "merge_partitions": 2,
+        "resident_pipeline_bytes": 0,
+        "rolling_bottom": true,
+        "routing_fill_target": 0.785,
+        "routing_fpr_target": 0.05,
+        "routing_initial_bits": 24,
+        "routing_lookahead_bits": 8,
+        "routing_poll_ms": 100,
+        "size_tiered": true,
+        "storage_backend": "raw",
+        "storage_path": "/dev/nvme2n1",
+        "transaction_sync": true,
+        "wal": "on",
+        "wal_max_bytes": 65536,
+        "wal_max_entries": 1000,
+        "write_buffer_bytes": 11960320
+      },
+      "engine_timing_instrumentation": false,
+      "event": "config",
+      "expected_entry_bytes": 128,
+      "flush_slowdown_sets": 2,
+      "flush_sort_threads": 0,
+      "flush_stop_sets": 4,
+      "flush_threads": 8,
+      "fold_idle_ms": 3000,
+      "fold_l0_min_runs": 1,
+      "fold_min_runs": 2,
+      "fused_l0_promotion": false,
+      "initial_orders": 3000,
+      "isolation": "snapshot-with-tracked-point-write-conflicts",
+      "items": 100000,
+      "k_general": 8,
+      "k_l0": 8,
+      "l0_full_speed_generations": 2,
+      "l0_max_generations": 4,
+      "lines": 10,
+      "malloc_trim_interval_ms": 1000,
+      "max_immutable_sets": 4,
+      "memtable_bytes": 637534208,
+      "memtable_shards": 32,
+      "merge_partitions": 2,
+      "mixed_profile": {
+        "measurement_seconds": 1800,
+        "profile": "relational-mixed-v1",
+        "sample_seconds": 1,
+        "seed": 20261007,
+        "transaction_callers": 96,
+        "warmup_seconds": 600,
+        "weights": {
+          "delivery": 4,
+          "new-order": 45,
+          "order-status": 4,
+          "payment": 43,
+          "stock-level": 4
+        }
+      },
+      "phase_seconds": 1800,
+      "point_read_execution": "independent-point-and-update-batches-v2",
+      "profile": "validated-production-v1",
+      "public_api": true,
+      "queries": 10000,
+      "read_callers": 96,
+      "records": 999561142,
+      "resident_pipeline_bytes": 0,
+      "rolling_bottom": true,
+      "routing_fill_target": 0.785,
+      "routing_fpr_target": 0.05,
+      "routing_initial_bits": 24,
+      "routing_lookahead_bits": 8,
+      "routing_poll_ms": 100,
+      "secondary_index_entries": 57660000,
+      "size_tiered": true,
+      "stock_threshold": 20,
+      "stock_window": 20,
+      "storage_backend": "raw",
+      "storage_namespace": "axiom-durable-tx-v23.20261022",
+      "storage_path": "/dev/nvme2n1",
+      "table_rows": 941901142,
+      "target_records": 1000000000,
+      "tpc_c_compliant": false,
+      "transaction_callers": 96,
+      "transaction_sync": true,
+      "validation_keys": 10000,
+      "value_bytes": 128,
+      "wal": "on",
+      "wal_max_bytes": 65536,
+      "wal_max_entries": 1000,
+      "warehouses": 1922,
+      "workload": "continuous-mixed-transactions",
+      "write_buffer_bytes": 11960320,
+      "writers": 16
+    },
+    "plan": {
+      "state": "PREPARED",
+      "argv": [
+        "/mnt/ebs-archive/axiom-size-distance-v23-bin/axiom-relational-mixed",
+        "--db",
+        "/mnt/nvme1/axiom-snapshot-throughput.20261006.ide_rx2y/axiom/representative/db/axiom-durable-tx-v23.20261022",
+        "--profile",
+        "validated-production-v1",
+        "--profile-lock",
+        "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/snapshot_production_profile.json",
+        "--target-records",
+        "1000000000",
+        "--districts",
+        "10",
+        "--customers",
+        "3000",
+        "--items",
+        "100000",
+        "--orders",
+        "3000",
+        "--lines",
+        "10",
+        "--stock-window",
+        "20",
+        "--stock-threshold",
+        "20",
+        "--writers",
+        "16",
+        "--readers",
+        "96",
+        "--seconds",
+        "1800",
+        "--queries",
+        "10000",
+        "--value-bytes",
+        "128",
+        "--validation-keys",
+        "10000",
+        "--mixed-profile",
+        "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/relational_mixed_profile.json",
+        "--durability",
+        "sync"
+      ],
+      "environment": {
+        "AXIOM_EXACT_COHORT_CARRY": "1",
+        "AXIOM_FUSE_UPPER_COHORTS": "0",
+        "AXIOM_IO_SCHED_MODE": "pressure",
+        "AXIOM_OPTIONAL_COMPACTION_MODE": "paced",
+        "AXIOM_PACE_COALESCE": "1",
+        "AXIOM_PACE_COMPENSATE": "1",
+        "AXIOM_PHASE_TRACE": "1",
+        "AXIOM_PRETERMINAL_FOLD": "1",
+        "AXIOM_PUBLISHED_SORT_SMALL_LEAVES": "1",
+        "AXIOM_ROLLING_OVERSIZED_FOLD": "1",
+        "AXIOM_ROUTE_INNER_PARALLEL": "1",
+        "AXIOM_ROUTE_STREAMING": "1",
+        "AXIOM_RUNMETA_PRUNE_SYNC": "0",
+        "AXIOM_SCAN_DEFER_COVERED": "1",
+        "AXIOM_SCAN_IO_SCHED": "0",
+        "AXIOM_SCAN_MERGE_ADMISSION": "1",
+        "AXIOM_SCAN_PROGRESS": "1",
+        "AXIOM_TRLMAP_LAZY_SEGS": "1",
+        "AXIOM_TRLMAP_PARALLEL_REMOVE": "1",
+        "AXIOM_WAL_FSYNC_MS": "5",
+        "LC_ALL": "C",
+        "MALLOC_ARENA_MAX": "16",
+        "TZ": "UTC",
+        "TMPDIR": "/mnt/nvme1"
+      },
+      "source": "/home/ubuntu/axiom-pressure-service",
+      "binary_sha256": "72052124877f002d4ccca7bdb19724452f80c3505d50b4fa87812561cd38baf1",
+      "baseline": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22/summary.json",
+      "baseline_committed_s": 62981.87942179881,
+      "baseline_peak_rss_kib": 5297416,
+      "source_difference_caveat": "Only the qualified v23 incoming-size rule for mandatory resident growth with a free slot; same synchronous TX durability, full workload/profile and fresh-load lifecycle as v22.",
+      "preserve": "Original F root and original backup unchanged; create only a fresh v23 transaction child. Archive and retire that child after verified completion before the full5B matrix.",
+      "september_operations": {
+        "A": 1000000000,
+        "B": 1000000000,
+        "C": 500000000,
+        "D": 1000000000,
+        "E": 200000000,
+        "F": 1000000000
+      },
+      "next_order": [
+        "synchronous TX after accepted E",
+        "full5B A-F after accepted TX"
+      ]
+    },
+    "phases": {
+      "load": {
+        "caller_calls": [
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571
+        ],
+        "callers": 16,
+        "calls": 999561142,
+        "calls_s": 3249710.22589303,
+        "event": "phase",
+        "latency": {
+          "count": 999561142,
+          "max_us": 172302.452,
+          "mean_us": 4.480612867467791,
+          "p50_upper_us": 1.887,
+          "p95_upper_us": 3.903,
+          "p999_upper_us": 303.103,
+          "p99_upper_us": 12.287
+        },
+        "measurement": "aggregate-closed-loop",
+        "phase": "load",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1110553972736,
+        "process_write_bytes": 946116423680,
+        "records": 999561142,
+        "seconds": 307.584699102
+      },
+      "mixed-warmup": {
+        "attempts": 37704709,
+        "attempts_s": 62840.64328406364,
+        "begin_monotonic_ns": 3067736108061152,
+        "by_type": {
+          "delivery": {
+            "attempts": 1508543,
+            "attempts_s": 2514.216792965335,
+            "committed": 1501598,
+            "committed_s": 2502.6418921324494,
+            "conflicts": 6945,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 1508543,
+              "max_us": 82290.471,
+              "mean_us": 2292.0166037428166,
+              "p50_upper_us": 1802.239,
+              "p95_upper_us": 5898.239,
+              "p999_upper_us": 15204.351,
+              "p99_upper_us": 8912.895
+            },
+            "latency_committed": {
+              "count": 1501598,
+              "max_us": 82290.471,
+              "mean_us": 2295.385781225068,
+              "p50_upper_us": 1802.239,
+              "p95_upper_us": 5898.239,
+              "p999_upper_us": 15204.351,
+              "p99_upper_us": 8912.895
+            },
+            "payment_cents": 0,
+            "record_reads": 19611059,
+            "record_writes_attempted": 19611059,
+            "records_scanned": 1508543,
+            "seconds": 600.005140456,
+            "conflict_attempt_percent": 0.4603779938656041,
+            "conflicts_s": 11.57490083288594,
+            "extra_attempts_per_commit": 0.004625072755824133,
+            "retry_same_transaction_rate": null
+          },
+          "new-order": {
+            "attempts": 16965250,
+            "attempts_s": 28275.174421183325,
+            "committed": 16925739,
+            "committed_s": 28209.32331869115,
+            "conflicts": 39511,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 16965250,
+              "max_us": 97718.444,
+              "mean_us": 1500.2010990533001,
+              "p50_upper_us": 1179.647,
+              "p95_upper_us": 3997.695,
+              "p999_upper_us": 10485.759,
+              "p99_upper_us": 6684.671
+            },
+            "latency_committed": {
+              "count": 16925739,
+              "max_us": 97718.444,
+              "mean_us": 1501.8900884139239,
+              "p50_upper_us": 1179.647,
+              "p95_upper_us": 3997.695,
+              "p999_upper_us": 10485.759,
+              "p99_upper_us": 6684.671
+            },
+            "payment_cents": 0,
+            "record_reads": 373235500,
+            "record_writes_attempted": 407166000,
+            "records_scanned": 0,
+            "seconds": 600.005140456,
+            "conflict_attempt_percent": 0.2328937091996876,
+            "conflicts_s": 65.85110249217514,
+            "extra_attempts_per_commit": 0.002334373701496917,
+            "retry_same_transaction_rate": null
+          },
+          "order-status": {
+            "attempts": 1509675,
+            "attempts_s": 2516.103443468262,
+            "committed": 1509675,
+            "committed_s": 2516.103443468262,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 1509675,
+              "max_us": 72336.556,
+              "mean_us": 2126.8509442032228,
+              "p50_upper_us": 1736.703,
+              "p95_upper_us": 4980.735,
+              "p999_upper_us": 13631.487,
+              "p99_upper_us": 7471.103
+            },
+            "latency_committed": {
+              "count": 1509675,
+              "max_us": 72336.556,
+              "mean_us": 2126.8509442032228,
+              "p50_upper_us": 1736.703,
+              "p95_upper_us": 4980.735,
+              "p999_upper_us": 13631.487,
+              "p99_upper_us": 7471.103
+            },
+            "payment_cents": 0,
+            "record_reads": 18116100,
+            "record_writes_attempted": 0,
+            "records_scanned": 1509675,
+            "seconds": 600.005140456,
+            "conflict_attempt_percent": 0.0,
+            "conflicts_s": 0.0,
+            "extra_attempts_per_commit": 0.0,
+            "retry_same_transaction_rate": null
+          },
+          "payment": {
+            "attempts": 16211539,
+            "attempts_s": 27019.000183363987,
+            "committed": 16128629,
+            "committed_s": 26880.818033896085,
+            "conflicts": 82910,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 16211539,
+              "max_us": 70431.753,
+              "mean_us": 1132.207945524111,
+              "p50_upper_us": 819.199,
+              "p95_upper_us": 3276.799,
+              "p999_upper_us": 9437.183,
+              "p99_upper_us": 5898.239
+            },
+            "latency_committed": {
+              "count": 16128629,
+              "max_us": 70431.753,
+              "mean_us": 1135.6840403871277,
+              "p50_upper_us": 819.199,
+              "p95_upper_us": 3276.799,
+              "p999_upper_us": 9437.183,
+              "p99_upper_us": 5898.239
+            },
+            "payment_cents": 4031386401945,
+            "record_reads": 48634617,
+            "record_writes_attempted": 64846156,
+            "records_scanned": 0,
+            "seconds": 600.005140456,
+            "conflict_attempt_percent": 0.511425843036864,
+            "conflicts_s": 138.18214946790113,
+            "extra_attempts_per_commit": 0.005140548523994148,
+            "retry_same_transaction_rate": null
+          },
+          "stock-level": {
+            "attempts": 1509702,
+            "attempts_s": 2516.1484430827313,
+            "committed": 1509702,
+            "committed_s": 2516.1484430827313,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 1509702,
+              "max_us": 111034.888,
+              "mean_us": 4711.150331653532,
+              "p50_upper_us": 3932.159,
+              "p95_upper_us": 10485.759,
+              "p999_upper_us": 24641.535,
+              "p99_upper_us": 14942.207
+            },
+            "latency_committed": {
+              "count": 1509702,
+              "max_us": 111034.888,
+              "mean_us": 4711.150331653532,
+              "p50_upper_us": 3932.159,
+              "p95_upper_us": 10485.759,
+              "p999_upper_us": 24641.535,
+              "p99_upper_us": 14942.207
+            },
+            "payment_cents": 0,
+            "record_reads": 303450102,
+            "record_writes_attempted": 0,
+            "records_scanned": 301940400,
+            "seconds": 600.005140456,
+            "conflict_attempt_percent": 0.0,
+            "conflicts_s": 0.0,
+            "extra_attempts_per_commit": 0.0,
+            "retry_same_transaction_rate": null
+          }
+        },
+        "callers": 96,
+        "committed": 37575343,
+        "committed_s": 62625.03513127068,
+        "conflicts": 129366,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3068336113201608,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 37704709,
+          "max_us": 111034.888,
+          "mean_us": 1527.3161859261663,
+          "p50_upper_us": 1081.343,
+          "p95_upper_us": 4325.375,
+          "p999_upper_us": 13893.631,
+          "p99_upper_us": 7340.031
+        },
+        "latency_committed": {
+          "count": 37575343,
+          "max_us": 111034.888,
+          "mean_us": 1530.4626671620802,
+          "p50_upper_us": 1081.343,
+          "p95_upper_us": 4325.375,
+          "p999_upper_us": 13893.631,
+          "p99_upper_us": 7340.031
+        },
+        "measurement": "aggregate-closed-loop",
+        "payment_cents": 4031386401945,
+        "phase": "mixed-warmup",
+        "record_reads": 763047378,
+        "record_writes_attempted": 491623215,
+        "records_scanned": 304958618,
+        "seconds": 600.005140456,
+        "conflict_attempt_percent": 0.3431030325681601,
+        "conflicts_s": 215.6081527929622,
+        "extra_attempts_per_commit": 0.003442842823816683,
+        "retry_same_transaction_rate": null
+      },
+      "mixed-measurement": {
+        "attempts": 112660576,
+        "attempts_s": 62589.078710942,
+        "begin_monotonic_ns": 3068336108061152,
+        "by_type": {
+          "delivery": {
+            "attempts": 4503273,
+            "attempts_s": 2501.813129855291,
+            "committed": 4477958,
+            "committed_s": 2487.749270217582,
+            "conflicts": 25315,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 4503273,
+              "max_us": 92345.874,
+              "mean_us": 2618.4974429853573,
+              "p50_upper_us": 2097.151,
+              "p95_upper_us": 6815.743,
+              "p999_upper_us": 18874.367,
+              "p99_upper_us": 10747.903
+            },
+            "latency_committed": {
+              "count": 4477958,
+              "max_us": 92345.874,
+              "mean_us": 2622.403232718127,
+              "p50_upper_us": 2162.687,
+              "p95_upper_us": 6815.743,
+              "p999_upper_us": 18874.367,
+              "p99_upper_us": 10747.903
+            },
+            "payment_cents": 0,
+            "record_reads": 58542549,
+            "record_writes_attempted": 58542549,
+            "records_scanned": 4503273,
+            "seconds": 1800.003743789,
+            "conflict_attempt_percent": 0.562146687531491,
+            "conflicts_s": 14.063859637709438,
+            "extra_attempts_per_commit": 0.005653246412762325,
+            "retry_same_transaction_rate": null
+          },
+          "new-order": {
+            "attempts": 50699620,
+            "attempts_s": 28166.39697275158,
+            "committed": 50588118,
+            "committed_s": 28104.45154603525,
+            "conflicts": 111502,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 50699620,
+              "max_us": 88674.696,
+              "mean_us": 1500.1404046633486,
+              "p50_upper_us": 1212.415,
+              "p95_upper_us": 3866.623,
+              "p999_upper_us": 11272.191,
+              "p99_upper_us": 6815.743
+            },
+            "latency_committed": {
+              "count": 50588118,
+              "max_us": 88674.696,
+              "mean_us": 1501.7747468616049,
+              "p50_upper_us": 1212.415,
+              "p95_upper_us": 3866.623,
+              "p999_upper_us": 11272.191,
+              "p99_upper_us": 6815.743
+            },
+            "payment_cents": 0,
+            "record_reads": 1115391640,
+            "record_writes_attempted": 1216790880,
+            "records_scanned": 0,
+            "seconds": 1800.003743789,
+            "conflict_attempt_percent": 0.2199266976754461,
+            "conflicts_s": 61.945426716329365,
+            "extra_attempts_per_commit": 0.0022041144127955548,
+            "retry_same_transaction_rate": null
+          },
+          "order-status": {
+            "attempts": 4507766,
+            "attempts_s": 2504.3092357747946,
+            "committed": 4507766,
+            "committed_s": 2504.3092357747946,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 4507766,
+              "max_us": 72841.38,
+              "mean_us": 2124.6271019351934,
+              "p50_upper_us": 1802.239,
+              "p95_upper_us": 4718.591,
+              "p999_upper_us": 14155.775,
+              "p99_upper_us": 7864.319
+            },
+            "latency_committed": {
+              "count": 4507766,
+              "max_us": 72841.38,
+              "mean_us": 2124.6271019351934,
+              "p50_upper_us": 1802.239,
+              "p95_upper_us": 4718.591,
+              "p999_upper_us": 14155.775,
+              "p99_upper_us": 7864.319
+            },
+            "payment_cents": 0,
+            "record_reads": 54093192,
+            "record_writes_attempted": 0,
+            "records_scanned": 4507766,
+            "seconds": 1800.003743789,
+            "conflict_attempt_percent": 0.0,
+            "conflicts_s": 0.0,
+            "extra_attempts_per_commit": 0.0,
+            "retry_same_transaction_rate": null
+          },
+          "payment": {
+            "attempts": 48443653,
+            "attempts_s": 26913.08457949444,
+            "committed": 48202525,
+            "committed_s": 26779.12485811496,
+            "conflicts": 241128,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 48443653,
+              "max_us": 72362.717,
+              "mean_us": 1104.940504089607,
+              "p50_upper_us": 835.583,
+              "p95_upper_us": 3080.191,
+              "p999_upper_us": 9961.471,
+              "p99_upper_us": 6029.311
+            },
+            "latency_committed": {
+              "count": 48202525,
+              "max_us": 72362.717,
+              "mean_us": 1108.1882807366626,
+              "p50_upper_us": 835.583,
+              "p95_upper_us": 3080.191,
+              "p999_upper_us": 9961.471,
+              "p99_upper_us": 6029.311
+            },
+            "payment_cents": 12051016900252,
+            "record_reads": 145330959,
+            "record_writes_attempted": 193774612,
+            "records_scanned": 0,
+            "seconds": 1800.003743789,
+            "conflict_attempt_percent": 0.49774941621351304,
+            "conflicts_s": 133.95972137948257,
+            "extra_attempts_per_commit": 0.00500239354681109,
+            "retry_same_transaction_rate": null
+          },
+          "stock-level": {
+            "attempts": 4506264,
+            "attempts_s": 2503.474793065893,
+            "committed": 4506264,
+            "committed_s": 2503.474793065893,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 4506264,
+              "max_us": 131192.509,
+              "mean_us": 4839.460705251401,
+              "p50_upper_us": 4128.767,
+              "p95_upper_us": 10747.903,
+              "p999_upper_us": 26214.399,
+              "p99_upper_us": 16515.071
+            },
+            "latency_committed": {
+              "count": 4506264,
+              "max_us": 131192.509,
+              "mean_us": 4839.460705251401,
+              "p50_upper_us": 4128.767,
+              "p95_upper_us": 10747.903,
+              "p999_upper_us": 26214.399,
+              "p99_upper_us": 16515.071
+            },
+            "payment_cents": 0,
+            "record_reads": 905759064,
+            "record_writes_attempted": 0,
+            "records_scanned": 901252800,
+            "seconds": 1800.003743789,
+            "conflict_attempt_percent": 0.0,
+            "conflicts_s": 0.0,
+            "extra_attempts_per_commit": 0.0,
+            "retry_same_transaction_rate": null
+          }
+        },
+        "callers": 96,
+        "committed": 112282631,
+        "committed_s": 62379.10970320848,
+        "conflicts": 377945,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3070136111804941,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 112660576,
+          "max_us": 131192.509,
+          "mean_us": 1533.4638536969312,
+          "p50_upper_us": 1114.111,
+          "p95_upper_us": 4456.447,
+          "p999_upper_us": 15204.351,
+          "p99_upper_us": 7471.103
+        },
+        "latency_committed": {
+          "count": 112282631,
+          "max_us": 131192.509,
+          "mean_us": 1536.4589409560415,
+          "p50_upper_us": 1114.111,
+          "p95_upper_us": 4456.447,
+          "p999_upper_us": 15204.351,
+          "p99_upper_us": 7471.103
+        },
+        "measurement": "aggregate-closed-loop",
+        "payment_cents": 12051016900252,
+        "phase": "mixed-measurement",
+        "record_reads": 2279117404,
+        "record_writes_attempted": 1469108041,
+        "records_scanned": 910263839,
+        "seconds": 1800.003743789,
+        "conflict_attempt_percent": 0.33547227736524265,
+        "conflicts_s": 209.96900773352138,
+        "extra_attempts_per_commit": 0.0033660148202263596,
+        "retry_same_transaction_rate": null
+      }
+    },
+    "maintenance": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 35172352,
+        "process_write_bytes": 3969024,
+        "seconds": 0.045980882
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1110553972736,
+        "process_write_bytes": 946196582400,
+        "seconds": 0.204047932
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 7617433698304,
+        "process_write_bytes": 3514804301824,
+        "seconds": 0.721135264
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 7647147941888,
+        "process_write_bytes": 3514810355712,
+        "seconds": 72.625747393
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 7700336885760,
+        "process_write_bytes": 3542542647296,
+        "seconds": 0.690379188
+      }
+    ],
+    "validations": [
+      {
+        "event": "validation",
+        "mode": "sampled",
+        "point_checks": 10000,
+        "scanned_records": 0,
+        "seconds": 1.137023768,
+        "stage": "loaded",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 67513857,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16082403302197,
+        "relation_samples": 10000,
+        "seconds": 11.719637614,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 67513857,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16082403302197,
+        "relation_samples": 10000,
+        "seconds": 13.014378593,
+        "stage": "reopened",
+        "status": "PASS"
+      }
+    ],
+    "completion": {
+      "delivered_orders": 5979556,
+      "event": "complete",
+      "new_orders": 67513857,
+      "payment_cents": 16082403302197,
+      "payments": 64331154,
+      "peak_rss_kib": 5177920,
+      "status": "PASS"
+    },
+    "peak_rss_kib": 5177920,
+    "acceptance": {
+      "state": "ACCEPTED",
+      "utc": "2026-10-22T13:07:19.936849+00:00",
+      "scope": "Synchronous TX performance/correctness check after accepted A and E; full5B A-F still pending.",
+      "committed_s": 62379.10970320848,
+      "peak_rss_kib": 5177920,
+      "basis": [
+        "Completed 1800-second measurement is 0.957% below v22 with peak RSS 2.256% lower.",
+        "Mean commit latency +0.969%, p95 unchanged, p99 +1.786%, p99.9 -1.695%; no substantial transaction regression demonstrated.",
+        "Native/model/reopen validation PASS, native exit0, archive hash verified; only current child retired, retained root unchanged, permissions restored."
+      ],
+      "caveat": "Independent runs; no statistical equivalence claim. TX load307.585s versus275.189s, 32.396s longer; load improvement is not claimed.",
+      "next": "Execute full fresh5B A,B,C,D,E,F serially, preserving recorded September configuration with authorized pressure/FPR differences.",
+      "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23-tx-assessment.json",
+      "archive": {
+        "state": "VERIFIED",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v23-completed.tar.gz",
+        "sha256": "3df4497ceb33bb0947859f9d5e4d8c1beb9e1fb0b1dfcc8ba14827426fa494c8",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23"
+      }
+    },
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v23-completed.tar.gz",
+      "sha256": "3df4497ceb33bb0947859f9d5e4d8c1beb9e1fb0b1dfcc8ba14827426fa494c8",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23"
+    },
+    "resource_coverage": {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/resources.jsonl",
+      "file_size_bytes": 95419220,
+      "parsed_rows": 2808,
+      "invalid_rows": []
+    },
+    "diagnostic_coverage": {
+      "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/diagnostic.jsonl",
+      "file_size_bytes": 3318074,
+      "tail_limit_bytes": null,
+      "parsed_rows": 2475,
+      "invalid_rows": []
+    },
+    "resource_windows": {
+      "warmup": {
+        "state": "SAMPLED",
+        "samples": 600,
+        "seconds": 599.000024859,
+        "begin_monotonic_ns": 3067736980229054,
+        "end_monotonic_ns": 3068335980253913,
+        "requested_begin_monotonic_ns": 3067736108061152,
+        "requested_end_monotonic_ns": 3068336113201608,
+        "excluded_begin_seconds": 0.872167902,
+        "excluded_end_seconds": 0.132947695,
+        "sample_gaps_over_2_5s": [],
+        "process_cpu_seconds": 12971.7,
+        "process_cpu_cores": 21.655591755698907,
+        "sampled_peak_rss_kib": 3230356,
+        "hwm_at_last_sample_kib": 3247664,
+        "process_io_delta": {
+          "read_bytes": 1710849572864,
+          "write_bytes": 725958041600,
+          "cancelled_write_bytes": 0
+        },
+        "device": {
+          "counts_valid": true,
+          "time_counters_valid": false,
+          "counter_issues": [
+            {
+              "utc": "2026-10-22T08:22:29Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1227168693
+            },
+            {
+              "utc": "2026-10-22T08:23:18Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1227111493
+            },
+            {
+              "utc": "2026-10-22T08:23:28Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1227130166
+            },
+            {
+              "utc": "2026-10-22T08:23:28Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1227129591
+            },
+            {
+              "utc": "2026-10-22T08:25:32Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226982224
+            },
+            {
+              "utc": "2026-10-22T08:26:23Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226953686
+            },
+            {
+              "utc": "2026-10-22T08:26:23Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226953035
+            },
+            {
+              "utc": "2026-10-22T08:26:47Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226925077
+            },
+            {
+              "utc": "2026-10-22T08:27:12Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226896372
+            },
+            {
+              "utc": "2026-10-22T08:27:12Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226895555
+            },
+            {
+              "utc": "2026-10-22T08:27:25Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226882231
+            },
+            {
+              "utc": "2026-10-22T08:27:31Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226873565
+            },
+            {
+              "utc": "2026-10-22T08:28:20Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226819538
+            },
+            {
+              "utc": "2026-10-22T08:28:20Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226816762
+            },
+            {
+              "utc": "2026-10-22T08:28:35Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226807551
+            },
+            {
+              "utc": "2026-10-22T08:29:00Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226777869
+            },
+            {
+              "utc": "2026-10-22T08:29:00Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226776924
+            },
+            {
+              "utc": "2026-10-22T08:29:15Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226704086
+            },
+            {
+              "utc": "2026-10-22T08:31:34Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226624856
+            },
+            {
+              "utc": "2026-10-22T08:31:34Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226624048
+            },
+            {
+              "utc": "2026-10-22T08:31:43Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226618243
+            }
+          ],
+          "inflight_sample_mean": 49.571666666666665,
+          "inflight_sample_max": 301,
+          "read_bytes": 1180728807424,
+          "write_bytes": 725949415424,
+          "read_MB_s": 1971.1665416072972,
+          "write_MB_s": 1211.9355347186888,
+          "read_completed_requests": 136997652,
+          "write_completed_requests": 11066855,
+          "read_merged_requests": 6352524,
+          "write_merged_requests": 0,
+          "read_requests_s": 228710.59484888703,
+          "write_requests_s": 18475.550151446245,
+          "read_request_mean_ms": null,
+          "write_request_mean_ms": null,
+          "weighted_inflight_mean": null,
+          "io_busy_fraction": null
+        },
+        "thread_cpu_and_runqueue_seconds": {
+          "axiom-cache": {
+            "cpu_seconds": 0.15,
+            "runnable_wait_seconds": 0.100578411
+          },
+          "axiom-cmp-io": {
+            "cpu_seconds": 25.48999999999998,
+            "runnable_wait_seconds": 14.937510872999999
+          },
+          "axiom-cmpct": {
+            "cpu_seconds": 6.989999999999937,
+            "runnable_wait_seconds": 2.9315131240000003
+          },
+          "axiom-flsort": {
+            "cpu_seconds": 233.38000000000187,
+            "runnable_wait_seconds": 4.438748678999988
+          },
+          "axiom-flush": {
+            "cpu_seconds": 53.00999999999985,
+            "runnable_wait_seconds": 15.566519142999983
+          },
+          "axiom-lvload": {
+            "cpu_seconds": 1.9200000000000008,
+            "runnable_wait_seconds": 1.2579621120000002
+          },
+          "axiom-mtprep": {
+            "cpu_seconds": 5.409999999999954,
+            "runnable_wait_seconds": 0.11725110499999988
+          },
+          "axiom-part": {
+            "cpu_seconds": 1140.009999999987,
+            "runnable_wait_seconds": 66.76433053500006
+          },
+          "axiom-pgwr": {
+            "cpu_seconds": 27.20000000000139,
+            "runnable_wait_seconds": 108.20013615199991
+          },
+          "axiom-relationa": {
+            "cpu_seconds": 10253.179999995009,
+            "runnable_wait_seconds": 5659.496570090043
+          },
+          "axiom-route": {
+            "cpu_seconds": 734.4599999999501,
+            "runnable_wait_seconds": 110.74541953499998
+          },
+          "axiom-smooth": {
+            "cpu_seconds": 0.04,
+            "runnable_wait_seconds": 0.025026239000000002
+          },
+          "axiom-wal": {
+            "cpu_seconds": 158.40999999999966,
+            "runnable_wait_seconds": 111.18606680299996
+          },
+          "axiom-walret": {
+            "cpu_seconds": 0.08,
+            "runnable_wait_seconds": 0.03533553800000002
+          },
+          "axiom-walsync": {
+            "cpu_seconds": 182.8299999999998,
+            "runnable_wait_seconds": 67.753071907
+          },
+          "axiom-walwrite": {
+            "cpu_seconds": 50.47000000000127,
+            "runnable_wait_seconds": 84.66610337200014
+          },
+          "iou-wrk-1654609": {
+            "cpu_seconds": 25.800000000000182,
+            "runnable_wait_seconds": 8.235685034000001
+          },
+          "iou-wrk-1663295": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.004763394999999998
+          },
+          "iou-wrk-1663302": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0005150609999999999
+          },
+          "iou-wrk-1663305": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0032806460000000008
+          },
+          "iou-wrk-1663307": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.003933855000000001
+          },
+          "iou-wrk-1663310": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00040888199999999995
+          },
+          "iou-wrk-1663332": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000468235
+          },
+          "iou-wrk-1663333": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0008732870000000002
+          },
+          "iou-wrk-1663334": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.006474789000000001
+          },
+          "iou-wrk-1663340": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.003284322
+          },
+          "iou-wrk-1663343": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.001178442
+          },
+          "iou-wrk-1663345": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.005421774
+          },
+          "iou-wrk-1663346": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 7.2801e-05
+          },
+          "iou-wrk-1663349": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.004123529
+          },
+          "iou-wrk-1663354": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 6.4664e-05
+          },
+          "iou-wrk-1663357": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.001918295
+          },
+          "iou-wrk-1663359": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 5.7284e-05
+          },
+          "iou-wrk-1663363": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.001446601
+          },
+          "iou-wrk-1663367": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.000376857
+          },
+          "iou-wrk-1663371": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.004957914000000001
+          },
+          "iou-wrk-1663373": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "iou-wrk-1663378": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0021711080000000006
+          },
+          "iou-wrk-1663380": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0015622559999999997
+          },
+          "iou-wrk-1663382": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0013332279999999999
+          },
+          "iou-wrk-1663384": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.005402163999999998
+          }
+        },
+        "thread_coverage": "Adjacent samples with the same TID and comm; creation/exit tails are missed. Process CPU is authoritative."
+      },
+      "measurement": {
+        "state": "SAMPLED",
+        "samples": 1800,
+        "seconds": 1798.999858381,
+        "begin_monotonic_ns": 3068336980383659,
+        "end_monotonic_ns": 3070135980242040,
+        "requested_begin_monotonic_ns": 3068336108061152,
+        "requested_end_monotonic_ns": 3070136111804941,
+        "excluded_begin_seconds": 0.872322507,
+        "excluded_end_seconds": 0.131562901,
+        "sample_gaps_over_2_5s": [],
+        "process_cpu_seconds": 39487.01,
+        "process_cpu_cores": 21.949423628935758,
+        "sampled_peak_rss_kib": 4753404,
+        "hwm_at_last_sample_kib": 4770536,
+        "process_io_delta": {
+          "read_bytes": 4755429249024,
+          "write_bytes": 1823298560000,
+          "cancelled_write_bytes": 0
+        },
+        "device": {
+          "counts_valid": true,
+          "time_counters_valid": false,
+          "counter_issues": [
+            {
+              "utc": "2026-10-22T08:32:26Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226574592
+            },
+            {
+              "utc": "2026-10-22T08:33:09Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226533831
+            },
+            {
+              "utc": "2026-10-22T08:33:09Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226532926
+            },
+            {
+              "utc": "2026-10-22T08:33:23Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226523345
+            },
+            {
+              "utc": "2026-10-22T08:35:29Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226383369
+            },
+            {
+              "utc": "2026-10-22T08:35:29Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226382490
+            },
+            {
+              "utc": "2026-10-22T08:35:57Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226399373
+            },
+            {
+              "utc": "2026-10-22T08:36:29Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226342055
+            },
+            {
+              "utc": "2026-10-22T08:36:29Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226341354
+            },
+            {
+              "utc": "2026-10-22T08:36:36Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226332241
+            },
+            {
+              "utc": "2026-10-22T08:36:55Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226314057
+            },
+            {
+              "utc": "2026-10-22T08:37:27Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226262262
+            },
+            {
+              "utc": "2026-10-22T08:37:27Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226245849
+            },
+            {
+              "utc": "2026-10-22T08:37:30Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226280181
+            },
+            {
+              "utc": "2026-10-22T08:37:48Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226261026
+            },
+            {
+              "utc": "2026-10-22T08:37:48Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226260217
+            },
+            {
+              "utc": "2026-10-22T08:38:13Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226230934
+            },
+            {
+              "utc": "2026-10-22T08:40:33Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226077370
+            },
+            {
+              "utc": "2026-10-22T08:40:33Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1226068727
+            },
+            {
+              "utc": "2026-10-22T08:40:50Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1226068046
+            },
+            {
+              "utc": "2026-10-22T08:42:10Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225983658
+            },
+            {
+              "utc": "2026-10-22T08:43:12Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225941821
+            },
+            {
+              "utc": "2026-10-22T08:43:12Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225941044
+            },
+            {
+              "utc": "2026-10-22T08:43:30Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225922181
+            },
+            {
+              "utc": "2026-10-22T08:43:45Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225904717
+            },
+            {
+              "utc": "2026-10-22T08:43:45Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225904078
+            },
+            {
+              "utc": "2026-10-22T08:44:40Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225830750
+            },
+            {
+              "utc": "2026-10-22T08:46:30Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225735653
+            },
+            {
+              "utc": "2026-10-22T08:46:30Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225727345
+            },
+            {
+              "utc": "2026-10-22T08:46:40Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225733910
+            },
+            {
+              "utc": "2026-10-22T08:48:25Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225618622
+            },
+            {
+              "utc": "2026-10-22T08:48:27Z",
+              "issue": "device time counter decreased",
+              "index": 7,
+              "delta": -1225650404
+            },
+            {
+              "utc": "2026-10-22T08:48:27Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225603741
+            },
+            {
+              "utc": "2026-10-22T08:49:30Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225562155
+            },
+            {
+              "utc": "2026-10-22T08:49:31Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225556286
+            },
+            {
+              "utc": "2026-10-22T08:49:31Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225555540
+            },
+            {
+              "utc": "2026-10-22T08:49:37Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225550723
+            },
+            {
+              "utc": "2026-10-22T08:49:37Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225549916
+            },
+            {
+              "utc": "2026-10-22T08:50:34Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225485760
+            },
+            {
+              "utc": "2026-10-22T08:52:29Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225384471
+            },
+            {
+              "utc": "2026-10-22T08:52:49Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225364277
+            },
+            {
+              "utc": "2026-10-22T08:52:49Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225363467
+            },
+            {
+              "utc": "2026-10-22T08:53:46Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225302365
+            },
+            {
+              "utc": "2026-10-22T08:54:48Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225239390
+            },
+            {
+              "utc": "2026-10-22T08:54:56Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225225968
+            },
+            {
+              "utc": "2026-10-22T08:54:56Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225225283
+            },
+            {
+              "utc": "2026-10-22T08:55:07Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225219136
+            },
+            {
+              "utc": "2026-10-22T08:55:07Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225218109
+            },
+            {
+              "utc": "2026-10-22T08:55:23Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225195556
+            },
+            {
+              "utc": "2026-10-22T08:55:45Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225178094
+            },
+            {
+              "utc": "2026-10-22T08:55:54Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225162970
+            },
+            {
+              "utc": "2026-10-22T08:55:54Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225162252
+            },
+            {
+              "utc": "2026-10-22T08:57:03Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225085798
+            },
+            {
+              "utc": "2026-10-22T08:57:44Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225047924
+            },
+            {
+              "utc": "2026-10-22T08:58:26Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225014674
+            },
+            {
+              "utc": "2026-10-22T08:58:26Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225013867
+            },
+            {
+              "utc": "2026-10-22T08:58:28Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1225008911
+            },
+            {
+              "utc": "2026-10-22T08:58:28Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1225008059
+            },
+            {
+              "utc": "2026-10-22T09:00:13Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1224898112
+            },
+            {
+              "utc": "2026-10-22T09:01:21Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1224838057
+            },
+            {
+              "utc": "2026-10-22T09:01:44Z",
+              "issue": "device time counter decreased",
+              "index": 3,
+              "delta": -1224827011
+            },
+            {
+              "utc": "2026-10-22T09:01:44Z",
+              "issue": "device time counter decreased",
+              "index": 10,
+              "delta": -1224826331
+            }
+          ],
+          "inflight_sample_mean": 50.260555555555555,
+          "inflight_sample_max": 357,
+          "read_bytes": 3460670795776,
+          "write_bytes": 1823271534592,
+          "read_MB_s": 1923.663739968502,
+          "write_MB_s": 1013.4917610459643,
+          "read_completed_requests": 459020579,
+          "write_completed_requests": 30729722,
+          "read_merged_requests": 20914074,
+          "write_merged_requests": 0,
+          "read_requests_s": 255153.20463287475,
+          "write_requests_s": 17081.558876638846,
+          "read_request_mean_ms": null,
+          "write_request_mean_ms": null,
+          "weighted_inflight_mean": null,
+          "io_busy_fraction": null
+        },
+        "thread_cpu_and_runqueue_seconds": {
+          "axiom-cache": {
+            "cpu_seconds": 0.46000000000000024,
+            "runnable_wait_seconds": 0.2963736149999999
+          },
+          "axiom-cmp-io": {
+            "cpu_seconds": 66.61000000000011,
+            "runnable_wait_seconds": 34.05709450899999
+          },
+          "axiom-cmpct": {
+            "cpu_seconds": 51.57999999999982,
+            "runnable_wait_seconds": 8.379391316000014
+          },
+          "axiom-flsort": {
+            "cpu_seconds": 700.9699999999318,
+            "runnable_wait_seconds": 15.169095690999965
+          },
+          "axiom-flush": {
+            "cpu_seconds": 162.75000000000148,
+            "runnable_wait_seconds": 44.39933149200001
+          },
+          "axiom-lvload": {
+            "cpu_seconds": 5.519999999999972,
+            "runnable_wait_seconds": 1.7511769630000036
+          },
+          "axiom-mtprep": {
+            "cpu_seconds": 16.489999999999764,
+            "runnable_wait_seconds": 0.29945458700000005
+          },
+          "axiom-part": {
+            "cpu_seconds": 2765.0500000000293,
+            "runnable_wait_seconds": 140.31618732400023
+          },
+          "axiom-pgwr": {
+            "cpu_seconds": 81.37000000000464,
+            "runnable_wait_seconds": 325.6968459649994
+          },
+          "axiom-relationa": {
+            "cpu_seconds": 32340.860000007193,
+            "runnable_wait_seconds": 17078.724501860062
+          },
+          "axiom-route": {
+            "cpu_seconds": 1797.9299999997038,
+            "runnable_wait_seconds": 289.6021491390022
+          },
+          "axiom-smooth": {
+            "cpu_seconds": 0.12999999999999998,
+            "runnable_wait_seconds": 0.10008407400000002
+          },
+          "axiom-wal": {
+            "cpu_seconds": 480.8399999999981,
+            "runnable_wait_seconds": 334.35280407399995
+          },
+          "axiom-walret": {
+            "cpu_seconds": 0.24000000000000007,
+            "runnable_wait_seconds": 0.14881632699999994
+          },
+          "axiom-walsync": {
+            "cpu_seconds": 557.0699999999983,
+            "runnable_wait_seconds": 202.54733582699987
+          },
+          "axiom-walwrite": {
+            "cpu_seconds": 154.17000000000556,
+            "runnable_wait_seconds": 259.248518611
+          },
+          "iou-wrk-1654609": {
+            "cpu_seconds": 62.920000000000094,
+            "runnable_wait_seconds": 20.117938587999994
+          },
+          "iou-wrk-1663293": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0011436340000000004
+          },
+          "iou-wrk-1663294": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.017073179
+          },
+          "iou-wrk-1663295": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014595207999999997
+          },
+          "iou-wrk-1663296": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0028237859999999987
+          },
+          "iou-wrk-1663299": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.010585572000000003
+          },
+          "iou-wrk-1663301": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.00409137
+          },
+          "iou-wrk-1663302": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014554276999999984
+          },
+          "iou-wrk-1663303": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0018152030000000003
+          },
+          "iou-wrk-1663305": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014772619999999997
+          },
+          "iou-wrk-1663306": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.022560801000000012
+          },
+          "iou-wrk-1663307": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.016162178
+          },
+          "iou-wrk-1663308": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014092272000000006
+          },
+          "iou-wrk-1663310": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.020604437999999996
+          },
+          "iou-wrk-1663311": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.006445508000000001
+          },
+          "iou-wrk-1663313": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.012363526000000005
+          },
+          "iou-wrk-1663314": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0075492979999999986
+          },
+          "iou-wrk-1663316": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.005158585000000001
+          },
+          "iou-wrk-1663317": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.013233683000000003
+          },
+          "iou-wrk-1663318": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.013610115999999998
+          },
+          "iou-wrk-1663320": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.011403784000000002
+          },
+          "iou-wrk-1663322": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.001554321
+          },
+          "iou-wrk-1663326": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.013876411999999998
+          },
+          "iou-wrk-1663327": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.012072604000000004
+          },
+          "iou-wrk-1663329": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.01442429
+          },
+          "iou-wrk-1663330": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.010839427999999995
+          },
+          "iou-wrk-1663332": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014813736999999999
+          },
+          "iou-wrk-1663333": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.01906829400000001
+          },
+          "iou-wrk-1663334": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.019745506000000017
+          },
+          "iou-wrk-1663335": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0019115569999999995
+          },
+          "iou-wrk-1663337": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0022183929999999995
+          },
+          "iou-wrk-1663338": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.02294485799999999
+          },
+          "iou-wrk-1663339": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.012873972000000004
+          },
+          "iou-wrk-1663340": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014264828000000004
+          },
+          "iou-wrk-1663343": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.011031010999999992
+          },
+          "iou-wrk-1663344": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.003783872
+          },
+          "iou-wrk-1663345": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014708591000000009
+          },
+          "iou-wrk-1663346": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.018061160999999992
+          },
+          "iou-wrk-1663347": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.013941510999999995
+          },
+          "iou-wrk-1663348": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.010489114000000004
+          },
+          "iou-wrk-1663349": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.017498251999999985
+          },
+          "iou-wrk-1663350": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014865387999999997
+          },
+          "iou-wrk-1663354": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014521937999999991
+          },
+          "iou-wrk-1663355": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.004729566
+          },
+          "iou-wrk-1663356": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.013354699999999994
+          },
+          "iou-wrk-1663357": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.012270629999999996
+          },
+          "iou-wrk-1663359": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.010229285999999999
+          },
+          "iou-wrk-1663361": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.003285301999999999
+          },
+          "iou-wrk-1663362": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.016606820000000005
+          },
+          "iou-wrk-1663363": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.020084342
+          },
+          "iou-wrk-1663364": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.007370600000000002
+          },
+          "iou-wrk-1663366": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.016296066000000005
+          },
+          "iou-wrk-1663367": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.012896833999999992
+          },
+          "iou-wrk-1663368": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.01321141300000001
+          },
+          "iou-wrk-1663369": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.01493737800000001
+          },
+          "iou-wrk-1663370": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.002687255
+          },
+          "iou-wrk-1663371": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.015248755000000008
+          },
+          "iou-wrk-1663372": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.01161401
+          },
+          "iou-wrk-1663373": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.016697066999999996
+          },
+          "iou-wrk-1663375": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.016780002
+          },
+          "iou-wrk-1663377": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.012720148
+          },
+          "iou-wrk-1663378": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.020834516
+          },
+          "iou-wrk-1663380": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.01569982299999999
+          },
+          "iou-wrk-1663381": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.01639670500000001
+          },
+          "iou-wrk-1663382": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.014715527000000003
+          },
+          "iou-wrk-1663383": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.016088512000000003
+          },
+          "iou-wrk-1663384": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.012960689999999997
+          },
+          "iou-wrk-1663385": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0048522919999999985
+          }
+        },
+        "thread_coverage": "Adjacent samples with the same TID and comm; creation/exit tails are missed. Process CPU is authoritative."
+      },
+      "pre_mixed_including_load_and_loaded_validation": {
+        "state": "SAMPLED",
+        "samples": 310,
+        "seconds": 309.000427359,
+        "begin_monotonic_ns": 3067426979906900,
+        "end_monotonic_ns": 3067735980334259,
+        "requested_begin_monotonic_ns": 3067426979906900,
+        "requested_end_monotonic_ns": 3067736108061152,
+        "excluded_begin_seconds": 0.0,
+        "excluded_end_seconds": 0.127726893,
+        "sample_gaps_over_2_5s": [],
+        "process_cpu_seconds": 5794.53,
+        "process_cpu_cores": 18.752498336411207,
+        "sampled_peak_rss_kib": 2361452,
+        "hwm_at_last_sample_kib": 2597504,
+        "process_io_delta": {
+          "read_bytes": 1112538963968,
+          "write_bytes": 947150376960,
+          "cancelled_write_bytes": 0
+        },
+        "device": {
+          "counts_valid": true,
+          "time_counters_valid": true,
+          "counter_issues": [],
+          "inflight_sample_mean": 21.670967741935485,
+          "inflight_sample_max": 305,
+          "read_bytes": 578626886656,
+          "write_bytes": 947136344064,
+          "read_MB_s": 1872.5763313710409,
+          "write_MB_s": 3065.1619227814426,
+          "read_completed_requests": 5028188,
+          "write_completed_requests": 10657607,
+          "read_merged_requests": 0,
+          "write_merged_requests": 0,
+          "read_requests_s": 16272.43056903024,
+          "write_requests_s": 34490.589838627886,
+          "read_request_mean_ms": 0.7375758424307126,
+          "write_request_mean_ms": 0.3403427242156706,
+          "weighted_inflight_mean": 23.740772990831697,
+          "io_busy_fraction": 0.8472188929882883
+        },
+        "thread_cpu_and_runqueue_seconds": {
+          "axiom-cache": {
+            "cpu_seconds": 0.02,
+            "runnable_wait_seconds": 0.14299135100000004
+          },
+          "axiom-cmp-io": {
+            "cpu_seconds": 28.08999999999998,
+            "runnable_wait_seconds": 20.262906452000006
+          },
+          "axiom-cmpct": {
+            "cpu_seconds": 6.909999999999967,
+            "runnable_wait_seconds": 2.175742452000002
+          },
+          "axiom-flsort": {
+            "cpu_seconds": 384.8600000000006,
+            "runnable_wait_seconds": 20.372575483000002
+          },
+          "axiom-flush": {
+            "cpu_seconds": 135.35000000000056,
+            "runnable_wait_seconds": 25.917632707000003
+          },
+          "axiom-lvload": {
+            "cpu_seconds": 2.3499999999999996,
+            "runnable_wait_seconds": 0.8204959409999999
+          },
+          "axiom-mtprep": {
+            "cpu_seconds": 7.479999999999993,
+            "runnable_wait_seconds": 0.34532370099999987
+          },
+          "axiom-part": {
+            "cpu_seconds": 1334.3199999999883,
+            "runnable_wait_seconds": 71.92478854399988
+          },
+          "axiom-pgwr": {
+            "cpu_seconds": 40.87000000000053,
+            "runnable_wait_seconds": 101.60221468799973
+          },
+          "axiom-relationa": {
+            "cpu_seconds": 2574.959999999983,
+            "runnable_wait_seconds": 173.1922503180005
+          },
+          "axiom-route": {
+            "cpu_seconds": 937.6699999999723,
+            "runnable_wait_seconds": 174.90377159500022
+          },
+          "axiom-smooth": {
+            "cpu_seconds": 0.01,
+            "runnable_wait_seconds": 0.029991293999999998
+          },
+          "axiom-wal": {
+            "cpu_seconds": 87.2,
+            "runnable_wait_seconds": 20.548863516000004
+          },
+          "axiom-walret": {
+            "cpu_seconds": 0.18000000000000002,
+            "runnable_wait_seconds": 0.678832445
+          },
+          "axiom-walsync": {
+            "cpu_seconds": 6.8999999999999835,
+            "runnable_wait_seconds": 21.493995675
+          },
+          "axiom-walwrite": {
+            "cpu_seconds": 43.18999999999983,
+            "runnable_wait_seconds": 89.95908729799997
+          },
+          "iou-wrk-1654609": {
+            "cpu_seconds": 27.21000000000002,
+            "runnable_wait_seconds": 11.374496226
+          }
+        },
+        "thread_coverage": "Adjacent samples with the same TID and comm; creation/exit tails are missed. Process CPU is authoritative."
+      },
+      "post_mixed_including_validation_close_reopen": {
+        "state": "SAMPLED",
+        "samples": 98,
+        "seconds": 96.999962837,
+        "begin_monotonic_ns": 3070136980199988,
+        "end_monotonic_ns": 3070233980162825,
+        "requested_begin_monotonic_ns": 3070136111804941,
+        "requested_end_monotonic_ns": 3070233980162825,
+        "excluded_begin_seconds": 0.868395047,
+        "excluded_end_seconds": 0.0,
+        "sample_gaps_over_2_5s": [],
+        "process_cpu_seconds": 440.23,
+        "process_cpu_cores": 4.538455347037279,
+        "sampled_peak_rss_kib": 5130124,
+        "hwm_at_last_sample_kib": 5177920,
+        "process_io_delta": {
+          "read_bytes": 118754926592,
+          "write_bytes": 45465411584,
+          "cancelled_write_bytes": 0
+        },
+        "device": {
+          "counts_valid": true,
+          "time_counters_valid": true,
+          "counter_issues": [],
+          "inflight_sample_mean": 5.204081632653061,
+          "inflight_sample_max": 111,
+          "read_bytes": 76284132352,
+          "write_bytes": 45465231360,
+          "read_MB_s": 786.4346554460939,
+          "write_MB_s": 468.71390493623556,
+          "read_completed_requests": 843456,
+          "write_completed_requests": 371809,
+          "read_merged_requests": 424,
+          "write_merged_requests": 0,
+          "read_requests_s": 8695.426011836256,
+          "write_requests_s": 3833.0839427721503,
+          "read_request_mean_ms": 0.417619887700129,
+          "write_request_mean_ms": 0.4478589813587084,
+          "weighted_inflight_mean": 5.348074213922495,
+          "io_busy_fraction": 0.4277939783310064
+        },
+        "thread_cpu_and_runqueue_seconds": {
+          "axiom-cache": {
+            "cpu_seconds": 0.01,
+            "runnable_wait_seconds": 0.0024828560000000003
+          },
+          "axiom-cmp-io": {
+            "cpu_seconds": 1.9300000000000006,
+            "runnable_wait_seconds": 0.443127288
+          },
+          "axiom-cmpct": {
+            "cpu_seconds": 0.8200000000000001,
+            "runnable_wait_seconds": 0.026746813
+          },
+          "axiom-flsort": {
+            "cpu_seconds": 0.19,
+            "runnable_wait_seconds": 0.000286534
+          },
+          "axiom-flush": {
+            "cpu_seconds": 0.20000000000000004,
+            "runnable_wait_seconds": 0.40929443900000007
+          },
+          "axiom-lvload": {
+            "cpu_seconds": 0.04,
+            "runnable_wait_seconds": 0.005033294
+          },
+          "axiom-mtprep": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 6.054e-06
+          },
+          "axiom-part": {
+            "cpu_seconds": 86.39999999999992,
+            "runnable_wait_seconds": 0.3713597169999998
+          },
+          "axiom-pgwr": {
+            "cpu_seconds": 0.01,
+            "runnable_wait_seconds": 0.000264697
+          },
+          "axiom-relationa": {
+            "cpu_seconds": 227.71999999999977,
+            "runnable_wait_seconds": 0.5193729300000002
+          },
+          "axiom-route": {
+            "cpu_seconds": 109.02000000000015,
+            "runnable_wait_seconds": 0.8914336430000002
+          },
+          "axiom-smooth": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-wal": {
+            "cpu_seconds": 1.0500000000000003,
+            "runnable_wait_seconds": 0.6771827819999999
+          },
+          "axiom-walret": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-walsync": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-walwrite": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "iou-wrk-1654609": {
+            "cpu_seconds": 0.8900000000000001,
+            "runnable_wait_seconds": 0.20482499299999998
+          },
+          "iou-wrk-1680133": {
+            "cpu_seconds": 1.06,
+            "runnable_wait_seconds": 0.179810523
+          }
+        },
+        "thread_coverage": "Adjacent samples with the same TID and comm; creation/exit tails are missed. Process CPU is authoritative."
+      },
+      "recent_60s": {
+        "state": "SAMPLED",
+        "samples": 61,
+        "seconds": 59.999903241,
+        "begin_monotonic_ns": 3070173980259584,
+        "end_monotonic_ns": 3070233980162825,
+        "requested_begin_monotonic_ns": 3070173980162825,
+        "requested_end_monotonic_ns": 3070233980162825,
+        "excluded_begin_seconds": 9.6759e-05,
+        "excluded_end_seconds": 0.0,
+        "sample_gaps_over_2_5s": [],
+        "process_cpu_seconds": 289.48,
+        "process_cpu_cores": 4.824674447177914,
+        "sampled_peak_rss_kib": 5130124,
+        "hwm_at_last_sample_kib": 5177920,
+        "process_io_delta": {
+          "read_bytes": 64397963264,
+          "write_bytes": 27732353024,
+          "cancelled_write_bytes": 0
+        },
+        "device": {
+          "counts_valid": true,
+          "time_counters_valid": true,
+          "counter_issues": [],
+          "inflight_sample_mean": 3.377049180327869,
+          "inflight_sample_max": 40,
+          "read_bytes": 38972698624,
+          "write_bytes": 27732254720,
+          "read_MB_s": 649.5460245570631,
+          "write_MB_s": 462.20499070821165,
+          "read_completed_requests": 415941,
+          "write_completed_requests": 226232,
+          "read_merged_requests": 219,
+          "write_merged_requests": 0,
+          "read_requests_s": 6932.3611794722565,
+          "write_requests_s": 3770.539413893719,
+          "read_request_mean_ms": 0.48075087572516295,
+          "write_request_mean_ms": 0.4749770147459245,
+          "weighted_inflight_mean": 5.123658262667497,
+          "io_busy_fraction": 0.3551672394271153
+        },
+        "thread_cpu_and_runqueue_seconds": {
+          "axiom-cache": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0024636050000000002
+          },
+          "axiom-cmp-io": {
+            "cpu_seconds": 1.09,
+            "runnable_wait_seconds": 0.32506138500000004
+          },
+          "axiom-cmpct": {
+            "cpu_seconds": 0.27,
+            "runnable_wait_seconds": 0.023303781
+          },
+          "axiom-flsort": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-flush": {
+            "cpu_seconds": 0.07,
+            "runnable_wait_seconds": 0.2942438950000001
+          },
+          "axiom-lvload": {
+            "cpu_seconds": 0.01,
+            "runnable_wait_seconds": 0.003210434
+          },
+          "axiom-mtprep": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-part": {
+            "cpu_seconds": 52.17999999999999,
+            "runnable_wait_seconds": 0.288379319
+          },
+          "axiom-pgwr": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-relationa": {
+            "cpu_seconds": 154.80999999999983,
+            "runnable_wait_seconds": 0.3367070969999999
+          },
+          "axiom-route": {
+            "cpu_seconds": 72.56999999999996,
+            "runnable_wait_seconds": 0.6463692629999996
+          },
+          "axiom-smooth": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-wal": {
+            "cpu_seconds": 0.59,
+            "runnable_wait_seconds": 0.46097104699999997
+          },
+          "axiom-walret": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "axiom-walsync": {
+            "cpu_seconds": 0.0,
+            "runnable_wait_seconds": 0.0
+          },
+          "iou-wrk-1680133": {
+            "cpu_seconds": 1.06,
+            "runnable_wait_seconds": 0.179810523
+          }
+        },
+        "thread_coverage": "Adjacent samples with the same TID and comm; creation/exit tails are missed. Process CPU is authoritative."
+      }
+    },
+    "sampled_work": {
+      "warmup": {
+        "begin_monotonic_ns": 3067736108061152,
+        "end_monotonic_ns": 3068335326554784,
+        "seconds": 599.218493632,
+        "committed": 37517549,
+        "attempts": 37646725,
+        "committed_s": 62610.79956427509,
+        "conflicts": 129176,
+        "excluded_begin_seconds": 0.0,
+        "excluded_end_seconds": 0.786646824,
+        "process_read_bytes": 1710710370304,
+        "process_read_bytes_per_commit": 45597.60474502212,
+        "process_write_bytes": 725863493632,
+        "process_write_bytes_per_commit": 19347.30580699715,
+        "get_device_ops_per_commit": 0.7308041364855684,
+        "get_mean_device_us": 190.44543568785883,
+        "scan_device_ops_per_commit": 1.4209736888729059,
+        "scan_mean_device_us": 210.7509063946488,
+        "wal_counter_delta": {
+          "requests": 1225497,
+          "completions": 1225495,
+          "submitted_blocks": 2806403,
+          "completed_blocks": 2806403,
+          "errors": 0,
+          "pipeline_errors": 0
+        },
+        "wal_block_bytes": 4096
+      },
+      "measurement": {
+        "begin_monotonic_ns": 3068336328115057,
+        "end_monotonic_ns": 3070136013617015,
+        "seconds": 1799.685501958,
+        "committed": 112256274,
+        "attempts": 112634128,
+        "committed_s": 62375.49498391179,
+        "conflicts": 377854,
+        "excluded_begin_seconds": 0.220053905,
+        "excluded_end_seconds": 0.098187926,
+        "process_read_bytes": 4756423405568,
+        "process_read_bytes_per_commit": 42371.11420220486,
+        "process_write_bytes": 1823612190720,
+        "process_write_bytes_per_commit": 16245.080348203968,
+        "get_device_ops_per_commit": 0.7391820879428085,
+        "get_mean_device_us": 184.54586109763997,
+        "scan_device_ops_per_commit": 1.5484856374263767,
+        "scan_mean_device_us": 205.81117395356497,
+        "wal_counter_delta": {
+          "requests": 3816592,
+          "completions": 3816592,
+          "submitted_blocks": 8580131,
+          "completed_blocks": 8580130,
+          "errors": 0,
+          "pipeline_errors": 0
+        },
+        "wal_block_bytes": 4096
+      }
+    },
+    "routing": [
+      {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 1372651,
+          "get_device_ns": 20545643906691,
+          "get_device_ops": 110467720,
+          "gets": 169046892,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 839648969,
+          "physical_route_entries": 2061448504,
+          "probes": 170466406,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 8.703864684072652,
+          "routing_bytes_without_fences": 2242821104,
+          "runs_per_tier": [
+            5,
+            0,
+            0,
+            1,
+            0,
+            2,
+            2
+          ],
+          "scan_calls": 36093121,
+          "scan_device_ns": 47033633578140,
+          "scan_device_ops": 227267088,
+          "scan_memtable_index_builds": 392806353,
+          "scan_memtable_tail_records": 1542689120,
+          "scan_pages_decoded": 284437507,
+          "scan_pages_read": 356353863,
+          "scan_runs_consulted": 224462943,
+          "scan_waves": 314845932,
+          "shared_pool_allocated_bytes": 542040391680,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "shared_pool_peak_allocated_bytes": 733920362496,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 187,
+          "get_device_ns": 1032669147,
+          "get_device_ops": 10149,
+          "gets": 10000,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 10149,
+          "physical_route_entries": 999561142,
+          "probes": 10187,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.691565294962217,
+          "routing_bytes_without_fences": 1335859152,
+          "runs_per_tier": [
+            0,
+            3,
+            5,
+            1,
+            1
+          ],
+          "scan_calls": 0,
+          "scan_device_ns": 0,
+          "scan_device_ops": 0,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 0,
+          "scan_pages_read": 0,
+          "scan_runs_consulted": 0,
+          "scan_waves": 0,
+          "shared_pool_allocated_bytes": 358347702272,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "shared_pool_peak_allocated_bytes": 407974707200,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "event": "resources",
+        "phase": "mixed"
+      }
+    ],
+    "calibration": {
+      "state": "NOT_RECORDED_IN_TX_PACKET",
+      "note": "No device ceiling or matched calibration conclusion is drawn from throughput alone."
+    },
+    "provenance": {
+      "plan.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/plan.json",
+        "size_bytes": 2832,
+        "sha256": "71da46132d7e4298cf8000b5df82c216d6cc3d16491f0e4ab06332aa787195ce"
+      },
+      "snapshot_production_profile.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/snapshot_production_profile.json",
+        "size_bytes": 6460,
+        "sha256": "6b3fa4fca9d970aa1d3c2a3bdd213cb62e09410a13d9518a35271358e83e49df"
+      },
+      "relational_mixed_profile.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/relational_mixed_profile.json",
+        "size_bytes": 290,
+        "sha256": "c1853541ed2ab7c47a58d7b276c03b95a6827df8a4695fef60b373ee12a630ca"
+      },
+      "run-status.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/run-status.json",
+        "size_bytes": 354,
+        "sha256": "2210e41f51097263a77c902aa47397c5bb0e145fff900f066769f7be92359cd3"
+      },
+      "summary.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/summary.json",
+        "size_bytes": 8092,
+        "sha256": "824b80e6c98145772197588ce170f13aeff71d5aaa79a44af0d93418f33e7322"
+      },
+      "acceptance.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/acceptance.json",
+        "size_bytes": 1345,
+        "sha256": "a91403d76211662f7e5bf52e4a5273e1a31f430b6367116a0a55865e577dd9e0"
+      },
+      "validation.log": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/validation.log",
+        "size_bytes": 106,
+        "sha256": "eb533b53c751584f5ee3ebc2a78645b9f772aa22cac7489d8a315ce909c3422f"
+      },
+      "archive.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/archive.json",
+        "size_bytes": 296,
+        "sha256": "be515429fd99f248aebc5d545c042b40bdfd6bd5fed5fbf4bd5ed806619e2069"
+      },
+      "native-build.json": {
+        "path": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v23/native-build.json",
+        "size_bytes": 1253,
+        "sha256": "13c956ae6a8859a17752996e4addd5795d696e3ab224a3d295faf3208a7b1133"
+      }
+    },
+    "controller_start_to_native_exit_seconds": 2814.0,
+    "progress": {
+      "phase": "measurement",
+      "seconds": 1800.006502179,
+      "committed": 112282631,
+      "committed_s": 62379.014111380224,
+      "attempts": 112660576,
+      "conflicts": 377945
+    },
+    "recent_sampled_work": {
+      "begin_monotonic_ns": 3070076993332681,
+      "end_monotonic_ns": 3070136114563331,
+      "seconds": 59.12123065,
+      "committed": 3987559,
+      "attempts": 4000501,
+      "committed_s": 67447.1582570144,
+      "conflicts": 12942,
+      "excluded_begin_seconds": 0.87876935,
+      "excluded_end_seconds": 0.0,
+      "process_read_bytes": 139596046336,
+      "process_read_bytes_per_commit": 35007.89488907876,
+      "process_write_bytes": 54470819840,
+      "process_write_bytes_per_commit": 13660.191570833184,
+      "get_device_ops_per_commit": 0.7326785635021326,
+      "get_mean_device_us": 175.01032350127448,
+      "scan_device_ops_per_commit": 1.5777865606502626,
+      "scan_mean_device_us": 193.7134852694509,
+      "wal_counter_delta": {
+        "requests": 127581,
+        "completions": 127583,
+        "submitted_blocks": 294140,
+        "completed_blocks": 294141,
+        "errors": 0,
+        "pipeline_errors": 0
+      },
+      "wal_block_bytes": 4096
+    },
+    "latest_resource_utc": "2026-10-22T09:03:52Z",
+    "latest_rss_kib": 3855388,
+    "latest_hwm_kib": 5177920,
+    "observed_phase": "complete; final controller validation/cleanup status is separate",
+    "summary_consistency": {
+      "committed_s_matches": true,
+      "rss_matches": true
+    }
+  },
+  "comparison": {
+    "normalized_plan_equal": true,
+    "profile_hashes_equal": {
+      "snapshot_production_profile.json": true,
+      "relational_mixed_profile.json": true
+    },
+    "changes": {
+      "peak_rss_kib": {
+        "candidate": null,
+        "baseline": 5177920,
+        "change_percent": null
+      },
+      "controller_start_to_native_exit_seconds": {
+        "candidate": null,
+        "baseline": 2814.0,
+        "change_percent": null
+      }
+    },
+    "latency_changes_percent": {},
+    "sampled_resource_changes_percent": {},
+    "runtime_engine_config_equal": true,
+    "runtime_workload_equal": {
+      "records": true,
+      "transaction_callers": true,
+      "mixed_profile": true,
+      "isolation": true
+    },
+    "phase_duration_changes_percent": {
+      "maintenance/load-flush": 9.969726622860374,
+      "validation/loaded": -23.715602135064607,
+      "load": -10.116731866002526,
+      "maintenance/open": 1.2327840949201363
+    },
+    "routing_snapshot_changes_percent": {}
+  },
+  "baseline_cache": {
+    "path": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/tx-analysis/baseline-v23.json",
+    "size_bytes": 82418,
+    "sha256": "296e41bf847a653e05e7dd7696f23bc1bf841384a9c86328633662b76a8f94ac"
+  },
+  "caveats": [
+    "No automatic performance acceptance. Frozen v32 contains intervening qualified engine changes since v23; these independent runs do not isolate one patch or establish statistical equivalence.",
+    "Closed-loop latency is per attempt, with a separate committed-attempt distribution; histogram percentiles are bucket upper bounds. A conflict advances to the next ordinal, not a same-transaction retry. Extra attempts/commit is an accounting ratio, not retry latency.",
+    "WAL is on; successful modifying transaction acknowledgement waits for its durable WAL prefix. Ordinary load Put uses asynchronous WAL followed by explicit load-flush. Snapshot isolation tracks writes and update-point keys; this is not general serializable predicate protection or compliant TPC-C.",
+    "Native getrusage RSS HWM covers open/load/flush, warmup/measurement, validation, close/reopen and final close. Routing bytes/BPE exclude fences and are only before/after mixed snapshots; no routing-memory peak can be inferred.",
+    "Load and maintenance events have exact durations but no monotonic endpoints. CPU/device pre-mixed and post-mixed windows deliberately combine these phases instead of inventing exact boundaries. Warmup and measured windows use explicit monotonic endpoints and exclude outside samples.",
+    "process_read_bytes/process_write_bytes on load and maintenance events are cumulative process counters, not per-phase I/O. Explicit sampled_work and process_io_delta fields are differences over their recorded intervals.",
+    "Device bytes/requests are host block-layer accounting on the recorded shared raw device. Inflight snapshots are not average request concurrency; weighted-inflight is separately derived only when all retained device time counters are monotone. Device busy fraction is not proof of saturation.",
+    "Any decreasing device time counter invalidates latency/busy/weighted-inflight for the whole window. No wrap correction is guessed. Count/byte validity is checked separately. Get/scan device service includes synchronous transfer accounting and is not end-to-end transaction latency.",
+    "One-second resource and mixed-sample boundaries differ; sampled per-commit I/O uses actual same-stream commit deltas. Partial live JSON tails are reported. Missing samples and thread creation/exit CPU are not silently filled in.",
+    "No dedicated TX calibration is recorded in v23 or the staged v32 controller; calibration from a different run/engine is not substituted. Archive hashes are existing receipts, not re-verification of multi-gigabyte archives by this observer."
+  ],
+  "reference_semantics": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/tx-references.json"
+}

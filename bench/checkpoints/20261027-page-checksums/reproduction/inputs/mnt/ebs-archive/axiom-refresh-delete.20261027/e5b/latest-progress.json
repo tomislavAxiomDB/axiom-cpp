@@ -1,0 +1,21 @@
+{
+  "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/e5b",
+  "run": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-e5b-refresh-delete-20261027.service",
+    "controller_pid": 3675382,
+    "started_utc": "2026-10-27T08:17:26Z"
+  },
+  "progress_lines": [
+    "2026-10-27 08:37:09 30 sec: 609614 operations; [INSERT: Count=30316 Max=89522.18 Min=0.34 Avg=19.17 90=3.79 99=10.42 99.9=27.89 99.99=39583.74] [SCAN: Count=579298 Max=1101004.80 Min=10.64 Avg=4961.22 90=16023.55 99=41156.61 99.9=88014.85 99.99=363593.73]",
+    "2026-10-27 08:37:19 40 sec: 716519 operations; [INSERT: Count=35618 Max=89522.18 Min=0.34 Avg=16.80 90=3.79 99=10.74 99.9=38.46 99.99=38305.79] [SCAN: Count=680901 Max=1101004.80 Min=10.64 Avg=5629.48 90=18186.24 99=41877.50 99.9=83034.11 99.99=342622.21]",
+    "2026-10-27 08:37:29 50 sec: 1143286 operations; [INSERT: Count=56761 Max=89522.18 Min=0.34 Avg=11.68 90=3.69 99=10.72 99.9=73.86 99.99=26001.41] [SCAN: Count=1086525 Max=1101004.80 Min=10.64 Avg=4408.72 90=14680.06 99=38830.08 99.9=70254.59 99.99=196083.71]"
+  ],
+  "errors": [],
+  "resource_utc": "2026-10-27T08:37:30Z",
+  "native_pid": 3675439,
+  "memory_kib": {
+    "VmHWM": 37106720,
+    "VmRSS": 37106720
+  }
+}

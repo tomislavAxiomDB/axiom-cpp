@@ -1,0 +1,582 @@
+--- a/include/flush_range_writer.h
++++ b/include/flush_range_writer.h
+@@ -61,6 +61,13 @@
+     // The callback must not retain or modify the borrowed hash span.
+     std::function<bool(const std::string&, const uint64_t*, size_t,
+                        std::error_code&)> persist_witness;
++    // Optional handoff for the FINAL SST of ordinary borrowed-snapshot input.
++    // Called after drain/fsync/close, with the same record-start hash span. Acceptance
++    // permits the worker to return, not publication: the outer caller must keep
++    // hashes immutable and join persistence before exposing routes/metadata.
++    // Intermediate SSTs and streaming-local hashes always use persist_witness.
++    std::function<bool(const std::string&, const uint64_t*, size_t,
++                       std::error_code&)> submit_final_witness;
+ };
+ 
+ struct FlushRangeWriteTelemetry {
+--- a/include/flush_sort_executor.h
++++ b/include/flush_sort_executor.h
+@@ -1,8 +1,10 @@
+ #ifndef AXIOM_FLUSH_SORT_EXECUTOR_H
+ #define AXIOM_FLUSH_SORT_EXECUTOR_H
+ 
++#include <chrono>
+ #include <condition_variable>
+ #include <cstddef>
++#include <cstdint>
+ #include <deque>
+ #include <exception>
+ #include <functional>
+@@ -50,9 +52,15 @@
+     // batch requires actual workers (thread_count >= 2); the inline-only sort
+     // configuration refuses it rather than running a task before its required
+     // coordinator. An empty batch invokes coordinator exactly once.
++    // Optional count-element output measures each ordinal from the committed
++    // enqueue (while holding the queue lock) to its worker starting execution.
++    // Each worker writes only its own element; the caller may inspect the array
++    // after the join, including when a callback throws. No output is written
++    // if enqueue fails. Storage must remain alive through this call.
+     void RunCoordinated(size_t count,
+                         const std::function<void(size_t)>& task,
+-                        const std::function<void()>& coordinator);
++                        const std::function<void()>& coordinator,
++                        uint64_t* queue_wait_ns = nullptr);
+ 
+     size_t thread_count() const noexcept { return thread_count_; }
+ 
+@@ -63,6 +71,8 @@
+         std::condition_variable completed;
+         size_t remaining = 0;
+         std::exception_ptr first_error;
++        std::chrono::steady_clock::time_point enqueued_at;
++        uint64_t* queue_wait_ns = nullptr;
+     };
+ 
+     struct Task {
+--- a/include/flush_witness_coordinator.h
++++ b/include/flush_witness_coordinator.h
+@@ -18,8 +18,10 @@
+ //
+ // One producer owns each lane and calls ProducerFinished exactly once, also on
+ // failure. Run has one caller and runs once. The coordinator outlives all calls;
+-// borrowed hashes remain immutable until SubmitAndWait returns. In particular,
+-// cancellation cannot release a span while its persistence callback uses it.
++// SubmitAndWait borrows hashes until it returns. SubmitFinal instead borrows
++// caller-owned hashes until Run returns/throws: the producer may finish while
++// persistence is pending, but the outer flush still owns the span. Neither
++// acceptance nor ProducerFinished means durable success; only Run does.
+ class FlushWitnessCoordinator {
+ public:
+     using Persist = std::function<bool(const std::string&, const uint64_t*, size_t)>;
+@@ -36,7 +38,7 @@
+             throw std::invalid_argument("invalid flush witness descriptor");
+         std::unique_lock<std::mutex> lock(mutex_);
+         Slot& slot = slots_[lane];
+-        if (slot.finished || slot.occupied)
++        if (slot.finished || slot.occupied || slot.final_submitted)
+             throw std::logic_error("flush witness lane already finished or occupied");
+         if (aborted_) return false;
+         // Assign the potentially allocating name before publishing the slot.
+@@ -56,11 +58,35 @@
+         return success;
+     }
+ 
++    // The last SST has drained and fsynced. Its hashes belong to the outer
++    // flush, not the worker, so retaining this one descriptor need not retain
++    // an executor worker. The caller must still call ProducerFinished, even if
++    // later cleanup fails, and must keep the span immutable until Run exits.
++    bool SubmitFinal(size_t lane, const std::string& segment_id,
++                     const uint64_t* hashes, size_t count) {
++        CheckLane(lane);
++        if (segment_id.empty() || (count != 0 && hashes == nullptr))
++            throw std::invalid_argument("invalid final flush witness descriptor");
++        std::lock_guard<std::mutex> lock(mutex_);
++        Slot& slot = slots_[lane];
++        if (slot.finished || slot.occupied || slot.final_submitted)
++            throw std::logic_error("flush witness lane already finished or occupied");
++        if (aborted_) return false;
++        // A throwing name allocation must not publish a partial descriptor.
++        slot.segment_id = segment_id;
++        slot.hashes = hashes;
++        slot.count = count;
++        slot.final_submitted = true;
++        slot.occupied = true;
++        changed_.notify_all();
++        return true;
++    }
++
+     void ProducerFinished(size_t lane) {
+         CheckLane(lane);
+         std::lock_guard<std::mutex> lock(mutex_);
+         Slot& slot = slots_[lane];
+-        if (slot.finished || slot.occupied)
++        if (slot.finished || (slot.occupied && !slot.final_submitted))
+             throw std::logic_error("flush witness producer finished twice or while submitting");
+         slot.finished = true;
+         changed_.notify_all();
+@@ -84,7 +110,9 @@
+             });
+             if (aborted_) return false;
+             const size_t lane = ReadyLane();
+-            if (lane == lanes_) return true;  // Every producer has finished.
++            // Finished producers can still have a final descriptor. Persist
++            // every ready slot before declaring the whole flush durable.
++            if (lane == lanes_) return true;
+             Slot& slot = slots_[lane];
+             slot.processing = true;
+             next_lane_ = (lane + 1) % lanes_;
+@@ -118,6 +146,7 @@
+         bool occupied = false;
+         bool processing = false;
+         bool finished = false;
++        bool final_submitted = false;
+     };
+ 
+     void CheckLane(size_t lane) const {
+--- a/src/flush_range_writer.cpp
++++ b/src/flush_range_writer.cpp
+@@ -286,7 +286,7 @@
+         separators.clear();
+         separator_count = 0;
+     };
+-    const auto seal_sstable = [&] {
++    const auto seal_sstable = [&](bool final) {
+         auto start = Clock::now();
+         const int drain_error = writer.Drain();
+         profile.page_drain_ns += Elapsed(start);
+@@ -296,10 +296,17 @@
+         const int sync_result = axiom::storage::fsync(sstable.value);
+         profile.sstable_fsync_ns += Elapsed(start);
+         if (sync_result != 0) FailErrno();
+-        if (o.persist_witness) {
++        // Only ordinary input has outer-owned hash storage that survives this
++        // worker. Streaming hashes are local and must be acknowledged here.
++        const bool handoff = !Streaming && final && o.submit_final_witness;
++        const auto& witness = handoff ? o.submit_final_witness : o.persist_witness;
++        // A close failure must fail the producer before its final descriptor
++        // is accepted. The persistence callback needs only the name and hashes.
++        if (handoff) sstable.Close();
++        if (witness) {
+             std::error_code witness_error;
+             start = Clock::now();
+-            const bool persisted = o.persist_witness(segment,
++            const bool persisted = witness(segment,
+                 Streaming ? streamed_hashes.data() : o.hashes + sstable_hash_begin,
+                 Streaming ? streamed_hashes.size() : result.hash_count - sstable_hash_begin, witness_error);
+             profile.witness_ns += Elapsed(start);
+@@ -309,7 +316,7 @@
+         }
+         sstable_hash_begin = result.hash_count;
+         if constexpr (Streaming) streamed_hashes.clear();
+-        sstable.Close();
++        if (!handoff) sstable.Close();
+     };
+ 
+     const auto produce_begin = Clock::now();
+@@ -498,7 +505,7 @@
+             }
+             if (position % kPageBytes == 0) position += 2;
+             if (pages_in_sstable == kPagesPerSstable) {
+-                seal_sstable();
++                seal_sstable(false);
+                 ++sstable_id;
+                 open_sstable();
+                 pages_in_sstable = 0;
+@@ -520,7 +527,7 @@
+         output = nullptr;
+         append_valid_pages(actual_pages);
+     }
+-    seal_sstable();
++    seal_sstable(true);
+     profile.writer_depth_max = writer.max_depth_seen();
+     profile.writer_depth_final = writer.depth_limit();
+     profile.produce_ns = Elapsed(produce_begin);
+--- a/src/flush_sort_executor.cpp
++++ b/src/flush_sort_executor.cpp
+@@ -107,7 +107,7 @@
+ 
+ void FlushSortExecutor::RunCoordinated(
+     size_t count, const std::function<void(size_t)>& task,
+-    const std::function<void()>& coordinator) {
++    const std::function<void()>& coordinator, uint64_t* queue_wait_ns) {
+     if (!coordinator || (count != 0 && !task)) {
+         throw std::invalid_argument("empty coordinated flush callback");
+     }
+@@ -143,6 +143,9 @@
+             throw;
+         }
+         batch.remaining = count;
++        batch.queue_wait_ns = queue_wait_ns;
++        if (queue_wait_ns != nullptr)
++            batch.enqueued_at = std::chrono::steady_clock::now();
+     }
+     work_available_.notify_all();
+ 
+@@ -182,6 +185,10 @@
+ 
+         std::exception_ptr error;
+         try {
++            if (task.batch->queue_wait_ns != nullptr)
++                task.batch->queue_wait_ns[task.output_index] =
++                    std::chrono::duration_cast<std::chrono::nanoseconds>(
++                        std::chrono::steady_clock::now() - task.batch->enqueued_at).count();
+             IoRetryScope retry_scope(task.batch->retry_context);
+             // The parent flush scope already accounts this interval's wall
+             // time. Charge only delegated on-CPU time here so nested parallel
+--- a/src/parallel_flush.cpp
++++ b/src/parallel_flush.cpp
+@@ -185,6 +185,7 @@
+         std::array<FlushRangeWriteResult, 4> results;
+         std::array<std::error_code, 4> errors;
+         std::array<bool, 4> succeeded{};
++        std::array<uint64_t, 4> queue_wait_ns{};
+         std::array<FlushRangeWriteOptions, 4> options;
+         std::array<size_t, 4> hash_offsets{};
+         for (size_t lane = 0; lane < lanes; ++lane) {
+@@ -211,6 +212,12 @@
+             opt.persist_witness = [&, lane](const std::string& segment,
+                 const uint64_t* span, size_t count, std::error_code& ec) {
+                 if (witnesses.SubmitAndWait(lane, segment, span, count)) return true;
++                ec = std::make_error_code(std::errc::operation_canceled);
++                return false;
++            };
++            opt.submit_final_witness = [&, lane](const std::string& segment,
++                const uint64_t* span, size_t count, std::error_code& ec) {
++                if (witnesses.SubmitFinal(lane, segment, span, count)) return true;
+                 ec = std::make_error_code(std::errc::operation_canceled);
+                 return false;
+             };
+@@ -256,12 +263,14 @@
+                     witnesses.Abort();
+                     throw;
+                 }
+-            });
++            }, queue_wait_ns.data());
+         for (auto& range : ranges) decltype(ranges)::value_type{}.swap(range);
+         uint64_t producer_cpu_ns = 0;
+         uint64_t witness_wait_ns = 0;
+         uint64_t writer_depth_max = 0;
+         uint64_t writer_depth_final_min = UINT64_MAX;
++        uint64_t queue_wait_total_ns = 0;
++        uint64_t queue_wait_max_ns = 0;
+         bool producer_cpu_valid = true;
+         bool all_succeeded = witnesses_ok;
+         for (size_t lane = 0; lane < lanes; ++lane) {
+@@ -278,6 +287,8 @@
+             witness_wait_ns += t.witness_ns;
+             writer_depth_max = std::max(writer_depth_max, t.writer_depth_max);
+             writer_depth_final_min = std::min(writer_depth_final_min, t.writer_depth_final);
++            queue_wait_total_ns += queue_wait_ns[lane];
++            queue_wait_max_ns = std::max(queue_wait_max_ns, queue_wait_ns[lane]);
+             producer_cpu_valid &= t.primary_cpu_valid;
+             all_succeeded &= succeeded[lane];
+             if (!error && errors[lane]) error = errors[lane];
+@@ -292,7 +303,8 @@
+                 "[axiom-flush-ranges] subject=%s begin_unix_us=%llu end_unix_us=%llu "
+                 "elapsed_ns=%llu producer_cpu_valid=%u producer_cpu_ns=%llu "
+                 "acquire_ns=%llu drain_ns=%llu witness_wait_ns=%llu records=%llu "
+-                "lanes=%zu pages_per_lane=%zu writer_depth_max=%llu writer_depth_final_min=%llu\n",
++                "lanes=%zu pages_per_lane=%zu writer_depth_max=%llu writer_depth_final_min=%llu "
++                "queue_wait_ns=%llu queue_wait_max_ns=%llu\n",
+                 bucket_id.c_str(), static_cast<unsigned long long>(produce_unix_us),
+                 static_cast<unsigned long long>(produce_unix_us + elapsed / 1000),
+                 static_cast<unsigned long long>(elapsed), producer_cpu_valid ? 1u : 0u,
+@@ -304,7 +316,9 @@
+                 lanes, pages_per_lane,
+                 static_cast<unsigned long long>(writer_depth_max),
+                 static_cast<unsigned long long>(
+-                    writer_depth_final_min == UINT64_MAX ? 0 : writer_depth_final_min));
++                    writer_depth_final_min == UINT64_MAX ? 0 : writer_depth_final_min),
++                static_cast<unsigned long long>(queue_wait_total_ns),
++                static_cast<unsigned long long>(queue_wait_max_ns));
+         }
+         trace.Mark("flush.produce");
+ 
+--- a/tests/test_flush_executor_coordinator.cpp
++++ b/tests/test_flush_executor_coordinator.cpp
+@@ -49,11 +49,18 @@
+     std::mutex mutex;
+     std::condition_variable cv;
+     std::array<unsigned, 2> output{};
++    std::array<uint64_t, 2> queue_wait_ns{UINT64_MAX, UINT64_MAX};
++    std::array<bool, 2> queue_timing_valid{};
+     std::array<std::thread::id, 2> worker_ids;
+     size_t entered = 0;
+     bool release = false;
+     bool witnessed = false;
++    const auto before_enqueue = std::chrono::steady_clock::now();
+     executor.RunCoordinated(2, [&](size_t ordinal) {
++        const auto outer_elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
++            std::chrono::steady_clock::now() - before_enqueue).count();
++        queue_timing_valid[ordinal] = queue_wait_ns[ordinal] <=
++            static_cast<uint64_t>(outer_elapsed);
+         // Separate objects need no common writer lock. The following mutex
+         // release publishes each completed slot to the coordinator.
+         output[ordinal] = static_cast<unsigned>(ordinal + 41);
+@@ -70,10 +77,12 @@
+             output[0] == 41 && output[1] == 42;
+         release = true;
+         cv.notify_all();
+-    });
++    }, queue_wait_ns.data());
+     Require(witnessed && worker_ids[0] != caller && worker_ids[1] != caller &&
+                 worker_ids[0] != worker_ids[1],
+             "coordinator did not overlap two bounded worker bodies");
++    Require(queue_timing_valid[0] && queue_timing_valid[1],
++            "queue timing was not written before execution or exceeded dispatch interval");
+ }
+ 
+ void CheckConcurrentCallers() {
+--- a/tests/test_flush_range_writer.cpp
++++ b/tests/test_flush_range_writer.cpp
+@@ -279,8 +279,8 @@
+     options.chunk_num_pages = 1024;
+     std::vector<std::string> names;
+     std::vector<std::vector<uint64_t>> witnesses;
+-    options.persist_witness = [&](const std::string& segment, const uint64_t* hashes,
+-                                  size_t n, std::error_code&) {
++    const auto record_witness = [&](const std::string& segment, const uint64_t* hashes,
++                                    size_t n) {
+         // Borrowed span must already describe a completely written, reopenable SST.
+         Require(fs::file_size(directory / (segment + ".sst")) % kPage == 0,
+                 "witness callback preceded complete pages");
+@@ -288,6 +288,29 @@
+         witnesses.emplace_back(hashes, hashes + n);
+         return true;
+     };
++    unsigned synchronous = 0, final = 0;
++    const uint64_t* retained_final_hashes = nullptr;
++    size_t retained_final_count = 0;
++    options.persist_witness = [&](const std::string& segment, const uint64_t* hashes,
++                                  size_t n, std::error_code&) {
++        ++synchronous;
++        Require(segment == Segment(5), "intermediate SST used final handoff");
++        return record_witness(segment, hashes, n);
++    };
++    options.submit_final_witness = [&](const std::string& segment, const uint64_t* hashes,
++                                       size_t n, std::error_code&) {
++        ++final;
++        Require(segment == Segment(6), "final handoff selected wrong SST");
++        for (const auto& entry : fs::directory_iterator("/proc/self/fd")) {
++            std::error_code error;
++            const auto target = fs::read_symlink(entry.path(), error);
++            Require(error || target != directory / (segment + ".sst"),
++                    "final descriptor accepted before SST close");
++        }
++        retained_final_hashes = hashes;
++        retained_final_count = n;
++        return record_witness(segment, hashes, n);
++    };
+     axiom::FlushRangeWriteResult result;
+     std::error_code error;
+     Require(axiom::WriteFlushRange(options, &result, error) && !error, "rollover write failed");
+@@ -295,6 +318,11 @@
+     Require(names == std::vector<std::string>({Segment(5), Segment(6)}), "witness seal order changed");
+     Require(witnesses.size() == 2 && witnesses[0].size() == kSstPages && witnesses[1].size() == 3,
+             "alignment padding assigned witness to preceding SST");
++    Require(synchronous == 1 && final == 1 && retained_final_count == 3 &&
++            retained_final_hashes == input.hashes.data() + kSstPages &&
++            std::equal(retained_final_hashes, retained_final_hashes + retained_final_count,
++                       witnesses[1].begin()),
++            "final handoff did not retain the outer-owned final hash span");
+     for (size_t i = 0; i < count; ++i) {
+         const uint64_t expected = XXH3_64bits(input.keys[i].data(), input.keys[i].size());
+         Require(input.hashes[i] == expected, "hash order/content mismatch");
+@@ -329,7 +357,8 @@
+             "rollover chunk boundary separator count changed");
+ }
+ 
+-void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacity_failure) {
++void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacity_failure,
++                          bool final_handoff = false) {
+     Input input(128, 9000);
+     auto options = input.Options(directory);
+     size_t callbacks = 0;
+@@ -338,6 +367,10 @@
+         if (throwing) throw std::runtime_error("injected witness refusal");
+         return false;
+     };
++    if (final_handoff) {
++        options.submit_final_witness = std::move(options.persist_witness);
++        options.persist_witness = {};
++    }
+     if (capacity_failure) options.hash_capacity = 32;
+     const size_t threads = ThreadCount();
+     axiom::FlushRangeWriteResult result;
+@@ -367,6 +400,47 @@
+     for (size_t i = 0; i < 100; ++i) std::this_thread::yield();
+     Require(ReadFile(path) == std::vector<uint8_t>({'r','e','u','s','e','d'}),
+             "late page write after failed return");
++}
++
++void CheckStreamingWitnessRemainsSynchronous(const fs::path& directory) {
++    Input input(3, 100);
++    auto options = input.Options(directory);
++    options.snapshots = nullptr;
++    options.ranges = nullptr;
++    options.hashes = nullptr;
++    options.hash_capacity = 0;
++    options.record_max_seq = input.slots.size();
++    size_t next = 0;
++    options.next_record = [&](axiom::SortedInputRecord& record, std::error_code&) {
++        if (next == input.slots.size()) return false;
++        const auto& source = input.snapshots[0][next++];
++        record = {source.key(), source.value(), source.sequence_number(), source.type()};
++        return true;
++    };
++    unsigned synchronous = 0, handed_off = 0;
++    options.persist_witness = [&](const std::string& segment, const uint64_t* hashes,
++                                  size_t count, std::error_code&) {
++        ++synchronous;
++        Require(segment == Segment(0) && count == input.keys.size(),
++                "streaming witness geometry changed");
++        for (size_t i = 0; i < count; ++i)
++            Require(hashes[i] == XXH3_64bits(input.keys[i].data(), input.keys[i].size()),
++                    "streaming witness lost its local hashes");
++        return true;
++    };
++    options.submit_final_witness = [&](const std::string&, const uint64_t*, size_t,
++                                       std::error_code&) {
++        ++handed_off;
++        return false;
++    };
++    axiom::FlushRangeWriteResult result;
++    std::error_code error;
++    Require(axiom::WriteFlushRange(options, &result, error) && !error &&
++            synchronous == 1 && handed_off == 0 && result.hash_count == input.keys.size(),
++            "streaming local hashes escaped through final handoff");
++    const auto bytes = ReadFile(directory / (Segment(0) + ".sst"));
++    PayloadReader reader{bytes.data(), bytes.size()};
++    for (const auto& record : input.snapshots[0]) reader.Record(record.key(), record.value());
+ }
+ 
+ void CheckExclusiveCreate(const fs::path& directory) {
+@@ -399,7 +473,10 @@
+         CheckAlignmentRolloverAndSpill(directory / "rollover");
+         CheckReturnedFailure(directory / "false", false, false);
+         CheckReturnedFailure(directory / "throw", true, false);
++        CheckReturnedFailure(directory / "final-false", false, false, true);
++        CheckReturnedFailure(directory / "final-throw", true, false, true);
+         CheckReturnedFailure(directory / "capacity", false, true);
++        CheckStreamingWitnessRemainsSynchronous(directory / "streaming");
+         CheckExclusiveCreate(directory / "exclusive");
+         std::cout << "flush range writer boundary/failure tests passed\n";
+         return 0;
+--- a/tests/test_flush_witness_coordinator.cpp
++++ b/tests/test_flush_witness_coordinator.cpp
+@@ -1,4 +1,5 @@
+ #include "flush_witness_coordinator.h"
++#include "flush_sort_executor.h"
+ 
+ #include <array>
+ #include <atomic>
+@@ -234,6 +235,97 @@
+                  "empty or early-finished producer handling failed");
+ }
+ 
++// Use the real bounded executor: both workers produce a final descriptor,
++// then an unrelated queued task must run while persistence is deliberately
++// held. The flush caller, unlike its workers, must not return before the
++// callback relinquishes the outer-owned hashes, including on cancellation.
++bool TestFinalWitnessReleasesWorkers(unsigned failure_mode) {
++    Coordinator coordinator(2);
++    axiom::FlushSortExecutor executor(2);
++    std::array<std::array<uint64_t, 4>, 2> storage{};
++    storage[0].fill(71);
++    storage[1].fill(72);
++    Event workers_entered, release_workers, callback_entered, release_callback;
++    Event independent_ran;
++    std::atomic<unsigned> entered{0}, callbacks{0};
++    std::atomic<bool> valid{true}, returned{false}, independent_failed{false};
++    bool result = false, caught = false;
++    std::thread flush([&] {
++        try {
++            executor.RunCoordinated(2, [&](size_t lane) {
++                if (entered.fetch_add(1) + 1 == 2) workers_entered.Signal();
++                if (!release_workers.Wait()) valid = false;
++                if (!coordinator.SubmitFinal(lane, "final-" + std::to_string(lane),
++                                             storage[lane].data(), storage[lane].size()))
++                    valid = false;
++                coordinator.ProducerFinished(lane);
++            }, [&] {
++                result = coordinator.Run([&](const std::string& id,
++                                              const uint64_t* hashes, size_t count) {
++                    const size_t lane = id.at(6) - '0';
++                    if (lane >= storage.size() || count != storage[lane].size() ||
++                        hashes != storage[lane].data()) {
++                        valid = false;
++                        return false;
++                    }
++                    if (callbacks.fetch_add(1) == 0) {
++                        callback_entered.Signal();
++                        if (!release_callback.Wait()) valid = false;
++                    }
++                    for (size_t i = 0; i < count; ++i)
++                        if (hashes[i] != 71 + lane) valid = false;
++                    if (failure_mode == 2) throw std::runtime_error("final persistence failed");
++                    return failure_mode != 1 && valid.load();
++                });
++            });
++        } catch (const std::runtime_error&) { caught = true; }
++        returned = true;
++    });
++    bool ok = Check(workers_entered.Wait(), "both final producers did not occupy workers");
++    release_workers.Signal();
++    ok &= Check(callback_entered.Wait(), "final witness callback did not start");
++    ok &= Check(Peer::WaitFor(coordinator, 2, 1, 2),
++                "final producers did not finish while their descriptors remained pending");
++    if (failure_mode == 3) coordinator.Abort();
++    std::thread independent([&] {
++        try {
++            executor.RunCoordinated(1, [&](size_t) { independent_ran.Signal(); }, [] {});
++        } catch (...) { independent_failed = true; }
++    });
++    ok &= Check(independent_ran.Wait(),
++                "pending final persistence retained workers needed by another task");
++    ok &= Check(!returned, "flush returned while callback still borrowed its hashes");
++    release_callback.Signal();
++    independent.join();
++    flush.join();
++    ok &= valid && !independent_failed && returned;
++    ok &= failure_mode == 0 ? result && !caught && callbacks == 2
++        : failure_mode == 2 ? caught && callbacks == 1
++        : !result && !caught && callbacks == 1;
++    // Reclamation is legal only after the joined coordinator has returned.
++    storage[0].fill(0);
++    storage[1].fill(0);
++    return Check(ok, "final witness progress, failure, or borrowed-span lifetime changed");
++}
++
++bool TestFinalDescriptorCannotBeReused() {
++    Coordinator coordinator(1);
++    bool ok = coordinator.SubmitFinal(0, "empty-final", nullptr, 0);
++    coordinator.ProducerFinished(0);
++    unsigned calls = 0;
++    ok &= coordinator.Run([&](const std::string& name, const uint64_t* hashes, size_t count) {
++        ++calls;
++        return name == "empty-final" && hashes == nullptr && count == 0;
++    });
++    bool refused_final = false, refused_sync = false;
++    try { (void)coordinator.SubmitFinal(0, "again", nullptr, 0); }
++    catch (const std::logic_error&) { refused_final = true; }
++    try { (void)coordinator.SubmitAndWait(0, "again", nullptr, 0); }
++    catch (const std::logic_error&) { refused_sync = true; }
++    return Check(ok && calls == 1 && refused_final && refused_sync,
++                 "finished final descriptor was skipped or reused");
++}
++
+ }  // namespace
+ 
+ int main() {
+@@ -241,7 +333,10 @@
+         !TestCallbackFailure<2>(false) || !TestCallbackFailure<4>(false) ||
+         !TestCallbackFailure<2>(true) || !TestCallbackFailure<4>(true) ||
+         !TestAbortPreservesBorrowedSpan<2>() || !TestAbortPreservesBorrowedSpan<4>() ||
+-        !TestFinishedAndEmptyProducers()) return 1;
++        !TestFinishedAndEmptyProducers() ||
++        !TestFinalWitnessReleasesWorkers(0) || !TestFinalWitnessReleasesWorkers(1) ||
++        !TestFinalWitnessReleasesWorkers(2) || !TestFinalWitnessReleasesWorkers(3) ||
++        !TestFinalDescriptorCannotBeReused()) return 1;
+     std::cout << "bounded flush witness coordinator tests passed\n";
+     return 0;
+ }

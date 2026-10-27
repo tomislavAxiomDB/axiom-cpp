@@ -1,0 +1,86 @@
+{
+  "utc": "2026-10-22T08:12:30.142678+00:00",
+  "state": "ACCEPTED",
+  "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v23-manifest.json",
+  "candidate": {
+    "phases": {
+      "load": {
+        "seconds": 1606.06,
+        "operations": 5000000000.0,
+        "ops_s": 3113210.0
+      },
+      "run": {
+        "seconds": 1183.62,
+        "operations": 200000000.0,
+        "ops_s": 168973.0,
+        "cleanup_seconds": 4.81029
+      }
+    },
+    "peak_rss_kib": 8438016,
+    "load_workload_cleanup_seconds": 2794.4902899999997,
+    "read_errors": {
+      "not_found": "0",
+      "get_error": "0",
+      "decode_error": "0"
+    },
+    "scan_errors": {
+      "scan_errors": "0",
+      "db_errors": "0",
+      "decode_errors": "0"
+    },
+    "sharing_state": "PASS"
+  },
+  "september": {
+    "metrics": {
+      "Load threads": 16.0,
+      "Load operations(ops)": 5000000000.0,
+      "Load runtime(sec)": 1488.73,
+      "Load throughput(ops/sec)": 3358560.0,
+      "Run threads": 96.0,
+      "Run operations(ops)": 200000000.0,
+      "Run runtime(sec)": 1182.32,
+      "Run throughput(ops/sec)": 169158.0,
+      "Run cleanup(sec)": 6.52657
+    },
+    "peak_rss_kib": 8900692.0,
+    "load_workload_cleanup_seconds": 2677.57657
+  },
+  "relative_september": {
+    "workload_ops_s_pct": -0.10936520885799217,
+    "load_ops_s_pct": -7.305214139393068,
+    "total_phase_seconds_pct": 4.36640062173832,
+    "peak_rss_pct": -5.198202566721777
+  },
+  "comparison": "Same 5B records and 200M operations; all September settings preserved except explicitly retained pressure scheduler ON and FPR5%. No previous completed current-engine E5B exists. Small-scale E results are not a matched comparison.",
+  "next": "Wait for reopen, archive, child deletion and permissions; then accept E and build/run the original synchronous TX profile. Full5B A-F follows accepted TX.",
+  "acceptance": {
+    "state": "ACCEPTED",
+    "utc": "2026-10-22T08:15:20.342845+00:00",
+    "scope": "E performance and correctness gate only; synchronous TX remains unverified.",
+    "workload_ops_s": 168973,
+    "peak_rss_kib": 8438016,
+    "basis": [
+      "Workload throughput matches September within 0.11%, peak RSS is 5.20% lower, cleanup is shorter.",
+      "Native/reopen exit0; all read and scan errors zero; memory/sharing checks pass; archive verified; child deleted and original root unchanged; permissions restored."
+    ],
+    "remaining_cost": "Load is 7.31% slower and total load+work+cleanup4.37% longer than September; pressure scheduler and FPR differences are explicit.",
+    "next": "Original synchronous TX profile; then full5B A-F on TX success.",
+    "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/size-distance-v23-e-assessment.json"
+  },
+  "controller": {
+    "state": "PASS",
+    "unit": "axiom-ycsb-eval-static-e5b-size-distance-v23.service",
+    "controller_pid": 1612898,
+    "started_utc": "2026-10-22T07:23:47Z",
+    "native_and_reopen": "PASS",
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-22T08:13:38Z"
+  },
+  "archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-size-distance-v23-completed.tar.gz",
+    "sha256": "c483226223f7312f2dca466e903a67d72f37d324a45fb7fd671fbdb6bfc7c2a1",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-size-distance-v23/e5b"
+  }
+}

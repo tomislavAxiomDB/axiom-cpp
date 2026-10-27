@@ -1,0 +1,54 @@
+{
+  "state": "WALOFF_COMPLETE_AWAITING_REVIEW",
+  "pid": 1028584,
+  "stages": {
+    "E": {
+      "started_utc": "2026-10-21T19:48:25.084983+00:00",
+      "predecessor": {
+        "workload": "D",
+        "version": "waloff-d-v16",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-d-v16-failure-v17-recovery.tar.gz",
+        "archive_sha256": "fb591681d4ec608f6a8ca4f29993d86fb6ff0495e76d41100d13dc38b3bf0795",
+        "catalog_sha256": "71f2be9cf3ccc1ef0133966e0ce5777a4de73f96cbec5c8fc3504c25d171dec7"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_e_v17.py"
+      ],
+      "pid": 1028591,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T19:57:32.309778+00:00"
+    },
+    "F": {
+      "started_utc": "2026-10-21T19:57:32.375812+00:00",
+      "predecessor": {
+        "workload": "E",
+        "version": "waloff-e-v17",
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-waloff-e-v17-completed.tar.gz",
+        "archive_sha256": "7319cad723dbd5e207431c15e9799cb9b1753d0505706b21224e5a848300f71c",
+        "catalog_sha256": "19d5e72d7892ceaba16aeaeab928d6a83e0e17c4c11d7bc5e62aa88b74698337"
+      },
+      "argv": [
+        "python3",
+        "-B",
+        "/mnt/nvme1/axiom-pressure-service.20261020/launch_waloff_f_v17.py"
+      ],
+      "pid": 1037523,
+      "returncode": 0,
+      "finished_utc": "2026-10-21T20:24:31.351545+00:00"
+    }
+  },
+  "completed": [
+    "E",
+    "F"
+  ],
+  "order": [
+    "E",
+    "F"
+  ],
+  "stop_authorization": null,
+  "updated_utc": "2026-10-21T20:24:31.351922+00:00",
+  "current": "F",
+  "finished_utc": "2026-10-21T20:24:31.351919+00:00"
+}

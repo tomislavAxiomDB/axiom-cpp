@@ -1,0 +1,40 @@
+{
+  "utc": "2026-10-22T05:59:47.374020+00:00",
+  "user_direction": "Sizing should compare runs produced by a new set of merges from shallower levels against an existing deeper run that may predate a geometry change. User requested substantive reasoning, not reflexive agreement.",
+  "interpretation": "Use actual current upstream merge output size as the reference for a destination resident. Preserve near-equal peers; consider incorporating a much smaller old resident when additional resident rewrite cost is small relative to incoming work. Check output size and actual batch work.",
+  "open_design_details": [
+    "Define representative full-merge output when upstream runs have mixed geometry history.",
+    "Distinguish normal-output size reference from actual partial-batch rewrite amortization.",
+    "Derive acceptable imbalance/cost criterion without an unapproved tuning knob."
+  ],
+  "current_counterexample": {
+    "resident_pages": 11060416,
+    "seven_incoming_runs_pages": 9678055,
+    "upstream_fanout": 8,
+    "extrapolated_eight_run_pages": 11060634.285714285,
+    "current_wrong_reference_pages": 11304807.0,
+    "resident_shortfall_from_extrapolated_full_merge_pct": 0.0019735370381690487
+  },
+  "scope": "Design discussion only; no engine edit, extra benchmark or configuration change. Existing ordered 5B A-F continues unchanged.",
+  "latest_user_criterion": {
+    "utc": "2026-10-22T06:12:08.548764+00:00",
+    "proposal": "Merge into an existing next-level run if it is closer in size to one shallower-level run than to the resulting independently created merged run.",
+    "interpretation": "Absolute differences in data-page size: abs(R-s) < abs(R-S), equivalent to 2R < s+S when S>s. Equality keeps separate runs. s and S reflect current normal merge production, not an arbitrary partial batch or raw physical input count across combined merges.",
+    "fanout_bound": "For k equal-sized logical inputs, s=S/k, so R/S < (k+1)/(2k); result before dedup is below (3k+1)/(2k)*S. At k8, R/S<9/16 and output<25/16*S.",
+    "examples": [
+      {
+        "s_million_entries": 37,
+        "S_million_entries": 299,
+        "R_million_entries": 299,
+        "merge_existing": false
+      },
+      {
+        "s_million_entries": 37,
+        "S_million_entries": 299,
+        "R_million_entries": 150,
+        "merge_existing": true
+      }
+    ],
+    "status": "Explained and supported with current failure example. No engine mutation; B-F remains running on qualified v22."
+  }
+}

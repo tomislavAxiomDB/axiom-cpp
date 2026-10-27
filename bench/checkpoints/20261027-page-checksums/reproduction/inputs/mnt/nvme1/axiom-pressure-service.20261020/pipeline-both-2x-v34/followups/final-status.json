@@ -1,0 +1,35 @@
+{
+  "utc": "2026-10-23T08:46:50.521901+00:00",
+  "state": "E_REJECTED_PERFORMANCE_TX_NOT_RUN",
+  "owner": "/root/tx_wal_replay",
+  "e_lifecycle": "PASS",
+  "e_finished_utc": "2026-10-23T08:41:41Z",
+  "e_acceptance": "REJECTED",
+  "e_comparison_sha256": "ed0b37c0a7db67d16c3b2f6e460829b2383f9d2c9f97e6e171b552f647da94df",
+  "e_archive": {
+    "state": "VERIFIED",
+    "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-pipeline-both-2x-v34-completed.tar.gz",
+    "sha256": "2b0344b1e0f05d08300470ffded73fd2523800a2ab969366ea888732359d3452",
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b"
+  },
+  "e_retirement": {
+    "state": "PASS",
+    "namespace": "axiom-ycsb-e5b-pipeline-both-2x-v34.20261023",
+    "removed_entries": 23401,
+    "other_files_unchanged": true,
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-e5b-pipeline-both-2x-v34-completed.tar.gz",
+      "sha256": "2b0344b1e0f05d08300470ffded73fd2523800a2ab969366ea888732359d3452",
+      "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/followups/e5b"
+    }
+  },
+  "e_unit_inactive": true,
+  "controller_native_reopen_identities": "GONE",
+  "tx": "NOT_SELECTED",
+  "tx_reason": "E performance prerequisite failed; requires explicit decision to continue despite this result.",
+  "tx_original_protocol": "999561142 initial records,96 callers,600s warmup+1800s measurement,45:43:4:4:4, WAL on and --durability sync; staged only, unchanged.",
+  "parent_matrix": "PAUSED after A; B-F pending",
+  "parent_objective": "UNFINISHED",
+  "no_engine_build_capture_control_retry_or_default_configuration_change": true
+}

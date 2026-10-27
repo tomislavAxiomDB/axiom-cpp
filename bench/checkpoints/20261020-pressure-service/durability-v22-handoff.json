@@ -1,0 +1,138 @@
+{
+  "utc": "2026-10-22T02:41:51.577036+00:00",
+  "parent": "Crash-durable TX without dramatic performance loss; then1B A,E and5B A-F in order.",
+  "predecessor": {
+    "state": "UNMET",
+    "correctness": "PASS",
+    "committed_s": 61654.40379096092,
+    "peak_rss_kib": 5303396,
+    "change_from_v20_percent": -1.5750498347090525,
+    "change_from_wal_off_percent": -24.68523359249343,
+    "archive": {
+      "state": "VERIFIED",
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v21-completed.tar.gz",
+      "sha256": "3155a7fda212b79f6bb2c9053d8bc2c9b938f9f07b9dc12a8b6c6ccc392dd6c0",
+      "bytes": 48425124,
+      "files": 24,
+      "utc": "2026-10-22T02:28:25.928346+00:00"
+    },
+    "next": "Qualify bounded short-tail publication at barrier claim; preserve early successor/full-buffer overlap and all durability checks. A1B,E1B,5B A-F remain pending."
+  },
+  "qualification": {
+    "state": "PASS",
+    "release": "19/19 PASS",
+    "asan_ubsan": "10/10 PASS",
+    "previous_engine_dependency_reproduced": true,
+    "final_axiom_sync_driver": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-tail-v22/driver-check/result.json",
+    "binary_sha256": "bd6ff8d1c9ce94c85a5ca7e76b52d4d29e343685ccde49112aec1e503025bcbb",
+    "source_manifest_sha256": "d4c96ae8c91bed9c6fd16715fdaec6b60f77249732e2195211e670e8a28c684f",
+    "scope": "Correctness qualification; performance remains to be measured."
+  },
+  "active_run": {
+    "started_utc": "2026-10-22T02:39:34Z",
+    "unit": "axiom-ycsb-eval-relational-durable-v22.service",
+    "controller_pid": 1309775,
+    "native_pid": 1309784,
+    "native_start_ticks": 304718351,
+    "state": "RUNNING"
+  },
+  "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22/tracked-service.status",
+  "source_manifest": "/mnt/nvme1/axiom-pressure-service.20261020/source-v22-manifest.json",
+  "warmup_profile_unit": "axiom-durability-profile-v22.service",
+  "completion_observer_unit": "axiom-durable-v22-preservation.service",
+  "namespace_retirement": {
+    "state": "PASS",
+    "pid": 1309598,
+    "utc": "2026-10-22T02:39:19.678165+00:00",
+    "current": "delete-archived-v18",
+    "deletion": {
+      "state": "PASS",
+      "namespace": "axiom-durable-tx-v18.20261021",
+      "removed_entries": 10252,
+      "other_files_unchanged": true,
+      "archive": {
+        "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/relational-durable-v18-completed.tar.gz",
+        "sha256": "a1247745c63cff31e11392251407f76c4d332420900a1f1fc936686cda81170f",
+        "all_files_verified": true,
+        "correctness": "PASS",
+        "performance": "FAILED_REQUIREMENT",
+        "committed_s": 60575.063856294626,
+        "vs_retained_percent": -26.003715810394677,
+        "peak_rss_kib": 5471484,
+        "database_retained": true,
+        "state": "VERIFIED",
+        "packet": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v18"
+      },
+      "helper_qualification": {
+        "state": "PASS",
+        "helper": "/mnt/nvme1/axiom-pressure-service.20261020/namespace-retirement-v22/namespace-delete",
+        "helper_sha256": "7e01b2a3ab28f3272f97ea40a7616a8bace155abdf1c46d0be78f0d4b3bb58bd",
+        "source_sha256": "0109aa6c2ad1439159e9c0d90039d85ee305ce546bb26a1d576e7d67a6e5375f",
+        "wrong_identity_refused": true,
+        "changed_contents_refused": true,
+        "other_payloads_unchanged": true,
+        "retained_reopen": "PASS",
+        "scope": "Small file-pool removal correctness; no benchmark settings or performance claims."
+      },
+      "reclaimed_bytes": 348286615552
+    },
+    "free_bytes": 609277181952,
+    "permission_restore": "PASS"
+  },
+  "configuration": "Unchanged999561142 entries,96 callers,600s warmup+1800s measurement,WALON/synchronousTX,all validated allocator/workers/cache/routing/compaction/storage settings.",
+  "known_limits": "Free567.4336GiB versus historical maximum observed growth566.1719GiB (v18); latest same-bottom-policy v20/v21 peaks508.54/507.54GiB. No concurrent pool writer or deletion during current run. If another candidate is needed, retire another archived older namespace before launching for more headroom.",
+  "stop_scope": "Only v19 stop request was received and consumed; no stop authorized for successors. V18 deletion was completed archived scratch cleanup, not a stop.",
+  "decision": "/mnt/nvme1/axiom-pressure-service.20261020/barrier-tail-v22/decision.json",
+  "next": "Finish v22 reopen and archive checks, commit best completed durable result, run 1B E then A, followed by 5B A-F. No new optimization candidate.",
+  "latest_user_direction": {
+    "state": "AUTHORIZED_FINISH_SELECT_COMMIT_AND_ADVANCE",
+    "recorded_utc": "2026-10-22T02:57:31.147376+00:00",
+    "user_direction": "ok honestly after this run is done, let's just commit the best result and move on",
+    "current_run": "relational-durable-v22",
+    "unit": "axiom-ycsb-eval-relational-durable-v22.service",
+    "native_pid": 1309784,
+    "native_start_ticks": 304718351,
+    "requirements": [
+      "Allow v22 to complete measurement, model checks, close/reopen and preservation.",
+      "Select the best completed, correctness-qualified synchronous TX result; do not launch another optimization candidate.",
+      "Commit the selected implementation with required tests and reproducibility tooling, preserving unrelated work.",
+      "Proceed in previously requested order: A1B, E1B, A5B, B5B, C5B, D5B, E5B, F5B.",
+      "Preserve validated configuration and raw root F plus original backup; no fresh control runs."
+    ],
+    "acceptance_update": "User explicitly chose best available completed durable result and advancement; this supersedes requiring further recovery toward WAL-off throughput before ordered YCSB. Correctness and configuration requirements remain.",
+    "selection": "Pending v22 full result; no version selected prematurely.",
+    "stop_scope": "No new stop request."
+  },
+  "selected_ycsb_preparation": "/mnt/nvme1/axiom-pressure-service.20261020/durable-ycsb-final-preparation.json",
+  "selection_observer": {
+    "unit": "axiom-durable-tx-selection.service",
+    "script": "/mnt/nvme1/axiom-pressure-service.20261020/select_completed_durable_tx.py",
+    "status": "/mnt/nvme1/axiom-pressure-service.20261020/durable-tx-selection-status.json",
+    "scope": "Read-only selection after completed archive; does not edit, commit, or launch."
+  },
+  "additional_warmup_evidence": {
+    "capture": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22/wal-size-timing-status.json",
+    "assessment": "/mnt/nvme1/axiom-pressure-service.20261020/relational-durable-v22/wal-size-timing-assessment.json",
+    "mean_write_bytes": 31073.801095799434,
+    "four_kib_write_fraction": 0.19620620953013448,
+    "padding_fraction": 0.04871850609847842,
+    "warmup_rate": 64974.128333333334,
+    "wal_submissions_per_commit": 0.07512125916169146,
+    "timing_limits": "Perturbed warmup samples, not final throughput or exact causal attribution."
+  },
+  "latest_ycsb_direction": {
+    "utc": "2026-10-22T03:26:20.311665+00:00",
+    "user_direction": "Alright, and then we need to rerun workloads E and A as well to make sure that our run-fusion change to solve the 9-level issue from earlier didn't negatively impact kv workloads",
+    "order": [
+      "e1b",
+      "a1b",
+      "a5b",
+      "b5b",
+      "c5b",
+      "d5b",
+      "e5b",
+      "f5b"
+    ],
+    "scope": "Commit best completed synchronous TX, then 1B E and A regression checks, then full 5B A-F. Same validated KV settings, existing retained controls; no new optimization cycle."
+  }
+}

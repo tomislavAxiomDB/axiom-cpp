@@ -1,0 +1,6 @@
+{
+  "state": "VERIFIED",
+  "archive": "/mnt/ebs-archive/axiom-refresh-delete.20261027/archives/relational-refresh-delete-20261027-completed.tar.gz",
+  "sha256": "eb71bf10487c1106aff65944045a61164b4b06af7f30340123bcd41cb4a3a588",
+  "packet": "/mnt/ebs-archive/axiom-refresh-delete.20261027/tx"
+}

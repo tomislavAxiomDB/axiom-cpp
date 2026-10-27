@@ -1,0 +1,53 @@
+{
+  "utc": "2026-10-22T18:37:55.366617+00:00",
+  "state": "A_LOAD_RUNNING_NOT_ACCEPTED",
+  "measurements": [
+    "caller-v25-load-at-500000000.json",
+    "caller-v25-load-at-1000000000.json",
+    "caller-v25-load-at-1500000000.json"
+  ],
+  "conclusion": "At 2.5B records, v25 used 14885.34 CPU seconds versus v24 14017.64 and fresh September 11773.48. Same-record device I/O differs by -0.15% versus v24 and +3.48% versus September. Increased CPU per work remains unresolved.",
+  "worker_cost": "Partition, sort and routing worker CPU is higher. Those implementation objects were not rebuilt by the caller change; no competing host CPU process was observed. Cause not yet established.",
+  "hardware_capture": {
+    "path": "/mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/a-load-hardware-stat.txt",
+    "utc": "2026-10-22T18:22:39Z",
+    "duration_seconds": 5.011738535,
+    "process_pid": 2009384,
+    "start_ticks": 310339513,
+    "task_cpu_seconds": 132.04553,
+    "cycles": 377963569374,
+    "instructions": 416390789716,
+    "cache_counters": "Both zero; unusable for attributing cache/memory saturation.",
+    "scope": "Counting only, no sampled stacks. Brief external perf attachment during representative A load; retain as a measurement caveat. No older comparable capture is available."
+  },
+  "next": "Finish full A including measured workload/cleanup/reopen. If A healthy, E then original syncTX. No extra optimization/control ahead of those checks; assess any full-run regression before advancing.",
+  "fast_intervals": "Ten fastest complete 10-second intervals wholly inside 0.5B-2.5B: v25 5.534M/s, v24 5.655M/s, September 6.462M/s. See caller-v25-fast-intervals.json.",
+  "profile": {
+    "decision": "/mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/load-profile-decision.json",
+    "samples": 19143,
+    "lost_samples": 0,
+    "coverage_limits": [
+      "Six short-lived thread attach failures; main named worker groups covered.",
+      "No matched historical sampled profile. A current CPU fraction does not attribute the historical delta.",
+      "Initial report formatting consumed roughly one logical CPU during later load intervals; avoid inferences from those affected intervals. Equal-record 2.5B and fast-interval results precede profiling."
+    ],
+    "capture_seconds": 10,
+    "capture_utc": "2026-10-22T18:33:15Z",
+    "backpressure_self_percent": 7.31,
+    "stall_counter_self_percent": 2.32,
+    "partition_record_emission_inclusive_samples": 1178,
+    "partition_total_samples": 4125,
+    "findings": [
+      "Hot writer PCs are shared write_pace_ns_ atomic load/CAS/fetch_add and shared stall count updates. This pacing implementation is also present in September; existing logs do not provide entry-frequency comparison.",
+      "September copies contiguous encoded records directly. Current format requires rebasing sequence metadata; when input/output bases differ, current emit_version additionally copies key/value to kv_buf and then output. Current profile locates CPU in record emission, but does not establish its full excess contribution."
+    ],
+    "artifacts": [
+      "load-perf.data",
+      "load-perf-record.log",
+      "load-perf-symbols.txt",
+      "load-perf-stacks.txt",
+      "load-leaf-source.json",
+      "load-process-maps.txt"
+    ]
+  }
+}

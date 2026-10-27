@@ -1,0 +1,7 @@
+{
+  "utc": "2026-10-22T21:12:01.524647+00:00",
+  "pid": 2229728,
+  "returncode": 0,
+  "total_debugger_seconds": 2.8709245659410954,
+  "reason": "Previous optimized DWARF could not locate out. Frozen binary disassembly proves argument at saved original stack+0x30 and its persistent spill at rbp-0x2100. Require both pointers to agree before reading fields. Original captures preserved."
+}

@@ -1,0 +1,21 @@
+{
+  "state": "AUTHORIZED_LATER_NOT_SELECTED",
+  "utc": "2026-10-23T20:26:13.076439+00:00",
+  "user_instruction": "Alright, eventually we'll wanna rerun without our extra heavy instrumentation",
+  "scope": "Later performance/comparison rerun with optional Axiom diagnostics disabled; this does not interrupt current v36 load+A or authorize changing algorithm/resource/durability settings.",
+  "disable_candidates": [
+    "AXIOM_INSTRUMENT diagnostic scopes/counters (same compile value across engine and adapter)",
+    "AXIOM_PHASE_TRACE detailed phase logging",
+    "Frequent routing/memory inspection including250ms pagemap scans",
+    "Other optional heavy diagnostic tracing if exact source/flag review establishes diagnostics-only behavior"
+  ],
+  "retain": [
+    "Pressure scheduler timing/accounting and all measurements required by production feedback",
+    "Shared YCSB workload generation, operation counts, latency histograms and status measurements",
+    "Comparable external CPU/I/O/RSS reporting and native getrusage peak RSS",
+    "Native/reopened final routing bytes, bits per entry, FPR and correctness/recovery checks",
+    "Established allocator/workers/memory/cache/FPR/compaction/storage/durability configuration"
+  ],
+  "execution_order": "Continue current validation and honor subsequent explicit directions; stage the lighter-instrumentation comparison as a separate clearly labeled profile later. No immediate launch or setting edit.",
+  "acceptance": "Verify diagnostics-only delta and effective configuration before build/launch. Do not infer the performance effect or subtract guessed overhead. Preserve instrumented historical results and label instrumentation differences."
+}

@@ -1,0 +1,26 @@
+{
+  "state": "STOPPED_INCOMPLETE",
+  "reason": "User: Kill the E run. We need to fix load. Hunt causal underfeeding and disk underutilization; preserve intended functionality and configuration.",
+  "stop": {
+    "state": "STOPPED_INCOMPLETE",
+    "request_utc": "2026-10-23T19:27:58Z",
+    "status_path": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/followups/e5b/tracked-service.status",
+    "unit": "axiom-ycsb-eval-static-e5b-handle-cost-v35.service",
+    "controller_pid": 2790087,
+    "controller_start_ticks": 319370563,
+    "native_pid": 2790136,
+    "native_start_ticks": 319371054,
+    "instruction": "User: Kill the E run. We need to fix load. Hunt causal underfeeding and disk underutilization; preserve intended functionality and configuration.",
+    "scope": "Only this E run; no future candidate or control is covered.",
+    "stop_helper_returncode": 0,
+    "consumed": true,
+    "native_gone": true,
+    "controller_gone": true
+  },
+  "native_exit_status": null,
+  "load": "INCOMPLETE",
+  "workload": "NOT_STARTED",
+  "reopen": "NOT_RUN",
+  "performance_claim": null,
+  "retained_files_unchanged": true
+}

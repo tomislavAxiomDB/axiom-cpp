@@ -1,0 +1,384 @@
+--- a/src/database.cpp
++++ b/src/database.cpp
+@@ -11359,75 +11359,72 @@
+     smoothing_sample_thread_.join();
+ }
+ 
+-bool Database::TryScheduleWalSync() {
+-    // The drainer is the sole producer. Keep submitting complete-frame data
+-    // while a barrier executes, including when the next barrier is pending.
+-    // The worker claims an immutable dependency snapshot under wal_sync_mutex_;
+-    // until then, newer prefixes may replace that pending snapshot. They include
+-    // all earlier writes and retired files without adding a queue or buffer.
+-
+-    int sync_fd = -1;
+-    std::error_code flush_error;
+-    uint64_t mark = 0;
+-    WalWritePipeline* pipeline = nullptr;
++bool Database::PrepareWalSync(int& sync_fd, uint64_t& mark,
++                              WalWritePipeline*& pipeline, uint64_t& before,
++                              std::string& retired_path) {
++    int prepared_fd = -1;
++    std::error_code error;
++    uint64_t prepared_mark = 0;
+     {
+         const auto publish_t0 = std::chrono::steady_clock::now();
+         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
++        // Another preparation already captured this complete-frame prefix.
++        // In particular, the drainer need not queue it again after the worker
++        // extends the pending request immediately before claiming it.
++        if (wal_drained_before_ <= wal_published_before_) return true;
+         if (wal_) {
+-            // Publish every serialized byte before handing the inode to the
+-            // barrier worker, but do NOT drain the pipeline here: the barrier
+-            // thread waits for the completion mark itself. Future appends
+-            // proceed on the original fd meanwhile.
+-            flush_error = wal_->PublishForBarrier(&mark);
+-            if (!flush_error) {
+-                pipeline = wal_->Pipeline();
+-                sync_fd = wal_->DuplicateFileDescriptorNoDrain();
+-            }
++            error = wal_->PublishForBarrier(&prepared_mark);
++            if (!error) prepared_fd = wal_->DuplicateFileDescriptorNoDrain();
++        }
++        if (!error && prepared_fd >= 0) {
++            sync_fd = prepared_fd;
++            mark = prepared_mark;
++            pipeline = wal_->Pipeline();
++            before = wal_drained_before_;
++            retired_path = wal_last_retired_path_;
++            wal_published_before_ = before;
+         }
+         wal_barrier_publish_ns_.fetch_add(static_cast<uint64_t>(
+             std::chrono::duration_cast<std::chrono::nanoseconds>(
+                 std::chrono::steady_clock::now() - publish_t0).count()), std::memory_order_relaxed);
+     }
+-
+-    if (flush_error || sync_fd < 0) {
+-        const int error_value = flush_error ? flush_error.value() : (errno ? errno : EIO);
++    if (error || prepared_fd < 0) {
++        const int failure = error ? error.value() : (errno ? errno : EIO);
+         wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
+-        std::fprintf(stderr, "[wal-sync] schedule failed: %s\n",
+-                     std::strerror(error_value));
+-        RememberWalError(error_value);
++        std::fprintf(stderr, "[wal-sync] prepare failed: %s\n", std::strerror(failure));
++        RememberWalError(failure);
+         return false;
+     }
+-
+-    int replaced_fd = -1;
++    return true;
++}
++
++bool Database::TryScheduleWalSync() {
+     {
+         std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+-        // A pending prefix is a subset of this complete-frame prefix. The
+-        // pipeline's marks span rotations, and retirement is FIFO, so waiting
+-        // for the latest retired file also covers every superseded descriptor.
+-        // If the worker already claimed the slot, its local copy stays intact
+-        // and this becomes a new pending barrier instead.
+-        if (wal_sync_pending_) {
+-            if (wal_sync_fd_ < 0 || wal_sync_before_ > wal_drained_before_)
+-                std::abort();
+-            replaced_fd = wal_sync_fd_;
+-        } else {
+-            if (wal_sync_fd_ >= 0) std::abort();
+-            wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
+-        }
++        // The first successor is submitted while the active sync runs. Later
++        // full buffers still issue from Append, but its short tail stays in
++        // the existing packing buffer until this request is actually claimed.
++        if (wal_sync_pending_) return false;
++    }
++    int sync_fd = -1;
++    uint64_t mark = 0, before = 0;
++    WalWritePipeline* pipeline = nullptr;
++    std::string retired_path;
++    if (!PrepareWalSync(sync_fd, mark, pipeline, before, retired_path)) return false;
++    if (sync_fd < 0) return true; // the active worker already captured it
++    {
++        std::lock_guard<std::mutex> lock(wal_sync_mutex_);
++        // Only the drainer creates a new pending request. The worker keeps
++        // its slot occupied while refreshing it, then takes an immutable copy.
++        if (wal_sync_pending_ || wal_sync_fd_ >= 0) std::abort();
+         wal_sync_fd_ = sync_fd;
+         wal_sync_mark_ = mark;
+         wal_sync_pipeline_ = pipeline;
+-        wal_sync_before_ = wal_drained_before_;
+-        wal_sync_retired_path_ = wal_last_retired_path_;
++        wal_sync_before_ = before;
++        wal_sync_retired_path_ = std::move(retired_path);
+         wal_sync_pending_ = true;
+         wal_sync_busy_.store(true, std::memory_order_release);
+-    }
+-    // Only the superseded pending duplicate is released. An executing barrier
+-    // and each retiring WAL retain their own descriptors until their I/O ends.
+-    if (replaced_fd >= 0 && storage::close(replaced_fd) != 0) {
+-        const int failure = errno ? errno : EIO;
+-        wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
+-        RememberWalError(failure);
++        wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
+     }
+     wal_sync_cv_.notify_one();
+     return true;
+@@ -11451,7 +11448,23 @@
+             mark = wal_sync_mark_;
+             before = wal_sync_before_;
+             pipeline = wal_sync_pipeline_;
+-            retired_path = std::move(wal_sync_retired_path_);
++            retired_path = wal_sync_retired_path_;
++        }
++        // Keep the pending slot occupied while sealing its remaining tail.
++        // The drainer continues serializing frames and issuing full buffers.
++        // wal_mutex_ spans complete frames and the rotation/retirement handoff,
++        // so this captures one consistent prefix without rewriting any page
++        // belonging to an executing or completed durability barrier.
++        const int prepared_fd = sync_fd;
++        PrepareWalSync(sync_fd, mark, pipeline, before, retired_path);
++        if (sync_fd != prepared_fd && storage::close(prepared_fd) != 0) {
++            const int failure = errno ? errno : EIO;
++            wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
++            RememberWalError(failure);
++        }
++        {
++            std::lock_guard<std::mutex> lock(wal_sync_mutex_);
++            if (!wal_sync_pending_ || wal_sync_fd_ != prepared_fd) std::abort();
+             wal_sync_fd_ = -1;
+             wal_sync_pending_ = false;
+         }
+@@ -11598,10 +11611,11 @@
+                     wal_durable_before_.load(std::memory_order_acquire) ||
+                     wal_error_.load(std::memory_order_acquire) || !dirty_since_fsync)
+                     return false;
+-                // An unsubmitted complete-frame prefix can extend pending
+-                // work while the older barrier executes; no free sync slot is
+-                // required. The bounded data pipeline supplies backpressure.
+-                return !frame_open;
++                // New ring data always wakes the drainer. A short tail alone
++                // needs another preparation only when the worker releases the
++                // pending slot; the worker refreshes that tail before claiming.
++                std::lock_guard<std::mutex> sync(wal_sync_mutex_);
++                return !frame_open && !wal_sync_pending_;
+             });
+             continue;
+         }
+@@ -11639,10 +11653,13 @@
+                 wal_config.wal_file_path = path;
+                 wal_ = std::make_unique<WAL>(wal_config);
+                 if (spare) wal_->SetSparePipeline(std::move(spare));
+-            }
+-            if (retiring) {
+-                wal_last_retired_path_ = retiring->GetConfig().wal_file_path;
+-                EnqueueWalRetire(std::move(retiring));
++                if (retiring) {
++                    wal_last_retired_path_ = retiring->GetConfig().wal_file_path;
++                    EnqueueWalRetire(std::move(retiring));
++                }
++                // Publish the new file, predecessor dependency and complete
++                // ring prefix together for the sync worker's preparation.
++                wal_drained_before_ = wal_ring_deq_.position + 1;
+             }
+             wal_rotations_.fetch_add(1, std::memory_order_relaxed);
+             wal_rotate_ns_.fetch_add(static_cast<uint64_t>(
+@@ -11656,7 +11673,6 @@
+             c.seq.store(wal_ring_deq_.position + kWalRingCells,
+                         std::memory_order_release);
+             wal_ring_deq_.position++;
+-            wal_drained_before_ = wal_ring_deq_.position;
+         } else {
+             // Drain a RUN of ready data cells under ONE wal_mutex_ acquisition.
+             // This lock was previously taken and released per entry — 1.4M
+--- a/include/database.h
++++ b/include/database.h
+@@ -1949,9 +1949,11 @@
+     Status WaitForWal(uint64_t mark);
+     void RememberWalError(int error);
+     std::atomic<uint64_t> wal_sync_wanted_{0}, wal_durable_before_{0};
+-    uint64_t wal_drained_before_ = 0; // complete frames only, drainer-owned
++    uint64_t wal_drained_before_ = 0; // complete frames only, protected by wal_mutex_
++    uint64_t wal_published_before_ = 0; // prefix captured by a pending/active sync, wal_mutex_
+     uint64_t wal_sync_before_ = 0;
+-    std::string wal_last_retired_path_, wal_sync_retired_path_; // drainer -> sync worker
++    std::string wal_last_retired_path_; // wal_mutex_: latest FIFO retirement dependency
++    std::string wal_sync_retired_path_; // wal_sync_mutex_: prepared request
+     std::condition_variable wal_durable_cv_, wal_drain_cv_;
+     std::mutex wal_drain_mutex_;
+     std::atomic<int> wal_error_{0};
+@@ -2023,6 +2025,8 @@
+     void WalDrainThreadMain();
+     void WalSyncThreadMain();
+     bool TryScheduleWalSync();
++    bool PrepareWalSync(int& fd, uint64_t& mark, WalWritePipeline*& pipeline,
++                        uint64_t& before, std::string& retired_path);
+     void StopWalSyncThread();
+     // Rotation, async flavor: pre-generates the next WAL path (so callers pair
+     // {set, old path} exactly as before), updates current_wal_file_path_, and
+--- a/tests/test_wal_durability.cpp
++++ b/tests/test_wal_durability.cpp
+@@ -2,6 +2,7 @@
+ #include "database.h"
+ #include "storage_io.h"
+ #include "wal_frame.h"
++#include "wal_write_pipeline.h"
+ 
+ #include <atomic>
+ #include <filesystem>
+@@ -38,9 +39,9 @@
+         std::lock_guard<std::mutex> lock(db.wal_mutex_);
+         return db.wal_->GetSequenceNumberRange().second;
+     }
+-    static bool PendingCoversEnqueued(Database& db) {
+-        std::lock_guard<std::mutex> lock(db.wal_sync_mutex_);
+-        return db.wal_sync_pending_ && db.wal_sync_before_ ==
++    static bool DrainedCoversEnqueued(Database& db) {
++        std::lock_guard<std::mutex> lock(db.wal_mutex_);
++        return db.wal_drained_before_ ==
+             db.wal_ring_enq_.position.load(std::memory_order_acquire);
+     }
+ };
+@@ -52,7 +53,11 @@
+ using Bytes = std::vector<uint8_t>;
+ using namespace std::chrono_literals;
+ void Check(bool value, const char* message) {
+-    if (!value) throw std::runtime_error(message);
++    if (!value) {
++        // Preserve the original failure even if cleanup subsequently blocks.
++        std::cerr << "FAIL " << message << std::endl;
++        throw std::runtime_error(message);
++    }
+ }
+ void Ok(const axiom::Status& status) {
+     if (!status.ok()) throw std::runtime_error(status.ToString());
+@@ -128,8 +133,12 @@
+     return config;
+ }
+ void Group(const fs::path& path, bool pool, bool rotate = false, bool crash = false,
+-           bool tiered = false) {
++           bool tiered = false, bool full_blocks = false) {
+     auto config = Config(path.string(), tiered);
++    const std::string value = full_blocks
++        ? std::string(axiom::WalWritePipeline::kBlock / 2, 'v') : "value";
++    axiom::WriteBatch shape; Ok(shape.Put("key-0", value));
++    const size_t frame_bytes = frame::kHeader + shape.ByteSize() + frame::kTrailer;
+     if (pool) {
+         fs::create_directories(path);
+         const auto backing = (path / "pool").string();
+@@ -151,7 +160,7 @@
+     const auto start = [&](unsigned i) {
+         commits.push_back(std::async(std::launch::async, [&, i] {
+             axiom::WriteBatch batch;
+-            Ok(batch.Put("key-" + std::to_string(i), "value"));
++            Ok(batch.Put("key-" + std::to_string(i), value));
+             axiom::WriteOptions options; options.sync = true;
+             return db.Write(options, batch);
+         }));
+@@ -206,7 +215,7 @@
+             const bool found = db.Get(reinterpret_cast<const uint8_t*>(key.data()), key.size(), got, error);
+             Check(!error, "live read failed while sync was held");
+             if (!found) return false;
+-            Check(std::string(got.begin(), got.end()) == "value", "published group value changed");
++            Check(std::string(got.begin(), got.end()) == value, "published group value changed");
+         }
+         return true;
+     };
+@@ -214,16 +223,32 @@
+     while (!visible() && std::chrono::steady_clock::now() < visible_deadline)
+         std::this_thread::yield();
+     Check(visible(), "blocked sync serialized a writer's publication");
+-    const auto extended_deadline = std::chrono::steady_clock::now() + 5s;
+-    const auto all_published = [&] {
+-        if (!axiom::WalDurabilityTestPeer::PendingCoversEnqueued(db)) return false;
+-        const auto totals = axiom::WAL::GetWritePipelineTotals();
+-        return !pool || (totals.completed_blocks > completed_after_second &&
+-                         totals.completed_blocks == totals.submitted_blocks);
+-    };
+-    while (!all_published() && std::chrono::steady_clock::now() < extended_deadline)
++    const auto serialized_deadline = std::chrono::steady_clock::now() + 5s;
++    while (!axiom::WalDurabilityTestPeer::DrainedCoversEnqueued(db) &&
++           std::chrono::steady_clock::now() < serialized_deadline)
+         std::this_thread::yield();
+-    Check(all_published(), "pending barrier excluded later WAL data from submission or completion");
++    Check(axiom::WalDurabilityTestPeer::DrainedCoversEnqueued(db),
++          "blocked sync serialized later complete frames");
++    if (pool && !rotate) {
++        // A full packing buffer must still reach the device while the active
++        // barrier is held. Short tails need not create padded device writes
++        // for every arrival: they must join the next barrier when claimed.
++        const uint64_t full_submissions = (commits.size() - 2) * frame_bytes /
++                                          axiom::WalWritePipeline::kBlock;
++        const auto data_deadline = std::chrono::steady_clock::now() + 5s;
++        auto totals = axiom::WAL::GetWritePipelineTotals();
++        while ((totals.completed_blocks < completed_after_second + full_submissions ||
++                totals.completed_blocks != totals.submitted_blocks) &&
++               std::chrono::steady_clock::now() < data_deadline) {
++            std::this_thread::yield();
++            totals = axiom::WAL::GetWritePipelineTotals();
++        }
++        Check(totals.completed_blocks >= completed_after_second + full_submissions &&
++              totals.completed_blocks == totals.submitted_blocks,
++              "full WAL blocks did not complete independently of the active barrier");
++        Check(totals.completed_blocks == completed_after_second + full_submissions,
++              "pending short tails created extra padded WAL submissions");
++    }
+     Check(db.GetWalSyncTotals().requests == 2,
+           "later writes created an extra barrier instead of extending pending work");
+     for (unsigned i = 0; i != commits.size(); ++i) {
+@@ -248,14 +273,19 @@
+         Check(commits[i].wait_for(0s) != std::future_status::ready,
+               "first barrier acknowledged the later group's prefix");
+     next_release.set_value(); release_guard.second_done = true;
+-    for (auto& commit : commits) Ok(commit.get());
++    for (auto& commit : commits) {
++        Check(commit.wait_for(5s) == std::future_status::ready,
++              "late partial frames did not finish in the prepared barrier");
++        Ok(commit.get());
++    }
+     const auto totals = db.GetWalSyncTotals();
+     Check(totals.errors == 0 && totals.requests == 2,
+           "coalesced writes needed a third barrier or failed");
+     if (rotate) Check(db.GetWalDrainTotals().rotations >= 2, "rotation coverage case did not rotate WAL files");
+     if (crash) ::_exit(0); // verify acknowledged data through replay, without shutdown
+     db.Shutdown();
+-    std::cout << "PASS pending WAL coalescing, independent data completion and ordered acknowledgement pool=" << pool << '\n';
++    std::cout << "PASS bounded pending WAL submissions, independent full blocks and ordered acknowledgement pool="
++              << pool << " full_blocks=" << full_blocks << '\n';
+ }
+ void CoalescedCrash(const fs::path& path, bool pool, bool tiered = false) {
+     std::cout.flush();
+@@ -489,6 +519,7 @@
+         Codec(root / "codec.wal");
+         Group(root / "group-directory", false);
+         Group(root / "group-pool", true);
++        Group(root / "group-pool-full-blocks", true, false, false, false, true);
+         CoalescedCrash(root / "coalesced-crash-directory", false);
+         CoalescedCrash(root / "coalesced-crash-pool", true);
+         CoalescedCrash(root / "coalesced-crash-tiered-directory", false, true);
+--- a/docs/wal_design.md
++++ b/docs/wal_design.md
+@@ -27,13 +27,17 @@
+ persists its metadata. The worker copies the descriptor, data-completion mark,
+ retired-file dependency and acknowledgement position before releasing that
+ pending slot; finishing an older barrier cannot acknowledge the successor.
+-Until that claim, the drainer keeps submitting later complete-frame data and
+-extends the pending request to cover it. Its latest pipeline completion mark
+-includes earlier writes. Its latest retired-file dependency covers all earlier
+-files because retirement is FIFO. Replacing that pending descriptor does not
+-change the executing worker's descriptor or acknowledgement boundary. Thus a
+-queued sync does not force later arrivals to wait for a third sync merely
+-because they arrived after the first successor was prepared.
++While the request is pending, later complete frames accumulate in the existing
++packing buffer, and full buffers continue reaching the device independently of
++the active barrier. Immediately before taking the request, the sync worker
++seals its remaining short tail and refreshes the descriptor, completion mark,
++retired-file dependency and acknowledgement prefix under the WAL mutex. The
++pending slot stays occupied during this preparation; after it is released,
++the worker's dependency snapshot is immutable. The latest retirement dependency
++covers earlier files because retirement is FIFO, and rotation publishes that
++dependency together with the new file and complete-frame prefix under the same
++mutex. Thus late arrivals join the next sync without padding a separate page
++for every arrival or forcing another sync solely because a successor existed.
+ The existing four write jobs and packing stage remain the data-buffer bound.
+ Clients waiting for durability count as active engine callers for pressure
+ accounting. A ready ring cell wakes the drainer without waiting for its idle poll.

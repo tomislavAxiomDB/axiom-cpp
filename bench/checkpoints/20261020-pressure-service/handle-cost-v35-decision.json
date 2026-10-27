@@ -1,0 +1,62 @@
+{
+  "utc": "2026-10-23T19:23:03.788710+00:00",
+  "state": "E_RUNNING_A_VALIDATED_WITH_RESIDUAL_ISSUES",
+  "parent_objective": "Preserve throughput and correctness across KV and synchronous TX while reducing unnecessary routing memory; original full5B matrix remains pending.",
+  "user_authorized_change": "Include actual allocator-handle cost in routing quotient memory minimization and consistent derived capacity/fill coefficients.",
+  "measured_defect": "Current model omits per-populated-chunk allocator handle; exact v32 1x layout costs and repeated1.217B incoming widening establish defect.",
+  "invariants": [
+    "K/FPR unchanged; reachable quotient cap and structural floor unchanged",
+    "No new stored fields or extra transient workspace; existing migration/RCU/persistence ordering unchanged",
+    "RSS and physical BPE definitions unchanged; no double-counting handles",
+    "No allocator/cache/worker/memtable/compaction/storage configuration change"
+  ],
+  "candidate_scope": [
+    "src/trl_map.cpp",
+    "include/trl_map.h",
+    "tests/test_trl_memory_geometry.cpp",
+    "tests/test_trl_reachable_incoming.cpp",
+    "tests/test_trl_empty_level_birth.cpp",
+    "tests/test_trl_lazy_widen.cpp"
+  ],
+  "configuration": "Original1x:637534208B aggregate,11960320B/shard;5Bfresh+1BA,16/96clients,WALoff,sharing/pressure/rollingon,targetFPR.05; allremainingparamsstrictlyderivedfromv32fullA.",
+  "existing_control": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+  "preserved_control_core": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/control/libaxiom_core-v32.a",
+  "qualification": "29 release +29 ASan/UBSan PASS; old model rejected by independent regression test",
+  "representative_acceptance": "Native/reopencorrectness andmemoryvalidation; measure routingbits/FPR,peakRSS,load/Athroughputandlatency,CPU/deviceworkincludingcleanup/reopen. No speedorRSSwinassumed frommodel; E/TXremainrequired forcrossworkloadacceptance.",
+  "not_in_scope": [
+    "Free-slablistimplementation",
+    "runIDencodingredesign",
+    "newcontrolruns",
+    "globalpromotionof2xbudget",
+    "commit"
+  ],
+  "prior_qualification": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/qualification-attempt1/preservation.json",
+  "qualification_failure_resolution": {
+    "kind": "test populations did not cross revised model boundaries",
+    "engine_change_after_failure": false,
+    "assertions": "Retained fixed successor geometry, known-prefix precision, parent-domain alignment, ownership, concurrent visibility, route conservation and roundtrip checks",
+    "independent_crossovers": {
+      "q14_capacity": 20608,
+      "q11_capacity": 2576,
+      "q21_to_q22_same_segment": 409600
+    },
+    "inputs": "Each intended crossing uses derived boundary +1, not observed-result expectation"
+  },
+  "active_run": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/followups/e5b",
+    "unit": "axiom-ycsb-eval-static-e5b-handle-cost-v35.service",
+    "controller_pid": 2790087,
+    "controller_start_ticks": 319370563,
+    "native_pid": 2790136,
+    "native_start_ticks": 319371054
+  },
+  "monitor_owner": "/root/v35_benchmark_prepare",
+  "next_action": "Finish original1x E including lifecycle and compare prior original1xE; assess whether increased load flushCPUrepeats; originalsyncTX remainsnext pendingcross-workloadreview. Originalfull5Bmatrixpending. No newoptimization/configchange/controlrerun/commit.",
+  "startup_failure": {
+    "preserved": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/startup-attempt1/preservation.json",
+    "resolved": "Normalize live tuple versus serialized JSON list representation, retaining every metadata field;13 stagingchecks and fresh raw catalog PASS; no native started during failed attempt"
+  },
+  "A_summary": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/final-a-comparison.json",
+  "A_acceptance": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/a5b/acceptance.json",
+  "cpu_diagnosis": "/mnt/nvme1/axiom-pressure-service.20261020/handle-cost-v35/cpu-diagnosis/diagnosis.json"
+}

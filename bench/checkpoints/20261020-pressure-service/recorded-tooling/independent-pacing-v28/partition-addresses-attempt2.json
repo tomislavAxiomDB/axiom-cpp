@@ -1,0 +1,272 @@
+{
+  "utc": "2026-10-22T21:11:00.719323+00:00",
+  "workers": [],
+  "errors": [
+    "value has been optimized out",
+    "value has been optimized out",
+    "value has been optimized out",
+    "value has been optimized out",
+    "value has been optimized out",
+    "value has been optimized out",
+    "value has been optimized out",
+    "value has been optimized out"
+  ],
+  "partition_frame_names": [
+    {
+      "tid": 2245293,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2245292,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2245291,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2245290,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2245289,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2245288,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2245284,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2245283,
+      "frames": [
+        "__syscall_cancel_arch",
+        "__internal_syscall_cancel",
+        "__futex_abstimed_wait_common64",
+        "__futex_abstimed_wait_common",
+        "__GI___futex_abstimed_wait_cancelable64",
+        "__pthread_cond_wait_common",
+        "___pthread_cond_wait",
+        "std::condition_variable::wait<axiom::AsyncPageWriter::Run()::{lambda()#1}>(std::unique_lock<std::mutex>&, axiom::AsyncPageWriter::Run()::{lambda()#1})",
+        "axiom::AsyncPageWriter::Run",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229789,
+      "frames": [
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229788,
+      "frames": [
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229787,
+      "frames": [
+        "__memcmp_evex_movbe",
+        "operator()",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229786,
+      "frames": [
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229785,
+      "frames": [
+        "__GI_getenv",
+        "operator()",
+        "operator()",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229784,
+      "frames": [
+        "std::__uniq_ptr_impl<axiom::detail::StreamingRouteProducerBuffer, std::default_delete<axiom::detail::StreamingRouteProducerBuffer> >::_M_ptr",
+        "std::unique_ptr<axiom::detail::StreamingRouteProducerBuffer, std::default_delete<axiom::detail::StreamingRouteProducerBuffer> >::get",
+        "std::unique_ptr<axiom::detail::StreamingRouteProducerBuffer, std::default_delete<axiom::detail::StreamingRouteProducerBuffer> >::operator bool",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229783,
+      "frames": [
+        "__memcpy_avx512_unaligned_erms",
+        "memcpy",
+        "operator()",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    },
+    {
+      "tid": 2229782,
+      "frames": [
+        "operator()",
+        "axiom::(anonymous namespace)::MergePartition",
+        "operator()",
+        "std::function<void(unsigned long)>::operator()",
+        "axiom::CompactionExecutor::Execute",
+        "axiom::CompactionExecutor::WorkerMain",
+        null,
+        "start_thread",
+        "__GI___clone3"
+      ]
+    }
+  ],
+  "cache_line_bytes": 64,
+  "shared_lines": [],
+  "state": "NO_LIVE_PARTITION_FRAMES",
+  "python_capture_seconds": 0.9117502779699862
+}

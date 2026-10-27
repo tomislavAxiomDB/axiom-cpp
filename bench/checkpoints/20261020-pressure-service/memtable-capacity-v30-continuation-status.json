@@ -1,0 +1,18 @@
+{
+  "state": "A5B_RUNNING",
+  "active": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-memtable-capacity-v30-r3.service",
+    "controller_pid": 2338800,
+    "started_utc": "2026-10-22T22:28:50Z"
+  },
+  "native": {
+    "native_pid": 2338847,
+    "native_start_ticks": 311853483
+  },
+  "utc": "2026-10-22T22:29:07.154970+00:00",
+  "prelaunch_attempts": [
+    "preflight-attempt1",
+    "preflight-attempt2"
+  ]
+}

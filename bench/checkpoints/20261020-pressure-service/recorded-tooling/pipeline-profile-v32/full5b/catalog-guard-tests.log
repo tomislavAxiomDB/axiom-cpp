@@ -1,0 +1,22 @@
+test_benchmark_and_deletion_are_not_repeated (__main__.CatalogGuardTests.test_benchmark_and_deletion_are_not_repeated) ... ok
+test_entry_read_nested_assertion_propagates (__main__.CatalogGuardTests.test_entry_read_nested_assertion_propagates) ... ok
+test_historical_catalog_source_shape_without_executing_it (__main__.CatalogGuardTests.test_historical_catalog_source_shape_without_executing_it) ... ok
+test_idle_reads_once (__main__.CatalogGuardTests.test_idle_reads_once) ... ok
+test_initial_busy_and_entry_races_share_one_deadline (__main__.CatalogGuardTests.test_initial_busy_and_entry_races_share_one_deadline) ... ok
+test_initial_busy_then_success (__main__.CatalogGuardTests.test_initial_busy_then_success) ... ok
+test_later_blank_catalog_assertion_propagates (__main__.CatalogGuardTests.test_later_blank_catalog_assertion_propagates) ... ok
+test_missing_source_propagates_before_reads (__main__.CatalogGuardTests.test_missing_source_propagates_before_reads) ... ok
+test_nested_blank_parser_assertion_propagates (__main__.CatalogGuardTests.test_nested_blank_parser_assertion_propagates) ... ok
+test_ordinary_read_and_parser_errors_propagate (__main__.CatalogGuardTests.test_ordinary_read_and_parser_errors_propagate) ... ok
+test_outer_busy_timeout (__main__.CatalogGuardTests.test_outer_busy_timeout) ... ok
+test_runner_only_binds_guard_without_wrapping_other_work (__main__.CatalogGuardTests.test_runner_only_binds_guard_without_wrapping_other_work) ... ok
+test_serial_assertion_propagates (__main__.CatalogGuardTests.test_serial_assertion_propagates) ... ok
+test_slow_outer_read_cannot_start_catalog_after_deadline (__main__.CatalogGuardTests.test_slow_outer_read_cannot_start_catalog_after_deadline) ... ok
+test_unexpected_function_shapes_refused_before_reads (__main__.CatalogGuardTests.test_unexpected_function_shapes_refused_before_reads) ... ok
+test_wrapped_or_mismatched_source_refused (__main__.CatalogGuardTests.test_wrapped_or_mismatched_source_refused) ... ok
+test_zero_before_busy_at_entry_then_success (__main__.CatalogGuardTests.test_zero_before_busy_at_entry_then_success) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.055s
+
+OK

@@ -1,0 +1,9 @@
+{
+  "state": "FAILED",
+  "unit": "axiom-ycsb-eval-static-e5b-handle-cost-v35.service",
+  "controller_pid": 2790087,
+  "started_utc": "2026-10-23T19:21:44Z",
+  "error": "InterruptedError('tracked service received signal 15')",
+  "permission_restore": "PASS",
+  "finished_utc": "2026-10-23T19:28:07Z"
+}

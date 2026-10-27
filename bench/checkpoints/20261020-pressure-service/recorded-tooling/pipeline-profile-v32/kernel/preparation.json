@@ -1,0 +1,59 @@
+{
+  "utc": "2026-10-23T03:48:03.189894+00:00",
+  "state": "RETARGET_PREPARED_NOT_YET_RESTARTED",
+  "reason": "Single capture retargeted by coordinator to matched L5/two-input/128-partition/8-worker body.",
+  "old_selection": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/kernel/superseded-l4-selection",
+  "watcher_sha256": "65d93b27ac535e72e8f3b268a9af0808f7f802f114f1489163006f44824b2bed",
+  "offline_replay": {
+    "source": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-profiling-v31/a5b/run.log",
+    "selected": {
+      "out": "bucket-65",
+      "plan_line": 248969,
+      "plan": "[tiering] cooperative-plan out=bucket-65 tasks=128 workers=8 weighted-boundaries=127 active-ranges=8 input-work-bytes=389483917312 reader-prefetch=uring-shared async-depth=64",
+      "tasks": 128,
+      "workers": 8,
+      "active_ranges": 8,
+      "input_bytes": 389483917312,
+      "destination_tier": 5,
+      "bottom_birth": {
+        "source_tier": 4,
+        "destination_tier": 5,
+        "source_runs_at_birth": 2,
+        "birth_line": 248847,
+        "birth_evidence": "[tiering] rolling-bottom-deepen source-tier=4 new-tier=5 source-runs=2 concurrent-merges=1 existing-levels-unchanged=1 whole-tree-rewrite=0"
+      },
+      "complete_source_runs_at_plan": [
+        {
+          "out": "bucket-56",
+          "plan_line": 109879,
+          "completion_line": 112970,
+          "output_records": 1369523296,
+          "prior_merge_input_bytes": 207762935808
+        },
+        {
+          "out": "bucket-57",
+          "plan_line": 170162,
+          "completion_line": 176096,
+          "output_records": 1197872304,
+          "prior_merge_input_bytes": 181722689536
+        }
+      ],
+      "source_run_count_at_plan": 2,
+      "streaming_plan": "[tiering] streaming-route-plan out=bucket-65 producers=128 domains=64 active-producers=8 extra-control-per-producer=8221 records-per-buffer=7751448 fixed-bytes=10755712 projected-buffers=3 projected-inner-lanes=4 projected-map-headroom=69847927 memory-limit=320924450 scratch-io=direct mode=hash-spool frontier=per-producer",
+      "domains": 64,
+      "producers": 128,
+      "active_producers": 8,
+      "producer_begin_ns": 3135384479801000,
+      "producer_begin_line": 248972,
+      "body_age_seconds": 20.0
+    },
+    "confirmed_input_ids": [
+      "bucket-56",
+      "bucket-57"
+    ],
+    "confirmed_inputs": 2,
+    "producer_seconds": 156.304424
+  },
+  "source_sizes_note": "Each source run retains exact completed output-record count and its prior merge input-work bytes; the latter are explicitly not claimed as exact output-file bytes. Selected aggregate input bytes are direct engine plan values.",
+  "runtime_confirmation": "Bind destination tier using frozen initializer formula and actual preflight config; require explicit level5 birth with two source runs and exactly two currently complete source-level runs at plan. Confirm exact input ids/count from this merge retirement after capture."
+}

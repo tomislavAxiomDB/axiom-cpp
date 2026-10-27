@@ -1,0 +1,12 @@
+{
+  "baseline_crosscheck": "baseline-crosscheck-status.json",
+  "all_five_reproduced_on_unchanged_v37": true,
+  "fixes": {
+    "database_range_delete": "Update obsolete NotSupported expectations to InvalidArgument without WAL; validate implemented synchronous WAL range deletion and exclusive endpoint after reopen.",
+    "trl_widen_batch_routes": "Derive the one-bit growth request from the existing slot-cost capacity bound, preserving historical route population.",
+    "database_delete": "Generate historical legacy-format seed files with WAL off, then reopen in typed format with the originally requested WAL mode for all Put/Delete/reopen verification. Legacy records cannot encode the sequence history required by current WAL retention."
+  },
+  "configuration_changes": false,
+  "production_delta_beyond_routing": "None. src/flush.cpp exactly equals baseline.",
+  "rejected_hypothesis": "Moving empty-retention normalization ahead of validation did not change the point test failure; that source edit was reverted. WAL coverage is genuine history, not an empty descriptor."
+}

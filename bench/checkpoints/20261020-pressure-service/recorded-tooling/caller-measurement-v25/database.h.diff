@@ -1,0 +1,14 @@
+--- /home/ubuntu/axiom-pressure-service/include/database.h	2026-10-22 02:33:16.679349694 +0000
++++ /mnt/nvme1/axiom-pressure-service.20261020/caller-measurement-v25/candidate-files/include/database.h	2026-10-22 18:07:14.951801784 +0000
+@@ -2006,7 +2006,10 @@
+     // Merge-smoothing diagnostics (measurement only, one line per second):
+     // ingest, background bytes, keep-up floor, caller slack and the bottom
+     // hold's inputs. Nothing here gates or reorders any work.
+-    CallerSlack caller_slack_;
++    // Ready-request pressure selection uses the live caller gauge, not the
++    // older idle-time rate law. Avoid four clocks per call for an unused signal.
++    CallerSlack caller_slack_{
++        IoScheduler::Instance().mode() != IoScheduler::Mode::kPressure};
+     std::mutex foreground_load_mutex_;
+     ForegroundLoad foreground_load_;
+     CallerSlack::Totals foreground_load_callers_{};

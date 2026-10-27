@@ -1,0 +1,37 @@
+{
+  "utc": "2026-10-22T05:22:21.464328+00:00",
+  "user_directions": [
+    "Match the September 23 benchmark settings.",
+    "NO!! scheduler-on is a concrete improvement",
+    "and 5% is fine"
+  ],
+  "required": {
+    "wal": "off",
+    "page_cache_sharing": true,
+    "rolling_bottom": true,
+    "target_fpr": 0.05,
+    "io_scheduler": "pressure"
+  },
+  "comparison": "September commands and environment, with pressure scheduler and 5% FPR explicitly retained. Current qualified engine binary. No optimization or rebuild.",
+  "authorized_differences_from_september": {
+    "AXIOM_IO_SCHED_MODE": [
+      "off",
+      "pressure"
+    ],
+    "AXIOM_IO_PRESSURE_FLUSH_EXEMPT": [
+      null,
+      "1"
+    ],
+    "axiom.trlmap_governor_fpr": [
+      0.025,
+      0.05
+    ]
+  },
+  "operational_path_changes": [
+    "current binary path",
+    "copied identical properties",
+    "new output and sample paths",
+    "isolated child namespace in the same retained raw pool"
+  ],
+  "prior_run": "A at rolling-bottom OFF completed and is retained as a separate result. B at rolling-bottom OFF was stopped and archived; neither counts toward this corrected matrix."
+}

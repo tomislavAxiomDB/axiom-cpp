@@ -1,0 +1,35 @@
+{
+  "utc": "2026-10-22T21:47:32.108452+00:00",
+  "state": "QUALIFIED_A5B_RUNNING",
+  "parent": "Recover load/A, preserve E and original synchronous TX, then full5B A-F.",
+  "evidence": "/mnt/nvme1/axiom-pressure-service.20261020/independent-pacing-v28/partition-contention-decision.json",
+  "change": "Next candidate: align independent PartitionOutput objects to the measured 64-byte cache line. sizeof currently5440 is already a multiple of64, so object size/count and worker/workspace budgets do not change. No new lock, atomic, shared counter or publication dependency. Apply only after current immutable A5B completes.",
+  "next": "Measure unchanged-profile load/A, including one CPU capture near the prior deep-compaction position. Compare per-partition hot counters and equal-record CPU/I/O against retained v28/v27/v24/September evidence. Then E and original synchronous TX after recovery.",
+  "active_native": 2295566,
+  "active_ticks": 311600906,
+  "continuation": {
+    "state": "WAITING_V28_COMPLETION",
+    "pid": 2251576,
+    "steps": [],
+    "utc": "2026-10-22T21:15:25.894008+00:00"
+  },
+  "continuation_unit": "axiom-partition-result-alignment-v29-after-v28.service",
+  "layout": {
+    "before": {
+      "sizeof": 5440,
+      "alignment": 8
+    },
+    "qualified_release": {
+      "sizeof": 5440,
+      "alignment": 64
+    },
+    "evidence": "GDB type.sizeof/type.alignof on freshly built test_compaction_versions: PARTITION_LAYOUT 5440 64. Previous runtime profile had seven overlapping lines across eight workers."
+  },
+  "active_run": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-static-a5b-partition-result-alignment-v29.service",
+    "controller_pid": 2295520,
+    "started_utc": "2026-10-22T21:46:42Z"
+  },
+  "qualification": "19 release and19 ASan/UBSan integration checks PASS; build/qualify240.41s, benchmark link11.46s."
+}

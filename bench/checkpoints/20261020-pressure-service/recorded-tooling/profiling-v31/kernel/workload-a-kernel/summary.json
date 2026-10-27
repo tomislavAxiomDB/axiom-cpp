@@ -1,0 +1,4829 @@
+{
+  "metadata": {
+    "identity": {
+      "pid": 2379937,
+      "start_ticks": "313429711",
+      "exe": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb"
+    },
+    "mode": "both",
+    "seconds_requested": 8.0,
+    "stack_sample_one_in": 16,
+    "started_utc": "2026-10-23T03:19:24.129232+00:00",
+    "device": "nvme2n1",
+    "device_dev": "259:5",
+    "device_serial": "AWS648C7147E0B6DA632",
+    "mechanics_only": false,
+    "compile_seconds": 2.2071438119746745,
+    "capture_started_monotonic_ns": 3135968147317097,
+    "capture_finished_monotonic_ns": 3135976157947874,
+    "capture_seconds": 8.010630777,
+    "aborted": null,
+    "probes": [
+      [
+        "sched_switch",
+        "sched_switch"
+      ],
+      [
+        "sched_wakeup",
+        "sched_wakeup"
+      ],
+      [
+        "sched_wakeup_new",
+        "sched_wakeup"
+      ],
+      [
+        "block_rq_issue",
+        "rq_issue"
+      ],
+      [
+        "block_rq_complete",
+        "rq_complete"
+      ],
+      [
+        "block_rq_requeue",
+        "rq_requeue"
+      ],
+      [
+        "block_rq_merge",
+        "rq_merge"
+      ],
+      [
+        "block_bio_backmerge",
+        "bio_backmerge"
+      ],
+      [
+        "block_bio_frontmerge",
+        "bio_frontmerge"
+      ],
+      [
+        "block_bio_queue",
+        "bio_queue"
+      ],
+      [
+        "block_split",
+        "trace_bio_split"
+      ]
+    ],
+    "identity_after": {
+      "pid": 2379937,
+      "start_ticks": "313429711",
+      "exe": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb"
+    },
+    "diagnostics": {
+      "0": 0,
+      "1": 0,
+      "2": 0,
+      "3": 17,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 35,
+      "8": 0,
+      "9": 0,
+      "10": 0,
+      "11": 0,
+      "12": 0,
+      "13": 0,
+      "14": 0,
+      "15": 0,
+      "16": 0,
+      "17": 0,
+      "18": 0,
+      "19": 0,
+      "20": 0,
+      "21": 0,
+      "22": 0,
+      "23": 0
+    },
+    "diagnostic_labels": {
+      "0": "thread_map_update_failure",
+      "1": "off_map_update_failure",
+      "2": "kernel_stack_error",
+      "3": "user_stack_error",
+      "4": "stack_aggregate_map_failure",
+      "5": "sched_hist_map_failure",
+      "6": "on_map_update_failure",
+      "7": "thread_exit_switches_excluded_from_tails",
+      "8": "request_map_update_failure",
+      "9": "io_issue_aggregate_failure",
+      "10": "io_complete_aggregate_failure",
+      "11": "io_hist_map_failure",
+      "12": "size_map_failure"
+    }
+  },
+  "groups": {
+    "axiom-flush": {
+      "running": 865875219,
+      "blocked": 63379748915,
+      "runnable": 72078668,
+      "unknown": 0,
+      "switches": 8387,
+      "wakes": 8357,
+      "sampled": 498,
+      "threads": 32
+    },
+    "axiom-pgwr": {
+      "running": 298695508,
+      "blocked": 361035273298,
+      "runnable": 704830009,
+      "unknown": 0,
+      "switches": 32175,
+      "wakes": 32159,
+      "sampled": 2044,
+      "threads": 48
+    },
+    "axiom-part": {
+      "running": 1436276739,
+      "blocked": 19752169488,
+      "runnable": 92158437,
+      "unknown": 0,
+      "switches": 3634,
+      "wakes": 3493,
+      "sampled": 227,
+      "threads": 16
+    },
+    "ycsb": {
+      "running": 143498227017,
+      "blocked": 608065061937,
+      "runnable": 38034522776,
+      "unknown": 0,
+      "switches": 4352389,
+      "wakes": 4339604,
+      "sampled": 271786,
+      "threads": 99
+    },
+    "axiom-route": {
+      "running": 516425345,
+      "blocked": 51865334609,
+      "runnable": 88684899,
+      "unknown": 0,
+      "switches": 1073,
+      "wakes": 892,
+      "sampled": 44,
+      "threads": 24
+    },
+    "axiom-cache": {
+      "running": 2171290,
+      "blocked": 7810733715,
+      "runnable": 4140898,
+      "unknown": 0,
+      "switches": 40,
+      "wakes": 40,
+      "sampled": 1,
+      "threads": 1
+    },
+    "axiom-cmpct": {
+      "running": 206518779,
+      "blocked": 31653427887,
+      "runnable": 10476563,
+      "unknown": 0,
+      "switches": 1281,
+      "wakes": 1277,
+      "sampled": 78,
+      "threads": 4
+    },
+    "axiom-smooth": {
+      "running": 727441,
+      "blocked": 7440922953,
+      "runnable": 23650,
+      "unknown": 0,
+      "switches": 8,
+      "wakes": 8,
+      "sampled": 2,
+      "threads": 1
+    },
+    "iou-wrk-2379966": {
+      "running": 36283913,
+      "blocked": 9848696450,
+      "runnable": 4633570,
+      "unknown": 0,
+      "switches": 637,
+      "wakes": 610,
+      "sampled": 17,
+      "threads": 6
+    },
+    "axiom-cmp-io": {
+      "running": 39968743,
+      "blocked": 2381962448,
+      "runnable": 7277194,
+      "unknown": 0,
+      "switches": 825,
+      "wakes": 820,
+      "sampled": 57,
+      "threads": 1
+    },
+    "axiom-flsort": {
+      "running": 1898028901,
+      "blocked": 58598943243,
+      "runnable": 62833430,
+      "unknown": 0,
+      "switches": 2124,
+      "wakes": 1654,
+      "sampled": 113,
+      "threads": 8
+    },
+    "axiom-mtprep": {
+      "running": 72205157,
+      "blocked": 7497575950,
+      "runnable": 223041,
+      "unknown": 0,
+      "switches": 15,
+      "wakes": 11,
+      "sampled": 0,
+      "threads": 1
+    },
+    "axiom-lvload": {
+      "running": 11954910,
+      "blocked": 7934057156,
+      "runnable": 554794,
+      "unknown": 0,
+      "switches": 119,
+      "wakes": 116,
+      "sampled": 6,
+      "threads": 1
+    }
+  },
+  "cpu_equivalent": 18.585722286623373,
+  "runnable_equivalent": 4.878821533157276,
+  "io": {
+    "1": {
+      "issued": 20437,
+      "complete": 20437,
+      "bytes": 1058172928,
+      "service_ns": 6544035550,
+      "errors": 0,
+      "max_ns": 3855196,
+      "GB_per_sec": 0.13209608050319957,
+      "mean_us": 320.20529187258404,
+      "mean_request_bytes": 51777.312129960366
+    },
+    "0": {
+      "issued": 3555203,
+      "complete": 3555133,
+      "bytes": 15190614016,
+      "service_ns": 586095767590,
+      "errors": 0,
+      "max_ns": 6016530,
+      "GB_per_sec": 1.8963068500941347,
+      "mean_us": 164.8590270996894,
+      "mean_request_bytes": 4272.867995655859
+    }
+  },
+  "average_dispatched_concurrency": 73.98230787113458,
+  "depth_mean": 72.70753512132822,
+  "depth_max": 339,
+  "events": {
+    "0": 3575640,
+    "1": 3575570,
+    "2": 0,
+    "3": 75,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 3568897,
+    "10": 7486,
+    "11": 0
+  },
+  "stack_attribution": [
+    {
+      "comm": "ycsb",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.0]+0x59 [ycsb]",
+      "sampled_blocked_ns": 36827665600,
+      "sampled_count": 222314
+    },
+    {
+      "comm": "axiom-pgwr",
+      "frame": "std::thread::_State_impl<std::thread::_Invoker<std::tuple<axiom::PageWritePool::PageWritePool()::{lambda()#1}> > >::_M_run()+0x746 [ycsb]",
+      "sampled_blocked_ns": 23946189192,
+      "sampled_count": 963
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::Database::FlushWorkerThread()+0x9ae [ycsb]",
+      "sampled_blocked_ns": 3695650646,
+      "sampled_count": 393
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::FlushSortExecutor::WorkerMain()+0x553 [ycsb]",
+      "sampled_blocked_ns": 2684916367,
+      "sampled_count": 10
+    },
+    {
+      "comm": "axiom-smooth",
+      "frame": "axiom::Database::SmoothingSampleThreadMain()+0x398 [ycsb]",
+      "sampled_blocked_ns": 2000093231,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::Database::CompactionWorkerThread()+0x140 [ycsb]",
+      "sampled_blocked_ns": 1853571882,
+      "sampled_count": 38
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::MallocTrimThreadMain()+0x76 [ycsb]",
+      "sampled_blocked_ns": 600629344,
+      "sampled_count": 12
+    },
+    {
+      "comm": "axiom-lvload",
+      "frame": "axiom::TRLMap::LevelLoadWorkerMain()+0xac [ycsb]",
+      "sampled_blocked_ns": 600325589,
+      "sampled_count": 6
+    },
+    {
+      "comm": "axiom-cache",
+      "frame": "axiom::Database::PageCacheThreadMain()+0x152 [ycsb]",
+      "sampled_blocked_ns": 250057205,
+      "sampled_count": 1
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::GetOnce(unsigned char const*, unsigned long, std::vector<unsigned char, std::allocator<unsigned char> >&, unsigned long&, std::error_code&, unsigned long, axiom::RecordType*, unsigned long)+0x334 [ycsb]",
+      "sampled_blocked_ns": 226331609,
+      "sampled_count": 35840
+    },
+    {
+      "comm": "axiom-pgwr",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+      "sampled_blocked_ns": 150576157,
+      "sampled_count": 1016
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::AsyncPageWriter::Run()+0x62b [ycsb]",
+      "sampled_blocked_ns": 113859043,
+      "sampled_count": 31
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Memtable::Put(unsigned char const*, unsigned long, unsigned char const*, unsigned long, unsigned long, axiom::RecordType)+0x640 [ycsb]",
+      "sampled_blocked_ns": 83687598,
+      "sampled_count": 7776
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "axiom::CompactionRoutePipeline::WorkerMain()+0x4bf [ycsb]",
+      "sampled_blocked_ns": 79748261,
+      "sampled_count": 18
+    },
+    {
+      "comm": "ycsb",
+      "frame": "std::error_code axiom::Database::WriteRecordImpl<false>(unsigned char const*, unsigned long, unsigned char const*, unsigned long, axiom::RecordType)+0xad3 [ycsb]",
+      "sampled_blocked_ns": 56152052,
+      "sampled_count": 36
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "std::_Function_handler<bool (std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long const*, unsigned long, std::error_code&), axiom::FlushSortedRanges(std::vector<axiom::MemtableSnapshot, std::allocator<axiom::MemtableSnapshot> > const&, unsigned long, unsigned long, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long, unsigned long, int, axiom::TRLMap*, axiom::FlushSortExecutor&, bool, axiom::PhaseTrace&, axiom::FlushProfileStats&, bool&, std::error_code&, unsigned long, unsigned int, unsigned long, unsigned long, std::shared_ptr<axiom::RangeTombstoneImage const>, unsigned long, axiom::VersionRetention const*)::{lambda(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long const*, unsigned long, std::error_code&)#1}>::_M_invoke(std::_Any_data const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long const*&&, unsigned long&&, std::error_code&)+0x1d0 [ycsb]",
+      "sampled_blocked_ns": 52759230,
+      "sampled_count": 17
+    },
+    {
+      "comm": "ycsb",
+      "frame": "(anonymous namespace)::StartRoutingSampler(axiom::Database*, unsigned long, unsigned long)::{lambda()#1}::operator()() const+0x2f9 [ycsb]",
+      "sampled_blocked_ns": 50261878,
+      "sampled_count": 5
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+      "sampled_blocked_ns": 47732813,
+      "sampled_count": 61
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::CompactionExecutor::WorkerMain()+0x334 [ycsb]",
+      "sampled_blocked_ns": 24554115,
+      "sampled_count": 38
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::PageCache::Insert(axiom::PageCache::Key const&, void const*)+0xd2 [ycsb]",
+      "sampled_blocked_ns": 23093286,
+      "sampled_count": 4013
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::ResolveReadCandidates(unsigned char const*, unsigned long, std::vector<unsigned short, std::allocator<unsigned short> >&, absl::lts_20240116::InlinedVector<unsigned short, 8ul, std::allocator<unsigned short> >&, bool&)+0xdfc [ycsb]",
+      "sampled_blocked_ns": 21564768,
+      "sampled_count": 643
+    },
+    {
+      "comm": "iou-wrk-2379966",
+      "frame": "NO_AXIOM_USER_FRAME",
+      "sampled_blocked_ns": 14770978,
+      "sampled_count": 17
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::TRLMap::AppendHashesToSegment(unsigned long const*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x366 [ycsb]",
+      "sampled_blocked_ns": 12888834,
+      "sampled_count": 21
+    },
+    {
+      "comm": "axiom-cmp-io",
+      "frame": "axiom::CompactionReadPipeline::State::WorkerMain()+0x5a2 [ycsb]",
+      "sampled_blocked_ns": 10356967,
+      "sampled_count": 57
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "void axiom::(anonymous namespace)::WriteRange<false>(axiom::FlushRangeWriteOptions const&, axiom::FlushRangeWriteResult&)+0x73a [ycsb]",
+      "sampled_blocked_ns": 8890765,
+      "sampled_count": 26
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::AsyncPageWriter::AsyncPageWriter(unsigned long, int, axiom::IoAccount::Class, axiom::AsyncPageWriter::RecyclePolicy, axiom::AsyncPageWriter::WriteMode, axiom::OptionalCompactionIo*, axiom::IoRetryContext*)+0x317 [ycsb]",
+      "sampled_blocked_ns": 8317275,
+      "sampled_count": 5
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::CompactionReadPipeline::Wait(unsigned long)+0x125 [ycsb]",
+      "sampled_blocked_ns": 7705390,
+      "sampled_count": 2
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Memtable::NewRecord()+0xfc [ycsb]",
+      "sampled_blocked_ns": 7554205,
+      "sampled_count": 19
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.0]+0x59 [ycsb]",
+      "sampled_blocked_ns": 7315412,
+      "sampled_count": 16
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0x943 [ycsb]",
+      "sampled_blocked_ns": 7136844,
+      "sampled_count": 10
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "axiom::CompactionRoutePipeline::Wait(std::shared_ptr<axiom::CompactionRoutePipeline::Batch> const&)+0x5c [ycsb]",
+      "sampled_blocked_ns": 7080203,
+      "sampled_count": 4
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "void axiom::(anonymous namespace)::WriteRange<false>(axiom::FlushRangeWriteOptions const&, axiom::FlushRangeWriteResult&)+0xf78 [ycsb]",
+      "sampled_blocked_ns": 6554017,
+      "sampled_count": 14
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::ReadBucketPage(axiom::BucketMetadata const&, unsigned long, void*, long*, bool)+0x5b2 [ycsb]",
+      "sampled_blocked_ns": 5058665,
+      "sampled_count": 409
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::PressureIoGate::Result axiom::PressureIoGate::Acquire<axiom::IoScheduler::AcquirePressure(axiom::IoAccount::Class, unsigned long, unsigned int)::{lambda()#1}, axiom::IoScheduler::AcquirePressure(axiom::IoAccount::Class, unsigned long, unsigned int)::{lambda(bool)#1}>(axiom::PressureIoGate::Pipe, unsigned long, axiom::IoScheduler::AcquirePressure(axiom::IoAccount::Class, unsigned long, unsigned int)::{lambda()#1}, axiom::IoScheduler::AcquirePressure(axiom::IoAccount::Class, unsigned long, unsigned int)::{lambda(bool)#1})+0xc40 [ycsb]",
+      "sampled_blocked_ns": 4054601,
+      "sampled_count": 36
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::Memtable::SnapshotSorted(unsigned long*) const+0x180 [ycsb]",
+      "sampled_blocked_ns": 3891052,
+      "sampled_count": 5
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.0]+0x59 [ycsb]",
+      "sampled_blocked_ns": 3763758,
+      "sampled_count": 15
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "std::vector<axiom::MemtableRecord, axiom::MmapLargeAllocator<axiom::MemtableRecord> >::reserve(unsigned long)+0x71 [ycsb]",
+      "sampled_blocked_ns": 3479399,
+      "sampled_count": 10
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Memtable::NewRecord()+0x4f [ycsb]",
+      "sampled_blocked_ns": 3476713,
+      "sampled_count": 8
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::ReadBucketPage(axiom::BucketMetadata const&, unsigned long, void*, long*, bool)+0xb53 [ycsb]",
+      "sampled_blocked_ns": 3184614,
+      "sampled_count": 244
+    },
+    {
+      "comm": "ycsb",
+      "frame": "std::error_code axiom::Database::WriteRecordImpl<false>(unsigned char const*, unsigned long, unsigned char const*, unsigned long, axiom::RecordType)+0x9be [ycsb]",
+      "sampled_blocked_ns": 2838408,
+      "sampled_count": 7
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+      "sampled_blocked_ns": 2681959,
+      "sampled_count": 24
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::FlushSortedRanges(std::vector<axiom::MemtableSnapshot, std::allocator<axiom::MemtableSnapshot> > const&, unsigned long, unsigned long, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long, unsigned long, int, axiom::TRLMap*, axiom::FlushSortExecutor&, bool, axiom::PhaseTrace&, axiom::FlushProfileStats&, bool&, std::error_code&, unsigned long, unsigned int, unsigned long, unsigned long, std::shared_ptr<axiom::RangeTombstoneImage const>, unsigned long, axiom::VersionRetention const*)+0x15fa [ycsb]",
+      "sampled_blocked_ns": 2547755,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-pgwr",
+      "frame": "axiom::AsyncPageWriter::OnPoolDone(void*, axiom::PageWritePool::Request const&, int)+0x80 [ycsb]",
+      "sampled_blocked_ns": 2102003,
+      "sampled_count": 41
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "std::vector<unsigned char, axiom::MmapLargeAllocator<unsigned char> >::_M_default_append(unsigned long)+0xd4 [ycsb]",
+      "sampled_blocked_ns": 1789319,
+      "sampled_count": 26
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::ReadBucketPage(axiom::BucketMetadata const&, unsigned long, void*, long*, bool)+0x425 [ycsb]",
+      "sampled_blocked_ns": 1695168,
+      "sampled_count": 223
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::ReadBucketPage(axiom::BucketMetadata const&, unsigned long, void*, long*, bool)+0x1935 [ycsb]",
+      "sampled_blocked_ns": 1632743,
+      "sampled_count": 164
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "axiom::CompactionRoutePipeline::RunCooperatively(unsigned long, std::function<void (unsigned long)> const&)+0x5ec [ycsb]",
+      "sampled_blocked_ns": 1245614,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-pgwr",
+      "frame": "std::thread::_State_impl<std::thread::_Invoker<std::tuple<axiom::PageWritePool::PageWritePool()::{lambda()#1}> > >::_M_run()+0x1bb [ycsb]",
+      "sampled_blocked_ns": 1019967,
+      "sampled_count": 14
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Memtable::Put(unsigned char const*, unsigned long, unsigned char const*, unsigned long, unsigned long, axiom::RecordType)+0x42d [ycsb]",
+      "sampled_blocked_ns": 992252,
+      "sampled_count": 13
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::TRLMap::PutHashBatchDirect(unsigned long*, unsigned long, unsigned short, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, bool, bool, bool, bool, bool)+0x720 [ycsb]",
+      "sampled_blocked_ns": 940263,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::(anonymous namespace)::InlineRouteTransfer::~InlineRouteTransfer()+0x54f [ycsb]",
+      "sampled_blocked_ns": 868994,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x1b6 [ycsb]",
+      "sampled_blocked_ns": 706726,
+      "sampled_count": 1
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::ReadProcessMemoryResidentSnapshot()+0x71f [ycsb]",
+      "sampled_blocked_ns": 570179,
+      "sampled_count": 7
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::BucketMetadata::~BucketMetadata()+0x110 [ycsb]",
+      "sampled_blocked_ns": 448582,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "std::vector<unsigned char, axiom::MmapLargeAllocator<unsigned char> >::_M_default_append(unsigned long)+0xd4 [ycsb]",
+      "sampled_blocked_ns": 438695,
+      "sampled_count": 17
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::Memtable::SnapshotSorted(unsigned long*) const+0x107 [ycsb]",
+      "sampled_blocked_ns": 421157,
+      "sampled_count": 3
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::MemtableArena::Alloc(unsigned long)+0x2d6 [ycsb]",
+      "sampled_blocked_ns": 402261,
+      "sampled_count": 5
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool)+0xa3dc [ycsb]",
+      "sampled_blocked_ns": 396859,
+      "sampled_count": 5
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::(anonymous namespace)::ScatterStreamingProducerBlock(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, unsigned char*, unsigned long)+0xbbb [ycsb]",
+      "sampled_blocked_ns": 377293,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "std::_Function_handler<bool (std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long const*, unsigned long), axiom::FlushSortedRanges(std::vector<axiom::MemtableSnapshot, std::allocator<axiom::MemtableSnapshot> > const&, unsigned long, unsigned long, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long, unsigned long, int, axiom::TRLMap*, axiom::FlushSortExecutor&, bool, axiom::PhaseTrace&, axiom::FlushProfileStats&, bool&, std::error_code&, unsigned long, unsigned int, unsigned long, unsigned long, std::shared_ptr<axiom::RangeTombstoneImage const>, unsigned long, axiom::VersionRetention const*)::{lambda()#1}::operator()() const::{lambda(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long const*, unsigned long)#1}>::_M_invoke(std::_Any_data const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long const*&&, unsigned long&&)+0x76 [ycsb]",
+      "sampled_blocked_ns": 367443,
+      "sampled_count": 12
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::Database::TryCompactOneTier(int, bool)::{lambda(bool)#1}::operator()(bool) const+0x204 [ycsb]",
+      "sampled_blocked_ns": 355629,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::BucketMetadata::~BucketMetadata()+0x433 [ycsb]",
+      "sampled_blocked_ns": 318614,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::(anonymous namespace)::WriteRange<false>(axiom::FlushRangeWriteOptions const&, axiom::FlushRangeWriteResult&)::{lambda()#5}::operator()() const+0x6b [ycsb]",
+      "sampled_blocked_ns": 303528,
+      "sampled_count": 8
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::AsyncPageWriter::Drain()+0x5b [ycsb]",
+      "sampled_blocked_ns": 293072,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::Database::FlushWorkerThread()+0xbb [ycsb]",
+      "sampled_blocked_ns": 193545,
+      "sampled_count": 27
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+      "sampled_blocked_ns": 192687,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.0]+0x59 [ycsb]",
+      "sampled_blocked_ns": 160674,
+      "sampled_count": 1
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Database::ResolveReadCandidates(unsigned char const*, unsigned long, std::vector<unsigned short, std::allocator<unsigned short> >&, absl::lts_20240116::InlinedVector<unsigned short, 8ul, std::allocator<unsigned short> >&, bool&)+0x1f0 [ycsb]",
+      "sampled_blocked_ns": 151252,
+      "sampled_count": 4
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::BucketIdAllocator::NumTiers() const+0x1d [ycsb]",
+      "sampled_blocked_ns": 126106,
+      "sampled_count": 15
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::Database::FlushWorkerThread()+0x418 [ycsb]",
+      "sampled_blocked_ns": 121298,
+      "sampled_count": 17
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::storage::open(char const*, int, unsigned int)::{lambda()#1}::operator()() const+0x142 [ycsb]",
+      "sampled_blocked_ns": 120095,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "std::_Function_handler<void (), axiom::FlushSortedRanges(std::vector<axiom::MemtableSnapshot, std::allocator<axiom::MemtableSnapshot> > const&, unsigned long, unsigned long, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long, unsigned long, int, axiom::TRLMap*, axiom::FlushSortExecutor&, bool, axiom::PhaseTrace&, axiom::FlushProfileStats&, bool&, std::error_code&, unsigned long, unsigned int, unsigned long, unsigned long, std::shared_ptr<axiom::RangeTombstoneImage const>, unsigned long, axiom::VersionRetention const*)::{lambda()#1}>::_M_invoke(std::_Any_data const&)+0x368 [ycsb]",
+      "sampled_blocked_ns": 93425,
+      "sampled_count": 3
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::BucketIdAllocator::GetCompleteRunsInTier(unsigned int) const+0x3d [ycsb]",
+      "sampled_blocked_ns": 93407,
+      "sampled_count": 14
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)+0x74c [ycsb]",
+      "sampled_blocked_ns": 92809,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::CompactionRoutePipeline::Execute(axiom::CompactionRoutePipeline::WorkItem const&, bool)+0x12d [ycsb]",
+      "sampled_blocked_ns": 92792,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-pgwr",
+      "frame": "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x18b [ycsb]",
+      "sampled_blocked_ns": 91634,
+      "sampled_count": 3
+    },
+    {
+      "comm": "axiom-pgwr",
+      "frame": "axiom::storage::(anonymous namespace)::EnsureUnits(axiom::storage::(anonymous namespace)::Description&, unsigned long)+0x5a [ycsb]",
+      "sampled_blocked_ns": 83796,
+      "sampled_count": 5
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::detail::ReadStreamingRouteBatch<axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, unsigned char*)#1}, axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, auto:1 const&)#1}>(unsigned long, unsigned long, unsigned long, unsigned long, bool, unsigned char*, unsigned long*, unsigned char*, axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, unsigned char*)#1}&&, axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, auto:1 const&)#1}&&, bool)::{lambda(unsigned long)#1}::operator()(unsigned long) const+0x6b [ycsb]",
+      "sampled_blocked_ns": 82025,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, bool, axiom::TRLMap*, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned short, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long, int, bool, std::vector<unsigned short, std::allocator<unsigned short> > const*, int, axiom::(anonymous namespace)::SealShared*, unsigned long, std::function<void (axiom::BucketMetadata)> const*, std::function<void (axiom::BucketMetadata&&, unsigned long, std::vector<unsigned long, std::allocator<unsigned long> > const&, bool)> const*, bool, bool, bool, axiom::CompactionReadPipeline*, axiom::(anonymous namespace)::InlineRouteTransfer*, unsigned long, axiom::(anonymous namespace)::BottomEpochRouteTransfer*, unsigned long, bool, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long, axiom::RangeTombstoneIndex const*, unsigned long, axiom::VersionRetention const*, axiom::MergeOperatorRegistry const*, unsigned long, axiom::CompactionFilterRegistry const*, bool)+0x494e [ycsb]",
+      "sampled_blocked_ns": 80856,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "axiom::CompactionRoutePipeline::Execute(axiom::CompactionRoutePipeline::WorkItem const&, bool)+0x12d [ycsb]",
+      "sampled_blocked_ns": 74597,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "axiom::AsyncPageWriter::SubmitAt(int, unsigned char*, unsigned long, long)+0x30b [ycsb]",
+      "sampled_blocked_ns": 73445,
+      "sampled_count": 9
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::storage::(anonymous namespace)::ExactIO(int, void*, unsigned long, unsigned long, bool) [clone .constprop.1]+0x59 [ycsb]",
+      "sampled_blocked_ns": 68792,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-flsort",
+      "frame": "void axiom::(anonymous namespace)::WriteRange<false>(axiom::FlushRangeWriteOptions const&, axiom::FlushRangeWriteResult&)+0x2cd6 [ycsb]",
+      "sampled_blocked_ns": 39352,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::SortedRunReader::Open(std::vector<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::allocator<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, bool, unsigned long, bool, axiom::CompactionReadPipeline*, unsigned long, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long)+0x1c91 [ycsb]",
+      "sampled_blocked_ns": 29364,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "axiom::detail::ReadStreamingRouteBatch<axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, unsigned char*)#1}, axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, auto:1 const&)#1}>(unsigned long, unsigned long, unsigned long, unsigned long, bool, unsigned char*, unsigned long*, unsigned char*, axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, unsigned char*)#1}&&, axiom::(anonymous namespace)::SubmitStreamingDomainLocked(axiom::(anonymous namespace)::InlineRouteTransfer&, unsigned long, bool)::{lambda()#1}::operator()() const::{lambda(unsigned long, auto:1 const&)#1}&&, bool)::{lambda(unsigned long)#1}::operator()(unsigned long) const+0x6b [ycsb]",
+      "sampled_blocked_ns": 29215,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::BucketIdAllocator::GetLogicalRunCountInTier(unsigned int) const+0x1f [ycsb]",
+      "sampled_blocked_ns": 27890,
+      "sampled_count": 3
+    },
+    {
+      "comm": "axiom-cmpct",
+      "frame": "axiom::Database::ObserveScanFoldPolicy(unsigned long) const+0x46 [ycsb]",
+      "sampled_blocked_ns": 22350,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-pgwr",
+      "frame": "axiom::storage::(anonymous namespace)::WriteData(axiom::storage::(anonymous namespace)::Description&, char const*, unsigned long, unsigned long, unsigned long)+0x173 [ycsb]",
+      "sampled_blocked_ns": 15451,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::CompactionRoutePipeline::TryExecuteOne()+0x94 [ycsb]",
+      "sampled_blocked_ns": 12983,
+      "sampled_count": 2
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "axiom::CompactionRoutePipeline::SubmitImpl(std::shared_ptr<axiom::CompactionRoutePipeline::Batch> const&, std::function<void ()>, bool)+0x6f [ycsb]",
+      "sampled_blocked_ns": 12288,
+      "sampled_count": 1
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::BucketIdAllocator::TierOfBucket(unsigned int) const+0x1f [ycsb]",
+      "sampled_blocked_ns": 11132,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::CompactionReadPipeline::Wait(unsigned long)+0x5e [ycsb]",
+      "sampled_blocked_ns": 10433,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::SortedRunReader::Open(std::vector<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::allocator<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, bool, unsigned long, bool, axiom::CompactionReadPipeline*, unsigned long, axiom::OptionalCompactionIo*, unsigned int, unsigned long, unsigned long)+0x140a [ycsb]",
+      "sampled_blocked_ns": 10374,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "decltype ({parm#1}()) axiom::storage::(anonymous namespace)::Posix<axiom::storage::stat(char const*, stat*)::{lambda()#1}>(axiom::storage::stat(char const*, stat*)::{lambda()#1}&&)+0x11a [ycsb]",
+      "sampled_blocked_ns": 9672,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "axiom::SortedRunReader::~SortedRunReader()+0x19 [ycsb]",
+      "sampled_blocked_ns": 8478,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-route",
+      "frame": "std::_Function_handler<void (), axiom::CompactionExecutor::CompactionExecutor(unsigned long, unsigned long, unsigned long, axiom::OptionalCompactionMode)::{lambda()#1}>::_M_invoke(std::_Any_data const&)+0x30 [ycsb]",
+      "sampled_blocked_ns": 8110,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::TRLMap::AppendHashesToSegment(unsigned long const*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x366 [ycsb]",
+      "sampled_blocked_ns": 8053,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-part",
+      "frame": "void std::__invoke_impl<void, axiom::Database::TryCompactOneTier(int, bool)::{lambda(axiom::BucketMetadata)#1}&, axiom::BucketMetadata>(std::__invoke_other, axiom::Database::TryCompactOneTier(int, bool)::{lambda(axiom::BucketMetadata)#1}&, axiom::BucketMetadata&&) [clone .isra.0]+0x22b [ycsb]",
+      "sampled_blocked_ns": 7786,
+      "sampled_count": 1
+    },
+    {
+      "comm": "axiom-flush",
+      "frame": "axiom::WriteSstableTrlSegment(axiom::TRLMap*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, int, std::error_code&)+0x10f [ycsb]",
+      "sampled_blocked_ns": 5898,
+      "sampled_count": 1
+    },
+    {
+      "comm": "ycsb",
+      "frame": "axiom::Memtable::Put(unsigned char const*, unsigned long, unsigned char const*, unsigned long, unsigned long, axiom::RecordType)+0x48d [ycsb]",
+      "sampled_blocked_ns": 4364,
+      "sampled_count": 1
+    }
+  ],
+  "threads_by_cpu": [
+    {
+      "tid": 2380016,
+      "running": 6040273978,
+      "blocked": 1957717311,
+      "runnable": 6322714,
+      "unknown": 0,
+      "switches": 307,
+      "wakes": 287,
+      "sampled": 12,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.75403225365757
+    },
+    {
+      "tid": 2421133,
+      "running": 1443836142,
+      "blocked": 6184075616,
+      "runnable": 382422974,
+      "unknown": 0,
+      "switches": 45506,
+      "wakes": 45342,
+      "sampled": 2757,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.18024000633577075
+    },
+    {
+      "tid": 2421095,
+      "running": 1442329862,
+      "blocked": 6166396931,
+      "runnable": 401567478,
+      "unknown": 0,
+      "switches": 45376,
+      "wakes": 45232,
+      "sampled": 2759,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.18005197120571273
+    },
+    {
+      "tid": 2421161,
+      "running": 1442049038,
+      "blocked": 6172500253,
+      "runnable": 395826869,
+      "unknown": 0,
+      "switches": 45193,
+      "wakes": 45080,
+      "sampled": 2841,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1800169147903295
+    },
+    {
+      "tid": 2421103,
+      "running": 1441147967,
+      "blocked": 6180648303,
+      "runnable": 388612056,
+      "unknown": 0,
+      "switches": 45586,
+      "wakes": 45447,
+      "sampled": 2851,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17990443038990164
+    },
+    {
+      "tid": 2421091,
+      "running": 1441025973,
+      "blocked": 6183397296,
+      "runnable": 385957275,
+      "unknown": 0,
+      "switches": 45062,
+      "wakes": 44927,
+      "sampled": 2748,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1798892013769317
+    },
+    {
+      "tid": 2421108,
+      "running": 1439946416,
+      "blocked": 6180006987,
+      "runnable": 390376664,
+      "unknown": 0,
+      "switches": 45558,
+      "wakes": 45407,
+      "sampled": 2883,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17975443583473502
+    },
+    {
+      "tid": 2421169,
+      "running": 1439513809,
+      "blocked": 6173550739,
+      "runnable": 397360236,
+      "unknown": 0,
+      "switches": 45356,
+      "wakes": 45210,
+      "sampled": 2894,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1797004317229437
+    },
+    {
+      "tid": 2421134,
+      "running": 1439190665,
+      "blocked": 6168285592,
+      "runnable": 402854696,
+      "unknown": 0,
+      "switches": 45343,
+      "wakes": 45216,
+      "sampled": 2784,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17966009232783292
+    },
+    {
+      "tid": 2421158,
+      "running": 1439083220,
+      "blocked": 6173997687,
+      "runnable": 397344623,
+      "unknown": 0,
+      "switches": 45505,
+      "wakes": 45387,
+      "sampled": 2806,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17964667952639557
+    },
+    {
+      "tid": 2421120,
+      "running": 1438979192,
+      "blocked": 6183444201,
+      "runnable": 387866412,
+      "unknown": 0,
+      "switches": 45435,
+      "wakes": 45280,
+      "sampled": 2836,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1796336932831276
+    },
+    {
+      "tid": 2421150,
+      "running": 1438924445,
+      "blocked": 6185917980,
+      "runnable": 385490847,
+      "unknown": 0,
+      "switches": 45388,
+      "wakes": 45268,
+      "sampled": 2877,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17962685898985856
+    },
+    {
+      "tid": 2421117,
+      "running": 1438425600,
+      "blocked": 6173808590,
+      "runnable": 398101060,
+      "unknown": 0,
+      "switches": 45375,
+      "wakes": 45250,
+      "sampled": 2875,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17956458611598797
+    },
+    {
+      "tid": 2421097,
+      "running": 1438225323,
+      "blocked": 6181905886,
+      "runnable": 390199825,
+      "unknown": 0,
+      "switches": 45324,
+      "wakes": 45199,
+      "sampled": 2843,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1795395847140291
+    },
+    {
+      "tid": 2421183,
+      "running": 1437590969,
+      "blocked": 6175247558,
+      "runnable": 397493488,
+      "unknown": 0,
+      "switches": 45373,
+      "wakes": 45239,
+      "sampled": 2823,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1794603956941305
+    },
+    {
+      "tid": 2421148,
+      "running": 1436850218,
+      "blocked": 6178259326,
+      "runnable": 395224746,
+      "unknown": 0,
+      "switches": 45063,
+      "wakes": 44916,
+      "sampled": 2891,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1793679246989466
+    },
+    {
+      "tid": 2421152,
+      "running": 1436832990,
+      "blocked": 6176145456,
+      "runnable": 397346493,
+      "unknown": 0,
+      "switches": 45302,
+      "wakes": 45165,
+      "sampled": 2800,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17936577405682122
+    },
+    {
+      "tid": 2421111,
+      "running": 1436788685,
+      "blocked": 6172136409,
+      "runnable": 401394744,
+      "unknown": 0,
+      "switches": 45379,
+      "wakes": 45240,
+      "sampled": 2824,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17936024328137626
+    },
+    {
+      "tid": 2421167,
+      "running": 1436738309,
+      "blocked": 6184345742,
+      "runnable": 389324887,
+      "unknown": 0,
+      "switches": 45110,
+      "wakes": 44980,
+      "sampled": 2794,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17935395463802192
+    },
+    {
+      "tid": 2421135,
+      "running": 1436713828,
+      "blocked": 6185173163,
+      "runnable": 388404856,
+      "unknown": 0,
+      "switches": 45365,
+      "wakes": 45227,
+      "sampled": 2821,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1793508985740637
+    },
+    {
+      "tid": 2421113,
+      "running": 1436351325,
+      "blocked": 6182993013,
+      "runnable": 391061553,
+      "unknown": 0,
+      "switches": 45342,
+      "wakes": 45199,
+      "sampled": 2809,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1793056458330385
+    },
+    {
+      "tid": 2421104,
+      "running": 1435806411,
+      "blocked": 6178391640,
+      "runnable": 396221483,
+      "unknown": 0,
+      "switches": 45554,
+      "wakes": 45416,
+      "sampled": 2820,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1792376219763449
+    },
+    {
+      "tid": 2421179,
+      "running": 1435747031,
+      "blocked": 6162346435,
+      "runnable": 412338684,
+      "unknown": 0,
+      "switches": 45316,
+      "wakes": 45200,
+      "sampled": 2796,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17923020932662317
+    },
+    {
+      "tid": 2421114,
+      "running": 1435579030,
+      "blocked": 6188929137,
+      "runnable": 385899737,
+      "unknown": 0,
+      "switches": 45560,
+      "wakes": 45418,
+      "sampled": 2895,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17920923707054537
+    },
+    {
+      "tid": 2421119,
+      "running": 1435464481,
+      "blocked": 6184070647,
+      "runnable": 390886716,
+      "unknown": 0,
+      "switches": 45468,
+      "wakes": 45334,
+      "sampled": 2845,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17919493744755827
+    },
+    {
+      "tid": 2421174,
+      "running": 1435279549,
+      "blocked": 6189057379,
+      "runnable": 386069734,
+      "unknown": 0,
+      "switches": 45443,
+      "wakes": 45300,
+      "sampled": 2874,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17917185162508711
+    },
+    {
+      "tid": 2421132,
+      "running": 1434937935,
+      "blocked": 6185017062,
+      "runnable": 390375860,
+      "unknown": 0,
+      "switches": 45458,
+      "wakes": 45340,
+      "sampled": 2862,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17912920654388065
+    },
+    {
+      "tid": 2421163,
+      "running": 1434898710,
+      "blocked": 6169641782,
+      "runnable": 405845460,
+      "unknown": 0,
+      "switches": 45289,
+      "wakes": 45162,
+      "sampled": 2830,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17912430992573758
+    },
+    {
+      "tid": 2421118,
+      "running": 1434820303,
+      "blocked": 6185723510,
+      "runnable": 389749327,
+      "unknown": 0,
+      "switches": 45554,
+      "wakes": 45426,
+      "sampled": 2925,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1791145220573184
+    },
+    {
+      "tid": 2421099,
+      "running": 1434633421,
+      "blocked": 6188918599,
+      "runnable": 386740338,
+      "unknown": 0,
+      "switches": 45218,
+      "wakes": 45084,
+      "sampled": 2881,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17909119280832386
+    },
+    {
+      "tid": 2421125,
+      "running": 1434430748,
+      "blocked": 6184321649,
+      "runnable": 391572188,
+      "unknown": 0,
+      "switches": 45325,
+      "wakes": 45201,
+      "sampled": 2824,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17906589230382652
+    },
+    {
+      "tid": 2421115,
+      "running": 1434132813,
+      "blocked": 6178169949,
+      "runnable": 398112363,
+      "unknown": 0,
+      "switches": 45666,
+      "wakes": 45514,
+      "sampled": 2873,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1790286998519093
+    },
+    {
+      "tid": 2421102,
+      "running": 1434028894,
+      "blocked": 6179072435,
+      "runnable": 397308029,
+      "unknown": 0,
+      "switches": 45279,
+      "wakes": 45173,
+      "sampled": 2833,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17901572721555983
+    },
+    {
+      "tid": 2421131,
+      "running": 1433470111,
+      "blocked": 6190404480,
+      "runnable": 386463562,
+      "unknown": 0,
+      "switches": 45541,
+      "wakes": 45409,
+      "sampled": 2909,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1789459720345316
+    },
+    {
+      "tid": 2421149,
+      "running": 1433414384,
+      "blocked": 6191326133,
+      "runnable": 385583106,
+      "unknown": 0,
+      "switches": 45582,
+      "wakes": 45435,
+      "sampled": 2768,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1789390154038303
+    },
+    {
+      "tid": 2421090,
+      "running": 1433244077,
+      "blocked": 6173819564,
+      "runnable": 403366296,
+      "unknown": 0,
+      "switches": 45476,
+      "wakes": 45359,
+      "sampled": 2862,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17891775528028434
+    },
+    {
+      "tid": 2421160,
+      "running": 1433205524,
+      "blocked": 6186912408,
+      "runnable": 390181360,
+      "unknown": 0,
+      "switches": 45268,
+      "wakes": 45130,
+      "sampled": 2756,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17891294255066625
+    },
+    {
+      "tid": 2421110,
+      "running": 1433177291,
+      "blocked": 6177410564,
+      "runnable": 399824873,
+      "unknown": 0,
+      "switches": 45492,
+      "wakes": 45350,
+      "sampled": 2836,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1789094181091103
+    },
+    {
+      "tid": 2421159,
+      "running": 1432664430,
+      "blocked": 6182256838,
+      "runnable": 395350335,
+      "unknown": 0,
+      "switches": 45269,
+      "wakes": 45118,
+      "sampled": 2796,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17884539556029022
+    },
+    {
+      "tid": 2421139,
+      "running": 1432381822,
+      "blocked": 6189740388,
+      "runnable": 388282598,
+      "unknown": 0,
+      "switches": 45441,
+      "wakes": 45324,
+      "sampled": 2904,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17881011644084668
+    },
+    {
+      "tid": 2421123,
+      "running": 1432357162,
+      "blocked": 6182547314,
+      "runnable": 395502244,
+      "unknown": 0,
+      "switches": 45316,
+      "wakes": 45175,
+      "sampled": 2791,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.178807038031582
+    },
+    {
+      "tid": 2421168,
+      "running": 1432311590,
+      "blocked": 6181685293,
+      "runnable": 396385633,
+      "unknown": 0,
+      "switches": 45303,
+      "wakes": 45165,
+      "sampled": 2821,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1788013490913139
+    },
+    {
+      "tid": 2421124,
+      "running": 1432123915,
+      "blocked": 6182677395,
+      "runnable": 395536115,
+      "unknown": 0,
+      "switches": 45394,
+      "wakes": 45250,
+      "sampled": 2793,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1787779208488665
+    },
+    {
+      "tid": 2421127,
+      "running": 1432119977,
+      "blocked": 6191509961,
+      "runnable": 386696419,
+      "unknown": 0,
+      "switches": 45204,
+      "wakes": 45090,
+      "sampled": 2862,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17877742925212342
+    },
+    {
+      "tid": 2421136,
+      "running": 1431942325,
+      "blocked": 6171332077,
+      "runnable": 407110473,
+      "unknown": 0,
+      "switches": 45412,
+      "wakes": 45265,
+      "sampled": 2864,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17875525222200617
+    },
+    {
+      "tid": 2421165,
+      "running": 1431864974,
+      "blocked": 6175871919,
+      "runnable": 402598279,
+      "unknown": 0,
+      "switches": 45407,
+      "wakes": 45292,
+      "sampled": 2729,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17874559617841193
+    },
+    {
+      "tid": 2421107,
+      "running": 1431703501,
+      "blocked": 6187952112,
+      "runnable": 390655671,
+      "unknown": 0,
+      "switches": 45277,
+      "wakes": 45164,
+      "sampled": 2792,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17872543883943387
+    },
+    {
+      "tid": 2421166,
+      "running": 1431474451,
+      "blocked": 6171940818,
+      "runnable": 406916328,
+      "unknown": 0,
+      "switches": 45260,
+      "wakes": 45086,
+      "sampled": 2878,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17869684558549714
+    },
+    {
+      "tid": 2421140,
+      "running": 1431458038,
+      "blocked": 6182005190,
+      "runnable": 396866306,
+      "unknown": 0,
+      "switches": 45472,
+      "wakes": 45341,
+      "sampled": 2833,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17869479668317512
+    },
+    {
+      "tid": 2421100,
+      "running": 1431357065,
+      "blocked": 6186288416,
+      "runnable": 392591069,
+      "unknown": 0,
+      "switches": 45020,
+      "wakes": 44886,
+      "sampled": 2784,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17868219180812708
+    },
+    {
+      "tid": 2421112,
+      "running": 1431322914,
+      "blocked": 6189769176,
+      "runnable": 389292102,
+      "unknown": 0,
+      "switches": 45221,
+      "wakes": 45079,
+      "sampled": 2874,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17867792859828122
+    },
+    {
+      "tid": 2421177,
+      "running": 1431298071,
+      "blocked": 6184688958,
+      "runnable": 394434289,
+      "unknown": 0,
+      "switches": 45151,
+      "wakes": 45051,
+      "sampled": 2876,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17867482734437357
+    },
+    {
+      "tid": 2421094,
+      "running": 1431151471,
+      "blocked": 6183708156,
+      "runnable": 395548138,
+      "unknown": 0,
+      "switches": 45458,
+      "wakes": 45307,
+      "sampled": 2804,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17865652666318116
+    },
+    {
+      "tid": 2421151,
+      "running": 1431035203,
+      "blocked": 6188065117,
+      "runnable": 391306653,
+      "unknown": 0,
+      "switches": 45512,
+      "wakes": 45386,
+      "sampled": 2903,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17864201245035113
+    },
+    {
+      "tid": 2421176,
+      "running": 1430640044,
+      "blocked": 6180417237,
+      "runnable": 399325321,
+      "unknown": 0,
+      "switches": 45251,
+      "wakes": 45121,
+      "sampled": 2858,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17859268312648136
+    },
+    {
+      "tid": 2421155,
+      "running": 1430581734,
+      "blocked": 6184618887,
+      "runnable": 395125690,
+      "unknown": 0,
+      "switches": 45325,
+      "wakes": 45165,
+      "sampled": 2772,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17858540404926218
+    },
+    {
+      "tid": 2421178,
+      "running": 1430436781,
+      "blocked": 6185420267,
+      "runnable": 394433607,
+      "unknown": 0,
+      "switches": 45518,
+      "wakes": 45384,
+      "sampled": 2853,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17856730896985645
+    },
+    {
+      "tid": 2421137,
+      "running": 1430369402,
+      "blocked": 6177608402,
+      "runnable": 402341975,
+      "unknown": 0,
+      "switches": 45544,
+      "wakes": 45419,
+      "sampled": 2787,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17855889777205244
+    },
+    {
+      "tid": 2421093,
+      "running": 1430364566,
+      "blocked": 6185128028,
+      "runnable": 394913256,
+      "unknown": 0,
+      "switches": 45287,
+      "wakes": 45176,
+      "sampled": 2884,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1785582940742745
+    },
+    {
+      "tid": 2421180,
+      "running": 1430310395,
+      "blocked": 6177967744,
+      "runnable": 402056121,
+      "unknown": 0,
+      "switches": 45563,
+      "wakes": 45438,
+      "sampled": 2735,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17855153168545546
+    },
+    {
+      "tid": 2421106,
+      "running": 1430182727,
+      "blocked": 6177645534,
+      "runnable": 402583111,
+      "unknown": 0,
+      "switches": 44876,
+      "wakes": 44736,
+      "sampled": 2806,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17853559436371963
+    },
+    {
+      "tid": 2421173,
+      "running": 1429920403,
+      "blocked": 6171450085,
+      "runnable": 409010584,
+      "unknown": 0,
+      "switches": 45255,
+      "wakes": 45107,
+      "sampled": 2813,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1785028473794555
+    },
+    {
+      "tid": 2421096,
+      "running": 1429909464,
+      "blocked": 6183538871,
+      "runnable": 396961585,
+      "unknown": 0,
+      "switches": 45324,
+      "wakes": 45173,
+      "sampled": 2819,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1785014818190765
+    },
+    {
+      "tid": 2421101,
+      "running": 1429852984,
+      "blocked": 6187321224,
+      "runnable": 393205839,
+      "unknown": 0,
+      "switches": 45508,
+      "wakes": 45368,
+      "sampled": 2856,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17849443118828695
+    },
+    {
+      "tid": 2421109,
+      "running": 1429564163,
+      "blocked": 6175184173,
+      "runnable": 405657320,
+      "unknown": 0,
+      "switches": 45087,
+      "wakes": 44948,
+      "sampled": 2789,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17845837647448973
+    },
+    {
+      "tid": 2421170,
+      "running": 1428782926,
+      "blocked": 6186683795,
+      "runnable": 394943260,
+      "unknown": 0,
+      "switches": 45207,
+      "wakes": 45084,
+      "sampled": 2829,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1783608514453443
+    },
+    {
+      "tid": 2421142,
+      "running": 1428685066,
+      "blocked": 6188907407,
+      "runnable": 392793140,
+      "unknown": 0,
+      "switches": 45476,
+      "wakes": 45333,
+      "sampled": 2785,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17834863517889485
+    },
+    {
+      "tid": 2421146,
+      "running": 1428657730,
+      "blocked": 6177266284,
+      "runnable": 404449122,
+      "unknown": 0,
+      "switches": 45270,
+      "wakes": 45140,
+      "sampled": 2824,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17834522271353964
+    },
+    {
+      "tid": 2421143,
+      "running": 1428368533,
+      "blocked": 6189602038,
+      "runnable": 392322072,
+      "unknown": 0,
+      "switches": 45218,
+      "wakes": 45098,
+      "sampled": 2792,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17830912106211536
+    },
+    {
+      "tid": 2421181,
+      "running": 1428133292,
+      "blocked": 6186733733,
+      "runnable": 395390136,
+      "unknown": 0,
+      "switches": 45091,
+      "wakes": 44973,
+      "sampled": 2807,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17827975496017548
+    },
+    {
+      "tid": 2421141,
+      "running": 1427853693,
+      "blocked": 6192427784,
+      "runnable": 390095605,
+      "unknown": 0,
+      "switches": 45421,
+      "wakes": 45298,
+      "sampled": 2794,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17824485146658262
+    },
+    {
+      "tid": 2421129,
+      "running": 1427506400,
+      "blocked": 6192179487,
+      "runnable": 390639937,
+      "unknown": 0,
+      "switches": 45482,
+      "wakes": 45354,
+      "sampled": 2879,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17820149745243963
+    },
+    {
+      "tid": 2421145,
+      "running": 1427072102,
+      "blocked": 6181292000,
+      "runnable": 402034863,
+      "unknown": 0,
+      "switches": 45371,
+      "wakes": 45230,
+      "sampled": 2814,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17814728224616064
+    },
+    {
+      "tid": 2421105,
+      "running": 1426963865,
+      "blocked": 6186234463,
+      "runnable": 397127926,
+      "unknown": 0,
+      "switches": 45350,
+      "wakes": 45197,
+      "sampled": 2886,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17813377057610455
+    },
+    {
+      "tid": 2421164,
+      "running": 1426786389,
+      "blocked": 6182434343,
+      "runnable": 401183270,
+      "unknown": 0,
+      "switches": 45125,
+      "wakes": 44986,
+      "sampled": 2837,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17811161551679144
+    },
+    {
+      "tid": 2421088,
+      "running": 1426619475,
+      "blocked": 6189068116,
+      "runnable": 394696828,
+      "unknown": 0,
+      "switches": 45479,
+      "wakes": 45335,
+      "sampled": 2913,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17809077895539613
+    },
+    {
+      "tid": 2421147,
+      "running": 1426462764,
+      "blocked": 6188445689,
+      "runnable": 395464922,
+      "unknown": 0,
+      "switches": 45504,
+      "wakes": 45397,
+      "sampled": 2766,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17807121607647156
+    },
+    {
+      "tid": 2421098,
+      "running": 1426336380,
+      "blocked": 6178792942,
+      "runnable": 405251956,
+      "unknown": 0,
+      "switches": 45305,
+      "wakes": 45171,
+      "sampled": 2793,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1780554390417388
+    },
+    {
+      "tid": 2421122,
+      "running": 1426170919,
+      "blocked": 6184339079,
+      "runnable": 399886518,
+      "unknown": 0,
+      "switches": 45203,
+      "wakes": 45075,
+      "sampled": 2825,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17803478386431193
+    },
+    {
+      "tid": 2421144,
+      "running": 1426153479,
+      "blocked": 6180109209,
+      "runnable": 403990356,
+      "unknown": 0,
+      "switches": 45193,
+      "wakes": 45051,
+      "sampled": 2819,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17803260675735424
+    },
+    {
+      "tid": 2421153,
+      "running": 1425774389,
+      "blocked": 6184467322,
+      "runnable": 400147134,
+      "unknown": 0,
+      "switches": 45131,
+      "wakes": 44982,
+      "sampled": 2831,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1779852833928711
+    },
+    {
+      "tid": 2421154,
+      "running": 1425703826,
+      "blocked": 6193559959,
+      "runnable": 391141106,
+      "unknown": 0,
+      "switches": 45100,
+      "wakes": 44973,
+      "sampled": 2760,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17797647472324638
+    },
+    {
+      "tid": 2421171,
+      "running": 1425195406,
+      "blocked": 6190805974,
+      "runnable": 394406216,
+      "unknown": 0,
+      "switches": 45272,
+      "wakes": 45149,
+      "sampled": 2818,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17791300656272904
+    },
+    {
+      "tid": 2421157,
+      "running": 1425143752,
+      "blocked": 6183174882,
+      "runnable": 402059353,
+      "unknown": 0,
+      "switches": 45292,
+      "wakes": 45151,
+      "sampled": 2871,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17790655838137628
+    },
+    {
+      "tid": 2421121,
+      "running": 1424993292,
+      "blocked": 6190338820,
+      "runnable": 394964623,
+      "unknown": 0,
+      "switches": 45378,
+      "wakes": 45269,
+      "sampled": 2868,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1778877758405017
+    },
+    {
+      "tid": 2421162,
+      "running": 1424922476,
+      "blocked": 6192672036,
+      "runnable": 392811278,
+      "unknown": 0,
+      "switches": 45399,
+      "wakes": 45284,
+      "sampled": 2794,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17787893558784607
+    },
+    {
+      "tid": 2421156,
+      "running": 1424359823,
+      "blocked": 6190498003,
+      "runnable": 395472773,
+      "unknown": 0,
+      "switches": 45162,
+      "wakes": 45044,
+      "sampled": 2808,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17780869729879453
+    },
+    {
+      "tid": 2421116,
+      "running": 1424059458,
+      "blocked": 6193388932,
+      "runnable": 392848093,
+      "unknown": 0,
+      "switches": 45386,
+      "wakes": 45266,
+      "sampled": 2846,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17777120149997896
+    },
+    {
+      "tid": 2421130,
+      "running": 1423526674,
+      "blocked": 6178289882,
+      "runnable": 408513369,
+      "unknown": 0,
+      "switches": 45242,
+      "wakes": 45112,
+      "sampled": 2799,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17770469188109483
+    },
+    {
+      "tid": 2421092,
+      "running": 1423485725,
+      "blocked": 6184860429,
+      "runnable": 401926498,
+      "unknown": 0,
+      "switches": 45237,
+      "wakes": 45112,
+      "sampled": 2804,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17769958004893827
+    },
+    {
+      "tid": 2421128,
+      "running": 1423481677,
+      "blocked": 6186091661,
+      "runnable": 400858585,
+      "unknown": 0,
+      "switches": 45205,
+      "wakes": 45081,
+      "sampled": 2795,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1776990747204426
+    },
+    {
+      "tid": 2421089,
+      "running": 1423333053,
+      "blocked": 6181846222,
+      "runnable": 405154324,
+      "unknown": 0,
+      "switches": 45281,
+      "wakes": 45126,
+      "sampled": 2872,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17768052137500234
+    },
+    {
+      "tid": 2421138,
+      "running": 1423267087,
+      "blocked": 6187114089,
+      "runnable": 399954590,
+      "unknown": 0,
+      "switches": 45029,
+      "wakes": 44903,
+      "sampled": 2913,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1776722865678022
+    },
+    {
+      "tid": 2421182,
+      "running": 1423212101,
+      "blocked": 6188320419,
+      "runnable": 398788864,
+      "unknown": 0,
+      "switches": 45249,
+      "wakes": 45139,
+      "sampled": 2953,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17766542243917982
+    },
+    {
+      "tid": 2421175,
+      "running": 1422972954,
+      "blocked": 6179328485,
+      "runnable": 407970692,
+      "unknown": 0,
+      "switches": 45287,
+      "wakes": 45153,
+      "sampled": 2816,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17763556873518851
+    },
+    {
+      "tid": 2421172,
+      "running": 1422932588,
+      "blocked": 6195737955,
+      "runnable": 391742034,
+      "unknown": 0,
+      "switches": 45377,
+      "wakes": 45241,
+      "sampled": 2877,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.1776305296813208
+    },
+    {
+      "tid": 2421126,
+      "running": 1422034086,
+      "blocked": 6181337230,
+      "runnable": 406977954,
+      "unknown": 0,
+      "switches": 45114,
+      "wakes": 44974,
+      "sampled": 2793,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.17751836597973314
+    },
+    {
+      "tid": 2379955,
+      "running": 269321128,
+      "blocked": 7294410266,
+      "runnable": 6221064,
+      "unknown": 0,
+      "switches": 298,
+      "wakes": 241,
+      "sampled": 22,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.033620464542351736
+    },
+    {
+      "tid": 2379961,
+      "running": 262883218,
+      "blocked": 7293111521,
+      "runnable": 13970409,
+      "unknown": 0,
+      "switches": 344,
+      "wakes": 286,
+      "sampled": 18,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.03281679374797628
+    },
+    {
+      "tid": 2379959,
+      "running": 262793139,
+      "blocked": 7299672381,
+      "runnable": 7464941,
+      "unknown": 0,
+      "switches": 224,
+      "wakes": 161,
+      "sampled": 10,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.03280554881577212
+    },
+    {
+      "tid": 2379962,
+      "running": 238769470,
+      "blocked": 7327288123,
+      "runnable": 3950806,
+      "unknown": 0,
+      "switches": 264,
+      "wakes": 201,
+      "sampled": 14,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.02980657536801612
+    },
+    {
+      "tid": 2379957,
+      "running": 236874799,
+      "blocked": 7320649151,
+      "runnable": 12473337,
+      "unknown": 0,
+      "switches": 377,
+      "wakes": 324,
+      "sampled": 21,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.029570055791375543
+    },
+    {
+      "tid": 2379958,
+      "running": 236641014,
+      "blocked": 7322018355,
+      "runnable": 11299652,
+      "unknown": 0,
+      "switches": 310,
+      "wakes": 239,
+      "sampled": 13,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.029540871447906458
+    },
+    {
+      "tid": 2379956,
+      "running": 202318525,
+      "blocked": 7362470825,
+      "runnable": 5248442,
+      "unknown": 0,
+      "switches": 169,
+      "wakes": 118,
+      "sampled": 7,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.025256253924584048
+    },
+    {
+      "tid": 2380009,
+      "running": 191096454,
+      "blocked": 7772676242,
+      "runnable": 3834387,
+      "unknown": 0,
+      "switches": 395,
+      "wakes": 392,
+      "sampled": 24,
+      "comm": "axiom-cmpct",
+      "cpu_fraction_of_window": 0.02385535662792913
+    },
+    {
+      "tid": 2379996,
+      "running": 188694547,
+      "blocked": 2242804502,
+      "runnable": 6687911,
+      "unknown": 0,
+      "switches": 366,
+      "wakes": 347,
+      "sampled": 15,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.023555516694362805
+    },
+    {
+      "tid": 2379960,
+      "running": 188427608,
+      "blocked": 7379322621,
+      "runnable": 2204779,
+      "unknown": 0,
+      "switches": 138,
+      "wakes": 84,
+      "sampled": 8,
+      "comm": "axiom-flsort",
+      "cpu_fraction_of_window": 0.02352219360066007
+    },
+    {
+      "tid": 2379993,
+      "running": 176841519,
+      "blocked": 2239943534,
+      "runnable": 21398999,
+      "unknown": 0,
+      "switches": 344,
+      "wakes": 336,
+      "sampled": 17,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.022075854439296425
+    },
+    {
+      "tid": 2379997,
+      "running": 174957873,
+      "blocked": 2252953809,
+      "runnable": 10274990,
+      "unknown": 0,
+      "switches": 369,
+      "wakes": 363,
+      "sampled": 29,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.02184071115876872
+    },
+    {
+      "tid": 2380008,
+      "running": 174280881,
+      "blocked": 7827700364,
+      "runnable": 6565541,
+      "unknown": 0,
+      "switches": 1028,
+      "wakes": 1021,
+      "sampled": 45,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.021756199461894138
+    },
+    {
+      "tid": 2379998,
+      "running": 173919853,
+      "blocked": 2254326727,
+      "runnable": 9940227,
+      "unknown": 0,
+      "switches": 277,
+      "wakes": 246,
+      "sampled": 15,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.021711130851187904
+    },
+    {
+      "tid": 2379995,
+      "running": 173618224,
+      "blocked": 2255127993,
+      "runnable": 9437488,
+      "unknown": 0,
+      "switches": 322,
+      "wakes": 303,
+      "sampled": 18,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.02167347726205157
+    },
+    {
+      "tid": 2379991,
+      "running": 173494899,
+      "blocked": 2255236056,
+      "runnable": 9451179,
+      "unknown": 0,
+      "switches": 339,
+      "wakes": 322,
+      "sampled": 16,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.021658082094875214
+    },
+    {
+      "tid": 2379992,
+      "running": 170644626,
+      "blocked": 2260465237,
+      "runnable": 7071975,
+      "unknown": 0,
+      "switches": 353,
+      "wakes": 332,
+      "sampled": 30,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.021302270788706456
+    },
+    {
+      "tid": 2380007,
+      "running": 166295636,
+      "blocked": 7834267680,
+      "runnable": 6869194,
+      "unknown": 0,
+      "switches": 1033,
+      "wakes": 1029,
+      "sampled": 59,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.02075936847288799
+    },
+    {
+      "tid": 2379994,
+      "running": 146275142,
+      "blocked": 2281669344,
+      "runnable": 10240010,
+      "unknown": 0,
+      "switches": 363,
+      "wakes": 346,
+      "sampled": 22,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.01826012783162881
+    },
+    {
+      "tid": 2380006,
+      "running": 111272872,
+      "blocked": 7887905177,
+      "runnable": 9567651,
+      "unknown": 0,
+      "switches": 1057,
+      "wakes": 1055,
+      "sampled": 70,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.013890650449086352
+    },
+    {
+      "tid": 2379990,
+      "running": 79846847,
+      "blocked": 2102160772,
+      "runnable": 4289401,
+      "unknown": 0,
+      "switches": 83,
+      "wakes": 67,
+      "sampled": 6,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.009967610444517683
+    },
+    {
+      "tid": 2380013,
+      "running": 72205157,
+      "blocked": 7497575950,
+      "runnable": 223041,
+      "unknown": 0,
+      "switches": 15,
+      "wakes": 11,
+      "sampled": 0,
+      "comm": "axiom-mtprep",
+      "cpu_fraction_of_window": 0.009013666839734313
+    },
+    {
+      "tid": 2380001,
+      "running": 63351846,
+      "blocked": 7930063771,
+      "runnable": 15276723,
+      "unknown": 0,
+      "switches": 1390,
+      "wakes": 1387,
+      "sampled": 87,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.007908471600250863
+    },
+    {
+      "tid": 2380004,
+      "running": 60033976,
+      "blocked": 7933659068,
+      "runnable": 7242243,
+      "unknown": 0,
+      "switches": 1009,
+      "wakes": 1008,
+      "sampled": 59,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.007494288236622844
+    },
+    {
+      "tid": 2379984,
+      "running": 40966357,
+      "blocked": 2138194718,
+      "runnable": 7249295,
+      "unknown": 0,
+      "switches": 65,
+      "wakes": 53,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.005113998902261477
+    },
+    {
+      "tid": 2379966,
+      "running": 39968743,
+      "blocked": 2381962448,
+      "runnable": 7277194,
+      "unknown": 0,
+      "switches": 825,
+      "wakes": 820,
+      "sampled": 57,
+      "comm": "axiom-cmp-io",
+      "cpu_fraction_of_window": 0.004989462641912999
+    },
+    {
+      "tid": 2379982,
+      "running": 35503989,
+      "blocked": 2149256359,
+      "runnable": 1417941,
+      "unknown": 0,
+      "switches": 74,
+      "wakes": 56,
+      "sampled": 0,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0044321090296582525
+    },
+    {
+      "tid": 2379973,
+      "running": 32387493,
+      "blocked": 2147170027,
+      "runnable": 6663414,
+      "unknown": 0,
+      "switches": 73,
+      "wakes": 63,
+      "sampled": 4,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.004043064011012776
+    },
+    {
+      "tid": 2379985,
+      "running": 31752006,
+      "blocked": 2150801885,
+      "runnable": 3829857,
+      "unknown": 0,
+      "switches": 51,
+      "wakes": 44,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.003963733554062418
+    },
+    {
+      "tid": 2380000,
+      "running": 31037158,
+      "blocked": 7941773023,
+      "runnable": 734706,
+      "unknown": 0,
+      "switches": 160,
+      "wakes": 159,
+      "sampled": 12,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 0.0038744961369475937
+    },
+    {
+      "tid": 2379983,
+      "running": 27726725,
+      "blocked": 2154329175,
+      "runnable": 4260709,
+      "unknown": 0,
+      "switches": 39,
+      "wakes": 30,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.003461241164629451
+    },
+    {
+      "tid": 2379971,
+      "running": 23765349,
+      "blocked": 2161600790,
+      "runnable": 823353,
+      "unknown": 0,
+      "switches": 38,
+      "wakes": 32,
+      "sampled": 1,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0029667262992865316
+    },
+    {
+      "tid": 2379986,
+      "running": 22512921,
+      "blocked": 2160245751,
+      "runnable": 3606058,
+      "unknown": 0,
+      "switches": 30,
+      "wakes": 26,
+      "sampled": 0,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0028103805588741847
+    },
+    {
+      "tid": 2379974,
+      "running": 21803911,
+      "blocked": 2160740746,
+      "runnable": 3652866,
+      "unknown": 0,
+      "switches": 39,
+      "wakes": 35,
+      "sampled": 0,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.002721871923320078
+    },
+    {
+      "tid": 2379988,
+      "running": 21071845,
+      "blocked": 2164731742,
+      "runnable": 555496,
+      "unknown": 0,
+      "switches": 37,
+      "wakes": 28,
+      "sampled": 1,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.002630485112421004
+    },
+    {
+      "tid": 2421748,
+      "running": 20175648,
+      "blocked": 5013420215,
+      "runnable": 2336285,
+      "unknown": 0,
+      "switches": 318,
+      "wakes": 302,
+      "sampled": 10,
+      "comm": "iou-wrk-2379966",
+      "cpu_fraction_of_window": 0.0025186091534674165
+    },
+    {
+      "tid": 2379979,
+      "running": 20128894,
+      "blocked": 2164749085,
+      "runnable": 1285213,
+      "unknown": 0,
+      "switches": 60,
+      "wakes": 25,
+      "sampled": 1,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.002512772659275943
+    },
+    {
+      "tid": 2379980,
+      "running": 19765300,
+      "blocked": 2165953765,
+      "runnable": 476373,
+      "unknown": 0,
+      "switches": 42,
+      "wakes": 33,
+      "sampled": 0,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.002467383724231783
+    },
+    {
+      "tid": 2421785,
+      "running": 19051819,
+      "blocked": 0,
+      "runnable": 25561,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0023783169553515428
+    },
+    {
+      "tid": 2421784,
+      "running": 18986341,
+      "blocked": 0,
+      "runnable": 31007,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0023701430671993137
+    },
+    {
+      "tid": 2421783,
+      "running": 18810710,
+      "blocked": 0,
+      "runnable": 33218,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0023482183268275234
+    },
+    {
+      "tid": 2379970,
+      "running": 17163589,
+      "blocked": 2166593024,
+      "runnable": 2509093,
+      "unknown": 0,
+      "switches": 32,
+      "wakes": 29,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.002142601435242757
+    },
+    {
+      "tid": 2379976,
+      "running": 15204206,
+      "blocked": 2162672277,
+      "runnable": 8398367,
+      "unknown": 0,
+      "switches": 34,
+      "wakes": 30,
+      "sampled": 4,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0018980035933816952
+    },
+    {
+      "tid": 2379977,
+      "running": 14629349,
+      "blocked": 2167958172,
+      "runnable": 3780773,
+      "unknown": 0,
+      "switches": 34,
+      "wakes": 33,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0018262418287962494
+    },
+    {
+      "tid": 2421776,
+      "running": 14500938,
+      "blocked": 0,
+      "runnable": 13832,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0018102117553133107
+    },
+    {
+      "tid": 2421775,
+      "running": 14480692,
+      "blocked": 0,
+      "runnable": 91004,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.001807684363830217
+    },
+    {
+      "tid": 2421774,
+      "running": 14338573,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0017899430643050847
+    },
+    {
+      "tid": 2421780,
+      "running": 14231228,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0017765427462791675
+    },
+    {
+      "tid": 2379987,
+      "running": 14127586,
+      "blocked": 2171414972,
+      "runnable": 638885,
+      "unknown": 0,
+      "switches": 35,
+      "wakes": 31,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0017636046889794132
+    },
+    {
+      "tid": 2421781,
+      "running": 13361646,
+      "blocked": 0,
+      "runnable": 113783,
+      "unknown": 0,
+      "switches": 3,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0016679892472842156
+    },
+    {
+      "tid": 2421782,
+      "running": 13120510,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0016378872482391035
+    },
+    {
+      "tid": 2379978,
+      "running": 12791316,
+      "blocked": 2172765468,
+      "runnable": 643089,
+      "unknown": 0,
+      "switches": 41,
+      "wakes": 35,
+      "sampled": 4,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0015967926067353188
+    },
+    {
+      "tid": 2421777,
+      "running": 12568577,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0015689871808955052
+    },
+    {
+      "tid": 2421779,
+      "running": 12568153,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0015689342512309379
+    },
+    {
+      "tid": 2421778,
+      "running": 11986267,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0014962950276543499
+    },
+    {
+      "tid": 2379999,
+      "running": 11954910,
+      "blocked": 7934057156,
+      "runnable": 554794,
+      "unknown": 0,
+      "switches": 119,
+      "wakes": 116,
+      "sampled": 6,
+      "comm": "axiom-lvload",
+      "cpu_fraction_of_window": 0.0014923806043245376
+    },
+    {
+      "tid": 2421786,
+      "running": 11560266,
+      "blocked": 2414757786,
+      "runnable": 1449224,
+      "unknown": 0,
+      "switches": 220,
+      "wakes": 215,
+      "sampled": 7,
+      "comm": "iou-wrk-2379966",
+      "cpu_fraction_of_window": 0.0014431155700237314
+    },
+    {
+      "tid": 2379968,
+      "running": 11534154,
+      "blocked": 2171474867,
+      "runnable": 3178167,
+      "unknown": 0,
+      "switches": 48,
+      "wakes": 31,
+      "sampled": 0,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0014398559016247118
+    },
+    {
+      "tid": 2379972,
+      "running": 10708243,
+      "blocked": 2167664367,
+      "runnable": 8016083,
+      "unknown": 0,
+      "switches": 49,
+      "wakes": 44,
+      "sampled": 1,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0013367540332460887
+    },
+    {
+      "tid": 2379981,
+      "running": 10357123,
+      "blocked": 2173328191,
+      "runnable": 2579842,
+      "unknown": 0,
+      "switches": 33,
+      "wakes": 32,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0012929222789467732
+    },
+    {
+      "tid": 2421771,
+      "running": 10215868,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0012752888360966085
+    },
+    {
+      "tid": 2421772,
+      "running": 10127329,
+      "blocked": 0,
+      "runnable": 33873,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0012642361484288393
+    },
+    {
+      "tid": 2421773,
+      "running": 9976673,
+      "blocked": 0,
+      "runnable": 33657,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0012454291400678297
+    },
+    {
+      "tid": 2421768,
+      "running": 9586317,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0011966993944501957
+    },
+    {
+      "tid": 2421769,
+      "running": 9435096,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0011778218548144678
+    },
+    {
+      "tid": 2379989,
+      "running": 9159186,
+      "blocked": 2171305355,
+      "runnable": 5726333,
+      "unknown": 0,
+      "switches": 48,
+      "wakes": 49,
+      "sampled": 3,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0011433788742701405
+    },
+    {
+      "tid": 2421767,
+      "running": 9041192,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0011286491977584253
+    },
+    {
+      "tid": 2379975,
+      "running": 8705359,
+      "blocked": 2171740386,
+      "runnable": 5821613,
+      "unknown": 0,
+      "switches": 31,
+      "wakes": 30,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0010867257825681708
+    },
+    {
+      "tid": 2380005,
+      "running": 8034397,
+      "blocked": 7993077502,
+      "runnable": 6821489,
+      "unknown": 0,
+      "switches": 958,
+      "wakes": 957,
+      "sampled": 61,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0010029668354043027
+    },
+    {
+      "tid": 2379969,
+      "running": 7906339,
+      "blocked": 2173584896,
+      "runnable": 4765769,
+      "unknown": 0,
+      "switches": 27,
+      "wakes": 27,
+      "sampled": 2,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0009869808283637987
+    },
+    {
+      "tid": 2380003,
+      "running": 7842150,
+      "blocked": 7986050763,
+      "runnable": 7084708,
+      "unknown": 0,
+      "switches": 949,
+      "wakes": 949,
+      "sampled": 55,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0009789678513852196
+    },
+    {
+      "tid": 2380002,
+      "running": 7723447,
+      "blocked": 7986476045,
+      "runnable": 12186344,
+      "unknown": 0,
+      "switches": 925,
+      "wakes": 925,
+      "sampled": 62,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0009641496674862911
+    },
+    {
+      "tid": 2421794,
+      "running": 7588020,
+      "blocked": 216828064,
+      "runnable": 1194166,
+      "unknown": 0,
+      "switches": 118,
+      "wakes": 115,
+      "sampled": 6,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.0009472437578556994
+    },
+    {
+      "tid": 2421790,
+      "running": 7535112,
+      "blocked": 192046135,
+      "runnable": 690954,
+      "unknown": 0,
+      "switches": 110,
+      "wakes": 110,
+      "sampled": 10,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.000940639034523311
+    },
+    {
+      "tid": 2421789,
+      "running": 7308994,
+      "blocked": 224295058,
+      "runnable": 1363866,
+      "unknown": 0,
+      "switches": 115,
+      "wakes": 115,
+      "sampled": 11,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.0009124117942104474
+    },
+    {
+      "tid": 2421791,
+      "running": 7254141,
+      "blocked": 220818379,
+      "runnable": 1053443,
+      "unknown": 0,
+      "switches": 115,
+      "wakes": 115,
+      "sampled": 9,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.0009055642685252676
+    },
+    {
+      "tid": 2421792,
+      "running": 7192923,
+      "blocked": 212765667,
+      "runnable": 553106,
+      "unknown": 0,
+      "switches": 109,
+      "wakes": 109,
+      "sampled": 7,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.0008979221737010038
+    },
+    {
+      "tid": 2421793,
+      "running": 7123523,
+      "blocked": 216556407,
+      "runnable": 1020914,
+      "unknown": 0,
+      "switches": 115,
+      "wakes": 115,
+      "sampled": 11,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.0008892586861515263
+    },
+    {
+      "tid": 2421803,
+      "running": 6981444,
+      "blocked": 0,
+      "runnable": 44037,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0008715223799909759
+    },
+    {
+      "tid": 2421788,
+      "running": 6958274,
+      "blocked": 203426479,
+      "runnable": 909348,
+      "unknown": 0,
+      "switches": 109,
+      "wakes": 109,
+      "sampled": 6,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.0008686299735569501
+    },
+    {
+      "tid": 2379967,
+      "running": 6907258,
+      "blocked": 2174897819,
+      "runnable": 4516909,
+      "unknown": 0,
+      "switches": 30,
+      "wakes": 29,
+      "sampled": 1,
+      "comm": "axiom-route",
+      "cpu_fraction_of_window": 0.0008622614363692824
+    },
+    {
+      "tid": 2421795,
+      "running": 6869069,
+      "blocked": 222906097,
+      "runnable": 869861,
+      "unknown": 0,
+      "switches": 110,
+      "wakes": 110,
+      "sampled": 5,
+      "comm": "axiom-part",
+      "cpu_fraction_of_window": 0.0008574941463688934
+    },
+    {
+      "tid": 2380038,
+      "running": 6752600,
+      "blocked": 7526294847,
+      "runnable": 9961000,
+      "unknown": 0,
+      "switches": 715,
+      "wakes": 715,
+      "sampled": 50,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0008429548418818606
+    },
+    {
+      "tid": 2380055,
+      "running": 6729577,
+      "blocked": 7530190566,
+      "runnable": 6076939,
+      "unknown": 0,
+      "switches": 700,
+      "wakes": 700,
+      "sampled": 45,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0008400807860626728
+    },
+    {
+      "tid": 2380018,
+      "running": 6680474,
+      "blocked": 7529148223,
+      "runnable": 7250959,
+      "unknown": 0,
+      "switches": 698,
+      "wakes": 698,
+      "sampled": 39,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0008339510565361312
+    },
+    {
+      "tid": 2380056,
+      "running": 6680373,
+      "blocked": 7526510797,
+      "runnable": 9971357,
+      "unknown": 0,
+      "switches": 707,
+      "wakes": 705,
+      "sampled": 53,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0008339384482905622
+    },
+    {
+      "tid": 2380046,
+      "running": 6518888,
+      "blocked": 7520735687,
+      "runnable": 15575452,
+      "unknown": 0,
+      "switches": 682,
+      "wakes": 682,
+      "sampled": 51,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0008137796113031362
+    },
+    {
+      "tid": 2380053,
+      "running": 6471902,
+      "blocked": 7525572635,
+      "runnable": 10358867,
+      "unknown": 0,
+      "switches": 688,
+      "wakes": 688,
+      "sampled": 33,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.000807914155597088
+    },
+    {
+      "tid": 2380036,
+      "running": 6448446,
+      "blocked": 7523349599,
+      "runnable": 12884584,
+      "unknown": 0,
+      "switches": 693,
+      "wakes": 693,
+      "sampled": 46,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0008049860466063022
+    },
+    {
+      "tid": 2380059,
+      "running": 6432389,
+      "blocked": 7526253673,
+      "runnable": 9646677,
+      "unknown": 0,
+      "switches": 681,
+      "wakes": 680,
+      "sampled": 52,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0008029815852290405
+    },
+    {
+      "tid": 2421802,
+      "running": 6430313,
+      "blocked": 0,
+      "runnable": 27629,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0008027224296072435
+    },
+    {
+      "tid": 2380060,
+      "running": 6404217,
+      "blocked": 7523685881,
+      "runnable": 12897327,
+      "unknown": 0,
+      "switches": 683,
+      "wakes": 683,
+      "sampled": 46,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007994647585540568
+    },
+    {
+      "tid": 2380044,
+      "running": 6399446,
+      "blocked": 7514207251,
+      "runnable": 20310310,
+      "unknown": 0,
+      "switches": 659,
+      "wakes": 658,
+      "sampled": 41,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007988691749935587
+    },
+    {
+      "tid": 2380022,
+      "running": 6394806,
+      "blocked": 7526884936,
+      "runnable": 9815675,
+      "unknown": 0,
+      "switches": 691,
+      "wakes": 691,
+      "sampled": 44,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007982899447020663
+    },
+    {
+      "tid": 2380017,
+      "running": 6393514,
+      "blocked": 7524775695,
+      "runnable": 11644539,
+      "unknown": 0,
+      "switches": 684,
+      "wakes": 682,
+      "sampled": 45,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007981286590260732
+    },
+    {
+      "tid": 2421801,
+      "running": 6392137,
+      "blocked": 0,
+      "runnable": 16235,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0007979567624503436
+    },
+    {
+      "tid": 2380028,
+      "running": 6368689,
+      "blocked": 7523071506,
+      "runnable": 13125319,
+      "unknown": 0,
+      "switches": 692,
+      "wakes": 692,
+      "sampled": 49,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007950296521324742
+    },
+    {
+      "tid": 2380021,
+      "running": 6365143,
+      "blocked": 7519982999,
+      "runnable": 16725314,
+      "unknown": 0,
+      "switches": 684,
+      "wakes": 684,
+      "sampled": 49,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007945869903622948
+    },
+    {
+      "tid": 2380057,
+      "running": 6342721,
+      "blocked": 7526456629,
+      "runnable": 10078914,
+      "unknown": 0,
+      "switches": 684,
+      "wakes": 684,
+      "sampled": 45,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007917879598459491
+    },
+    {
+      "tid": 2380042,
+      "running": 6340727,
+      "blocked": 7522035360,
+      "runnable": 14289302,
+      "unknown": 0,
+      "switches": 674,
+      "wakes": 674,
+      "sampled": 46,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007915390406215448
+    },
+    {
+      "tid": 2380029,
+      "running": 6340652,
+      "blocked": 7525158514,
+      "runnable": 10843872,
+      "unknown": 0,
+      "switches": 680,
+      "wakes": 680,
+      "sampled": 48,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007915296780629539
+    },
+    {
+      "tid": 2380064,
+      "running": 6308396,
+      "blocked": 7522331175,
+      "runnable": 13711710,
+      "unknown": 0,
+      "switches": 677,
+      "wakes": 676,
+      "sampled": 35,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007875030288641651
+    },
+    {
+      "tid": 2380061,
+      "running": 6284690,
+      "blocked": 7521156552,
+      "runnable": 15594527,
+      "unknown": 0,
+      "switches": 671,
+      "wakes": 671,
+      "sampled": 47,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007845437113447427
+    },
+    {
+      "tid": 2380045,
+      "running": 6273850,
+      "blocked": 7525241481,
+      "runnable": 10988329,
+      "unknown": 0,
+      "switches": 677,
+      "wakes": 677,
+      "sampled": 40,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007831905095430665
+    },
+    {
+      "tid": 2380041,
+      "running": 6249836,
+      "blocked": 7520989992,
+      "runnable": 15569156,
+      "unknown": 0,
+      "switches": 676,
+      "wakes": 676,
+      "sampled": 56,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.000780192743116364
+    },
+    {
+      "tid": 2380063,
+      "running": 6241004,
+      "blocked": 7526584327,
+      "runnable": 9873819,
+      "unknown": 0,
+      "switches": 679,
+      "wakes": 679,
+      "sampled": 36,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007790902082166956
+    },
+    {
+      "tid": 2380031,
+      "running": 6231258,
+      "blocked": 7524066453,
+      "runnable": 12217181,
+      "unknown": 0,
+      "switches": 671,
+      "wakes": 671,
+      "sampled": 34,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007778735749363325
+    },
+    {
+      "tid": 2380035,
+      "running": 6227938,
+      "blocked": 7525834360,
+      "runnable": 10631545,
+      "unknown": 0,
+      "switches": 665,
+      "wakes": 665,
+      "sampled": 40,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007774591256760404
+    },
+    {
+      "tid": 2380048,
+      "running": 6218317,
+      "blocked": 7526737571,
+      "runnable": 9470666,
+      "unknown": 0,
+      "switches": 674,
+      "wakes": 674,
+      "sampled": 41,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007762580966599955
+    },
+    {
+      "tid": 2380039,
+      "running": 6196436,
+      "blocked": 7515500172,
+      "runnable": 20674481,
+      "unknown": 0,
+      "switches": 669,
+      "wakes": 668,
+      "sampled": 42,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007735266013996191
+    },
+    {
+      "tid": 2380050,
+      "running": 6175282,
+      "blocked": 7515844649,
+      "runnable": 20948258,
+      "unknown": 0,
+      "switches": 659,
+      "wakes": 659,
+      "sampled": 38,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007708858605405177
+    },
+    {
+      "tid": 2380037,
+      "running": 6150765,
+      "blocked": 7516322796,
+      "runnable": 17451250,
+      "unknown": 0,
+      "switches": 645,
+      "wakes": 645,
+      "sampled": 37,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007678253025541987
+    },
+    {
+      "tid": 2380058,
+      "running": 6143137,
+      "blocked": 7518028096,
+      "runnable": 18168867,
+      "unknown": 0,
+      "switches": 671,
+      "wakes": 671,
+      "sampled": 39,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007668730679284434
+    },
+    {
+      "tid": 2380034,
+      "running": 6136103,
+      "blocked": 7517499053,
+      "runnable": 19134382,
+      "unknown": 0,
+      "switches": 656,
+      "wakes": 656,
+      "sampled": 33,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007659949847667284
+    },
+    {
+      "tid": 2380040,
+      "running": 6112338,
+      "blocked": 7520925962,
+      "runnable": 16130203,
+      "unknown": 0,
+      "switches": 670,
+      "wakes": 669,
+      "sampled": 45,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007630283020345479
+    },
+    {
+      "tid": 2380033,
+      "running": 6102495,
+      "blocked": 7517398096,
+      "runnable": 16418179,
+      "unknown": 0,
+      "switches": 653,
+      "wakes": 653,
+      "sampled": 36,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007617995598450737
+    },
+    {
+      "tid": 2380052,
+      "running": 6101209,
+      "blocked": 7520000032,
+      "runnable": 17154434,
+      "unknown": 0,
+      "switches": 652,
+      "wakes": 651,
+      "sampled": 41,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007616390231737677
+    },
+    {
+      "tid": 2380047,
+      "running": 6100764,
+      "blocked": 7515762665,
+      "runnable": 20544297,
+      "unknown": 0,
+      "switches": 656,
+      "wakes": 655,
+      "sampled": 47,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007615834719927949
+    },
+    {
+      "tid": 2380023,
+      "running": 6096911,
+      "blocked": 7515868954,
+      "runnable": 20668180,
+      "unknown": 0,
+      "switches": 660,
+      "wakes": 660,
+      "sampled": 50,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007611024861494501
+    },
+    {
+      "tid": 2380020,
+      "running": 6045536,
+      "blocked": 7524341513,
+      "runnable": 12506528,
+      "unknown": 0,
+      "switches": 669,
+      "wakes": 669,
+      "sampled": 38,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007546891335146604
+    },
+    {
+      "tid": 2380062,
+      "running": 6044564,
+      "blocked": 7523314025,
+      "runnable": 13112621,
+      "unknown": 0,
+      "switches": 659,
+      "wakes": 658,
+      "sampled": 49,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007545677947553218
+    },
+    {
+      "tid": 2380024,
+      "running": 6042787,
+      "blocked": 7514599886,
+      "runnable": 22564674,
+      "unknown": 0,
+      "switches": 658,
+      "wakes": 658,
+      "sampled": 39,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.000754345964533774
+    },
+    {
+      "tid": 2380049,
+      "running": 6027943,
+      "blocked": 7524965406,
+      "runnable": 11492941,
+      "unknown": 0,
+      "switches": 667,
+      "wakes": 666,
+      "sampled": 44,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007524929269374564
+    },
+    {
+      "tid": 2380043,
+      "running": 5999427,
+      "blocked": 7525317251,
+      "runnable": 11674625,
+      "unknown": 0,
+      "switches": 668,
+      "wakes": 668,
+      "sampled": 35,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007489331573270688
+    },
+    {
+      "tid": 2380054,
+      "running": 5994860,
+      "blocked": 7521827067,
+      "runnable": 14628928,
+      "unknown": 0,
+      "switches": 660,
+      "wakes": 659,
+      "sampled": 40,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007483630399259383
+    },
+    {
+      "tid": 2380051,
+      "running": 5948925,
+      "blocked": 7519430778,
+      "runnable": 17371108,
+      "unknown": 0,
+      "switches": 651,
+      "wakes": 651,
+      "sampled": 44,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007426287848742776
+    },
+    {
+      "tid": 2380032,
+      "running": 5925873,
+      "blocked": 7520157047,
+      "runnable": 16805916,
+      "unknown": 0,
+      "switches": 659,
+      "wakes": 659,
+      "sampled": 52,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007397511088657683
+    },
+    {
+      "tid": 2380030,
+      "running": 5911509,
+      "blocked": 7519936929,
+      "runnable": 16700702,
+      "unknown": 0,
+      "switches": 649,
+      "wakes": 649,
+      "sampled": 38,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007379579916444325
+    },
+    {
+      "tid": 2380026,
+      "running": 5905086,
+      "blocked": 7519247001,
+      "runnable": 14907080,
+      "unknown": 0,
+      "switches": 642,
+      "wakes": 642,
+      "sampled": 36,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007371561821267051
+    },
+    {
+      "tid": 2380027,
+      "running": 5869804,
+      "blocked": 7520243329,
+      "runnable": 16627401,
+      "unknown": 0,
+      "switches": 652,
+      "wakes": 652,
+      "sampled": 34,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007327517848973007
+    },
+    {
+      "tid": 2380019,
+      "running": 5819785,
+      "blocked": 7517426431,
+      "runnable": 19502080,
+      "unknown": 0,
+      "switches": 649,
+      "wakes": 648,
+      "sampled": 41,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007265077073218352
+    },
+    {
+      "tid": 2380025,
+      "running": 5744116,
+      "blocked": 7504059451,
+      "runnable": 30129534,
+      "unknown": 0,
+      "switches": 616,
+      "wakes": 615,
+      "sampled": 35,
+      "comm": "axiom-pgwr",
+      "cpu_fraction_of_window": 0.0007170616347082702
+    },
+    {
+      "tid": 2380011,
+      "running": 5296995,
+      "blocked": 7959307527,
+      "runnable": 3005406,
+      "unknown": 0,
+      "switches": 333,
+      "wakes": 333,
+      "sampled": 27,
+      "comm": "axiom-cmpct",
+      "cpu_fraction_of_window": 0.0006612456805784447
+    },
+    {
+      "tid": 2380010,
+      "running": 5132495,
+      "blocked": 7961014452,
+      "runnable": 1447772,
+      "unknown": 0,
+      "switches": 290,
+      "wakes": 290,
+      "sampled": 14,
+      "comm": "axiom-cmpct",
+      "cpu_fraction_of_window": 0.0006407104687356633
+    },
+    {
+      "tid": 2380012,
+      "running": 4992835,
+      "blocked": 7960429666,
+      "runnable": 2188998,
+      "unknown": 0,
+      "switches": 263,
+      "wakes": 262,
+      "sampled": 13,
+      "comm": "axiom-cmpct",
+      "cpu_fraction_of_window": 0.000623276136298199
+    },
+    {
+      "tid": 2421787,
+      "running": 4420546,
+      "blocked": 2420518449,
+      "runnable": 848061,
+      "unknown": 0,
+      "switches": 96,
+      "wakes": 90,
+      "sampled": 0,
+      "comm": "iou-wrk-2379966",
+      "cpu_fraction_of_window": 0.0005518349457189069
+    },
+    {
+      "tid": 2421798,
+      "running": 3948487,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.0004929058784405387
+    },
+    {
+      "tid": 2421799,
+      "running": 3572537,
+      "blocked": 272524,
+      "runnable": 413,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 2,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.00044597449307705127
+    },
+    {
+      "tid": 2421800,
+      "running": 3327167,
+      "blocked": 276021,
+      "runnable": 526,
+      "unknown": 0,
+      "switches": 2,
+      "wakes": 2,
+      "sampled": 0,
+      "comm": "axiom-flush",
+      "cpu_fraction_of_window": 0.00041534394639095224
+    },
+    {
+      "tid": 2380014,
+      "running": 2171290,
+      "blocked": 7810733715,
+      "runnable": 4140898,
+      "unknown": 0,
+      "switches": 40,
+      "wakes": 40,
+      "sampled": 1,
+      "comm": "axiom-cache",
+      "cpu_fraction_of_window": 0.0002710510645721152
+    },
+    {
+      "tid": 2380015,
+      "running": 727441,
+      "blocked": 7440922953,
+      "runnable": 23650,
+      "unknown": 0,
+      "switches": 8,
+      "wakes": 8,
+      "sampled": 2,
+      "comm": "axiom-smooth",
+      "cpu_fraction_of_window": 9.08094531192996e-05
+    },
+    {
+      "tid": 2421087,
+      "running": 450240,
+      "blocked": 4625113253,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "ycsb",
+      "cpu_fraction_of_window": 5.620531173309376e-05
+    },
+    {
+      "tid": 2421747,
+      "running": 47064,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "iou-wrk-2379966",
+      "cpu_fraction_of_window": 5.8751927669827745e-06
+    },
+    {
+      "tid": 2421699,
+      "running": 45118,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "iou-wrk-2379966",
+      "cpu_fraction_of_window": 5.632265580076679e-06
+    },
+    {
+      "tid": 2421749,
+      "running": 35271,
+      "blocked": 0,
+      "runnable": 0,
+      "unknown": 0,
+      "switches": 1,
+      "wakes": 1,
+      "sampled": 0,
+      "comm": "iou-wrk-2379966",
+      "cpu_fraction_of_window": 4.403024054144345e-06
+    }
+  ],
+  "proc_bracket": {
+    "2379937": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379955": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.3,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379956": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.23,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379957": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.34,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379958": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.26,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379959": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.33,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379960": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.32,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379961": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.39,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379962": {
+      "comm": "axiom-flsort",
+      "proc_cpu_seconds": 0.38,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379966": {
+      "comm": "axiom-cmp-io",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379967": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379968": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.03,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379969": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379970": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.03,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379971": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.03,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379972": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379973": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.09,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379974": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.03,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379975": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379976": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.04,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379977": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379978": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379979": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.06,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379980": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.04,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379981": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379982": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379983": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.04,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379984": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379985": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379986": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.06,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379987": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379988": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.03,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379989": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379990": {
+      "comm": "axiom-route",
+      "proc_cpu_seconds": 0.11,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379991": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.27,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379992": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.29,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379993": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.27,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379994": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.23,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379995": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.28,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379996": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.31,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379997": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.26,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379998": {
+      "comm": "axiom-part",
+      "proc_cpu_seconds": 0.28,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2379999": {
+      "comm": "axiom-lvload",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380000": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 0.04,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380001": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.06,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380002": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380003": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380004": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.05,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380005": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380006": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.11,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380007": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.33,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380008": {
+      "comm": "axiom-flush",
+      "proc_cpu_seconds": 0.18,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380009": {
+      "comm": "axiom-cmpct",
+      "proc_cpu_seconds": 0.2,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380010": {
+      "comm": "axiom-cmpct",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380011": {
+      "comm": "axiom-cmpct",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380012": {
+      "comm": "axiom-cmpct",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380013": {
+      "comm": "axiom-mtprep",
+      "proc_cpu_seconds": 0.09,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380014": {
+      "comm": "axiom-cache",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380015": {
+      "comm": "axiom-smooth",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380016": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 7.74,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380017": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380018": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380019": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380020": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380021": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380022": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380023": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380024": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380025": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380026": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380027": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380028": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380029": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380030": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380031": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380032": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380033": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380034": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380035": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380036": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380037": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380038": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380039": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380040": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380041": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380042": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380043": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380044": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380045": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380046": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380047": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380048": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380049": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380050": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380051": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380052": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380053": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380054": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380055": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380056": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380057": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380058": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380059": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380060": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380061": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380062": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380063": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2380064": {
+      "comm": "axiom-pgwr",
+      "proc_cpu_seconds": 0.01,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421087": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 0.0,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421088": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.86,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421089": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421090": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421091": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421092": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421093": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421094": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421095": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421096": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421097": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.9,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421098": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421099": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421100": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421101": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421102": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421103": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421104": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421105": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.86,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421106": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421107": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421108": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421109": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421110": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421111": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421112": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421113": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421114": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421115": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421116": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421117": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421118": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421119": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421120": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421121": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421122": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.86,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421123": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421124": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421125": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421126": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421127": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421128": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.86,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421129": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421130": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421131": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421132": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421133": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421134": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421135": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421136": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421137": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421138": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.85,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421139": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421140": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421141": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421142": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421143": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421144": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421145": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421146": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421147": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421148": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421149": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421150": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421151": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421152": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.9,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421153": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421154": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421155": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421156": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421157": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421158": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421159": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421160": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421161": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421162": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421163": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421164": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421165": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421166": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421167": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421168": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421169": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.9,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421170": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421171": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421172": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421173": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421174": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421175": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421176": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.89,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421177": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421178": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421179": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421180": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421181": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421182": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.87,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421183": {
+      "comm": "ycsb",
+      "proc_cpu_seconds": 1.88,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    },
+    "2421748": {
+      "comm": "iou-wrk-2379966",
+      "proc_cpu_seconds": 0.02,
+      "note": "proc brackets include compile and attach; not exact capture interval"
+    }
+  }
+}

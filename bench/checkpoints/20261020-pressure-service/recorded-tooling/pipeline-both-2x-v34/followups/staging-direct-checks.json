@@ -1,0 +1,14 @@
+{
+  "state": "PASS",
+  "utc": "2026-10-23T07:45:01.959120+00:00",
+  "checks": [
+    "exact E plan",
+    "exact original sync TX plan and two-field profile",
+    "all local and inherited hashes",
+    "same frozen binaries and prior qualification",
+    "P34 A root accepted; native/reopen PASS, archive verified, namespace retired, permissions restored and identities gone",
+    "both followups NOT_SELECTED"
+  ],
+  "native_or_device_execution": false,
+  "launch": false
+}

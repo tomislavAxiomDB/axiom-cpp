@@ -1,0 +1,123 @@
+{
+  "state": "REQUESTED_SHARING_RERUN_COMPLETE",
+  "recorded_utc": "2026-10-21T17:57:22.522799+00:00",
+  "order": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F"
+  ],
+  "controller_state": "SHARING_COMPLETE_AWAITING_REVIEW",
+  "engine_changes_during_sharing_rerun": false,
+  "configuration_changes": {
+    "axiom.page_cache_share_pipeline": [
+      false,
+      true
+    ]
+  },
+  "binary_sha256": "58d6365b5b2f04e0c546e3c70ac18662acaa9395dd315e9a746eb9abd4f479e1",
+  "source_manifest_sha256": "d67976ce10b41a1232a355c49335b9e16583b6646e9b640c1c3ca77b4a3da3a4",
+  "source_check": {
+    "state": "PASS",
+    "files": 515,
+    "scope": [
+      "src/",
+      "include/",
+      "tests/",
+      "third_party/YCSB-cpp/",
+      "CMakeLists.txt"
+    ],
+    "mismatches": [],
+    "evidence": "Final direct comparison with source-v16-manifest.json, 2026-10-21 17:55 UTC."
+  },
+  "diff_check": "PASS",
+  "services": {
+    "axiom-ycsb-eval-sharing-v16-path-repaired-20261021.service": {
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "ExecMainPID": "0",
+      "ExecMainStatus": "0"
+    },
+    "axiom-ycsb-observe-sharing-v16-revision2-20261021.service": {
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "ExecMainPID": "0",
+      "ExecMainStatus": "0"
+    },
+    "axiom-ycsb-eval-static-f-sharing-f-v16-ClpHoo.service": {
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "ExecMainPID": "0",
+      "ExecMainStatus": "0"
+    }
+  },
+  "raw_device": {
+    "path": "/dev/nvme2n1",
+    "uid": 0,
+    "gid": 6,
+    "mode": "0o660"
+  },
+  "failed_launch_evidence": "/home/ubuntu/axiom-pressure-service-results.20261020/sharing-v16-launch-path-failure-attempt1.tar.gz",
+  "original_full_pool_backup": "/mnt/nvme1/axiom-pressure-service.20261020/whole-pool-before-kv",
+  "final_database_retained": true,
+  "archives": {
+    "A": {
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-a-v16-completed.tar.gz",
+      "sha256": "e53715a561187386a06297170d74694d063a5eed1b930086157a8df2c1254670",
+      "bytes": 30555926,
+      "catalog_sha256": "e2f63b0bbf18570a7155dd84a4de0897e03ec0c06099ab6a09004b0b0b64dbc3"
+    },
+    "B": {
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-b-v16-completed.tar.gz",
+      "sha256": "cd58ee91bcfafebe6d782a996ecdf9d0c21b742c25b2ef404e2e8ffe1e716930",
+      "bytes": 29592014,
+      "catalog_sha256": "e388227da9a03e6cebcbf3938ad0d636ffe42d048ff08379c7cf90dbb2b70634"
+    },
+    "C": {
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-c-v16-completed.tar.gz",
+      "sha256": "2baa841051938c0a6aab1f010c7bcf164427edf1cc47c6ba17ab7c58e96d7c26",
+      "bytes": 29381875,
+      "catalog_sha256": "506e08f4dd7a67952538c7305ec0f634bf4d97e1f64d7f4f9ec010f71400341e"
+    },
+    "D": {
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-d-v16-completed.tar.gz",
+      "sha256": "97d8efb348ecb9cf31050f406c446894302d2271097f43a2b2ff44b8bf5ca751",
+      "bytes": 29500778,
+      "catalog_sha256": "6e98650394284939204bd8fac264bc11434f2978eb0862dc4d7e3868cb407d4b"
+    },
+    "E": {
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-e-v16-completed.tar.gz",
+      "sha256": "1cea4d832269f828cafa13fcd1f980a4aa41010e7e83d56d0e92ca2a5353860d",
+      "bytes": 29234069,
+      "catalog_sha256": "e396b6232e6fe6699c2c48f86e065e3f3bcf8ff8b1706bed84ca8d7b22fc8d19"
+    },
+    "F": {
+      "archive": "/home/ubuntu/axiom-pressure-service-results.20261020/kv-sharing-f-v16-completed.tar.gz",
+      "sha256": "7fd72b56cde0266a32a4420071eb3901a882895a52c8eb5b62e893e57711da69",
+      "bytes": 30742395,
+      "catalog_sha256": "404ca4df9881e902b06677aecfc7390aee73e07e70ab38d194038c95709c92bf"
+    }
+  },
+  "quality": {
+    "fpr_target_exceeded": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "F"
+    ],
+    "read_p999_regressions_percent": {
+      "A": 12.605042016806745,
+      "D": 2.136741945484477,
+      "F": 2.1644880882703665
+    },
+    "comparison_scope": "Independent single runs with identical frozen binary, scale and settings except cache sharing; random requests and compaction history differ.",
+    "broader_optimization_declared_complete": false
+  },
+  "next_action": "Requested comparison complete. Preserve final F database and all evidence; no new optimization or rerun launched."
+}

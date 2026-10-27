@@ -1,0 +1,56 @@
+{
+  "utc": "2026-10-22T23:16:10.683365+00:00",
+  "levels": {
+    "L1": {
+      "september_bytes_per_record": 146.2975118742127,
+      "control_bytes_per_record": 151.71700118020567,
+      "capacity_bytes_per_record": 151.71521155072466,
+      "format_expansion_percent": 3.7044302644413385,
+      "capacity_record_work_change_percent": 2.2253587190569135
+    },
+    "L2": {
+      "september_bytes_per_record": 146.28967798378304,
+      "control_bytes_per_record": 151.70827333771655,
+      "capacity_bytes_per_record": 151.70757012391496,
+      "format_expansion_percent": 3.7040175551785515,
+      "capacity_record_work_change_percent": 0.5427733409214541
+    },
+    "L3": {
+      "september_bytes_per_record": 146.28697306544007,
+      "control_bytes_per_record": 151.7050681966277,
+      "capacity_bytes_per_record": 151.70499790881402,
+      "format_expansion_percent": 3.7037440980912884,
+      "capacity_record_work_change_percent": 1.3836482651342852
+    },
+    "L4": {
+      "september_bytes_per_record": 146.28648234549257,
+      "control_bytes_per_record": 151.70457055272948,
+      "capacity_bytes_per_record": 151.70448679304295,
+      "format_expansion_percent": 3.703751789205456,
+      "capacity_record_work_change_percent": 17.577829945070444
+    },
+    "L5": {
+      "september_bytes_per_record": 146.28589793292088,
+      "control_bytes_per_record": 151.70390002171231,
+      "capacity_bytes_per_record": 151.70387656322086,
+      "format_expansion_percent": 3.70370771574704,
+      "capacity_record_work_change_percent": 17.09321349006727
+    }
+  },
+  "scope": "Completed load merges only; unique inserted keys make output records equal input records. Input page bytes exclude routing side files. Missing log fields are reported, not inferred.",
+  "inference": "The roughly3.704% SST expansion persists through L1-L5 without increasing by level. Capacity-v30 deep bytes increase is more records processed, not larger per-record encoding than v29.",
+  "coverage": {
+    "september": {
+      "unmatched": 12,
+      "incomplete": 1
+    },
+    "control": {
+      "unmatched": 23,
+      "incomplete": 1
+    },
+    "capacity": {
+      "unmatched": 6,
+      "incomplete": 0
+    }
+  }
+}

@@ -1,0 +1,188 @@
+{
+  "utc": "2026-10-23T07:32:39.842992+00:00",
+  "milestone": "A_1b",
+  "candidate": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-both-2x-v34/a5b",
+    "phase": "run",
+    "operations": 1000000000,
+    "timing": {
+      "unix_seconds": 1792740744.0,
+      "estimated_phase_elapsed_seconds": 607.0,
+      "native_exact_phase_seconds_if_complete": 606.38,
+      "heartbeat_bracket": [
+        {
+          "unix_seconds": 1792740737.0,
+          "elapsed_seconds_integer": 600,
+          "operations": 989466983
+        },
+        {
+          "unix_seconds": 1792740744.0,
+          "elapsed_seconds_integer": 606,
+          "operations": 1000000000
+        }
+      ]
+    },
+    "phase_resources": {
+      "cpu_seconds": 10330.8,
+      "device_read_bytes": 1230108516352,
+      "device_write_bytes": 198960533504,
+      "device_read_gib": 1145.627830505371,
+      "device_write_gib": 185.29643630981445
+    },
+    "resource_start_bracket": [
+      1792740136.0,
+      1792740137.0
+    ],
+    "resource_end_bracket": [
+      1792740743.0,
+      1792740744.0
+    ],
+    "nearest_memory_sample": {
+      "sequence": 2794,
+      "unix_ms": 1792740744169,
+      "elapsed_ms": 1844052,
+      "capture_ms": 146,
+      "label": "periodic",
+      "vmrss_before_kib": 7842360,
+      "vmrss_after_kib": 7842360,
+      "vmhwm_kib": 8679540,
+      "physical_rss_kib": 7844016,
+      "rinne_total_rss_kib": 5687724,
+      "axiom_named_total_rss_kib": 1007420,
+      "axiom_trl_topology_rss_kib": 849728,
+      "glibc_arena_total_rss_kib": 880712,
+      "memtable_reserved_now": 765198336,
+      "memtable_reserved_peak": 1275068416,
+      "cache_pipeline_reserved_now": 254607360,
+      "cache_pipeline_reserved_peak": 568623104,
+      "malloc_inuse": 702642672,
+      "malloc_free": 514430480,
+      "memory_source": "pagemap-scan",
+      "full_details_valid": 0
+    },
+    "memory_sample_offset_seconds": 0.16899991035461426,
+    "nearest_routing_sample": {
+      "sequence": 2794,
+      "unix_ms": 1792740744169,
+      "elapsed_ms": 1844052,
+      "exact": 1,
+      "physical_accounting_valid": 1,
+      "route_memory_accounting_stable": 1,
+      "bytes_without_fences": 6700786176,
+      "bytes_with_fences": 7307895360,
+      "rinne_rss_bytes": 5824229376,
+      "topology_allocation_bytes": 876556800,
+      "buffer_cap_bytes": 5272034304,
+      "entries": 5165861495,
+      "attached_segments": 1562,
+      "useful_segments": 1562,
+      "segment_bytes": 557056,
+      "route_scratch_reserved_bytes": 0,
+      "route_scratch_reserved_peak_bytes": 273552760
+    },
+    "routing_sample_offset_seconds": 0.16899991035461426,
+    "observed_hwm_until_milestone_kib": 8679540
+  },
+  "control": {
+    "packet": "/mnt/nvme1/axiom-pressure-service.20261020/pipeline-profile-v32/full5b/a5b",
+    "phase": "run",
+    "operations": 1000000000,
+    "timing": {
+      "unix_seconds": 1792737880.0,
+      "estimated_phase_elapsed_seconds": 630.0,
+      "native_exact_phase_seconds_if_complete": 630.437,
+      "heartbeat_bracket": [
+        {
+          "unix_seconds": 1792737880.0,
+          "elapsed_seconds_integer": 630,
+          "operations": 999832662
+        },
+        {
+          "unix_seconds": 1792737880.0,
+          "elapsed_seconds_integer": 630,
+          "operations": 1000000000
+        }
+      ]
+    },
+    "phase_resources": {
+      "cpu_seconds": 10201.170000000002,
+      "device_read_bytes": 1275798806528,
+      "device_write_bytes": 170415464448,
+      "device_read_gib": 1188.1802291870117,
+      "device_write_gib": 158.7117691040039
+    },
+    "resource_start_bracket": [
+      1792737249.0,
+      1792737250.0
+    ],
+    "resource_end_bracket": [
+      1792737879.0,
+      1792737880.0
+    ],
+    "nearest_memory_sample": {
+      "sequence": 3008,
+      "unix_ms": 1792737879617,
+      "elapsed_ms": 2038824,
+      "capture_ms": 260,
+      "label": "periodic",
+      "vmrss_before_kib": 8237544,
+      "vmrss_after_kib": 8273468,
+      "vmhwm_kib": 8753500,
+      "physical_rss_kib": 8215432,
+      "rinne_total_rss_kib": 5971544,
+      "axiom_named_total_rss_kib": 1171152,
+      "axiom_trl_topology_rss_kib": 1124448,
+      "glibc_arena_total_rss_kib": 911368,
+      "memtable_reserved_now": 382730240,
+      "memtable_reserved_peak": 637534208,
+      "cache_pipeline_reserved_now": 127303680,
+      "cache_pipeline_reserved_peak": 254607360,
+      "malloc_inuse": 680296784,
+      "malloc_free": 567238320,
+      "memory_source": "pagemap-scan",
+      "full_details_valid": 0
+    },
+    "memory_sample_offset_seconds": -0.38299989700317383,
+    "nearest_routing_sample": {
+      "sequence": 3008,
+      "unix_ms": 1792737879617,
+      "elapsed_ms": 2038823,
+      "exact": 0,
+      "physical_accounting_valid": 1,
+      "route_memory_accounting_stable": 0,
+      "bytes_without_fences": 7275356752,
+      "bytes_with_fences": 7867533248,
+      "rinne_rss_bytes": 6114861056,
+      "topology_allocation_bytes": 1160495696,
+      "buffer_cap_bytes": 5445574288,
+      "entries": 5154013934,
+      "attached_segments": 2068,
+      "useful_segments": 2068,
+      "segment_bytes": 557056,
+      "route_scratch_reserved_bytes": 0,
+      "route_scratch_reserved_peak_bytes": 278772984
+    },
+    "routing_sample_offset_seconds": -0.38299989700317383,
+    "observed_hwm_until_milestone_kib": 8753500
+  },
+  "candidate_vs_control": {
+    "elapsed_seconds": -24.057000000000016,
+    "elapsed_percent": -3.815924509506896,
+    "throughput_percent": 3.967314225403218,
+    "phase_resource_deltas": {
+      "cpu_seconds": 129.62999999999738,
+      "device_read_bytes": -45690290176,
+      "device_write_bytes": 28545069056,
+      "device_read_gib": -42.552398681640625,
+      "device_write_gib": 26.584667205810547
+    },
+    "sampled_native_hwm_delta_kib": -73960
+  },
+  "scope": "One candidate versus retained completed full A control. Same frozen v32 binary; both memory settings doubled. P33 interrupted arm excluded. No fresh control. Intermediate observations are not final benchmark outcomes.",
+  "measurement_limits": [
+    "Milestone operation time is interpolated between native approximately10-second heartbeat counts; final phase elapsed uses native exact summary when available.",
+    "CPU/device cumulative counters are interpolated from existing resource records. Device work is device-wide; this observer makes no new capture.",
+    "Nearest memory and routing snapshots are non-atomic and may differ in time/geometry. Physical RSS, allocated routing capacity, memtable reservations and cache charges remain distinct.",
+    "Observed HWM up to an intermediate milestone is sampled; final wait4 HWM is authoritative only after native exit."
+  ]
+}

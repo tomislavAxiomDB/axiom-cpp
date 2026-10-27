@@ -1,0 +1,38 @@
+{
+  "state": "STOPPED_INCOMPLETE",
+  "reason": "we don't need wal-on workload",
+  "stop": {
+    "state": "STOPPED_AFTER_LOAD",
+    "user_direction": "we don't need wal-on workload",
+    "request_utc": "2026-10-22T04:31:50Z",
+    "unit": "axiom-ycsb-eval-static-a5b-durability-final.service",
+    "controller_pid": 1357460,
+    "native_pid": 1357510,
+    "native_start_ticks": 305211673,
+    "tracked_status": "/mnt/nvme1/axiom-pressure-service.20261020/ycsb-durability-final/a5b/tracked-service.status",
+    "scope": "Stop this exact WAL-on A5B workload after its completed 5B load. Preserve the load result; no stop applies to WAL-off successors.",
+    "stop_helper_returncode": 0,
+    "consumed": true,
+    "finished_utc": "2026-10-22T04:31:50.245645+00:00"
+  },
+  "load": {
+    "state": "COMPLETED_REPORTED",
+    "operations": 5000000000,
+    "runtime_seconds": 1711.04,
+    "throughput_ops_s": 2922210.0,
+    "wal": "on",
+    "acknowledgement": "asynchronous"
+  },
+  "workload": {
+    "state": "STOPPED_INCOMPLETE",
+    "last_reported_utc": "2026-10-22 04:31:45",
+    "last_reported_seconds": 80,
+    "last_reported_operations": 102974248
+  },
+  "sampled_peak_rss_kib": 7730212,
+  "rss_scope": "Whole observed process through stop; sampled, not wait4 or load-only.",
+  "native_exit_status": null,
+  "reopen": "NOT_RUN",
+  "retained_files_unchanged": true,
+  "correctness_scope": "Load completion was reported. No completed workload or final reopen validation is claimed."
+}

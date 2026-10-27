@@ -1,0 +1,114 @@
+{
+  "utc": "2026-10-23T03:38:20.770559+00:00",
+  "result": "PASS: emitter capture construction is outside the compiled key loop; no performance claim",
+  "identity": {
+    "source": "/home/ubuntu/axiom-pressure-service/src/compaction.cpp",
+    "source_sha256": "75de48312ce9c47f80f6cdd41e3c1b936e1b49a618a7679c4c4d2ae9e6f73208",
+    "prepared_manifest_sha256": "3e2b87f2fb9f00408f1d357bed55afa58bc9f03ed693d46d7db2ee75c8412364",
+    "object": "/mnt/ebs-archive/axiom-durability-build/CMakeFiles/axiom_core.dir/src/compaction.cpp.o",
+    "object_sha256": "725538ee4863031f0ecb06a89acf4199905ca65c25a8775948ec804081d7dac8",
+    "object_mtime_utc": "2026-10-23T03:32:49.956665+00:00",
+    "build_release_returncode": 0,
+    "build_release_seconds": 108.04684955114499,
+    "build_log": "build-release.log:42 explicitly rebuilt compaction.cpp.o",
+    "compile_flags_file": "/mnt/ebs-archive/axiom-durability-build/CMakeFiles/axiom_core.dir/flags.make",
+    "compile_flags_sha256": "54896bd864c5e4cda4bd671ab338cf6a35bd537e86c931b91da8b2f8f41bdeaf",
+    "compile_flags": "-Wall -Wextra -Wshadow -Wformat=2 -Wcast-qual -Wstrict-aliasing=2 -Wuninitialized -Wmaybe-uninitialized -O3 -DNDEBUG -O3 -DNDEBUG -fno-omit-frame-pointer -g -march=native -std=gnu++17",
+    "old_binary": "/mnt/ebs-archive/axiom-partition-result-alignment-v29-bin/ycsb",
+    "old_binary_sha256": "95fd20d68cd57bcecc39709466242be078773d4236cd8e131588f86a9395e9ae"
+  },
+  "address_spaces": {
+    "candidate": "Object .text offsets, not linked benchmark addresses. MergePartition begins0x405b0, size0xc21f.",
+    "v29": "Linked archived YCSB addresses. MergePartition begins0x329670, size0xc17d."
+  },
+  "candidate": {
+    "loop_entry": "0x46300",
+    "capture_store_range": [
+      "0x46227",
+      "0x462dc"
+    ],
+    "capture_store_count": 17,
+    "capture_bytes_stored": 504,
+    "loop_backedges": [
+      {
+        "from": "0x47cf8",
+        "instruction": "je",
+        "to": "0x46300"
+      },
+      {
+        "from": "0x47d03",
+        "instruction": "jmp",
+        "to": "0x46300"
+      }
+    ],
+    "outer_stores_to_same_frame_region_at_or_after_loop_entry": []
+  },
+  "v29": {
+    "loop_entry": "0x32f38d",
+    "capture_store_range": [
+      "0x32fead",
+      "0x330240"
+    ],
+    "capture_store_count": 16,
+    "capture_bytes_stored": 512,
+    "loop_backedges": [
+      {
+        "from": "0x3314aa",
+        "instruction": "je",
+        "to": "0x32f38d"
+      },
+      {
+        "from": "0x3314b5",
+        "instruction": "jmp",
+        "to": "0x32f38d"
+      }
+    ],
+    "outer_stores_to_same_frame_region_at_or_after_loop_entry": [
+      "0x32f3de",
+      "0x32fead",
+      "0x32ff00",
+      "0x32ff3d",
+      "0x32ff77",
+      "0x32ff9c",
+      "0x32ffe0",
+      "0x330012",
+      "0x330038",
+      "0x33005d",
+      "0x330099",
+      "0x3300c1",
+      "0x330148",
+      "0x33018a",
+      "0x3301b5",
+      "0x3301db",
+      "0x330240",
+      "0x332c1a",
+      "0x333b7b",
+      "0x333c4a",
+      "0x333fcc",
+      "0x333fda",
+      "0x3349de",
+      "0x3349fc",
+      "0x334b07"
+    ]
+  },
+  "source_correspondence": {
+    "candidate": "emit_version declaration5926, closing initializer6478, key loop6480/first body6483.",
+    "v29": "emit_version declaration6119, closing initializer6670, key loop5904/first body5907."
+  },
+  "explicit_winner_argument": {
+    "operator_symbol": "lambda(unsigned long, axiom::MemSpan, unsigned long, axiom::RecordType, bool)::operator() clone .isra.0",
+    "operator_object_address": "0x39e60",
+    "example_call": "0x4bd49 mov -0x1f10(%rbp),%rsi; 0x4bd50 call0x39e60. Closure address remains in %rdi.",
+    "interpretation": "winner_idx is an explicit value parameter. Removing its reference capture explains the closure shrinking from512 to504 bytes; the consequential change is construction once before the key loop."
+  },
+  "limits": [
+    "This verifies generated-code placement only; it does not measure throughput, cycles saved, or whole-workload benefit.",
+    "Other per-key emission/merge helper state remains. Construction-byte count is not a bound on total CPU reduction.",
+    "Reviewed release correctness-build object; benchmark binary must retain matching source and build identity when produced."
+  ],
+  "artifacts": {
+    "emitter-merge-partition-disassembly.txt": "d1eee49693a49dda2da7b53d37b1b86901faa6465a6b4db9939642d454de5d1b",
+    "emitter-v29-merge-partition-disassembly.txt": "a562540e3b47225fe315cf6eeff413e90c2a76ea67e9dfd504061f8f68a95dfd",
+    "emitter-v29-construction-disassembly.txt": "d6623a3e437cb58f390583b078655aaec5ee5ab58a4ab5bd9fd147c511a716ee"
+  }
+}

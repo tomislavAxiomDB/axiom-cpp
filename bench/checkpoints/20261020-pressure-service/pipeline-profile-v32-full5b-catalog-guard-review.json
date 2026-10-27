@@ -1,0 +1,40 @@
+{
+  "state": "PASS",
+  "scope": "Local full5B catalog entry guard only; no benchmark, deletion, build, native execution, device access, or launch.",
+  "prior_reviewed_manifest_sha256": "30fe2fa7ae00d313456a8565154f49cb0a37605be162b157fd984294bd3709d7",
+  "preserved_prior_files": [
+    "prior-reviewed-catalog-guard/manifest.json",
+    "prior-reviewed-catalog-guard/run_arm.py"
+  ],
+  "implementation": {
+    "helper": "catalog_guard.py",
+    "integration": "run_arm.py imports make_idle_catalog and binds lifecycle.idle_catalog after verify_references.",
+    "retry": "Only AssertionError whose terminal traceback matches the unchanged catalog code object and isolated second entry assertion identified by inspect.getsourcelines plus exact AST guards.",
+    "deadline": "Original 30-second idle prerequisite budget shared by outer busy polling and entry-assert retries; sleeps capped to remaining time.",
+    "propagation": "Serial, later catalog, nested parser/read assertions and ordinary errors propagate unchanged; unexpected source/function shape refuses binding.",
+    "mutation_scope": "Read-only catalog wrapper only; benchmark, reopen, archive, deletion and namespace/data validation remain outside its retry loop."
+  },
+  "checks": {
+    "deterministic_fake_tests": 17,
+    "test_command": "python3 -B test_catalog_guard.py",
+    "test_log": "catalog-guard-tests.log",
+    "six_exact_plans": "PASS",
+    "verify_references": "PASS",
+    "prior_tracked_files_unchanged_except_run_arm": 52,
+    "runner_AST_equivalence_after_removing_two_added_statements": "PASS",
+    "original_19_staging_checks": "Reused unchanged; check_staging.py freezes the pre-build TX plan. The authorized native build subsequently changed TX state/binary_sha256. The old staging check was not weakened or rerun.",
+    "independent_code_review": "PASS; source identity and pre-entry deadline checks included."
+  },
+  "historical_files_unchanged": {
+    "/mnt/nvme1/axiom-pressure-service.20261020/run_ycsb_pipeline_profile_v32.py": "3f7b1fdd550cff96a85f96802ee5dd137fc72df9e2003c892cb56908428d9020",
+    "/mnt/nvme1/axiom-pressure-service.20261020/run_relational_durable_v22.py": "e7a88468f134c2f0ad563b5f8fc53efaf9bc262e85366cfa8b9b5e1f4a973ba8"
+  },
+  "new_file_sha256": {
+    "catalog_guard.py": "75eb80860662d8c9ff6a263baff912a44ec46af06a8089c1f35d2011dcbe17d6",
+    "test_catalog_guard.py": "9ede3bd23857e1e6e19c9595d4ab38fbe4ea131d25a969a72e58b817fe7bdc79",
+    "catalog-guard-tests.log": "38daeb80aa94e01074b5ff2ac948ed2323ac1ba746722da1c355f5b1e749187a",
+    "run_arm.py": "656daefcc47dbd77d8a33f13ed766398c7096fda3aeb1afcaeadd9aefcc253d6"
+  },
+  "copies": "Deferred for root review.",
+  "launch": "Not launched; root owns acceptance and launch."
+}
