@@ -185,6 +185,7 @@ std::optional<BucketMetadata> FlushSortedRanges(
         std::array<FlushRangeWriteResult, 4> results;
         std::array<std::error_code, 4> errors;
         std::array<bool, 4> succeeded{};
+        std::array<uint64_t, 4> queue_wait_ns{};
         std::array<FlushRangeWriteOptions, 4> options;
         std::array<size_t, 4> hash_offsets{};
         for (size_t lane = 0; lane < lanes; ++lane) {
@@ -211,6 +212,12 @@ std::optional<BucketMetadata> FlushSortedRanges(
             opt.persist_witness = [&, lane](const std::string& segment,
                 const uint64_t* span, size_t count, std::error_code& ec) {
                 if (witnesses.SubmitAndWait(lane, segment, span, count)) return true;
+                ec = std::make_error_code(std::errc::operation_canceled);
+                return false;
+            };
+            opt.submit_final_witness = [&, lane](const std::string& segment,
+                const uint64_t* span, size_t count, std::error_code& ec) {
+                if (witnesses.SubmitFinal(lane, segment, span, count)) return true;
                 ec = std::make_error_code(std::errc::operation_canceled);
                 return false;
             };
@@ -256,12 +263,14 @@ std::optional<BucketMetadata> FlushSortedRanges(
                     witnesses.Abort();
                     throw;
                 }
-            });
+            }, queue_wait_ns.data());
         for (auto& range : ranges) decltype(ranges)::value_type{}.swap(range);
         uint64_t producer_cpu_ns = 0;
         uint64_t witness_wait_ns = 0;
         uint64_t writer_depth_max = 0;
         uint64_t writer_depth_final_min = UINT64_MAX;
+        uint64_t queue_wait_total_ns = 0;
+        uint64_t queue_wait_max_ns = 0;
         bool producer_cpu_valid = true;
         bool all_succeeded = witnesses_ok;
         for (size_t lane = 0; lane < lanes; ++lane) {
@@ -278,6 +287,8 @@ std::optional<BucketMetadata> FlushSortedRanges(
             witness_wait_ns += t.witness_ns;
             writer_depth_max = std::max(writer_depth_max, t.writer_depth_max);
             writer_depth_final_min = std::min(writer_depth_final_min, t.writer_depth_final);
+            queue_wait_total_ns += queue_wait_ns[lane];
+            queue_wait_max_ns = std::max(queue_wait_max_ns, queue_wait_ns[lane]);
             producer_cpu_valid &= t.primary_cpu_valid;
             all_succeeded &= succeeded[lane];
             if (!error && errors[lane]) error = errors[lane];
@@ -292,7 +303,8 @@ std::optional<BucketMetadata> FlushSortedRanges(
                 "[axiom-flush-ranges] subject=%s begin_unix_us=%llu end_unix_us=%llu "
                 "elapsed_ns=%llu producer_cpu_valid=%u producer_cpu_ns=%llu "
                 "acquire_ns=%llu drain_ns=%llu witness_wait_ns=%llu records=%llu "
-                "lanes=%zu pages_per_lane=%zu writer_depth_max=%llu writer_depth_final_min=%llu\n",
+                "lanes=%zu pages_per_lane=%zu writer_depth_max=%llu writer_depth_final_min=%llu "
+                "queue_wait_ns=%llu queue_wait_max_ns=%llu\n",
                 bucket_id.c_str(), static_cast<unsigned long long>(produce_unix_us),
                 static_cast<unsigned long long>(produce_unix_us + elapsed / 1000),
                 static_cast<unsigned long long>(elapsed), producer_cpu_valid ? 1u : 0u,
@@ -304,7 +316,9 @@ std::optional<BucketMetadata> FlushSortedRanges(
                 lanes, pages_per_lane,
                 static_cast<unsigned long long>(writer_depth_max),
                 static_cast<unsigned long long>(
-                    writer_depth_final_min == UINT64_MAX ? 0 : writer_depth_final_min));
+                    writer_depth_final_min == UINT64_MAX ? 0 : writer_depth_final_min),
+                static_cast<unsigned long long>(queue_wait_total_ns),
+                static_cast<unsigned long long>(queue_wait_max_ns));
         }
         trace.Mark("flush.produce");
 

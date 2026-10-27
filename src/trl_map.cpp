@@ -1388,6 +1388,9 @@ void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
         if (st.cfg.valueMax < st.cfg.valueMin) {
             throw std::invalid_argument("TRLMap: invalid value range (valueMax < valueMin)");
         }
+        if (st.cfg.alt_width_active && !st.cfg.refresh_membership_valid) {
+            throw std::invalid_argument("TRLMap: active refresh lacks explicit membership");
+        }
         if (st.cfg.bitSpacePower < 10) {
             throw std::invalid_argument("TRLMap: bitSpacePower must be >= 10 for all levels");
         }
@@ -5569,8 +5572,7 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
             const LevelState& staged = MigrationForLevel(*cur, li)->staging_levels[li];
             if (!staged.cfg.alt_width_active) return false;
             for (uint16_t value : values) {
-                if (value < staged.cfg.valueMin || value > staged.cfg.valueMax)
-                    return false;
+                if (!staged.cfg.RefreshesValue(value)) return false;
             }
             return true;
         }
@@ -5579,14 +5581,31 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
     if (lv.cfg.alt_width_active) return false;
     const uint8_t full_width = lv.cfg.lookaheadBits;
     uint8_t old_width = 0;
+    bool width_initialized = false;
+    bool multiple_members = false;
     for (uint16_t value : values) {
         if (LevelForValue(cur->levels, value) != li ||
             value < lv.cfg.valueMin || value > lv.cfg.valueMax) return false;
         const size_t vi = static_cast<size_t>(value - lv.cfg.valueMin);
         if (vi >= lv.value_widths.size() || lv.value_widths[vi] >= full_width)
             return false;
-        if (old_width == 0) old_width = lv.value_widths[vi];
-        else if (lv.value_widths[vi] != old_width) return false;
+        if (!width_initialized) {
+            old_width = lv.value_widths[vi];
+            width_initialized = true;
+        } else if (lv.value_widths[vi] != old_width) return false;
+        multiple_members |= value != values.front();
+    }
+    std::shared_ptr<const LevelConfig::RefreshMembers> members;
+    if (multiple_members) {
+        auto group = std::make_shared<LevelConfig::RefreshMembers>();
+        group->value_min = lv.cfg.valueMin;
+        const size_t span = static_cast<size_t>(lv.cfg.valueMax - lv.cfg.valueMin) + 1u;
+        group->bits.resize((span + 63u) / 64u, 0);
+        for (uint16_t value : values) {
+            const size_t local = static_cast<size_t>(value - group->value_min);
+            group->bits[local / 64u] |= uint64_t{1} << (local % 64u);
+        }
+        members = std::move(group);
     }
 
     auto next = std::make_unique<Layout>();
@@ -5607,6 +5626,9 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
     // make the generation boundary unknowable without per-entry state.
     next->levels[li].cfg.alt_width = old_width;
     next->levels[li].cfg.alt_width_active = true;
+    next->levels[li].cfg.refresh_membership_valid = true;
+    next->levels[li].cfg.refresh_value = values.front();
+    next->levels[li].cfg.refresh_members = std::move(members);
     for (uint16_t value : values) {
         const size_t vi = static_cast<size_t>(value - lv.cfg.valueMin);
         next->levels[li].value_widths[vi] = full_width;
@@ -5626,9 +5648,9 @@ bool TRLMap::ValueWidthRefreshActive(uint16_t value) const {
     if (MigrationForLevel(lay, li) != nullptr && MigrationForLevel(lay, li)->lazy_regeneration_widen &&
         MigrationForLevel(lay, li)->full_hash_regeneration &&
         MigrationForLevel(lay, li)->modified_level == li) {
-        return MigrationForLevel(lay, li)->staging_levels[li].cfg.alt_width_active;
+        return MigrationForLevel(lay, li)->staging_levels[li].cfg.RefreshesValue(value);
     }
-    return lay.levels[li].cfg.alt_width_active;
+    return lay.levels[li].cfg.RefreshesValue(value);
 }
 
 void TRLMap::FinishValueWidthRefresh(uint16_t value) {
@@ -5639,6 +5661,12 @@ void TRLMap::FinishValueWidthRefresh(uint16_t value) {
             const Layout& lay = *rcu_dereference(layout_);
             const uint32_t li = LevelForValue(lay.levels, value);
             const auto* migration = MigrationForLevel(lay, li);
+            if (li >= lay.levels.size()) return;
+            const auto& config = migration != nullptr &&
+                    migration->lazy_regeneration_widen &&
+                    migration->modified_level == li
+                ? migration->staging_levels[li].cfg : lay.levels[li].cfg;
+            if (!config.RefreshesValue(value)) return;
             if (migration != nullptr && migration->lazy_regeneration_widen &&
                 migration->full_hash_regeneration) pending_li = li;
         }
@@ -5647,7 +5675,7 @@ void TRLMap::FinishValueWidthRefresh(uint16_t value) {
             // bounded waves BEFORE entering exclusive metadata publication;
             // another level remains free to publish/settle throughout.
             if (!SettleReleasedMigrationForSource(pending_li)) {
-                throw std::logic_error("TRLMap full-hash refresh has an unreleased migration owner");
+                throw std::logic_error("TRLMap width refresh has an unreleased migration owner");
             }
         }
         std::unique_lock<std::shared_mutex> freeze(width_freeze_);
@@ -5659,7 +5687,8 @@ void TRLMap::FinishValueWidthRefresh(uint16_t value) {
         // cannot be cleared on the strength of a prior incarnation's drain.
         if (migration != nullptr && migration->lazy_regeneration_widen &&
             migration->full_hash_regeneration) continue;
-        if (li >= cur->levels.size() || !cur->levels[li].cfg.alt_width_active) return;
+        if (li >= cur->levels.size() ||
+            !cur->levels[li].cfg.RefreshesValue(value)) return;
 
         auto next = std::make_unique<Layout>();
         next->levels = cur->levels;
@@ -5667,6 +5696,9 @@ void TRLMap::FinishValueWidthRefresh(uint16_t value) {
         next->bit_space_size = cur->bit_space_size;
         next->levels[li].cfg.alt_width = 0;
         next->levels[li].cfg.alt_width_active = false;
+        next->levels[li].cfg.refresh_membership_valid = false;
+        next->levels[li].cfg.refresh_value = 0;
+        next->levels[li].cfg.refresh_members.reset();
         Layout* published = next.release();
         rcu_assign_pointer(layout_, published);
         TrlSynchronizeRcu();
@@ -5721,6 +5753,7 @@ TRLMap::PrepareLevelCapacityForRegeneration(
     for (int guard = 0; guard < 24; ++guard) {
         uint8_t bsp = 0, la = 0;
         bool pending_here = false;
+        bool epoch_here = false;
         {
             RcuReadGuard rcu;
             const Layout& lay = *rcu_dereference(layout_);
@@ -5734,8 +5767,10 @@ TRLMap::PrepareLevelCapacityForRegeneration(
                 return RegenerationCapacityResult::kDeferred;
             }
             if (mig != nullptr && mig->modified_level == level_idx) {
-                bsp = mig->staging_levels[level_idx].cfg.bitSpacePower;
-                la = mig->staging_levels[level_idx].cfg.lookaheadBits;
+                const LevelConfig& cfg = mig->staging_levels[level_idx].cfg;
+                bsp = cfg.bitSpacePower;
+                la = cfg.lookaheadBits;
+                epoch_here = cfg.alt_width_active;
                 pending_here = true;
             } else {
                 const LevelConfig& cfg = lay.levels[level_idx].cfg;
@@ -5745,6 +5780,7 @@ TRLMap::PrepareLevelCapacityForRegeneration(
                         : RegenerationCapacityResult::kImpossible;
                 bsp = cfg.bitSpacePower;
                 la = cfg.lookaheadBits;
+                epoch_here = cfg.alt_width_active;
             }
         }
         const bool capacity_ready =
@@ -5752,14 +5788,15 @@ TRLMap::PrepareLevelCapacityForRegeneration(
             static_cast<double>(n_projected);
         const bool contract_ready =
             desired_keff == 0 || static_cast<uint32_t>(bsp) + la >= desired_keff;
-        // A published lazy intent is immutable.  It remains a valid pending
-        // regeneration even if foreground growth has since advanced the
-        // advisory global K target: execute it at its prepared K and let the
-        // next bottom fold prepare the following epoch.  It is never valid to
-        // layer a second migration namespace over this one.
-        if (capacity_ready && (contract_ready || pending_here)) {
+        // Completing the physical split does not complete its refresh epoch.
+        // Both states retain the same immutable prepared K, even if a later
+        // observation requests a higher or lower advisory target. Returning
+        // that actual K also keeps SetLevelEffectiveK from reshaping the field
+        // while old prefixes and refreshed suffixes coexist.
+        const bool prepared_epoch = pending_here || epoch_here;
+        if (capacity_ready && (contract_ready || prepared_epoch)) {
             if (established_keff != nullptr) {
-                *established_keff = pending_here
+                *established_keff = prepared_epoch
                     ? static_cast<uint32_t>(bsp) + la
                     : (desired_keff != 0
                            ? desired_keff
@@ -5767,19 +5804,11 @@ TRLMap::PrepareLevelCapacityForRegeneration(
             }
             return RegenerationCapacityResult::kReady;
         }
-        // Lazy migration owns only its modified level. An already-ready
-        // bottom retains its live storage, geometry and any full-hash refresh
-        // epoch even when its physical split committed between preparation
-        // and the frozen merge's recheck. Independent growth may publish here.
+        // The caller must finish the current generation before preparing a
+        // larger one. This defers only its level; no new namespace or capacity
+        // is introduced while a mixed-width population remains live.
+        if (prepared_epoch) return RegenerationCapacityResult::kDeferred;
         if (bsp >= 60)
-            return RegenerationCapacityResult::kImpossible;
-        // One bottom regeneration owns one parent namespace. Capacity growth
-        // and a newly-due K epoch share one bounded parent-local quotient
-        // jump: bsp promotes every required prefix bit now, while the
-        // full-hash stream replenishes the successor field. A second namespace
-        // cannot be layered on a half-migrated one, so select the complete
-        // capacity target before publishing this migration.
-        if (pending_here)
             return RegenerationCapacityResult::kImpossible;
 
         uint32_t target_bsp = bsp;
@@ -6021,6 +6050,10 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
         return false;
     }
     if (MigrationForLevel(*cur, level_index) != nullptr) return false;
+    // A mixed-width value has no per-entry generation tag. Split/repack may
+    // use the uniform registry width only before that epoch begins. Preserve
+    // its prepared quotient AND field until all members have been refreshed.
+    if (cur->levels[level_index].cfg.alt_width_active) return false;
     if (full_hash_regeneration) {
         const LevelConfig& cfg = cur->levels[level_index].cfg;
         if (cfg.valueBits != 0 || cfg.valueMin != cfg.valueMax) return false;
@@ -6209,6 +6242,9 @@ bool TRLMap::RelaLevelBitspace(size_t level_index, uint32_t la_new,
     if (la_new > 56u) la_new = 56u;
     if (bsp + la_new > 64u) la_new = 64u - bsp;
     if (la_new == la_old) return false;
+    // A different field would invalidate the current old/full boundary even
+    // without changing slots. An unchanged-field request remains a no-op.
+    if (lv.cfg.alt_width_active) return false;
     if (MigrationForLevel(*cur, level_index) != nullptr) return false;
 
     std::vector<LevelConfig> new_cfgs;
@@ -6838,13 +6874,22 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
 
-    next->levels[level_idx].cfg.valueMin = new_value;
-    next->levels[level_idx].cfg.valueMax = new_value;
+    const auto relabel = [](LevelConfig& cfg, uint16_t value) {
+        // The one-value physical population and its epoch move together.
+        // Retargeting only the range would orphan active source membership.
+        if (cfg.alt_width_active) {
+            if (!cfg.RefreshesValue(cfg.valueMin)) std::abort();
+            cfg.refresh_value = value;
+            cfg.refresh_members.reset();
+        }
+        cfg.valueMin = value;
+        cfg.valueMax = value;
+    };
+    relabel(next->levels[level_idx].cfg, new_value);
     if (sibling >= 0) {
         // Swap, do not just overwrite: leaving the sibling on new_value would make
         // LevelForValue's linear scan resolve that id to whichever level it hits first.
-        next->levels[static_cast<size_t>(sibling)].cfg.valueMin = old_value;
-        next->levels[static_cast<size_t>(sibling)].cfg.valueMax = old_value;
+        relabel(next->levels[static_cast<size_t>(sibling)].cfg, old_value);
     }
     // value_widths stays WITH THE LEVEL, deliberately: it describes the lookahead width
     // actually stored in these entries, and the entries are not moving. Attaching it to the
@@ -7317,6 +7362,9 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 }
                 widened.cfg.alt_width = widened.value_widths.front();
                 widened.cfg.alt_width_active = true;
+                widened.cfg.refresh_membership_valid = true;
+                widened.cfg.refresh_value = widened.cfg.valueMin;
+                widened.cfg.refresh_members.reset();
                 widened.value_widths.front() = widened.cfg.lookaheadBits;
             }
             if (fresh_output_value) {
@@ -7781,6 +7829,7 @@ uint8_t TRLMap::MemoryOptimalBitSpacePower(uint64_t physical_entries,
     if (min_bsp > max_bsp) return static_cast<uint8_t>(kMinBsp);
 
     using Cost = unsigned __int128;
+    const Cost handle_slot_bits = Cost{TrlEntriesHandleSlotBytes()} * Cost{8};
     Cost best_cost = ~Cost{0};
     uint32_t best_bsp = min_bsp;
     for (uint32_t bsp = min_bsp; bsp <= max_bsp; ++bsp) {
@@ -7797,7 +7846,17 @@ uint8_t TRLMap::MemoryOptimalBitSpacePower(uint64_t physical_entries,
         const Cost table_bits = Cost{allocated_chunks} *
             Cost{sizeof(Chunk)} * Cost{8};
         const Cost lock_bits = Cost{chunks} * Cost{8};
-        const Cost cost = packed_variable_bits + table_bits + lock_bits;
+        // Every nonempty entry buffer owns an allocator handle in addition
+        // to the id stored in Chunk. With only the total population known,
+        // min(entries, nominal chunks) bounds the number of such buffers;
+        // densely populated maps attain it. Segment-padding chunks have no
+        // entries buffer and must not acquire a fictitious handle charge.
+        // This models live handle cells, not retained allocator high-water
+        // pages: the latter depend on history, not the candidate geometry.
+        const Cost handle_bits =
+            Cost{std::min(physical_entries, chunks)} * handle_slot_bits;
+        const Cost cost = packed_variable_bits + table_bits + lock_bits +
+            handle_bits;
         // If byte cost is exactly tied, prefer more quotient bits: it shortens
         // the in-memory slot scan without changing resident memory.
         if (cost < best_cost || (cost == best_cost && bsp > best_bsp)) {
@@ -8110,8 +8169,9 @@ void TRLMap::LevelLoadWorkerMain() {
             //   (a) one K from distinct hashes sets query FPR — the SUM bsp+la.
             //   (b) split K into (bsp, la) per level to minimise physical
             //       resident bytes: packed lookahead + allocated Chunk segments
-            //       + locks.  Fixed continuation/value bits cancel between
-            //       candidates.  No future level population enters this cost.
+            //       + locks + live allocator handles. Fixed continuation/value
+            //       bits cancel between candidates. No future level population
+            //       enters this cost.
             // Actuators: bsp via widen/narrow (both preserve/restore K), la via
             // rela. One migration per poll; act only after the derived target has
             // held steady (debounce) so we ignore transient N swings.
@@ -8169,11 +8229,12 @@ void TRLMap::LevelLoadWorkerMain() {
                     // converges to log2(f/p). That is the geometry measured healthy on
                     // this workload: L0 21+9, L1 24+6, L2 26+4, L3 25+5, K=30 uniform.
                     //
-                    // bsp_t is selected from the exact resident-byte exchange:
+                    // bsp_t is selected from the modeled resident-byte exchange:
                     // moving one bit from lookahead into quotient space saves
                     // one packed bit per physical route, but doubles that
-                    // level's Chunk/lock address space. la absorbs the remainder
-                    // so K and therefore the negative-query contract are unchanged.
+                    // level's Chunk/lock space and live allocator handles. la
+                    // absorbs the remainder so K and therefore the
+                    // negative-query contract are unchanged.
                     //
                     // It also sizes the WIDEN BUDGET correctly, which is why L0 kept
                     // running out. Widening does bsp+1/la-1, so K is INVARIANT under it:
@@ -12503,6 +12564,7 @@ bool TRLMap::RefreshRoutesBySortedHashBatchWidthFrozen(
     }
     const LevelState& st = use_staging
         ? MigrationForLevel(lay, li)->staging_levels[li] : lay.levels[li];
+    if (!st.cfg.RefreshesValue(value)) return false;
     const std::vector<uint16_t> values{value};
     RemoveBatchItems items;
     size_t begin = 0;
@@ -13003,6 +13065,21 @@ uint64_t TRLMap::IncrementalRemovalScratchUpperBound(
     return radix > UINT64_MAX - items ? UINT64_MAX : items + radix;
 }
 
+uint8_t TRLMap::PublishedSourceWidth(const LevelState& level, uint16_t value) {
+    if (value < level.cfg.valueMin || value > level.cfg.valueMax) std::abort();
+    const size_t local = static_cast<size_t>(value - level.cfg.valueMin);
+    if (local >= level.value_widths.size()) std::abort();
+    const uint8_t width = level.cfg.RefreshesValue(value)
+        ? level.cfg.alt_width : level.value_widths[local];
+    if (width > level.cfg.lookaheadBits) {
+        std::fprintf(stderr, "[trlmap] FATAL invalid published source width value=%u width=%u full=%u\n",
+                     static_cast<unsigned>(value), static_cast<unsigned>(width),
+                     static_cast<unsigned>(level.cfg.lookaheadBits));
+        std::abort();
+    }
+    return width;
+}
+
 uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
     const uint64_t* hashes, uint8_t* masks, size_t n,
     size_t mask_bytes, const std::vector<uint16_t>& values,
@@ -13054,7 +13131,8 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         ? MigrationForLevel(lay, output_level)->staging_levels[output_level]
         : lay.levels[output_level];
     if (output_value < st.cfg.valueMin || output_value > st.cfg.valueMax ||
-        !st.cfg.alt_width_active || st.cfg.alt_width > st.cfg.lookaheadBits) {
+        !st.cfg.RefreshesValue(output_value) ||
+        st.cfg.alt_width > st.cfg.lookaheadBits) {
         std::fprintf(stderr,
                      "[trlmap] FATAL fused stable destination lacks width epoch "
                      "level=%u value=%u\n",
@@ -13062,14 +13140,17 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         std::abort();
     }
 
-    std::vector<uint32_t> value_levels(values.size());
+    std::vector<PublishedSourceEncoding> sources(values.size());
     std::vector<size_t> source_counts(values.size(), 0);
     std::vector<size_t> output_inputs;
     output_inputs.reserve(values.size());
     uint64_t total_sources = 0;
     for (size_t vi = 0; vi < values.size(); ++vi) {
-        value_levels[vi] = LevelForValue(lay.levels, values[vi]);
-        if (value_levels[vi] != output_level) continue;
+        const uint32_t level = LevelForValue(lay.levels, values[vi]);
+        if (level >= kTrlMaxLevels) std::abort();
+        sources[vi].level = static_cast<uint16_t>(level);
+        if (level != output_level) continue;
+        sources[vi].width = PublishedSourceWidth(st, values[vi]);
         output_inputs.push_back(vi);
         for (size_t hi = 0; hi < n; ++hi) {
             if (!contributes(hi, vi)) continue;
@@ -13365,10 +13446,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
 
                     bool drop = false;
                     if (!refresh) {
-                        const size_t value_index =
-                            static_cast<size_t>(value_local);
-                        if (value_index >= st.value_widths.size()) std::abort();
-                        const uint8_t width = st.value_widths[value_index];
+                        if (value_local >= st.value_widths.size()) std::abort();
                         for (size_t hi = request_begin;
                              hi < request_end && !drop; ++hi) {
                             uint64_t request_chunk = 0;
@@ -13381,10 +13459,13 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                                     !contributes(hi, vi)) {
                                     continue;
                                 }
-                                if (!LaMatches(
-                                        entry_la, request_la, la_bits, width,
-                                        st.cfg.alt_width,
-                                        st.cfg.alt_width_active)) {
+                                // Provenance names one source generation:
+                                // an epoch member's old prefix, or an unrelated
+                                // value's exact registry encoding.
+                                const uint8_t width = sources[vi].width;
+                                const bool matches_source = entry_la ==
+                                    (width == 0 ? 0 : request_la >> (la_bits - width));
+                                if (!matches_source) {
                                     continue;
                                 }
                                 consume(hi, vi);
@@ -13615,9 +13696,12 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         std::abort();
     }
 
-    std::vector<uint32_t> value_levels(values.size());
-    for (size_t vi = 0; vi < values.size(); ++vi)
-        value_levels[vi] = LevelForValue(lay.levels, values[vi]);
+    std::vector<PublishedSourceEncoding> sources(values.size());
+    for (size_t vi = 0; vi < values.size(); ++vi) {
+        const uint32_t level = LevelForValue(lay.levels, values[vi]);
+        if (level >= kTrlMaxLevels) std::abort();
+        sources[vi].level = static_cast<uint16_t>(level);
+    }
     const uint32_t output_level = LevelForValue(lay.levels, output_value);
     std::vector<size_t> source_counts(values.size(), 0);
     std::array<size_t, kTrlMaxLevels> level_source_counts{};
@@ -13646,7 +13730,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                                  static_cast<unsigned long long>(hashes[hi]), vi);
                     std::abort();
                 }
-                const uint32_t li = value_levels[vi];
+                const uint32_t li = sources[vi].level;
                 if (li >= level_source_counts.size() ||
                     source_counts[vi] == SIZE_MAX ||
                     level_source_counts[li] == SIZE_MAX) {
@@ -13658,28 +13742,44 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         }
     }
 
+    // One machine word covers the common multi-tier merge's source positions.
+    // Keep the existing arbitrary-width path when the source set is wider.
+    // The optional discard flag is not a source position: classification has
+    // already cleared it, and it may add a stride byte at a word boundary.
+    const bool word_level_projection = values.size() <= sizeof(uint64_t) * 8u;
+    const uint32_t source_mask_bits = word_level_projection
+        ? static_cast<uint32_t>(values.size()) : 0;
     for (uint32_t li = 0; li < lay.levels.size(); ++li) {
         if (skip_output_level && li == output_level) continue;
         level_inputs.clear();
-        uint8_t byte_level_inputs = 0;
-        for (size_t vi = 0; vi < value_levels.size(); ++vi) {
-            if (value_levels[vi] == li) {
+        uint64_t word_level_inputs = 0;
+        for (size_t vi = 0; vi < sources.size(); ++vi) {
+            if (sources[vi].level == li) {
                 level_inputs.push_back(vi);
-                if (mask_bytes == 1)
-                    byte_level_inputs |= static_cast<uint8_t>(1u << vi);
+                if (word_level_projection)
+                    word_level_inputs |= UINT64_C(1) << vi;
             }
         }
+        const uint8_t byte_level_inputs = static_cast<uint8_t>(word_level_inputs);
         const bool has_value = !level_inputs.empty();
         const bool refresh_here = refresh_stable && output_level == li;
         if (!has_value && !refresh_here) continue;
 
         const size_t level_source_count = level_source_counts[li];
+        auto word_contributors_to_level = [&](size_t hi) {
+            // The existing bounded loader reads exactly ceil(bits/8) bytes,
+            // including an unaligned final record. It has a portable fallback.
+            return detail::LoadPackedRouteWord(masks + hi * mask_bytes,
+                                               0, source_mask_bits) & word_level_inputs;
+        };
         auto hash_contributes_to_level = [&](size_t hi) {
-            // Project once from input positions to this physical level. The
-            // common eight-input case needs one AND, not repeated set-bit
-            // decoding and value->level loads at each chunk/slot boundary.
+            // Retain every physical input position, including repeated values.
+            // Project once per level rather than decoding each source bit at
+            // every chunk/slot boundary. Preserve the direct one-byte path.
             if (mask_bytes == 1)
                 return (masks[hi] & byte_level_inputs) != 0;
+            if (word_level_projection)
+                return word_contributors_to_level(hi) != 0;
             for (size_t byte = 0; byte < mask_bytes; ++byte) {
                 uint8_t remaining = masks[hi * mask_bytes + byte];
                 while (remaining != 0) {
@@ -13688,7 +13788,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                     remaining = static_cast<uint8_t>(
                         remaining & (remaining - 1));
                     const size_t vi = byte * 8u + bit;
-                    if (vi < value_levels.size() && value_levels[vi] == li)
+                    if (vi < sources.size() && sources[vi].level == li)
                         return true;
                 }
             }
@@ -13740,15 +13840,18 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         const bool byte_value_projection = mask_bytes == 1 &&
             static_cast<uint32_t>(st.cfg.valueMax - st.cfg.valueMin) < 8;
         uint64_t byte_value_inputs = 0;
-        if (byte_value_projection) {
-            for (size_t vi : level_inputs) {
+        std::array<uint8_t, 8> byte_value_widths{};
+        for (size_t vi : level_inputs) {
+            sources[vi].width = PublishedSourceWidth(st, values[vi]);
+            if (byte_value_projection) {
                 const uint32_t local = values[vi] - st.cfg.valueMin;
                 if (local >= 8) std::abort();
                 byte_value_inputs |= UINT64_C(1) << (8u * local + vi);
+                byte_value_widths[local] = sources[vi].width;
             }
         }
         if (refresh_here &&
-            (!st.cfg.alt_width_active || old_width > la_bits)) {
+            (!st.cfg.RefreshesValue(output_value) || old_width > la_bits)) {
             std::fprintf(stderr,
                          "[trlmap] FATAL direct refresh lacks a valid width epoch "
                          "level=%u old=%u full=%u\n",
@@ -13791,6 +13894,9 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 if (mask_bytes == 1) {
                     group_sources += static_cast<unsigned>(__builtin_popcount(
                         static_cast<unsigned>(masks[group_end] & byte_level_inputs)));
+                } else if (word_level_projection) {
+                    group_sources += static_cast<unsigned>(__builtin_popcountll(
+                        word_contributors_to_level(group_end)));
                 } else {
                     for (size_t vi : level_inputs)
                         group_sources += contributes(group_end, vi);
@@ -14057,9 +14163,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
 
                     bool drop = false;
                     if (!defer_refresh) {
-                        const size_t value_index = static_cast<size_t>(value_local);
-                        if (value_index >= st.value_widths.size()) std::abort();
-                        const uint8_t width = st.value_widths[value_index];
+                        if (value_local >= st.value_widths.size()) std::abort();
                         const uint8_t byte_value_candidates = byte_value_projection && value_local < 8
                             ? static_cast<uint8_t>(byte_value_inputs >> (8u * value_local)) : 0;
                         for (size_t hi = request_begin;
@@ -14073,9 +14177,10 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                             route(hashes[hi], &request_chunk, &request_slot,
                                   &request_la);
                             if (byte_value_projection) {
-                                if (LaMatches(entry_la, request_la, la_bits,
-                                              width, st.cfg.alt_width,
-                                              st.cfg.alt_width_active)) {
+                                const uint8_t width = byte_value_widths[value_local];
+                                const bool matches_source = entry_la ==
+                                    (width == 0 ? 0 : request_la >> (la_bits - width));
+                                if (matches_source) {
                                     const unsigned candidates =
                                         masks[hi] & byte_value_candidates;
                                     // Preserve the original lowest-input-first
@@ -14098,14 +14203,14 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                                         remaining & (remaining - 1));
                                     const size_t vi = byte * 8u + bit;
                                     if (vi >= values.size() ||
-                                        value_levels[vi] != li ||
+                                        sources[vi].level != li ||
                                         values[vi] != value) {
                                         continue;
                                     }
-                                    if (!LaMatches(
-                                            entry_la, request_la, la_bits,
-                                            width, st.cfg.alt_width,
-                                            st.cfg.alt_width_active)) {
+                                    const uint8_t width = sources[vi].width;
+                                    const bool matches_source = entry_la ==
+                                        (width == 0 ? 0 : request_la >> (la_bits - width));
+                                    if (!matches_source) {
                                         continue;
                                     }
                                     consume(hi, vi);

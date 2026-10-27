@@ -477,7 +477,12 @@ int main(int argc, char** argv) {
             for (unsigned bpe : {1u, 2u, 3u, 4u, 7u, 8u, 9u, 12u, 15u, 16u, 17u,
                                  31u, 32u, 33u, 63u, 64u, 65u})
                 CheckFixture(bpe, 8, false, true);
-            CheckFixture(12, 65, false, false);
+            // Both physical source levels, duplicate values and progressively
+            // consumed masks must match the scalar byte/padding oracle across
+            // every bounded-word byte width and the arbitrary-width fallback.
+            for (size_t inputs : {9u, 15u, 16u, 17u, 25u, 33u, 41u, 49u,
+                                   57u, 63u, 64u, 65u, 129u})
+                CheckFixture(12, inputs, false, false);
             CheckFixture(17, 17, false, false);
             CheckIndependentChunks(false);
             CheckIndependentChunks(true);

@@ -59,7 +59,8 @@ public:
               // Zero discovers the codec from the run metadata, retaining
               // legacy decoding for raw SST fixtures without metadata.
               uint32_t record_format = 0,
-              uint64_t record_base_seq = 0, uint64_t legacy_sequence = 0);
+              uint64_t record_base_seq = 0, uint64_t legacy_sequence = 0,
+              uint32_t page_format = 0, uint32_t checksum_kind = 0);
 
     // Issue the first chunk without consuming it. Cooperative MergePartition
     // calls this on every opened cursor before asking any cursor for its first
@@ -197,6 +198,8 @@ private:
 
     std::vector<std::string> sst_paths_;
     uint32_t record_format_ = kLegacyRecordFormat;
+    uint32_t page_format_ = 1;
+    size_t page_end_ = kPageSize;
     uint64_t record_base_seq_ = 0;
     uint64_t legacy_sequence_ = 0;
     uint64_t last_sequence_ = 0;

@@ -7,9 +7,24 @@ no supported atomic transaction recovery contract.
 A 4 KiB file header identifies the format. Each frame has a 32-byte checksummed
 header containing its type, payload length and first sequence number, followed
 by a serialized WriteBatch (or a typed scalar record) and an 8-byte payload
-checksum. The complete ordered batch is one recovery unit. A truncated final
-frame is ignored; malformed complete headers, payloads or checksums fail open.
-Recovery bounds lengths by the configured write capacity before allocating.
+checksum. The complete ordered batch is one recovery unit. Recovery bounds
+lengths by the configured write capacity before allocating.
+
+Recovery determines the newest WAL by its numeric segment id, independent of
+directory order. Only that file may have a physically incomplete or
+checksum-damaged terminal suffix. An error-path scan with a fixed page-sized
+workspace refuses repair if any later valid frame header is recognizable,
+including across read boundaries. Older truncated logs, corrupt file headers,
+unknown checksummed frame types and invalid checksummed payloads fail Open.
+The standalone frame reader remains strict about checksum failures by default.
+
+Validation records the valid byte boundary without changing a file. After all
+logs and other startup metadata pass, recovery truncates the newest suffix and
+syncs it through the existing directory/pool storage interface before replay or
+retirement. A repair I/O error fails Open and leaves the good prefix replayable.
+This is the DUR-4 torn-tail policy: a checksum failure alone cannot distinguish
+an interrupted append from arbitrary post-sync corruption of the final frame.
+There is no mode that skips an interior corrupt record and resumes afterward.
 
 Writers reserve contiguous positions in the existing 8 MiB ring. Large frames
 stream through those positions without growing the ring. A rotation marker
@@ -72,6 +87,10 @@ key ownership and read dependencies, error injection, every byte truncation of
 a final frame, corruption, repeated abrupt exits, WAL rotation, the SST/coverage
 crash gap, and transactions larger than the ring. These checks establish
 correctness properties, not representative throughput or power-cut certification.
+`test_wal_tail_recovery` covers newest/older/interior damage, two successive
+opens and repair failures on directory and pool backends. WAL-on variants of
+the family, transaction, merge, TTL, filter, manual-compaction and backup suites
+exercise their existing feature contracts without changing benchmark profiles.
 
 ## Historical measurements and design context
 

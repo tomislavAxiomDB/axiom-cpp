@@ -192,8 +192,9 @@ Database::Database(const DatabaseConfig& config)
     // This also applies to a WAL-off open of a previously WAL-backed DB.
     wal_flush_coverage_ = std::make_unique<WalFlushCoverage>(config_.data_directory);
     std::vector<std::string> replay_wals;
+    WalFlushCoverage::TailRepair wal_tail_repair;
     const auto covered_wals = wal_flush_coverage_->ValidateRetainedLogs(
-        config_.wal_max_bytes_threshold, &replay_wals, MaximumWalPayload());
+        config_.wal_max_bytes_threshold, &replay_wals, MaximumWalPayload(), &wal_tail_repair);
     wal_covered_before_.store(wal_flush_coverage_->recovered_before(), std::memory_order_relaxed);
     wal_replaying_.store(!replay_wals.empty(), std::memory_order_relaxed);
     if (config_.column_family_key_space) {
@@ -1213,8 +1214,10 @@ Database::Database(const DatabaseConfig& config)
     // Print bucket statistics
     PrintBucketStats();
     
-    // Other recovery validation succeeded. Retire only the logs proven above,
+    // Other recovery validation succeeded. Repair only the newest log's torn
+    // suffix, then retire only the logs proven above,
     // before CreateNewWAL can reuse a nonempty sequence-zero segment.
+    wal_flush_coverage_->RepairTail(wal_tail_repair);
     wal_flush_coverage_->RetireCoveredLogs(covered_wals);
     LoadWALMetadata();
     // Ensure active memtable set exists (this will also create the first WAL)
@@ -1883,7 +1886,7 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
         older.Observe(residents.back().min_seq, residents.back().max_seq);
         for (const auto& run : source) newer.Observe(run.min_seq, run.max_seq);
         if (!source.empty() && !older.StrictlyBefore(newer)) return false;
-        uint64_t cohort = 0, youngest = 0, reference = 0;
+        uint64_t cohort = 0, youngest = 0, reference = 0, incoming = 0;
         std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
         for (const auto* runs : {&source, &residents, &bottom}) {
             for (const auto& run : *runs) {
@@ -1900,12 +1903,26 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
                     if (bottom_destination && run.id != residents.back().id)
                         reference = std::max(reference, pages);
                 } else if (runs == &bottom) reference = std::max(reference, pages);
+                else {
+                    if (pages > UINT64_MAX - incoming) return false;
+                    incoming += pages;
+                }
             }
         }
         // Empty feeder: suppress a premature bottom cascade while waiting for
         // real arrivals, not a runnable job. Scheduler claims still require
         // an actual complete input cohort and ordinary progress/scan pressure.
         if (grouped) return scan_driven && !source.empty() && residents.size() < fanout;
+        // With a free destination slot, mandatory growth must beat creating
+        // an independent normally sized output. A next-tier reference can
+        // prescribe a target just above R even when R already matches what
+        // the actual source produces, causing an unnecessary full rewrite.
+        // Full destinations still need their bounded progress path. Optional
+        // scans separately pay for resident work through measured read savings.
+        if (!scan_driven && residents.size() < fanout)
+            return ShouldGrowResidentByIncomingSize(incoming,
+                static_cast<uint32_t>(source.size()), RunsPerMergeForTier(feeder_tier),
+                youngest);
         if (bottom_destination)
             return ShouldGrowRollingBottomSibling(reference, youngest,
                                                    residents.size(), fanout);
@@ -2453,29 +2470,23 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     uint8_t src = kBpSrcQueue;
     uint32_t pressure = WritePressurePct(&src);
     if (pressure < 100) return;
-    // Charge the term that won, so "writers are paced" resolves to a stage.
-    // Gated: this is a SHARED-cache-line RMW, and the paced path runs at ~250k/s
-    // in the collapse windows -- exactly the diagnostics-that-perturb cost class
-    // that c1ba5eb and dca9e80 removed elsewhere. Attribution comes from the
-    // instrumented build; the uninstrumented one must pay nothing for it.
+    auto& local_pace = write_pacer_.Local();
+    // These counters have one writer each; snapshots aggregate them off-path.
 #if AXIOM_INSTRUMENT
-    (src == kBpSrcTier ? bp_src_tier_ : bp_src_queue_)
-        .fetch_add(1, std::memory_order_relaxed);
-#else
-    (void)src;
-#endif
+    local_pace.Source(src == kBpSrcTier);
 
     // Pressured: from here every exit path may have slept, so time the whole
     // remainder. RAII because there are three returns below.
     struct Recorder {
-        StallSite& site;
+        BatchedWritePacer::LocalState& site;
         std::chrono::steady_clock::time_point t0;
         ~Recorder() {
             site.Record(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - t0).count()));
         }
-    } rec{stall_backpressure_, std::chrono::steady_clock::now()};
+    } rec{local_pace, std::chrono::steady_clock::now()};
+#endif
 
     if (pressure >= 200) {
         // STOP. Timed wait, not an indefinite one: the compaction term is refreshed by a
@@ -2588,7 +2599,7 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     // request is clamped to (100us -> 154.02us, 300us -> 354.90us). Subtracting
     // it makes each sleep land on the interval actually intended, so the rate
     // needs no threshold at all: a deficit at or under the overhead clamps to
-    // zero and is carried on write_pace_ns_ exactly as before, but the carry
+    // zero and is carried on the pacing clock exactly as before, but the carry
     // window is now set by the hardware instead of by a constant I chose.
     // Consequence for the tail: the clock leads real time by at most
     // overhead + num_writers*cost, so one put's added sleep is bounded near the
@@ -2624,12 +2635,11 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         return e && e[0] == '1';
     }();
     const uint64_t cost_ns = static_cast<uint64_t>(write_bytes) * 1000000000ull / pace_bps;
-    // Reserve a slot on the pacing clock. If the clock lags real time (pressure just
-    // began / long idle), pull it forward first so old credit cannot fund a burst.
-    uint64_t prev = write_pace_ns_.load(std::memory_order_relaxed);
-    while (prev < now_ns &&
-           !write_pace_ns_.compare_exchange_weak(prev, now_ns, std::memory_order_relaxed)) {}
-    const uint64_t slot = write_pace_ns_.fetch_add(cost_ns, std::memory_order_relaxed);
+    // Prepay at most one measured sleep overhead across ALL writers. Each
+    // write still pays its current rate and checks pressure before using credit.
+    // The existing coalesced sleep quantum is larger than this global bound.
+    const uint64_t slot = write_pacer_.Reserve(local_pace, now_ns, cost_ns,
+        pace_compensate && pace_coalesce ? kSleepOverheadNs : 0);
     if (slot > now_ns) {
         const uint64_t deficit_ns = slot - now_ns;
         // SLEEP GRANULARITY, not pace_bps, was the binding limit on admission.
@@ -2641,8 +2651,8 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         // was computed above -- 21.5 MB/s observed against a 32 MB/s floor,
         // while the same window sustained 250-316 MiB/s of device writes.
         //
-        // So sub-granularity debt is CARRIED, not slept: write_pace_ns_ already
-        // accumulates it via the fetch_add above, so a put that skips its sleep
+        // So sub-granularity debt is CARRIED, not slept: the pacing clock already
+        // includes it, so a put that skips its sleep
         // leaves the clock further ahead and a later put pays the whole arrears
         // in one correctly-sized sleep. The long-run rate is identical -- this
         // changes only the quantisation, trading many mistimed 30us sleeps for
@@ -4182,7 +4192,8 @@ bool Database::ReadBucketPage(
     size_t page_index,
     void* aligned_buffer,
     ssize_t* bytes_read_out,
-    bool check_valid
+    bool check_valid,
+    std::error_code* error
 ) {
     AXIOM_READ_STAGE_SCOPE(page_stage, PageCacheAndDescriptors);
     // Check if page index is within bounds
@@ -4283,7 +4294,12 @@ bool Database::ReadBucketPage(
         return false;
     }
     
-    if (page_cache_ && bytes_read == 4096) page_cache_->Insert(pc_key, aligned_buffer);
+    if (bytes_read != kRecordPageBytes ||
+        !VerifyRecordPage(aligned_buffer, metadata.page_format)) {
+        if (error) *error = std::make_error_code(std::errc::illegal_byte_sequence);
+        return false;
+    }
+    if (page_cache_) page_cache_->Insert(pc_key, aligned_buffer);
     // Set output parameters
     *bytes_read_out = bytes_read;
     stat_get_page_reads_.fetch_add(1, std::memory_order_relaxed);
@@ -5634,6 +5650,8 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             // its data lives in the newer output run, so skip to the remaining buckets
             // rather than failing the Get.
             const char* scan_failure = nullptr;
+            std::error_code page_error;
+            const size_t page_end = RecordPageEnd(metadata.page_format);
             auto scan_bucket = [&]() -> int {
             auto fail = [&](const char* why) -> int {
                 scan_failure = why;
@@ -5645,7 +5663,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
 
             if (!RewindVersionGroup(metadata, key, key_len, candidate_page,
                     [&](size_t page, bool valid) -> const uint8_t* {
-                        return ReadBucketPage(metadata, page, page_buffer, &bytes_read, valid) ?
+                        return ReadBucketPage(metadata, page, page_buffer, &bytes_read, valid, &page_error) ?
                             page_buffer : nullptr;
                     })) {
                 return fail("candidate-read");
@@ -5663,9 +5681,9 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             if (metadata.record_format == kTypedRecordFormat) {
                 bool following_group = false;
                 auto byte = [&](uint8_t& out) {
-                    if (offset >= 4096) {
+                    if (offset >= page_end) {
                         if (cur_page_index >= readable_page_limit ||
-                            !ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false))
+                            !ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false, &page_error))
                             return false;
                         ++cur_page_index;
                         offset = 2;
@@ -5690,11 +5708,11 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                     // a record that began on this selected page. Scanning the
                     // remaining chunk here amplifies every false candidate.
                     if (!following_group &&
-                        (cur_page_index != candidate_page + 1 || offset >= 4096)) return 0;
-                    if (following_group && offset >= 4096) {
+                        (cur_page_index != candidate_page + 1 || offset >= page_end)) return 0;
+                    if (following_group && offset >= page_end) {
                         const size_t next = metadata.next_valid_page(cur_page_index);
                         if (next == SIZE_MAX) return 0;
-                        if (!ReadBucketPage(metadata, next, page_buffer, &bytes_read))
+                        if (!ReadBucketPage(metadata, next, page_buffer, &bytes_read, true, &page_error))
                             return fail("history-next-page");
                         cur_page_index = next + 1;
                         offset = RecordPageOffset(page_buffer, metadata.record_format);
@@ -5704,22 +5722,22 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                         // Its own extent authorizes its continuation payload.
                         readable_page_limit = metadata.readable_page_limit(cur_page_index - 1);
                     }
-                    if (offset < 2 || offset >= 4096) return fail("typed-header");
+                    if (offset < 2 || offset >= page_end) return fail("typed-header");
                     uint64_t ilen;
                     if (!varint(ilen)) return fail("typed-key-length");
                     if (ilen == 0) {
                         if (!following_group) return 0;
-                        offset = 4096;
+                        offset = page_end;
                         continue;
                     }
                     if (ilen > uint64_t{UINT32_MAX} + 1) return fail("typed-key-overflow");
                     const size_t n = ilen - 1;
                     bool matches = n == key_len;
                     if (following_group && !matches) return 0;
-                    if (!matches && (cur_page_index != candidate_page + 1 || n >= 4096 - offset))
+                    if (!matches && (cur_page_index != candidate_page + 1 || n >= page_end - offset))
                         return 0;
                     for (size_t pos = 0; pos < n;) {
-                        if (offset >= 4096) {
+                        if (offset >= page_end) {
                             if (!matches) return 0;
                             uint8_t b;
                             if (!byte(b)) return fail("typed-key-tail");
@@ -5727,13 +5745,13 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                             ++pos;
                             continue;
                         }
-                        const size_t take = std::min(n - pos, 4096 - offset);
+                        const size_t take = std::min(n - pos, page_end - offset);
                         if (matches && std::memcmp(page_buffer + offset, key + pos, take) != 0)
                             matches = false;
                         offset += take;
                         pos += take;
                     }
-                    if (!matches && (cur_page_index != candidate_page + 1 || offset >= 4096))
+                    if (!matches && (cur_page_index != candidate_page + 1 || offset >= page_end))
                         return 0;
                     if (following_group && !matches) return 0;
                     uint64_t tag, length, sequence;
@@ -5744,40 +5762,40 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                     if (!matches) {
                         // Skip an unneeded value in memory. If it reaches a
                         // later page, no selected-page record remains to test.
-                        if (cur_page_index != candidate_page + 1 || length >= 4096 - offset)
+                        if (cur_page_index != candidate_page + 1 || length >= page_end - offset)
                             return 0;
                         offset += static_cast<size_t>(length);
                         continue;
                     }
                     if (sequence >= read_before) {
                         // Skip newer payload without allocating/copying it.
-                        // All interior pages contain 4094 payload bytes. Only
+                        // All interior pages contain (page_end - 2) payload bytes. Only
                         // the final page is needed to locate the next version.
-                        const size_t first = std::min<size_t>(length, 4096 - offset);
+                        const size_t first = std::min<size_t>(length, page_end - offset);
                         offset += first;
                         const uint64_t rest = length - first;
                         if (rest != 0) {
-                            const uint64_t tail = cur_page_index + (rest - 1) / 4094;
+                            const uint64_t tail = cur_page_index + RecordPageIndex(rest - 1, metadata.page_format);
                             if (tail >= readable_page_limit ||
                                 !ReadBucketPage(metadata, static_cast<size_t>(tail),
-                                                page_buffer, &bytes_read, false))
+                                                page_buffer, &bytes_read, false, &page_error))
                                 return fail("history-value-tail");
                             cur_page_index = static_cast<size_t>(tail) + 1;
-                            offset = 3 + static_cast<size_t>((rest - 1) % 4094);
+                            offset = 3 + static_cast<size_t>(RecordPagePosition(rest - 1, metadata.page_format));
                         }
                         following_group = true;
                         continue;
                     }
                     value_out.resize(static_cast<size_t>(length));
                     for (size_t pos = 0; pos < length;) {
-                        if (offset >= 4096) {
+                        if (offset >= page_end) {
                             uint8_t b;
                             if (!byte(b)) return fail("typed-value-tail");
                             if (matches) value_out[pos] = b;
                             ++pos;
                             continue;
                         }
-                        const size_t take = std::min<size_t>(length - pos, 4096 - offset);
+                        const size_t take = std::min<size_t>(length - pos, page_end - offset);
                         if (matches) std::memcpy(value_out.data() + pos, page_buffer + offset, take);
                         offset += take;
                         pos += take;
@@ -5793,7 +5811,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             while (true) {
                 // cur_page_index is one past the loaded page. A skipped
                 // nonmatching record may finish beyond this chunk's entry
-                // extent with offset still below 4096. Finishing it does not
+                // extent with offset still below page_end. Finishing it does not
                 // permit starting another one beyond this chunk's fence.
                 // Keep this check between records: matching keys, lengths and
                 // values below may still extend to readable_page_limit.
@@ -5805,7 +5823,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 // header bytes are meaningless). A valid page's 2-byte header is the
                 // in-page offset of the first entry that starts there — the format's
                 // own recovery pointer, so no overshoot arithmetic is needed here.
-                if (offset >= 4096) {
+                if (offset >= page_end) {
                     while (cur_page_index < fence_page_limit &&
                            !metadata.is_page_valid(cur_page_index)) {
                         cur_page_index++;
@@ -5813,12 +5831,12 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                     if (cur_page_index >= fence_page_limit) {
                         break;  // no entry starts anywhere after this point
                     }
-                    if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
+                    if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, true, &page_error)) {
                         return fail("next-valid-read");
                     }
                     cur_page_index++;
                     uint16_t next_start = page_buffer[0] << 8 | page_buffer[1];
-                    if (next_start < 2 || next_start >= 4096) {
+                    if (next_start < 2 || next_start >= page_end) {
                         return fail("next-valid-header");
                     }
                     offset = next_start;
@@ -5828,14 +5846,14 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 bool loading_varint = true;
                 uint32_t cur_key_len = 0;
                 while (loading_varint) {
-                    if (offset >= 4096) {
+                    if (offset >= page_end) {
                         // Mid-varint page crossing: continuation pages may be invalid
                         // (no entry starts there), so skip the validity check; payload
                         // resumes at byte 2 after the reserved header.
                         if (cur_page_index >= readable_page_limit) {
                             return fail("keylen-varint-eof");
                         }
-                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false, &page_error)) {
                             return fail("keylen-varint-read");
                         }
                         cur_page_index++;
@@ -5866,11 +5884,11 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                     offset += cur_key_len;
 
                     // The skipped key's tail may span pages, leaving offset overshot past
-                    // 4096 by more than one page's payload. Walk mid-entry pages (no
-                    // validity check; 4094 payload bytes per page after the 2-byte header)
+                    // page_end by more than one page's payload. Walk mid-entry pages (no
+                    // validity check; (page_end - 2) payload bytes per page after the 2-byte header)
                     // until offset is in-page again — a flat reset to 2 here would land in
                     // the key's tail bytes and misparse them as the value-length varint.
-                    while (offset >= 4096) {
+                    while (offset >= page_end) {
                         if (cur_page_index >= readable_page_limit) {
                             // We already proved this entry's key length differs
                             // from the lookup key.  With no later page there is
@@ -5879,25 +5897,25 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                             // candidate termination, not an unreadable lease.
                             return 0;
                         }
-                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false, &page_error)) {
                             return fail("skip-key-read");
                         }
                         cur_page_index++;
-                        offset = offset - 4096 + 2;
+                        offset = offset - page_end + 2;
                         exited_first_page = true;
                     }
 
                     loading_varint = true;
                     uint32_t cur_val_len = 0;
                     while (loading_varint) {
-                        if (offset >= 4096) {
+                        if (offset >= page_end) {
                             // Mid-varint crossing: continuation page, exact boundary.
                             if (cur_page_index >= readable_page_limit) {
                                 // Same nonmatching-entry end-of-run case after
                                 // its value-length prefix crosses the boundary.
                                 return 0;
                             }
-                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false, &page_error)) {
                                 return fail("skip-vallen-read");
                             }
                             cur_page_index++;
@@ -5921,7 +5939,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                     uint32_t key_cmp_offset = 0;
                     bool key_matches = true;
                     while (key_cmp_offset < key_len) {
-                        uint32_t bytes_to_cmp = std::min(key_len - key_cmp_offset, 4096 - offset);
+                        uint32_t bytes_to_cmp = std::min(key_len - key_cmp_offset, page_end - offset);
 
                         if (memcmp(key + key_cmp_offset, page_buffer + offset, bytes_to_cmp) != 0) {
                             offset += bytes_to_cmp;
@@ -5931,13 +5949,13 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                         offset += bytes_to_cmp;
                         key_cmp_offset += bytes_to_cmp;
 
-                        if (offset >= 4096) {
+                        if (offset >= page_end) {
                             // Mid-key crossing: continuation page (may be invalid).
                             exited_first_page = true;
                             if (cur_page_index >= readable_page_limit) {
                                 return fail("compare-key-eof");
                             }
-                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false, &page_error)) {
                                 return fail("compare-key-read");
                             }
                             cur_page_index++;
@@ -5951,11 +5969,11 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                         while (loading_varint) {
                             // The value-length varint can straddle a page boundary (the entry
                             // continues on the next page): load it like the value bytes do.
-                            if (offset >= 4096) {
+                            if (offset >= page_end) {
                                 if (cur_page_index >= readable_page_limit) {
                                     return fail("match-vallen-eof");
                                 }
-                                if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                                if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false, &page_error)) {
                                     return fail("match-vallen-read");
                                 }
                                 cur_page_index++;
@@ -5972,7 +5990,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                         std::vector<uint8_t> value_buf(cur_val_len);
                         uint32_t val_read_offset = 0;
                         while (val_read_offset < cur_val_len) {
-                            uint32_t bytes_to_read = std::min(static_cast<uint32_t>(cur_val_len - val_read_offset), static_cast<uint32_t>(4096 - offset));
+                            uint32_t bytes_to_read = std::min(static_cast<uint32_t>(cur_val_len - val_read_offset), static_cast<uint32_t>(page_end - offset));
                             std::memcpy(value_buf.data() + val_read_offset, page_buffer + offset, bytes_to_read);
                             val_read_offset += bytes_to_read;
                             offset += bytes_to_read;
@@ -5984,7 +6002,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                             }
 
                             // Value is not complete yet, check if we need to read the next page
-                            if (offset >= 4096) {
+                            if (offset >= page_end) {
                                 // Try to read the next page (even if not marked as valid, since values can span pages)
                                 // Only check if we're beyond the total page count
                                 if (cur_page_index >= readable_page_limit) {
@@ -5992,7 +6010,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                                     return fail("match-value-eof");
                                 }
                                 // Try to read the next page (don't check is_page_valid - values can span to non-valid pages)
-                                if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                                if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false, &page_error)) {
                                     return fail("match-value-read");
                                 }
                                 cur_page_index++;
@@ -6010,7 +6028,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                             uint32_t cur_val_len = 0;
                             while (loading_varint) {
                                 // Break if we've reached the end of the page
-                                if (offset >= 4096) {
+                                if (offset >= page_end) {
                             break;
                         }
                         
@@ -6023,7 +6041,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
 
                             offset += cur_val_len;
 
-                            if (offset >= 4096) {
+                            if (offset >= page_end) {
                             break;
                         }
                         }
@@ -6038,6 +6056,13 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 counted_disk_get = true;
             }
             int scan_result = scan_bucket();
+            if (page_error) {
+                release_reader_lease();
+                release_all_preleases();
+                value_out.clear();
+                error = page_error;
+                return false;
+            }
             // page buffer is thread_local now -- no per-probe free
             stat_bucket_probes_.fetch_add(1, std::memory_order_relaxed);
             if (scan_result == 1) {
@@ -6421,7 +6446,8 @@ Status Database::CompactRange(std::optional<Slice> begin, std::optional<Slice> e
             SortedRunReader reader;
             if (!reader.Open(paths, config_.data_directory + "/" + metadata->bucket_id + ".vpmeta",
                              page != 0 || metadata->leading_partial, page, false, nullptr, 4096, nullptr,
-                             metadata->record_format, metadata->record_base_seq, run.max_seq))
+                             metadata->record_format, metadata->record_base_seq, run.max_seq,
+                             metadata->page_format, metadata->checksum_kind))
                 throw std::system_error(reader.Status() ? reader.Status() :
                     std::make_error_code(std::errc::io_error), "manual range seek");
             SortedRunReader::RecordView record;
@@ -6466,6 +6492,9 @@ Status Database::CompactRange(std::optional<Slice> begin, std::optional<Slice> e
             }
         }
         return {};
+    } catch (const IoShutdownError& error) {
+        NotifyShutdownIoFailure();
+        return Status::FromError(error.code());
     } catch (const std::system_error& error) { return Status::FromError(error.code()); }
       catch (const CompactionStopped&) { return Status::ShutdownInProgress("terminal compaction stop"); }
       catch (const std::exception& error) { return Status::Corruption(error.what()); }
@@ -7655,6 +7684,12 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     ? config_.rolling_bottom && fold_resident_snapshot.size() < destination_fanout &&
                       RollingGroupedGrowthAmortized(destination_fold_incoming_pages,
                           destination_fold_resident_pages, destination_fanout, grouped_populated_tiers)
+                    : config_.rolling_bottom && !c.fold && c.young_progress &&
+                      fold_resident_snapshot.size() < destination_fanout
+                    ? ShouldGrowResidentByIncomingSize(destination_fold_incoming_pages,
+                          static_cast<uint32_t>(fold_source_snapshot.size()),
+                          RunsPerMergeForTier(static_cast<uint32_t>(t)),
+                          destination_fold_resident_pages)
                     : bottom_resident_growth
                     ? ShouldGrowRollingBottomSibling(destination_fold_bottom_pages,
                           destination_fold_resident_pages, fold_resident_snapshot.size(),
@@ -10061,13 +10096,14 @@ void Database::PublishBucketMetadataLocked(
             TrackedHeapAllocator<PhysicalRunFiles, TrackedHeapTag::kPhysicalFiles>{},
             config_.data_directory, md->bucket_id, md->file_number, physical_file_stats_,
             [fds = std::weak_ptr<FdCache>(fd_cache_),
-             pages = std::weak_ptr<SharedPageCache>(page_cache_),
              mount = storage_mount_, incarnation](uint64_t sstable) {
                 // Mount ownership keeps pool names valid through the last
-                // physical reader. Neither cache callback borrows Database.
+                // physical reader. The callback borrows nothing from Database.
+                // The page cache is deliberately not told: an unlinked file's
+                // (incarnation, sstable) identity is never reused, so its pages
+                // can never hit and CLOCK evicts them (see page_cache.h).
                 (void)mount;
                 if (auto cache = fds.lock()) cache->DropFile({incarnation, sstable});
-                if (auto cache = pages.lock()) cache->DropFile(incarnation, sstable);
             });
     }
     // A trimmed source must get its own suffix bound, not perpetuate the
@@ -10161,8 +10197,9 @@ void Database::RetireBucketMetadataLocked(const std::string& bucket_id,
 }
 
 void Database::DropRetiredRunCaches(const RetiredRunCaches& run) {
+    // Only descriptors are released here. A retired incarnation is never
+    // reissued, so its cached pages can never hit; CLOCK evicts them.
     fd_cache_->DropIncarnation(run.incarnation);
-    if (page_cache_) page_cache_->DropIncarnation(run.incarnation);
 }
 
 void Database::RetireBucketMetadataLocked(uint16_t bucket_num,
@@ -10573,17 +10610,22 @@ std::string Database::WriteStallDiagString() const {
     // Reported cumulatively (not per-interval) because the acceptance metric is
     // the worst put over the whole run — a max that resets would hide it.
     std::ostringstream os;
-    auto emit = [&os](const char* name, const StallSite& s) {
-        const uint64_t n = s.count.load(std::memory_order_relaxed);
+    auto emit_values = [&os](const char* name, uint64_t n, uint64_t max_ns, uint64_t total_ns) {
         os << name << "=" << std::fixed << std::setprecision(1)
-           << static_cast<double>(s.max_ns.load(std::memory_order_relaxed)) / 1e6 << "ms/" << n;
+           << static_cast<double>(max_ns) / 1e6 << "ms/" << n;
         if (n) {
             os << "(avg" << std::setprecision(2)
-               << static_cast<double>(s.total_ns.load(std::memory_order_relaxed)) / n / 1e6 << ")";
+               << static_cast<double>(total_ns) / n / 1e6 << ")";
         }
         os << " ";
     };
-    emit("bp", stall_backpressure_);
+    auto emit = [&](const char* name, const StallSite& s) {
+        emit_values(name, s.count.load(std::memory_order_relaxed),
+                    s.max_ns.load(std::memory_order_relaxed),
+                    s.total_ns.load(std::memory_order_relaxed));
+    };
+    const auto bp = write_pacer_.Snapshot();
+    emit_values("bp", bp.count, bp.max_ns, bp.total_ns);
     emit("set", stall_setmutex_);
     emit("rot", stall_rotation_);
     emit("immut", stall_immutslot_);
@@ -10591,8 +10633,7 @@ std::string Database::WriteStallDiagString() const {
     // parked here IS the cause of bp, not a separate symptom.
     emit("fgate", stall_flushgate_);
     emit("fid", stall_flushid_);
-    os << "bpsrc=[q=" << bp_src_queue_.load(std::memory_order_relaxed)
-       << " t=" << bp_src_tier_.load(std::memory_order_relaxed) << "] ";
+    os << "bpsrc=[q=" << bp.queue << " t=" << bp.tier << "] ";
     // Rotation step maxima (ms), summing to the rot figure above.
     static const char* kRotNames[kRotStepCount] = {
         "lock", "walpath", "qpush", "bytes", "slab", "alloc", "walrot"};
@@ -11283,10 +11324,14 @@ void Database::SmoothingSampleThreadMain() {
              << " amp_cum=" << amp
              << " floor_Bps=" << static_cast<uint64_t>(floor)
              << " calls_ps=" << static_cast<uint64_t>(calls)
-             << " callers_inside=" << inside
-             << " callers_outside_cpu=" << outside_cpu
-             << " callers_idle=" << (outside - outside_cpu)
-             << " tiers=" << tiers
+             << " callers_active=" << callers.active
+             << " caller_timing=" << (caller_slack_.MeasuresTime() ? 1 : 0);
+        if (caller_slack_.MeasuresTime()) {
+            line << " callers_inside=" << inside
+                 << " callers_outside_cpu=" << outside_cpu
+                 << " callers_idle=" << (outside - outside_cpu);
+        }
+        line << " tiers=" << tiers
              << " hold_settled=" << settled
              << " needs_mass=" << needs_mass
              << " reference_pages=" << reference

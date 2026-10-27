@@ -191,7 +191,12 @@ struct DB::Impl {
         return Status::OK();
     }
     Status FinishDrop(ColumnFamilyRegistry::Entry& entry) {
-        const auto status = engine->DeleteRange(ColumnFamilyRegistry::Prefix(entry.id),
+        // The registry's durable drop intent precedes this tombstone. With
+        // WAL enabled, make the tombstone durable before publishing kDropped;
+        // recovery can safely repeat a pending drop using its unrecycled id.
+        WriteOptions write;
+        write.sync = !options.disable_wal;
+        const auto status = engine->DeleteRange(write, ColumnFamilyRegistry::Prefix(entry.id),
                                                  ColumnFamilyRegistry::Limit(entry.id));
         if (!status.ok()) return status;
         engine->ForceFlush();
@@ -245,7 +250,6 @@ Status DB::Open(const Options& options, const std::string& directory, std::uniqu
         if (!status.ok()) return status;
         for (auto& entry : impl->registry.entries) {
             if (entry.state != ColumnFamilyRegistry::State::kDropPending) continue;
-            if (!options.disable_wal) return Status::NotSupported("pending family drop requires WAL-off batch support");
             status = impl->FinishDrop(entry);
             if (!status.ok()) return status;
         }
@@ -319,7 +323,6 @@ Status DB::DropColumnFamily(const ColumnFamilyHandle& family) {
     auto status = impl_->Family(family, family.owner_);
     if (!status.ok()) return status;
     if (family.id() == 0) return Status::InvalidArgument("cannot drop the default family");
-    if (!impl_->options.disable_wal) return Status::NotSupported("column family drop requires WAL-off batch support");
     auto* entry = impl_->registry.Find(family.id());
     entry->state = ColumnFamilyRegistry::State::kDropPending;
     status = impl_->registry.Persist();

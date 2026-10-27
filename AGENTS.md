@@ -147,10 +147,12 @@ preferences as hypotheses; preserve measured facts and project invariants.
   Routing BPE excludes fences unless explicitly labeled otherwise.
 - Compare against a valid baseline and reject changes whose apparent win moves
   cost into cleanup, recovery, memory amplification, or another phase.
-- Reuse suitable existing control runs. Do not launch a fresh control merely to
-  obtain an adjacent or same-binary pair. Explain any material comparability gap
-  and obtain the user's approval before spending another run on a new control;
-  otherwise test the candidate and report the existing baseline's caveats.
+- Reuse suitable existing control runs. A fresh control must answer a concrete
+  comparability or regression-attribution question. Routine same-configuration
+  diagnostics and controls needed to complete authorized performance analysis
+  are already in scope: do not stop to ask permission again. Record why existing
+  evidence is insufficient and what decision the run will resolve. Configuration
+  deviations and actions outside the authorized scope still need explicit approval.
 - Leave complete, reviewable work. Do not commit unless requested; when asked
   to commit, include tests and benchmark tooling needed to reproduce the claim.
 

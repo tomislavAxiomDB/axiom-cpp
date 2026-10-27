@@ -1,3 +1,4 @@
+#include "support/feature_wal_mode.h"
 #include "axiom/db.h"
 #include "bucket_id_allocator.h"
 #include "bucket_metadata.h"
@@ -42,7 +43,7 @@ public:
     }
 };
 axiom::Options Fixture(const std::shared_ptr<TestClock>& clock) {
-    axiom::Options options; options.disable_wal = true; options.memory_budget_bytes = 8u << 20;
+    axiom::Options options; options.disable_wal = !axiom::test::feature_wal_enabled; options.memory_budget_bytes = 8u << 20;
     options.memtable_shards = 2; options.adaptive_memtable_shards = false; options.memtable_bytes = 256u << 10;
     options.flush_threads = 2; options.compaction_threads = 2; options.k_l0 = 2; options.k_general = 2;
     options.routing_bits = 12; options.clock = clock; options.ttl_seconds["default"] = 10;
@@ -173,7 +174,8 @@ void Families(const std::string& path) {
     Require(axiom::DB::Open(options, path, &db).IsInvalidArgument(), "TTL enabled over existing raw values");
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    axiom::test::ParseFeatureWalMode(argc, argv);
     const auto path = std::filesystem::temp_directory_path() / ("axiom-ttl-" + std::to_string(getpid()));
     try { Codec(); Visibility((path / "visibility").string()); MergesAndTransactions((path / "merge").string());
         Families((path / "families").string());

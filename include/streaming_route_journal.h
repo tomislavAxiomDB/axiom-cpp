@@ -7,6 +7,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <exception>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -14,6 +16,7 @@
 #include <functional>
 #include <limits>
 #include <new>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -92,6 +95,8 @@ public:
     StreamingRouteJournal(const StreamingRouteJournal&) = delete;
     StreamingRouteJournal& operator=(const StreamingRouteJournal&) = delete;
     ~StreamingRouteJournal() {
+        // Every producer and read helper must have joined before destruction.
+        if (write_pending_) std::abort();
         IoRetryScope retry_scope(retry_context_);
         if (fd_ >= 0) axiom::storage::close(fd_);
         bool unlinked = false;
@@ -134,6 +139,7 @@ public:
     // Return the zero-initialized provenance mask for this record. The caller
     // fills contributor bits before the next Append/Seal/Peek call.
     uint8_t* Append(uint64_t hash, uint64_t end_page, size_t producer = 0) {
+        CheckLegacyAppender();
         if (finished_) throw std::logic_error("append after streaming journal finish");
         if (producer >= std::max<size_t>(1, producers_))
             throw std::invalid_argument("invalid streaming producer");
@@ -169,6 +175,7 @@ public:
     // without first clearing provenance that the caller will overwrite.
     void AppendProducerRecords(const uint8_t* records, size_t count,
                                size_t producer) {
+        CheckLegacyAppender();
         if (finished_) throw std::logic_error("append after streaming journal finish");
         if (ordered_pages_ || producers_ == 0 || producer >= producers_ ||
             (count != 0 && records == nullptr) ||
@@ -182,7 +189,85 @@ public:
         else AppendProducerRecordsImpl<0>(records, count, producer);
     }
 
+    // The caller owns append_lock on entry and return. A nonblocking call may
+    // consume a prefix when both fixed blocks are occupied; retry only the
+    // remainder after visiting other domains. A blocking call releases the
+    // mutex while waiting. The sealing producer owns and joins its own I/O.
+    // minimum_batch_records is the existing admission minimum, not a new knob.
+    // Every consumer must honor that minimum until all appenders join; final
+    // smaller batches and Finish cannot run while a producer owns pending I/O.
+    size_t AppendProducerRecordsAvailable(const uint8_t* records, size_t count,
+        size_t producer, size_t minimum_batch_records,
+        std::unique_lock<std::mutex>& append_lock, bool blocking) {
+        if (!append_lock.owns_lock())
+            throw std::invalid_argument("streaming append requires ownership");
+        if (write_error_) std::rethrow_exception(write_error_);
+        if (finished_) throw std::logic_error("append after streaming journal finish");
+        if (ordered_pages_ || producers_ == 0 || producer >= producers_ ||
+            (count != 0 && records == nullptr) ||
+            count > SIZE_MAX / (16u + mask_bytes_) ||
+            minimum_batch_records == 0 || minimum_batch_records % block_records() != 0)
+            throw std::invalid_argument("invalid available streaming batch");
+        if (overlap_minimum_ != 0 && overlap_minimum_ != minimum_batch_records)
+            throw std::logic_error("streaming admission minimum changed");
+        overlap_minimum_ = minimum_batch_records;
+        if (partial_sealed_)
+            packed_prefix_.store(false, std::memory_order_release);
+        size_t done = 0;
+        while (done != count) {
+            if (write_error_) std::rethrow_exception(write_error_);
+            if (fill_ == block_records()) {
+                if (write_pending_) {
+                    if (!blocking) return done;
+                    write_completed_.wait(append_lock, [this] { return !write_pending_; });
+                    continue;
+                }
+                SealAvailable(append_lock);
+                continue;
+            }
+            const size_t take = std::min(count - done, block_records() - fill_);
+            const uint8_t* next = records + done * (16u + mask_bytes_);
+            // This chunk fits the current block, so the legacy kernel cannot
+            // seal or wait. Its copies remain under short append ownership.
+            if (mask_bytes_ == 1) AppendProducerRecordsImpl<1>(next, take, producer);
+            else if (mask_bytes_ == 2) AppendProducerRecordsImpl<2>(next, take, producer);
+            else AppendProducerRecordsImpl<0>(next, take, producer);
+            done += take;
+        }
+        return done;
+    }
+
+    // Release a rejected admission or failed read only after all helpers have
+    // joined. Successful BatchPublished/Peek retain the lease until Commit,
+    // Consume, or this explicit abandonment; their returned pointers stay live.
+    void AbandonReadBuffer() noexcept {
+        batch_read_records_ = 0;
+        read_valid_ = false;
+        cached_offset_ = UINT64_MAX;
+        cached_bytes_ = 0;
+        ReleaseReadBufferLease();
+    }
+
+    class ReadBufferGuard {
+    public:
+        explicit ReadBufferGuard(StreamingRouteJournal& journal,
+                                 bool invalidate = true) noexcept
+            : journal_(&journal), invalidate_(invalidate) {}
+        ~ReadBufferGuard() {
+            if (journal_ == nullptr) return;
+            if (invalidate_) journal_->AbandonReadBuffer();
+            else journal_->ReleaseReadBufferLease();
+        }
+        ReadBufferGuard(const ReadBufferGuard&) = delete;
+        ReadBufferGuard& operator=(const ReadBufferGuard&) = delete;
+        void Keep() noexcept { journal_ = nullptr; }
+    private:
+        StreamingRouteJournal* journal_;
+        bool invalidate_;
+    };
+
     void Seal() {
+        CheckLegacyAppender();
         if (finished_) throw std::logic_error("seal after streaming journal finish");
         if (fill_ == 0) return;
         const uint64_t offset = written_.load(std::memory_order_relaxed);
@@ -210,6 +295,7 @@ public:
     // Recovery never consumes these scratch journals; durable source runs stay
     // authoritative until the ordinary output metadata commit/retirement.
     void Finish() {
+        CheckLegacyAppender();
         if (finished_) return;
         if (fill_ != 0) {
             const uint64_t offset = written_.load(std::memory_order_relaxed);
@@ -231,9 +317,12 @@ public:
     // beyond the published closed-chunk frontier. No partial-record exposure.
     bool Peek(uint64_t published_end_page, const uint8_t** records,
               size_t* count) {
+        if (!AcquireReadBufferLease()) return false;
+        ReadBufferGuard lease(*this, false);
         if (!ReadNextBlock()) return false;
         if (read_header_.end_page > published_end_page) return false;
         Expose(records, count);
+        lease.Keep();
         return true;
     }
 
@@ -248,9 +337,12 @@ public:
                        bool* ahead_of_global_minimum = nullptr) {
         if (producers_ == 0 || producers != producers_)
             throw std::invalid_argument("streaming frontier shape mismatch");
+        if (!AcquireReadBufferLease()) return false;
+        ReadBufferGuard lease(*this, false);
         if (!ReadNextBlock()) return false;
         if (!RequirementsPublished(frontier, ahead_of_global_minimum)) return false;
         Expose(records, count);
+        lease.Keep();
         return true;
     }
 
@@ -265,6 +357,8 @@ public:
     bool BatchPublished(size_t records, size_t producers, Frontier&& frontier) {
         if (records == 0 || producers_ == 0 || producers != producers_)
             throw std::invalid_argument("invalid streaming batch shape");
+        if (!AcquireReadBufferLease()) return false;
+        ReadBufferGuard lease(*this, false);
         read_valid_ = false;
         const uint64_t written = written_.load(std::memory_order_acquire);
         if (!packed_prefix_.load(std::memory_order_acquire))
@@ -279,7 +373,9 @@ public:
         const size_t last_count = records - blocks_before_last * block_records();
         if (read_header_.count != last_count)
             throw std::logic_error("streaming batch splits a physical block");
-        return RequirementsPublished(frontier, nullptr);
+        if (!RequirementsPublished(frontier, nullptr)) return false;
+        lease.Keep();
+        return true;
     }
 
     // One consumer owns the cursor. It may fan this immutable, fully published
@@ -289,6 +385,7 @@ public:
     template <class Frontier>
     std::optional<PublishedBatchReadExtent> BeginPublishedBatch(
         size_t records, size_t producers, Frontier&& frontier) {
+        ReadBufferGuard lease(*this, false);
         if (records == 0 || producers_ == 0 || producers != producers_)
             throw std::invalid_argument("invalid published batch read shape");
         if (records > readable_records() || !BatchPublished(records, producers, frontier))
@@ -307,6 +404,7 @@ public:
         read_valid_ = false;
         cached_offset_ = UINT64_MAX;
         cached_bytes_ = 0;
+        lease.Keep();
         return extent;
     }
 
@@ -359,20 +457,123 @@ public:
         read_valid_ = false;
         cached_offset_ = UINT64_MAX;
         cached_bytes_ = 0;
+        ReleaseReadBufferLease();
     }
 
     void Consume() {
-        if (!read_valid_ || cached_offset_ != read_offset_ ||
+        if (!read_lease_ || !read_valid_ || cached_offset_ != read_offset_ ||
             cached_bytes_ != kBlockBytes)
             throw std::logic_error("unread streaming block consumed");
         consumed_.fetch_add(read_header_.count, std::memory_order_release);
         read_offset_ += kBlockBytes;
         read_valid_ = false;
+        ReleaseReadBufferLease();
     }
 
 private:
+    void CheckLegacyAppender() const {
+        if (write_error_) std::rethrow_exception(write_error_);
+        if (write_pending_)
+            throw std::logic_error("legacy append while streaming write pending");
+    }
+
+    // Low bits are the reader lease or writer loan; upper bits identify the
+    // physical read-buffer generation. Only the consumer touches its caches.
+    static constexpr uint64_t kReadLease = 1;
+    static constexpr uint64_t kWriteLoan = 2;
+    static constexpr uint64_t kBufferRoles = 3;
+    bool AcquireReadBufferLease() {
+        if (read_lease_) return true;
+        uint64_t state = read_buffer_state_.load(std::memory_order_acquire);
+        for (;;) {
+            if ((state & kWriteLoan) != 0) return false;
+            if ((state & kReadLease) != 0)
+                throw std::logic_error("multiple streaming readers");
+            if (read_buffer_state_.compare_exchange_weak(state, state | kReadLease,
+                    std::memory_order_acquire, std::memory_order_acquire)) break;
+        }
+        read_lease_ = true;
+        if (read_generation_ != state) {
+            read_generation_ = state;
+            read_valid_ = false;
+            cached_offset_ = UINT64_MAX;
+            cached_bytes_ = 0;
+        }
+        return true;
+    }
+    void ReleaseReadBufferLease() noexcept {
+        if (!read_lease_) return;
+        // Another Peek/BatchPublished ends any previously exposed pointer.
+        // Keep header bytes cached, but never leave Consume authorized after
+        // the physical buffer is available for a writer loan.
+        read_valid_ = false;
+        read_lease_ = false;
+        const uint64_t before = read_buffer_state_.fetch_and(~kReadLease,
+            std::memory_order_release);
+        if ((before & kBufferRoles) != kReadLease) std::abort();
+    }
+
+    // Called under the external append mutex, only for a full block. Holding
+    // that mutex is not required by I/O: the block has a distinct immutable
+    // owner until this same producer completes or reports its failure.
+    void SealAvailable(std::unique_lock<std::mutex>& append_lock) {
+        if (write_pending_ || fill_ != block_records()) std::abort();
+        const uint64_t offset = written_.load(std::memory_order_relaxed);
+        const size_t records = fill_;
+        uint8_t* const sealed = write_;
+        const Header header{kMagic, offset / kBlockBytes, records, block_end_page_};
+        std::memcpy(sealed, &header, sizeof(header));
+        uint64_t state = read_buffer_state_.load(std::memory_order_acquire);
+        bool loan = false;
+        // No nonfinal consumer can become eligible while this write is held:
+        // it is the only producer of the next readable prefix, and it returns
+        // read storage before publishing that prefix. Final/drain happens
+        // only after every synchronous appender has joined.
+        if (readable_records() < overlap_minimum_ &&
+            (state & kBufferRoles) == 0 && state <= UINT64_MAX - 4u)
+            loan = read_buffer_state_.compare_exchange_strong(state, state | kWriteLoan,
+                std::memory_order_acq_rel, std::memory_order_acquire);
+        if (loan) {
+            std::memcpy(read_ + sizeof(Header), sealed + sizeof(Header),
+                        producers_ * sizeof(uint64_t));
+            write_ = read_;
+            fill_ = 0;
+            block_end_page_ = 0;
+        }
+        write_pending_ = true;
+        append_lock.unlock();
+        try {
+            Transfer(sealed, offset, true);
+        } catch (...) {
+            const auto error = std::current_exception();
+            append_lock.lock();
+            write_error_ = error;
+            if (loan) {
+                read_ = sealed;
+                read_buffer_state_.store(state + 4u, std::memory_order_release);
+            }
+            write_pending_ = false;
+            write_completed_.notify_all();
+            std::rethrow_exception(error);
+        }
+        append_lock.lock();
+        if (loan) {
+            read_ = sealed;
+            read_buffer_state_.store(state + 4u, std::memory_order_release);
+        } else {
+            fill_ = 0;
+            block_end_page_ = 0;
+        }
+        physical_written_.fetch_add(kBlockBytes, std::memory_order_relaxed);
+        sealed_records_.fetch_add(records, std::memory_order_release);
+        if (pipeline_ != nullptr) pipeline_->AccountScratchWrite(kBlockBytes);
+        written_.store(offset + kBlockBytes, std::memory_order_release);
+        write_pending_ = false;
+        write_completed_.notify_all();
+    }
+
     void ValidatePublishedBatchExtent(const PublishedBatchReadExtent& extent) const {
-        if (extent.owner != this || extent.first_offset != read_offset_ ||
+        if (!read_lease_ || extent.owner != this || extent.first_offset != read_offset_ ||
             extent.first_record != consumed_.load(std::memory_order_acquire) ||
             extent.records == 0 || extent.records != batch_read_records_ ||
             extent.read_token != batch_read_token_ ||
@@ -551,6 +752,15 @@ private:
     size_t cached_bytes_ = 0;
     Header read_header_{};
     bool read_valid_ = false;
+    // Fixed control state fits the existing per-domain 4 KiB allowance. Data
+    // mappings remain exactly kResidentBytes; no completion worker is added.
+    std::atomic<uint64_t> read_buffer_state_{0};
+    uint64_t read_generation_ = 0; // consumer only
+    bool read_lease_ = false;     // consumer only
+    bool write_pending_ = false;  // external append mutex
+    size_t overlap_minimum_ = 0;  // external append mutex; immutable once set
+    std::exception_ptr write_error_; // sticky; external append mutex
+    std::condition_variable write_completed_;
 };
 
 // All producer records already reside in its fixed buffer. Visit independently

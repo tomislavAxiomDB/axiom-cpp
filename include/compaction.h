@@ -415,7 +415,7 @@ std::optional<BucketMetadata> CompactRuns(
         retain_terminal_workspace = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
-std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format = 1);
+std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format = 1, uint32_t page_format = 1);
 
 }  // namespace axiom
 

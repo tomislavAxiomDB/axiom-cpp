@@ -47,6 +47,24 @@ struct File {
         }
     }
 };
+// A damaged length cannot be trusted to locate the next frame. On the error
+// path only, scan the suffix with a fixed workspace and overlapping reads.
+// Even a header embedded in a value causes conservative refusal: never discard
+// a later recognizable frame in order to make Open succeed.
+bool HasLaterFrame(const File& file, uint64_t offset, uint64_t size) {
+    std::array<uint8_t, kPage + kHeader - 1> bytes{};
+    while (size - offset >= kHeader) {
+        const size_t count = std::min<uint64_t>(bytes.size(), size - offset);
+        file.ReadAt(bytes.data(), count, offset);
+        for (size_t i = 0; i + kHeader <= count; ++i) {
+            const auto kind = Load64(bytes.data() + i);
+            if ((kind == kBatchMagic || kind == kPointMagic) &&
+                Load64(bytes.data() + i + 24) == Checksum(bytes.data() + i, 24)) return true;
+        }
+        offset += count - (kHeader - 1);
+    }
+    return false;
+}
 bool Field(const uint8_t*& at, const uint8_t* end, Slice* field) {
     uint32_t length = 0;
     for (unsigned i = 0; i < 5 && at != end; ++i) {
@@ -69,13 +87,16 @@ bool IsFramed(const std::string& path) {
     return got == sizeof magic && Load64(magic) == kFileMagic;
 }
 Result Read(const std::string& path, size_t maximum_payload,
-            const std::function<void(uint64_t, const WriteBatch&)>& apply) {
+            const std::function<void(uint64_t, const WriteBatch&)>& apply,
+            bool tolerate_corrupted_tail) {
     File file(path);
     struct stat info{};
     if (storage::fstat(file.fd, &info) != 0)
         throw std::system_error(errno, std::system_category(), path);
+    if (info.st_size < 0) Corrupt(path, "negative WAL file length");
     const uint64_t size = info.st_size;
     Result result;
+    result.file_bytes = size;
     if (size < kPage) {
         std::array<uint8_t, 8> magic{};
         if (size < magic.size()) Corrupt(path, "incomplete WAL file magic");
@@ -89,6 +110,12 @@ Result Read(const std::string& path, size_t maximum_payload,
     if (Load64(page.data()) != kFileMagic || Load64(page.data() + 8) != kPage ||
         Load64(page.data() + 24) != Checksum(page.data(), 24))
         Corrupt(path, "WAL file header checksum");
+    result.valid_bytes = kPage;
+    const auto tail = [&](uint64_t offset, const char* why) {
+        if (!tolerate_corrupted_tail || HasLaterFrame(file, offset + 1, size))
+            Corrupt(path, why);
+        result.incomplete_tail = true;
+    };
     std::vector<uint8_t> payload;
     for (uint64_t offset = kPage; offset < size;) {
         const size_t available = std::min<uint64_t>(kHeader, size - offset);
@@ -97,25 +124,31 @@ Result Read(const std::string& path, size_t maximum_payload,
                         [](uint8_t b) { return b == 0; })) {
             const size_t padding = std::min<uint64_t>(kPage - offset % kPage, size - offset);
             file.ReadAt(page.data(), padding, offset);
-            if (!std::all_of(page.begin(), page.begin() + padding, [](uint8_t b) { return b == 0; }))
-                Corrupt(path, "nonzero WAL page padding");
-            offset += padding; continue;
+            if (!std::all_of(page.begin(), page.begin() + padding, [](uint8_t b) { return b == 0; })) {
+                tail(offset, "nonzero WAL page padding"); break;
+            }
+            offset += padding; result.valid_bytes = offset; continue;
         }
         if (available < kHeader) { result.incomplete_tail = true; break; }
         const uint64_t kind = Load64(page.data()), bytes = Load64(page.data() + 8);
         const uint64_t first = Load64(page.data() + 16);
-        if ((kind != kBatchMagic && kind != kPointMagic) ||
-            Load64(page.data() + 24) != Checksum(page.data(), 24))
-            Corrupt(path, "WAL frame header checksum or type");
+        if (Load64(page.data() + 24) != Checksum(page.data(), 24)) {
+            tail(offset, "WAL frame header checksum"); break;
+        }
+        if (kind != kBatchMagic && kind != kPointMagic)
+            Corrupt(path, "unknown checksummed WAL frame type");
         if (bytes > maximum_payload || bytes > SIZE_MAX - kTrailer || first > kMaxRecordSequence)
             Corrupt(path, "WAL frame exceeds write limits");
         if (bytes + kTrailer > size - offset - kHeader) {
+            if (tolerate_corrupted_tail && HasLaterFrame(file, offset + 1, size))
+                Corrupt(path, "incomplete WAL frame precedes a valid frame");
             result.incomplete_tail = true; break;
         }
         payload.resize(bytes + kTrailer);
         file.ReadAt(payload.data(), payload.size(), offset + kHeader);
-        if (Load64(payload.data() + bytes) != Checksum(payload.data(), bytes))
-            Corrupt(path, "WAL payload checksum");
+        if (Load64(payload.data() + bytes) != Checksum(payload.data(), bytes)) {
+            tail(offset, "WAL payload checksum"); break;
+        }
         WriteBatch batch;
         Status status;
         if (kind == kBatchMagic) status = batch.SetContents({payload.data(), size_t(bytes)});
@@ -141,6 +174,7 @@ Result Read(const std::string& path, size_t maximum_payload,
         ++result.frames;
         if (apply) apply(first, batch);
         offset += kHeader + bytes + kTrailer;
+        result.valid_bytes = offset;
     }
     return result;
 }

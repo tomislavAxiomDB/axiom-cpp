@@ -49,11 +49,18 @@ void CheckRendezvous() {
     std::mutex mutex;
     std::condition_variable cv;
     std::array<unsigned, 2> output{};
+    std::array<uint64_t, 2> queue_wait_ns{UINT64_MAX, UINT64_MAX};
+    std::array<bool, 2> queue_timing_valid{};
     std::array<std::thread::id, 2> worker_ids;
     size_t entered = 0;
     bool release = false;
     bool witnessed = false;
+    const auto before_enqueue = std::chrono::steady_clock::now();
     executor.RunCoordinated(2, [&](size_t ordinal) {
+        const auto outer_elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - before_enqueue).count();
+        queue_timing_valid[ordinal] = queue_wait_ns[ordinal] <=
+            static_cast<uint64_t>(outer_elapsed);
         // Separate objects need no common writer lock. The following mutex
         // release publishes each completed slot to the coordinator.
         output[ordinal] = static_cast<unsigned>(ordinal + 41);
@@ -70,10 +77,12 @@ void CheckRendezvous() {
             output[0] == 41 && output[1] == 42;
         release = true;
         cv.notify_all();
-    });
+    }, queue_wait_ns.data());
     Require(witnessed && worker_ids[0] != caller && worker_ids[1] != caller &&
                 worker_ids[0] != worker_ids[1],
             "coordinator did not overlap two bounded worker bodies");
+    Require(queue_timing_valid[0] && queue_timing_valid[1],
+            "queue timing was not written before execution or exceeded dispatch interval");
 }
 
 void CheckConcurrentCallers() {

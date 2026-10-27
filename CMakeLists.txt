@@ -94,6 +94,7 @@ add_library(axiom_core STATIC
     src/compaction_read_pipeline.cpp
     src/compaction_route_pipeline.cpp
     src/sorted_run_reader.cpp
+    src/record_page.cpp
     src/database.cpp
     src/db.cpp
     src/encoding.cpp
@@ -324,6 +325,29 @@ if(BUILD_TESTING)
     add_test(NAME database_governor_shutdown COMMAND test_database_governor_shutdown)
     set_tests_properties(database_governor_shutdown PROPERTIES TIMEOUT 30)
     add_executable(test_wal_flush_coverage tests/test_wal_flush_coverage.cpp)
+    add_executable(test_wal_tail_recovery tests/test_wal_tail_recovery.cpp)
+    target_link_libraries(test_wal_tail_recovery PRIVATE axiom_core)
+    target_link_options(test_wal_tail_recovery PRIVATE "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
+    add_test(NAME wal_tail_recovery COMMAND test_wal_tail_recovery)
+    set_tests_properties(wal_tail_recovery PROPERTIES TIMEOUT 180)
+    add_executable(test_wal_replay_order tests/test_wal_replay_order.cpp)
+    target_link_libraries(test_wal_replay_order PRIVATE axiom_core)
+    add_test(NAME wal_replay_order COMMAND test_wal_replay_order)
+    set_tests_properties(wal_replay_order PROPERTIES TIMEOUT 120)
+    add_executable(test_column_family_drop_wal tests/test_column_family_drop_wal.cpp)
+    target_link_libraries(test_column_family_drop_wal PRIVATE axiom_core)
+    target_link_options(test_column_family_drop_wal PRIVATE "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
+    add_test(NAME column_family_drop_wal COMMAND test_column_family_drop_wal)
+    add_test(NAME column_family_drop_wal_streaming COMMAND test_column_family_drop_wal)
+    set_tests_properties(column_family_drop_wal column_family_drop_wal_streaming PROPERTIES TIMEOUT 120)
+    set_tests_properties(column_family_drop_wal_streaming PROPERTIES ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")
+    foreach(feature column_families transactions transaction_multiget database_merge
+                    ttl compaction_filter manual_compaction backup)
+        add_test(NAME ${feature}_wal COMMAND test_${feature} --wal)
+        add_test(NAME ${feature}_wal_streaming COMMAND test_${feature} --wal)
+        set_tests_properties(${feature}_wal ${feature}_wal_streaming PROPERTIES TIMEOUT 180)
+        set_tests_properties(${feature}_wal_streaming PROPERTIES ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")
+    endforeach()
     add_executable(test_wal_durability tests/test_wal_durability.cpp)
     target_link_libraries(test_wal_durability PRIVATE axiom_core)
     target_link_options(test_wal_durability PRIVATE "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
@@ -595,6 +619,17 @@ if(BUILD_TESTING)
              COMMAND test_flush_compaction_handoff)
     set_tests_properties(flush_compaction_handoff PROPERTIES TIMEOUT 30)
 
+    add_executable(test_page_checksums tests/test_page_checksums.cpp)
+    target_link_libraries(test_page_checksums PRIVATE axiom_core)
+    add_test(NAME page_checksums COMMAND test_page_checksums)
+    add_executable(test_database_page_corruption tests/test_database_page_corruption.cpp)
+    target_link_libraries(test_database_page_corruption PRIVATE axiom_core)
+    target_compile_definitions(test_database_page_corruption PRIVATE AXIOM_CHECKSUM_TEST_WRAP=1)
+    target_link_options(test_database_page_corruption PRIVATE "-Wl,--wrap=_ZN5axiom16VerifyRecordPageEPKvj")
+    add_test(NAME database_page_corruption COMMAND test_database_page_corruption)
+    add_test(NAME database_page_corruption_streaming COMMAND test_database_page_corruption)
+    set_tests_properties(database_page_corruption_streaming PROPERTIES ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")
+
     add_executable(test_page_aligned_format
         tests/test_page_aligned_format.cpp
     )
@@ -629,6 +664,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_frontier_multiplicity PRIVATE axiom_core)
     add_test(NAME trl_frontier_multiplicity
              COMMAND test_trl_frontier_multiplicity)
+
+    add_executable(test_stable_refresh_mutation_provenance
+        tests/test_stable_refresh_mutation_provenance.cpp)
+    target_link_libraries(test_stable_refresh_mutation_provenance PRIVATE axiom_core)
+    add_test(NAME stable_refresh_mutation_provenance
+             COMMAND test_stable_refresh_mutation_provenance)
+    set_tests_properties(stable_refresh_mutation_provenance PROPERTIES TIMEOUT 30)
 
     add_executable(test_replay_batch tests/test_replay_batch.cpp)
     target_link_libraries(test_replay_batch PRIVATE axiom_core)
@@ -703,6 +745,10 @@ if(BUILD_TESTING)
 
     add_executable(test_caller_slack tests/test_caller_slack.cpp)
     target_link_libraries(test_caller_slack PRIVATE axiom_core)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(test_caller_slack PRIVATE AXIOM_TEST_WRAP_CLOCK=1)
+        target_link_options(test_caller_slack PRIVATE "LINKER:--wrap=clock_gettime")
+    endif()
     add_test(NAME caller_slack COMMAND test_caller_slack)
 
     add_executable(test_trl_staging_independence
@@ -841,8 +887,10 @@ if(BUILD_TESTING)
         "-Wl,--wrap=_ZNSt10filesystem6removeERKNS_7__cxx114pathERSt10error_code")
     add_test(NAME rolling_sizing COMMAND test_rolling_sizing)
     add_test(NAME rolling_sizing_crash COMMAND test_rolling_sizing --crash)
+    add_test(NAME rolling_size_distance COMMAND test_rolling_sizing --size-distance)
     set_tests_properties(rolling_sizing PROPERTIES TIMEOUT 180)
     set_tests_properties(rolling_sizing_crash PROPERTIES TIMEOUT 180)
+    set_tests_properties(rolling_size_distance PROPERTIES TIMEOUT 180)
     add_test(NAME rolling_bottom_sibling_growth COMMAND test_rolling_sizing --bottom-sibling)
     add_test(NAME rolling_bottom_sibling_crash COMMAND test_rolling_sizing --bottom-sibling-crash)
     set_tests_properties(rolling_bottom_sibling_growth rolling_bottom_sibling_crash
@@ -993,6 +1041,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_write_pace_sleep PRIVATE axiom_core)
     add_test(NAME write_pace_sleep COMMAND test_write_pace_sleep)
 
+    add_executable(test_batched_write_pacer tests/test_batched_write_pacer.cpp)
+    target_include_directories(test_batched_write_pacer PRIVATE include)
+    target_link_libraries(test_batched_write_pacer PRIVATE pthread)
+    add_test(NAME batched_write_pacer COMMAND test_batched_write_pacer)
+    set_tests_properties(batched_write_pacer PROPERTIES TIMEOUT 30)
+
     add_executable(test_flush_service_rate tests/test_flush_service_rate.cpp)
     target_include_directories(test_flush_service_rate PRIVATE include)
     add_test(NAME flush_service_rate COMMAND test_flush_service_rate)
@@ -1067,6 +1121,11 @@ if(BUILD_TESTING)
     add_executable(test_streaming_route_journal tests/test_streaming_route_journal.cpp)
     target_link_libraries(test_streaming_route_journal PRIVATE axiom_core)
     add_test(NAME streaming_route_journal COMMAND test_streaming_route_journal)
+    add_executable(test_streaming_route_journal_overlap tests/test_streaming_route_journal_overlap.cpp)
+    target_link_libraries(test_streaming_route_journal_overlap PRIVATE axiom_core)
+    target_link_options(test_streaming_route_journal_overlap PRIVATE "-Wl,--wrap=pwrite")
+    add_test(NAME streaming_route_journal_overlap COMMAND test_streaming_route_journal_overlap)
+    set_tests_properties(streaming_route_journal_overlap PROPERTIES TIMEOUT 60)
     add_executable(test_streaming_route_admission tests/test_streaming_route_admission.cpp)
     target_include_directories(test_streaming_route_admission PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME streaming_route_admission COMMAND test_streaming_route_admission)

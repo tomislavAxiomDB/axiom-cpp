@@ -45,6 +45,7 @@
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
 #include "caller_slack.h"
+#include "batched_write_pacer.h"
 #include "trl_map.h"
 #include <map>
 #include <set>
@@ -1564,10 +1565,8 @@ private:
     // backpressure, and stop-waiters use a timed wait so a missed notify degrades to a
     // re-check instead of a hang.
     std::atomic<uint32_t> tier_runs_pct_{0};
-    // Slowdown pacing clock (ns since steady_clock epoch): each paced write
-    // reserves its slot via fetch_add(cost) — multi-writer-correct token
-    // bucket with no lock and no per-thread state.
-    std::atomic<uint64_t> write_pace_ns_{0};
+    // One service clock, with bounded prepaid time and diagnostics per writer.
+    BatchedWritePacer write_pacer_;
     // Aggregate completion-backed flush service rate. One global pacing clock
     // needs the sum of concurrent service, not an EWMA of individual job rates.
     // The estimator counts eligible-flush busy time once, excluding preceding
@@ -2006,7 +2005,10 @@ private:
     // Merge-smoothing diagnostics (measurement only, one line per second):
     // ingest, background bytes, keep-up floor, caller slack and the bottom
     // hold's inputs. Nothing here gates or reorders any work.
-    CallerSlack caller_slack_;
+    // Ready-request pressure selection uses the live caller gauge, not the
+    // older idle-time rate law. Avoid four clocks per call for an unused signal.
+    CallerSlack caller_slack_{
+        IoScheduler::Instance().mode() != IoScheduler::Mode::kPressure};
     std::mutex foreground_load_mutex_;
     ForegroundLoad foreground_load_;
     CallerSlack::Totals foreground_load_callers_{};
@@ -2191,6 +2193,7 @@ private:
         size_t pages = 0;
         uint8_t* buf = nullptr;
         ssize_t result = -1;
+        bool corrupt = false;
     };
     // Optional independent CPU preparation overlaps the first submitted read
     // group. Exceptions are deferred until requests drain and fd pins release.
@@ -2280,22 +2283,23 @@ public:
     }
     StallTotals GetStallTotals() const {
         StallTotals out;
-        out.bp_ns = stall_backpressure_.total_ns.load(std::memory_order_relaxed);
+        const auto bp = write_pacer_.Snapshot();
+        out.bp_ns = bp.total_ns;
         out.set_ns = stall_setmutex_.total_ns.load(std::memory_order_relaxed);
         out.rot_ns = stall_rotation_.total_ns.load(std::memory_order_relaxed);
         out.wal_ns = stall_walring_.total_ns.load(std::memory_order_relaxed);
         out.immut_ns = stall_immutslot_.total_ns.load(std::memory_order_relaxed);
         out.flushgate_ns = stall_flushgate_.total_ns.load(std::memory_order_relaxed);
         out.flushid_ns = stall_flushid_.total_ns.load(std::memory_order_relaxed);
-        out.bp_n = stall_backpressure_.count.load(std::memory_order_relaxed);
+        out.bp_n = bp.count;
         out.set_n = stall_setmutex_.count.load(std::memory_order_relaxed);
         out.rot_n = stall_rotation_.count.load(std::memory_order_relaxed);
         out.wal_n = stall_walring_.count.load(std::memory_order_relaxed);
         out.immut_n = stall_immutslot_.count.load(std::memory_order_relaxed);
         out.flushgate_n = stall_flushgate_.count.load(std::memory_order_relaxed);
         out.flushid_n = stall_flushid_.count.load(std::memory_order_relaxed);
-        out.bp_queue_n = bp_src_queue_.load(std::memory_order_relaxed);
-        out.bp_tier_n = bp_src_tier_.load(std::memory_order_relaxed);
+        out.bp_queue_n = bp.queue;
+        out.bp_tier_n = bp.tier;
         out.rot_lock_ns = rot_steps_[kRotLock].total_ns.load(std::memory_order_relaxed);
         out.rot_walpath_ns = rot_steps_[kRotWalPath].total_ns.load(std::memory_order_relaxed);
         out.rot_qpush_ns = rot_steps_[kRotQPush].total_ns.load(std::memory_order_relaxed);
@@ -2391,7 +2395,6 @@ private:
     // are the remaining candidates for why ingest cannot fill the device's write
     // capacity in merge-free windows.
     mutable StallSite stall_walring_;       // ring full -> drainer is behind
-    mutable StallSite stall_backpressure_;  // admission control: cv wait + pacing sleep
     mutable StallSite stall_setmutex_;      // waiting to acquire active_set_mutex_
     mutable StallSite stall_rotation_;      // the rotation critical section itself
     mutable StallSite stall_immutslot_;     // rotation waiting for an immutable slot
@@ -2410,8 +2413,6 @@ private:
     // does not clear the tier term -- neither candidate is falsifiable from the
     // window line alone. Counted only where pressure >= 100, a path that
     // already sleeps.
-    mutable std::atomic<uint64_t> bp_src_queue_{0};
-    mutable std::atomic<uint64_t> bp_src_tier_{0};
     // Rotation step breakdown, so the residual after a fix is attributable
     // without another instrumentation round. Timed unconditionally: rotation
     // fires ~once per memtable set (144 times in a 60M-op churn), not per Put.
@@ -2514,7 +2515,7 @@ private:
     // Caller must already have metadata locked
     bool ReadBucketPage(const BucketMetadata& metadata, size_t page_index,
                         void* aligned_buffer, ssize_t* bytes_read_out,
-                        bool check_valid = true);
+                        bool check_valid = true, std::error_code* error = nullptr);
 };
 
 } // namespace axiom

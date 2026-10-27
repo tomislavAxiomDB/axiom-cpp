@@ -160,7 +160,13 @@ int main() {
                          std::string());
     }
 
-    if (!map.EnsureLevelCapacity(3, kPerValue * hashes.size())) {
+    // The historical population now fits the revised slot-cost bound. Force
+    // the same one-bit split using that bound without changing engine policy.
+    const auto before = map.GetLevelLayout()[3].cfg;
+    const uint64_t projected = std::max<uint64_t>(kPerValue * hashes.size(),
+        static_cast<uint64_t>(static_cast<double>(uint64_t{1} << before.bitSpacePower) *
+            axiom::TRLMap::kMemoryOptimalMaxFill) + 1u);
+    if (!map.EnsureLevelCapacity(3, projected)) {
         std::cerr << "failed to reproduce the production quotient widen\n";
         return 1;
     }

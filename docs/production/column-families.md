@@ -27,14 +27,20 @@ share the family lock and retain independent acknowledgements.
 
 Drop first persists an intent that makes the id unavailable, then installs a
 range tombstone for the prefix and flushes it before marking the intent done.
+With WAL enabled, the tombstone also receives a synchronous WAL acknowledgement
+before the drop is marked done. A failed barrier leaves the durable intent for
+recovery and returns an error. WAL-off drops retain the flush-based boundary.
 Open completes any interrupted intent before returning a usable DB. The
 existing compaction coverage and snapshot-retention rules govern reclamation.
 An already-created iterator retains its snapshot after Drop; creating new
-operations with the dropped handle fails. WAL replay/synchronous write modes
-remain deferred hardening, as in the existing batch implementation.
+operations with the dropped handle fails. Replaying an interrupted drop uses
+the original family id; creating the same name later never reuses that id.
 
 Acceptance: isolation of identical/empty/binary keys, copied and foreign
 handles, cross-family atomic batch visibility, bounded forward/reverse scans,
 MultiGet, drop/recreate with an older snapshot, clean reopen, unknown ids,
-corrupt registry, and recovery of a durable drop intent. Performance remains a
+corrupt registry, and recovery of a durable drop intent. The same feature suite
+is registered in WAL-off and WAL-on modes, on both routing paths. Additional
+directory/pool tests cover abrupt exit after the intent, after an acknowledged
+drop, and after an injected tombstone-sync failure. Performance remains a
 separate M5/M8 obligation; functional tests do not establish it.

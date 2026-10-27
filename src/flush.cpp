@@ -371,6 +371,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             return std::nullopt;
         }
         metadata.record_format = record_format;
+        metadata.page_format = kChecksummedPageFormat;
+        metadata.checksum_kind = kXxh3PageChecksum;
         metadata.record_base_seq = record_base_seq;
         metadata.record_max_seq = record_max_seq;
         metadata.point_max_seq = 0; // Range-only run.
@@ -896,9 +898,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         const size_t encoded_size =
             key_varint_size + key.len + value_varint_size + value.len;
         const size_t page_offset = last_byte_pos % 4096;
-        const size_t remaining = 4096 - page_offset;
+        const size_t remaining = kChecksummedPageEnd - page_offset;
         const size_t padding =
-            align_small_records && encoded_size <= 4094 && page_offset > 2 &&
+            align_small_records && encoded_size <= kChecksummedPagePayload && page_offset > 2 &&
                     remaining < encoded_size
                 ? remaining
                 : 0;
@@ -931,7 +933,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 continue;
             }
             // Calculate bytes to write to the current page
-            size_t rem_in_page = 4096 - (last_byte_pos % 4096);
+            size_t rem_in_page = kChecksummedPageEnd - (last_byte_pos % 4096);
             size_t to_copy = std::min(rem_in_page, slice.size - bytes_written);
             std::memcpy(output_buffer + last_byte_pos, slice.data + bytes_written, to_copy);
             
@@ -940,7 +942,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             last_byte_pos += to_copy;
             
             // Update the pages written and the last byte position
-            pages_written += last_byte_pos%4096 == 0;
+            if (last_byte_pos % kRecordPageBytes == kChecksummedPageEnd) {
+                FinalizeRecordPage(output_buffer + last_byte_pos - kChecksummedPageEnd);
+                last_byte_pos += kRecordPageBytes - kChecksummedPageEnd;
+                ++pages_written;
+            }
 
             if (pages_written == pages_before_flush) {
                 // Hand the full buffer to the writer thread and take a fresh
@@ -1145,6 +1151,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
     }
     if (actual_pages > 0) {
+        FinalizeRecordPage(output_buffer + (actual_pages - 1) * kRecordPageBytes);
         size_t bytes_to_write = actual_pages * 4096;  // block-aligned: O_DIRECT-safe
         page_writer.Submit(sstable_fd, output_buffer, bytes_to_write);
         output_buffer = nullptr;  // owned by the writer from here
@@ -1373,6 +1380,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     metadata.bucket_id = bucket_id;
     metadata.file_number = file_number;
     metadata.record_format = record_format;
+    metadata.page_format = kChecksummedPageFormat;
+    metadata.checksum_kind = kXxh3PageChecksum;
     metadata.record_base_seq = record_base_seq;
     metadata.record_max_seq = record_max_seq;
     metadata.has_point_deletions = has_point_deletions;
@@ -1394,7 +1403,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // sequence base. Recovery accepts a legacy bitmap as a commit, so the
     // typed image must be durable BEFORE that bitmap becomes discoverable.
     // Otherwise a crash in between would decode typed SST bytes as legacy.
-    if (record_format != kLegacyRecordFormat || file_number != 0) {
+    if (metadata.page_format != kLegacyPageFormat || record_format != kLegacyRecordFormat || file_number != 0) {
         decltype(flush_all_hashes){}.swap(flush_all_hashes);
         const auto metadata_t0 = std::chrono::steady_clock::now();
         error = metadata.finalize_runmeta_atomic(data_directory);

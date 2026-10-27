@@ -109,7 +109,16 @@ void RewindCompactionVersionGroup(const BucketMetadata& metadata,
                 sizeof(reader.bytes), static_cast<off_t>(
                     page % BucketMetadata::PAGES_PER_SSTABLE * sizeof(reader.bytes)));
             io.Settle(n);
-            if (n == static_cast<ssize_t>(sizeof(reader.bytes))) return reader.bytes;
+            if (n == static_cast<ssize_t>(sizeof(reader.bytes))) {
+                if (!VerifyRecordPage(reader.bytes, metadata.page_format)) {
+                    if (current_io_retry_context) {
+                        current_io_retry_context->BeginClose();
+                        current_io_retry_context->RecordCloseError(EILSEQ);
+                    }
+                    throw IoShutdownError(EILSEQ);
+                }
+                return reader.bytes;
+            }
             if (n >= 0) return nullptr;
             const int e = errno ? errno : EIO;
             if (e == EINTR) continue;
@@ -339,6 +348,17 @@ struct RunCursor {
             available = memory_pos < memory->size();
         } else {
             available = reader->NextView(disk_record, key, value);
+            if (!available && reader->Status()) {
+                // Never let a damaged cursor look exhausted to the selector:
+                // progressive publication may already own a verified prefix.
+                // The existing terminal-error unwind joins all borrowed I/O
+                // and route owners and preserves unconsumed durable sources.
+                if (current_io_retry_context) {
+                    current_io_retry_context->BeginClose();
+                    current_io_retry_context->RecordCloseError(reader->Status().value());
+                }
+                throw IoShutdownError(reader->Status().value());
+            }
         }
         RefreshKeyPrefix(available);
         return available;
@@ -383,6 +403,8 @@ bool MemSpanLessVector(const MemSpan& a, const std::vector<uint8_t>& b) {
 // deletion at commit -- so the merge body never rescans the directory.
 struct PartitionInputRun {
     uint32_t record_format = kLegacyRecordFormat;
+    uint32_t page_format = kLegacyPageFormat;
+    uint32_t checksum_kind = kNoPageChecksum;
     uint64_t record_base_seq = 0;
     uint64_t legacy_sequence = 0;
     std::vector<std::string> sst_paths;
@@ -435,7 +457,7 @@ bool RangeCoversEntireRun(const PartitionInputRun& run, const BucketMetadata& md
     const auto open = [&](uint64_t page) {
         if (reader.Open(run.sst_paths, run.vpmeta_path, true, page, false, nullptr,
                         kPageSize, io, run.record_format, run.record_base_seq,
-                        run.legacy_sequence)) return true;
+                        run.legacy_sequence, run.page_format, run.checksum_kind)) return true;
         error = reader.Status();
         if (!error) error = std::make_error_code(std::errc::io_error);
         return false;
@@ -1004,6 +1026,10 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
     // must still publish ALL of it; it never executes a shortened mutation.
     if (!journal.BatchPublished(capacity, transfer.stream_frontiers.size(),
                                 published_frontier)) return false;
+    // Keep the successful header/read lease while admission is queued. Any
+    // rejected gate or exception releases it; successful submission hands it
+    // to the domain's sole consumer below.
+    detail::StreamingRouteJournal::ReadBufferGuard read_lease(journal, false);
     const uint64_t raw_bytes = (capacity * (8u + transfer.mask_bytes) + 4095u) &
         ~uint64_t{4095};
     uint64_t scratch = raw_bytes + TRLMap::PublishedRelocationScratchUpperBound(
@@ -1093,6 +1119,7 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
                     // neither hold the admission mutex nor block appending to
                     // this or any other shard's independent write buffer.
                     auto& input = *transfer.domains[domain_index].stream_journal;
+                    detail::StreamingRouteJournal::ReadBufferGuard read_cleanup(input);
                     auto frontier = [&transfer](size_t producer) {
                         return transfer.stream_frontiers[producer].load(
                             std::memory_order_acquire);
@@ -1197,6 +1224,7 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
         domain.active = false;
         throw;
     }
+    read_lease.Keep();
     transfer.tasks.fetch_add(1, std::memory_order_relaxed);
     domain.stream_partial_target = 0;
     if (opportunistic && !final && capacity < transfer.stream_capacity) {
@@ -1236,9 +1264,19 @@ static void ScatterStreamingProducerBlock(InlineRouteTransfer& transfer,
     uint64_t wait_ns = 0;
     const auto boundaries = detail::PartitionStreamingProducerRecords(
         records, count, transfer.mask_bytes, transfer.domain_bits);
+    // Partial try-appends need independent starts: boundaries[index] is also
+    // the preceding domain's end. This 512-byte array fits the existing 4 KiB
+    // producer control allowance; the partition helper's count/cursor tables
+    // are already dead before traversal, and no record staging is added.
+    std::array<uint16_t, 256> cursors{};
+    std::copy_n(boundaries.begin(), transfer.domains.size(), cursors.begin());
+    const auto& first_journal = *transfer.domains.front().stream_journal;
+    const size_t target_blocks = transfer.stream_capacity / first_journal.block_records();
+    const size_t minimum_records = (target_blocks / 2u + target_blocks % 2u) *
+        first_journal.block_records();
     detail::VisitStreamingDomainsReadyFirst(transfer.domains.size(), producer,
         [&](size_t index, bool blocking) {
-        if (boundaries[index] == boundaries[index + 1]) return true;
+        if (cursors[index] == boundaries[index + 1]) return true;
         const auto wait_begin = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> append_lock(
             *transfer.domains[index].stream_append_mutex, std::defer_lock);
@@ -1249,9 +1287,12 @@ static void ScatterStreamingProducerBlock(InlineRouteTransfer& transfer,
                 std::chrono::steady_clock::now() - wait_begin).count());
         auto& journal = *transfer.domains[index].stream_journal;
         const uint64_t before = journal.written_bytes();
-        journal.AppendProducerRecords(
-            records + boundaries[index] * (16u + transfer.mask_bytes),
-            boundaries[index + 1] - boundaries[index], producer);
+        const size_t consumed = journal.AppendProducerRecordsAvailable(
+            records + cursors[index] * (16u + transfer.mask_bytes),
+            boundaries[index + 1] - cursors[index], producer, minimum_records,
+            append_lock, blocking);
+        cursors[index] += static_cast<uint16_t>(consumed);
+        const bool complete = cursors[index] == boundaries[index + 1];
         const bool sealed = journal.written_bytes() != before;
         // Never acquire the admission mutex while holding an append mutex.
         append_lock.unlock();
@@ -1263,7 +1304,7 @@ static void ScatterStreamingProducerBlock(InlineRouteTransfer& transfer,
             std::lock_guard<std::mutex> lock(transfer.route_mutex);
             (void)SubmitStreamingDomainLocked(transfer, index);
         }
-        return true;
+        return complete;
     });
     const uint64_t elapsed = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1648,6 +1689,8 @@ static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
     metadata.file_number = transfer.output_file_number;
     metadata.pending_compaction_max_seq = transfer.output_max_seq;
     metadata.record_format = transfer.record_format;
+    metadata.page_format = kChecksummedPageFormat;
+    metadata.checksum_kind = kXxh3PageChecksum;
     metadata.record_base_seq = transfer.record_base_seq;
     metadata.record_max_seq = transfer.output_max_seq;
     metadata.point_max_seq = 0;
@@ -1824,6 +1867,8 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
     m.bucket_number = ss.output_bucket_number;
     m.file_number = ss.file_number;
     m.record_format = ss.record_format;
+    m.page_format = kChecksummedPageFormat;
+    m.checksum_kind = kXxh3PageChecksum;
     m.record_base_seq = ss.record_base_seq;
     m.record_max_seq = ss.record_max_seq;
     m.point_max_seq = 0;
@@ -1895,6 +1940,8 @@ static BucketMetadata BuildSealFragment(const SealShared& ss, size_t part_id) {
     fragment.bucket_number = ss.output_bucket_number;
     fragment.file_number = ss.file_number;
     fragment.record_format = ss.record_format;
+    fragment.page_format = kChecksummedPageFormat;
+    fragment.checksum_kind = kXxh3PageChecksum;
     fragment.record_base_seq = ss.record_base_seq;
     fragment.record_max_seq = ss.record_max_seq;
     fragment.range_tombstones = ss.range_tombstones;
@@ -2285,7 +2332,9 @@ static_assert(sizeof(TransferSourceRecord) == 16);
 // these across partitions IN PARTITION ORDER and end-writes them at commit
 // (docs/partitioned_merges.md); with one partition the concatenation is the
 // identity.
-struct PartitionOutput {
+// Each worker updates both ends of its result on every key. Adjacent results
+// must not share cache lines; the coordinator reads them after workers join.
+struct alignas(64) PartitionOutput {
     // Keys route-flipped inline during the body (arch v2 4b): the merge
     // inserts each 65k hash batch's output routes and removes the same
     // hashes' input routes as it emits, so the end-of-merge sweep is gone.
@@ -4965,7 +5014,8 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
     // compatibility bitmap by itself, which cannot identify a typed codec or
     // its sequence base. Commit typed metadata BEFORE exposing that bitmap;
     // a crash must never make v2 SST bytes look like a legacy-format run.
-    const bool typed = meta.record_format != kLegacyRecordFormat;
+    const bool typed = meta.record_format != kLegacyRecordFormat ||
+        meta.page_format != kLegacyPageFormat;
     if (typed) {
         error = meta.finalize_runmeta_atomic(data_directory);
         if (error) return false;
@@ -5191,7 +5241,7 @@ bool MergePartition(const std::string& data_directory,
             if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
                               run.start_page, reader_prefetch, read_pipeline,
                               this_chunk_bytes, optional_io, run.record_format,
-                              run.record_base_seq, run.legacy_sequence)) {
+                              run.record_base_seq, run.legacy_sequence, run.page_format, run.checksum_kind)) {
                 error = std::make_error_code(std::errc::io_error);
                 return false;
             }
@@ -5378,9 +5428,14 @@ bool MergePartition(const std::string& data_directory,
     // compaction is the DOMINANT byte consumer -- its read traffic alone is
     // 228 MB/s and it writes 2.5x the bytes per user op that a load does -- so
     // decoupling here matters more in steady state than the flush side did.
+    // The complete buffer allowance is already funded by the compaction
+    // workspace reservation. Reuse completed pages until the SST drain:
+    // discarding every 1 MiB write made the producer fault those same pages
+    // back in on its next fill. The writer clears only the submitted prefix,
+    // and Drain releases idle buffers without touching a producer-held one.
     AsyncPageWriter page_writer(
         buffer_size, static_cast<int>(kCompactionWriteBuffersPerRange),
-        IoAccount::kCompactWrite, AsyncPageWriter::RecyclePolicy::kDiscardAfterWrite,
+        IoAccount::kCompactWrite, AsyncPageWriter::RecyclePolicy::kReuseUntilDrain,
         AsyncPageWriter::WriteMode::kSequential, optional_io);
     if (page_writer.alloc_failed()) {
         axiom::storage::close(std::exchange(sstable_fd, -1));
@@ -5834,9 +5889,6 @@ bool MergePartition(const std::string& data_directory,
         }
     };
 
-    std::vector<uint8_t> kv_buf_res;
-    kv_buf_res.reserve(4094);
-
     // Close the current chunk at end_page (exclusive, global page index).
     // The ONLY way a ChunkEntry is created: called at the 1024th-valid-page
     // boundary and at end-of-run, unconditionally. Zero accumulated separators
@@ -5897,222 +5949,11 @@ bool MergePartition(const std::string& data_directory,
     const VersionRetention latest_only;
     VersionRetention::Cursor versions(retention ? *retention : latest_only);
     std::vector<uint8_t> filtered_value;
-    while (true) {
-        int min_idx = -1;
-        matched_cursors.clear();
-        if (use_tournament) {
-            uint64_t contributors = tournament.MinimumContributors();
-            while (contributors != 0) {
-                const size_t i = static_cast<size_t>(__builtin_ctzll(contributors));
-                if (min_idx == -1) min_idx = static_cast<int>(i);
-                matched_cursors.push_back(i);
-                contributors &= contributors - 1;
-            }
-        } else for (size_t i = 0; i < cursors.size(); ++i) {
-            if (!cursors[i].has_current) continue;
-            const int order = min_idx == -1 ? -1 :
-                CompareCursorKeys(cursors[i], cursors[static_cast<size_t>(min_idx)]);
-            if (order < 0) {
-                min_idx = static_cast<int>(i);
-                // A smaller key invalidates every earlier contributor. No
-                // cursor advances here, so the retained minimum still aliases
-                // stable input storage throughout this one-pass selection.
-                matched_cursors.clear();
-            }
-            if (order <= 0) matched_cursors.push_back(i);
-        }
-        if (min_idx == -1) break;
-
-        // Partition stop: everything from the upper bound on belongs to the
-        // next partition (upper-exclusive; min_key is the smallest live key,
-        // so every remaining record is out of range too).
-        if (!upper_bound.empty() && CompareCursorBound(cursors[static_cast<size_t>(min_idx)],
-                                                       upper_bound_prefix, upper_bound) >= 0) break;
-        // Selection already collected exactly the equal-key contributors in
-        // ascending cursor order. Keep the independent sequence/rank winner
-        // rule below; cursor position alone is not a recency authority.
-        size_t winner_idx = matched_cursors.front();
-        for (size_t ci : matched_cursors) {
-            // Operation sequence is the per-record recency authority. A
-            // coalesced physical run spans several logical generations, so
-            // its run-wide max sequence can overlap another input's range and
-            // must not override the actual record sequence. The run rank is
-            // only the deterministic fallback for legacy/equal sequences.
-            if (cursors[ci].Sequence() > cursors[winner_idx].Sequence() ||
-                (cursors[ci].Sequence() == cursors[winner_idx].Sequence() &&
-                 cursors[ci].recency_rank >
-                     cursors[winner_idx].recency_rank))
-                winner_idx = ci;
-        }
-        const MemSpan group_key = cursors[winner_idx].Key();
-        const auto range_sequence = range_coverage ? range_coverage->CoveringSequence(
-            Slice(group_key.data, group_key.len), retention ? retention->OldestReadBefore() : UINT64_MAX)
-            : std::optional<uint64_t>{};
-        const bool range_discard = range_sequence && *range_sequence > cursors[winner_idx].Sequence();
-        const uint64_t winning_sequence = cursors[winner_idx].Sequence();
-        RecordType winning_type = cursors[winner_idx].Type();
-        MemSpan winning_value = cursors[winner_idx].Value();
-        bool filter_changed = false;
-        if (!range_discard && winning_type == RecordType::kPut && compaction_filters) {
-            const auto decision = compaction_filters->Apply(Slice(group_key.data, group_key.len),
-                winning_sequence, output_bottommost, Slice(winning_value.data, winning_value.len),
-                &filtered_value, UINT32_MAX);
-            if (decision == CompactionFilter::Decision::kRemove) {
-                winning_type = RecordType::kDelete; winning_value = {}; filter_changed = true;
-            } else if (decision == CompactionFilter::Decision::kChangeValue) {
-                winning_value = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
-                filter_changed = true;
-            }
-        }
-        const bool discard = range_discard ||
-            (IsDeletion(winning_type) &&
-             cursors[winner_idx].Sequence() < tombstone_gc_before);
-        if (out.keys_consumed++ == 0)
-            out.first_key.assign(group_key.data, group_key.data + group_key.len);
-        out.last_key.assign(group_key.data, group_key.data + group_key.len);
-        const uint64_t consumed_prefix = detail::KeyPrefix8(
-            out.last_key.data(), out.last_key.size());
-        history_group_start_page = retention
-            ? sstable_id * 16384ULL + total_pages_written + pages_written : UINT64_MAX;
-        if (range_discard) ++out.range_keys_dropped;
-        else if (discard) ++out.tombstones_dropped;
-
-        // ESTIMATOR A: exact overlap with the resident bottom run. One pointer comparison
-        // per key over a list already built for dedup, so it costs nothing measurable.
-        if (overlap_input_idx >= 0) {
-            ++out.keys_seen_for_overlap;
-            for (size_t ci : matched_cursors) {
-                if (static_cast<int>(ci) == overlap_input_idx) {
-                    ++out.keys_overlap_resident;
-                    break;
-                }
-            }
-        }
-
-        // Deferred route flipping: the merge writes the .trl hash segment only.
-        // Routes keep pointing at the (published, readable) INPUT runs for the
-        // whole merge, so reads never hold a reference to the unregistered
-        // output — the post-registration sweep below flips them. (The old
-        // per-key Compact here put the index temporally AHEAD of the data:
-        // measured 0.4->2.7 wasted probes/get across one merge as covered keys
-        // fell back to recency walks.)
-        uint64_t inline_key_hash = 0;
-        bool have_inline_key_hash = false;
-        bool inline_route_mutation_required = true;
-        if (trl_map != nullptr &&
-            (emit_trl_segments || !flip_input_numbers.empty() ||
-             refresh_resident_routes || refresh_source_values != nullptr)) {
-            const uint64_t out_hash = cursors[winner_idx].IsMemory() && group_key.len != 0
-                ? (*cursors[winner_idx].memory)[cursors[winner_idx].memory_pos].hash()
-                : trl_map->HashOfKey(group_key.data, group_key.len);
-            if (!discard) seg_hash_buf.push_back(out_hash);
-            if (inline_relocation) {
-                inline_key_hash = out_hash;
-                have_inline_key_hash = true;
-            }
-            if (spill_source_provenance) {
-                const size_t domain = out_hash >> (64 - kTransferBucketBits);
-                for (size_t ci : matched_cursors) {
-                    // Surviving resident keys reuse their route. A reclaimed
-                    // group_key has no replacement, so its resident contribution
-                    // belongs to the exact source-retirement stream too.
-                    if (static_cast<int>(ci) == resident_input_idx && !discard) continue;
-                    if (ci >= routed_inputs.size() || !routed_inputs[ci]) continue;
-                    DirectScratchBlock& block = source_domain_bufs[domain];
-                    size_t& fill = source_domain_fills[domain];
-                    const size_t capacity = DirectScratchRecordCapacity(
-                        block.size(), sizeof(TransferSourceRecord));
-                    if (fill >= capacity) std::abort();
-                    const TransferSourceRecord record{
-                        out_hash, flip_input_numbers[ci]};
-                    std::memcpy(
-                        block.data() + sizeof(RouteScratchBlockHeader) +
-                            fill * sizeof(record),
-                        &record, sizeof(record));
-                    ++fill;
-                    ++out.source_domain_counts[domain];
-                    ++out.source_hash_counts[ci];
-                    if (fill == capacity)
-                        flush_source_domain(domain);
-                }
-            }
-            if (coalesced_bottom_epoch) {
-                const bool mutation_required = discard || BottomRouteMutationRequired(
-                    bottom_epoch_routes->refresh_stable_routes,
-                    resident_input_idx, matched_cursors, routed_inputs);
-                if (mutation_required) {
-                    if (bottom_epoch_producer_staging == nullptr)
-                        std::abort();
-                    const uint64_t write_ns = StageBottomEpochRouteRecord(
-                        *bottom_epoch_routes, inline_part,
-                        *bottom_epoch_producer_staging, out_hash,
-                        matched_cursors, routed_inputs, discard);
-                    out.t_route_scratch += write_ns / 1e9;
-                } else {
-                    ++out.route_relocations_omitted;
-                }
-            }
-            for (size_t ci : matched_cursors) {
-                if (ci < source_refresh_enabled.size() && source_refresh_enabled[ci])
-                    source_refresh_bufs[ci].push_back(out_hash);
-            }
-            if (eager_supersede) {
-                const size_t mask_base = seg_rm_mask_buf.size();
-                seg_rm_mask_buf.resize(mask_base + rm_mask_bytes, 0);
-                for (size_t ci : matched_cursors) {
-                    if (ci < flip_input_numbers.size() && ci < routed_inputs.size() &&
-                        routed_inputs[ci] &&
-                        static_cast<int>(ci) != resident_input_idx &&
-                        flip_input_numbers[ci] != flip_output_num)
-                        seg_rm_mask_buf[mask_base + ci / 8] |=
-                            static_cast<uint8_t>(uint8_t{1} << (ci % 8));
-                }
-            }
-            bool resident_contributed = false;
-            if (resident_input_idx >= 0) {
-                for (size_t ci : matched_cursors) {
-                    if (static_cast<int>(ci) == resident_input_idx) {
-                        resident_contributed = true;
-                        break;
-                    }
-                }
-                if (resident_contributed) {
-                    if (!discard) ++out.keys_flipped;
-                    if (refresh_resident_routes)
-                        resident_refresh_buf.push_back(out_hash);
-                } else if (!discard) {
-                    flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
-                }
-            }
-            if (inline_relocation) {
-                inline_route_mutation_required = discard || BottomRouteMutationRequired(
-                    inline_routes->refresh_stable_routes,
-                    resident_input_idx, matched_cursors, routed_inputs);
-                if (!inline_route_mutation_required)
-                    ++out.route_relocations_omitted;
-            }
-            if (spill_source_provenance && !discard &&
-                (resident_input_idx < 0 || !resident_contributed)) {
-                const size_t domain = out_hash >> (64 - kTransferBucketBits);
-                DirectScratchBlock& block = output_domain_bufs[domain];
-                size_t& fill = output_domain_fills[domain];
-                const size_t capacity = DirectScratchRecordCapacity(
-                    block.size(), sizeof(uint64_t));
-                if (fill >= capacity) std::abort();
-                std::memcpy(
-                    block.data() + sizeof(RouteScratchBlockHeader) +
-                        fill * sizeof(uint64_t),
-                    &out_hash, sizeof(out_hash));
-                ++fill;
-                ++out.output_domain_counts[domain];
-                ++out.output_hash_count;
-                if (fill == capacity)
-                    flush_output_domain(domain);
-            }
-            if (seg_hash_buf.size() >= 65536 || (out.keys_consumed & 65535u) == 0)
-                flush_seg_hashes();
-        }
-        const auto emit_version = [&](MemSpan value, uint64_t sequence, RecordType type, bool borrowed) -> bool {
+    // The emitter owns no record bytes. Build its partition-wide reference
+    // state once; the selected input is explicit and remains live until this
+    // synchronous emission has copied every slice into writer-owned pages.
+    const auto emit_version = [&](size_t winner_idx, MemSpan value, uint64_t sequence,
+                                  RecordType type, bool borrowed) -> bool {
         const MemSpan key{out.last_key.data(), static_cast<uint32_t>(out.last_key.size())};
         const bool continues_group = keys_emitted != 0 &&
             key.len == last_key.size() &&
@@ -6126,22 +5967,32 @@ bool MergePartition(const std::string& data_directory,
         // A contiguous disk record is already canonically encoded. Copy it
         // directly from the current reader chunk into the existing output
         // pages, avoiding both cursor payload copies and the kv_buf rebuild.
-        // No input cursor advances until all bytes, fences, and route hashes
-        // for this winner are consumed. Async writes own OUTPUT buffers, never
-        // a borrowed source pointer. Memory and cross-refill records retain the
-        // original reusable serialization buffer and its ownership semantics.
+        // When the format/base changes, only the header needs rebuilding.
+        // Keep the existing key/value owners and copy their bytes directly to
+        // output pages, as the flush writer does. This also covers memory,
+        // cross-refill, and transformed records: their owners remain alive
+        // throughout emit_version. No input cursor advances until emission
+        // returns. Async writes own OUTPUT buffers, never these source slices.
         const auto& disk_record = cursors[winner_idx].disk_record;
-        const uint8_t* encoded_kv = nullptr;
+        struct ByteSlice {
+            const uint8_t* data;
+            size_t size;
+        };
+        std::array<ByteSlice, 5> record;
+        size_t record_slices = 2;
+        // Construct the header only on the re-encoding path, and keep it
+        // alive across page-buffer handoffs until all slices are consumed.
+        std::optional<EncodedRecordHeader> header;
         size_t kv_size = 0;
         if (borrowed && !cursors[winner_idx].IsMemory() && disk_record.IsBorrowed() &&
             input_runs[winner_idx].record_format == output_record_format &&
             (output_record_format == kLegacyRecordFormat ||
              input_runs[winner_idx].record_base_seq == output_record_base_seq)) {
-            encoded_kv = disk_record.encoded_data;
             kv_size = disk_record.encoded_size;
+            record[1] = {disk_record.encoded_data, kv_size};
         } else {
-            EncodedRecordHeader header;
-            if (!header.Encode(output_record_format, output_record_base_seq,
+            header.emplace();
+            if (!header->Encode(output_record_format, output_record_base_seq,
                                key.len, value.len, sequence,
                                type)) {
                 error = std::make_error_code(std::errc::illegal_byte_sequence);
@@ -6149,21 +6000,14 @@ bool MergePartition(const std::string& data_directory,
                 axiom::storage::close(std::exchange(sstable_fd, -1));
                 return false;
             }
-            const size_t key_varint_size = header.key_length_bytes;
-            const size_t value_varint_size = header.metadata_bytes;
+            const size_t key_varint_size = header->key_length_bytes;
+            const size_t value_varint_size = header->metadata_bytes;
             kv_size = key_varint_size + value_varint_size + key.len + value.len;
-            std::vector<uint8_t>& kv_buf = kv_buf_res;
-            kv_buf.resize(kv_size);
-            std::memcpy(kv_buf.data(), header.key_length.data(), key_varint_size);
-            if (key.len != 0)
-                std::memcpy(kv_buf.data() + key_varint_size, key.data, key.len);
-            const size_t bytes_after_key = key_varint_size + key.len;
-            std::memcpy(kv_buf.data() + bytes_after_key, header.metadata.data(), value_varint_size);
-            // Empty values and deletion markers may have a null payload.
-            if (value.len != 0)
-                std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size,
-                            value.data, value.len);
-            encoded_kv = kv_buf.data();
+            record[1] = {header->key_length.data(), key_varint_size};
+            record[2] = {key.data, key.len};
+            record[3] = {header->metadata.data(), value_varint_size};
+            record[4] = {value.data, value.len};
+            record_slices = record.size();
         }
 
         // Defer the page header/fence event until optional tail padding has
@@ -6219,25 +6063,18 @@ bool MergePartition(const std::string& data_directory,
         };
 
         const size_t page_offset = last_byte_pos % kPageSize;
-        const size_t remaining = kPageSize - page_offset;
+        const size_t remaining = kChecksummedPageEnd - page_offset;
         const size_t padding =
-            align_small_records && kv_size <= kPageSize - 2 &&
+            align_small_records && kv_size <= kChecksummedPagePayload &&
                     page_offset > 2 && remaining < kv_size
                 ? remaining
                 : 0;
         static constexpr std::array<uint8_t, kPageSize> kZeroPadding{};
-        struct ByteSlice {
-            const uint8_t* data;
-            size_t size;
-        };
-        const std::array<ByteSlice, 2> record{{
-            {kZeroPadding.data(), padding},
-            {encoded_kv, kv_size},
-        }};
+        record[0] = {kZeroPadding.data(), padding};
         size_t slice_index = 0;
         size_t slice_written = 0;
         bool record_begun = false;
-        while (slice_index < record.size()) {
+        while (slice_index < record_slices) {
             if (slice_index == 1 && !record_begun) {
                 if (!begin_record()) return false;
                 record_begun = true;
@@ -6248,13 +6085,34 @@ bool MergePartition(const std::string& data_directory,
                 slice_written = 0;
                 continue;
             }
-            size_t rem_in_page = kPageSize - (last_byte_pos % kPageSize);
-            size_t to_copy = std::min(rem_in_page, slice.size - slice_written);
-            std::memcpy(output_buffer + last_byte_pos,
-                        slice.data + slice_written, to_copy);
-            slice_written += to_copy;
+            size_t rem_in_page = kChecksummedPageEnd - (last_byte_pos % kPageSize);
+            size_t to_copy;
+            if (slice_index == 1 && slice_written == 0 &&
+                record_slices == record.size() && kv_size <= rem_in_page) {
+                // A rebased record that fits in this page still needs only
+                // one page/buffer boundary update. Copy its parts directly
+                // without running that bookkeeping once per small fragment.
+                size_t offset = last_byte_pos;
+                for (size_t i = 1; i < record_slices; ++i) {
+                    if (record[i].size != 0) {
+                        std::memcpy(output_buffer + offset, record[i].data, record[i].size);
+                        offset += record[i].size;
+                    }
+                }
+                to_copy = kv_size;
+                slice_index = record_slices;
+            } else {
+                to_copy = std::min(rem_in_page, slice.size - slice_written);
+                std::memcpy(output_buffer + last_byte_pos,
+                            slice.data + slice_written, to_copy);
+                slice_written += to_copy;
+            }
             last_byte_pos += to_copy;
-            pages_written += (last_byte_pos % kPageSize == 0) ? 1 : 0;
+            if (last_byte_pos % kPageSize == kChecksummedPageEnd) {
+                FinalizeRecordPage(output_buffer + last_byte_pos - kChecksummedPageEnd);
+                last_byte_pos += kPageSize - kChecksummedPageEnd;
+                ++pages_written;
+            }
 
             if (pages_written == pages_before_flush) {
                 // Hand off and take a fresh buffer; blocks only when every
@@ -6650,14 +6508,231 @@ bool MergePartition(const std::string& data_directory,
         }
 
         return true;
-        };
+    };
+
+    while (true) {
+        int min_idx = -1;
+        matched_cursors.clear();
+        if (use_tournament) {
+            uint64_t contributors = tournament.MinimumContributors();
+            while (contributors != 0) {
+                const size_t i = static_cast<size_t>(__builtin_ctzll(contributors));
+                if (min_idx == -1) min_idx = static_cast<int>(i);
+                matched_cursors.push_back(i);
+                contributors &= contributors - 1;
+            }
+        } else for (size_t i = 0; i < cursors.size(); ++i) {
+            if (!cursors[i].has_current) continue;
+            const int order = min_idx == -1 ? -1 :
+                CompareCursorKeys(cursors[i], cursors[static_cast<size_t>(min_idx)]);
+            if (order < 0) {
+                min_idx = static_cast<int>(i);
+                // A smaller key invalidates every earlier contributor. No
+                // cursor advances here, so the retained minimum still aliases
+                // stable input storage throughout this one-pass selection.
+                matched_cursors.clear();
+            }
+            if (order <= 0) matched_cursors.push_back(i);
+        }
+        if (min_idx == -1) break;
+
+        // Partition stop: everything from the upper bound on belongs to the
+        // next partition (upper-exclusive; min_key is the smallest live key,
+        // so every remaining record is out of range too).
+        if (!upper_bound.empty() && CompareCursorBound(cursors[static_cast<size_t>(min_idx)],
+                                                       upper_bound_prefix, upper_bound) >= 0) break;
+        // Selection already collected exactly the equal-key contributors in
+        // ascending cursor order. Keep the independent sequence/rank winner
+        // rule below; cursor position alone is not a recency authority.
+        size_t winner_idx = matched_cursors.front();
+        for (size_t ci : matched_cursors) {
+            // Operation sequence is the per-record recency authority. A
+            // coalesced physical run spans several logical generations, so
+            // its run-wide max sequence can overlap another input's range and
+            // must not override the actual record sequence. The run rank is
+            // only the deterministic fallback for legacy/equal sequences.
+            if (cursors[ci].Sequence() > cursors[winner_idx].Sequence() ||
+                (cursors[ci].Sequence() == cursors[winner_idx].Sequence() &&
+                 cursors[ci].recency_rank >
+                     cursors[winner_idx].recency_rank))
+                winner_idx = ci;
+        }
+        const MemSpan group_key = cursors[winner_idx].Key();
+        const auto range_sequence = range_coverage ? range_coverage->CoveringSequence(
+            Slice(group_key.data, group_key.len), retention ? retention->OldestReadBefore() : UINT64_MAX)
+            : std::optional<uint64_t>{};
+        const bool range_discard = range_sequence && *range_sequence > cursors[winner_idx].Sequence();
+        const uint64_t winning_sequence = cursors[winner_idx].Sequence();
+        RecordType winning_type = cursors[winner_idx].Type();
+        MemSpan winning_value = cursors[winner_idx].Value();
+        bool filter_changed = false;
+        if (!range_discard && winning_type == RecordType::kPut && compaction_filters) {
+            const auto decision = compaction_filters->Apply(Slice(group_key.data, group_key.len),
+                winning_sequence, output_bottommost, Slice(winning_value.data, winning_value.len),
+                &filtered_value, UINT32_MAX);
+            if (decision == CompactionFilter::Decision::kRemove) {
+                winning_type = RecordType::kDelete; winning_value = {}; filter_changed = true;
+            } else if (decision == CompactionFilter::Decision::kChangeValue) {
+                winning_value = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
+                filter_changed = true;
+            }
+        }
+        const bool discard = range_discard ||
+            (IsDeletion(winning_type) &&
+             cursors[winner_idx].Sequence() < tombstone_gc_before);
+        if (out.keys_consumed++ == 0)
+            out.first_key.assign(group_key.data, group_key.data + group_key.len);
+        out.last_key.assign(group_key.data, group_key.data + group_key.len);
+        const uint64_t consumed_prefix = detail::KeyPrefix8(
+            out.last_key.data(), out.last_key.size());
+        history_group_start_page = retention
+            ? sstable_id * 16384ULL + total_pages_written + pages_written : UINT64_MAX;
+        if (range_discard) ++out.range_keys_dropped;
+        else if (discard) ++out.tombstones_dropped;
+
+        // ESTIMATOR A: exact overlap with the resident bottom run. One pointer comparison
+        // per key over a list already built for dedup, so it costs nothing measurable.
+        if (overlap_input_idx >= 0) {
+            ++out.keys_seen_for_overlap;
+            for (size_t ci : matched_cursors) {
+                if (static_cast<int>(ci) == overlap_input_idx) {
+                    ++out.keys_overlap_resident;
+                    break;
+                }
+            }
+        }
+
+        // Deferred route flipping: the merge writes the .trl hash segment only.
+        // Routes keep pointing at the (published, readable) INPUT runs for the
+        // whole merge, so reads never hold a reference to the unregistered
+        // output — the post-registration sweep below flips them. (The old
+        // per-key Compact here put the index temporally AHEAD of the data:
+        // measured 0.4->2.7 wasted probes/get across one merge as covered keys
+        // fell back to recency walks.)
+        uint64_t inline_key_hash = 0;
+        bool have_inline_key_hash = false;
+        bool inline_route_mutation_required = true;
+        if (trl_map != nullptr &&
+            (emit_trl_segments || !flip_input_numbers.empty() ||
+             refresh_resident_routes || refresh_source_values != nullptr)) {
+            const uint64_t out_hash = cursors[winner_idx].IsMemory() && group_key.len != 0
+                ? (*cursors[winner_idx].memory)[cursors[winner_idx].memory_pos].hash()
+                : trl_map->HashOfKey(group_key.data, group_key.len);
+            if (!discard) seg_hash_buf.push_back(out_hash);
+            if (inline_relocation) {
+                inline_key_hash = out_hash;
+                have_inline_key_hash = true;
+            }
+            if (spill_source_provenance) {
+                const size_t domain = out_hash >> (64 - kTransferBucketBits);
+                for (size_t ci : matched_cursors) {
+                    // Surviving resident keys reuse their route. A reclaimed
+                    // group_key has no replacement, so its resident contribution
+                    // belongs to the exact source-retirement stream too.
+                    if (static_cast<int>(ci) == resident_input_idx && !discard) continue;
+                    if (ci >= routed_inputs.size() || !routed_inputs[ci]) continue;
+                    DirectScratchBlock& block = source_domain_bufs[domain];
+                    size_t& fill = source_domain_fills[domain];
+                    const size_t capacity = DirectScratchRecordCapacity(
+                        block.size(), sizeof(TransferSourceRecord));
+                    if (fill >= capacity) std::abort();
+                    const TransferSourceRecord record{
+                        out_hash, flip_input_numbers[ci]};
+                    std::memcpy(
+                        block.data() + sizeof(RouteScratchBlockHeader) +
+                            fill * sizeof(record),
+                        &record, sizeof(record));
+                    ++fill;
+                    ++out.source_domain_counts[domain];
+                    ++out.source_hash_counts[ci];
+                    if (fill == capacity)
+                        flush_source_domain(domain);
+                }
+            }
+            if (coalesced_bottom_epoch) {
+                const bool mutation_required = discard || BottomRouteMutationRequired(
+                    bottom_epoch_routes->refresh_stable_routes,
+                    resident_input_idx, matched_cursors, routed_inputs);
+                if (mutation_required) {
+                    if (bottom_epoch_producer_staging == nullptr)
+                        std::abort();
+                    const uint64_t write_ns = StageBottomEpochRouteRecord(
+                        *bottom_epoch_routes, inline_part,
+                        *bottom_epoch_producer_staging, out_hash,
+                        matched_cursors, routed_inputs, discard);
+                    out.t_route_scratch += write_ns / 1e9;
+                } else {
+                    ++out.route_relocations_omitted;
+                }
+            }
+            for (size_t ci : matched_cursors) {
+                if (ci < source_refresh_enabled.size() && source_refresh_enabled[ci])
+                    source_refresh_bufs[ci].push_back(out_hash);
+            }
+            if (eager_supersede) {
+                const size_t mask_base = seg_rm_mask_buf.size();
+                seg_rm_mask_buf.resize(mask_base + rm_mask_bytes, 0);
+                for (size_t ci : matched_cursors) {
+                    if (ci < flip_input_numbers.size() && ci < routed_inputs.size() &&
+                        routed_inputs[ci] &&
+                        static_cast<int>(ci) != resident_input_idx &&
+                        flip_input_numbers[ci] != flip_output_num)
+                        seg_rm_mask_buf[mask_base + ci / 8] |=
+                            static_cast<uint8_t>(uint8_t{1} << (ci % 8));
+                }
+            }
+            bool resident_contributed = false;
+            if (resident_input_idx >= 0) {
+                for (size_t ci : matched_cursors) {
+                    if (static_cast<int>(ci) == resident_input_idx) {
+                        resident_contributed = true;
+                        break;
+                    }
+                }
+                if (resident_contributed) {
+                    if (!discard) ++out.keys_flipped;
+                    if (refresh_resident_routes)
+                        resident_refresh_buf.push_back(out_hash);
+                } else if (!discard) {
+                    flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
+                }
+            }
+            if (inline_relocation) {
+                inline_route_mutation_required = discard || BottomRouteMutationRequired(
+                    inline_routes->refresh_stable_routes,
+                    resident_input_idx, matched_cursors, routed_inputs);
+                if (!inline_route_mutation_required)
+                    ++out.route_relocations_omitted;
+            }
+            if (spill_source_provenance && !discard &&
+                (resident_input_idx < 0 || !resident_contributed)) {
+                const size_t domain = out_hash >> (64 - kTransferBucketBits);
+                DirectScratchBlock& block = output_domain_bufs[domain];
+                size_t& fill = output_domain_fills[domain];
+                const size_t capacity = DirectScratchRecordCapacity(
+                    block.size(), sizeof(uint64_t));
+                if (fill >= capacity) std::abort();
+                std::memcpy(
+                    block.data() + sizeof(RouteScratchBlockHeader) +
+                        fill * sizeof(uint64_t),
+                    &out_hash, sizeof(out_hash));
+                ++fill;
+                ++out.output_domain_counts[domain];
+                ++out.output_hash_count;
+                if (fill == capacity)
+                    flush_output_domain(domain);
+            }
+            if (seg_hash_buf.size() >= 65536 || (out.keys_consumed & 65535u) == 0)
+                flush_seg_hashes();
+        }
+
         std::shared_ptr<const MergeOperator> merge_operation;
         std::optional<MergeAccumulator> merge;
         std::vector<uint8_t> merged_value;
         uint64_t merge_sequence = 0;
         const auto emit_operand = [&]() {
             const Slice operand = merge->operand();
-            const bool emitted = emit_version(
+            const bool emitted = emit_version(winner_idx,
                 {reinterpret_cast<const uint8_t*>(operand.data()), static_cast<uint32_t>(operand.size())},
                 merge_sequence, RecordType::kMerge, false);
             merge.reset(); merge_operation.reset();
@@ -6680,7 +6755,7 @@ bool MergePartition(const std::string& data_directory,
                 } else if (decision == CompactionFilter::Decision::kChangeValue)
                     output = {filtered_value.data(), static_cast<uint32_t>(filtered_value.size())};
             }
-            const bool emitted = emit_version(
+            const bool emitted = emit_version(winner_idx,
                 output, merge_sequence, output_type, false);
             merge.reset(); merge_operation.reset();
             return emitted;
@@ -6715,10 +6790,10 @@ bool MergePartition(const std::string& data_directory,
                     if (!status.ok()) {
                         if (!merge->empty()) { if (!emit_operand()) return false; }
                         else { merge.reset(); merge_operation.reset(); }
-                        if (!emit_version(value, version_sequence, type, !transformed)) return false;
+                        if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
                     }
-                } else if (!emit_version(value, version_sequence, type, !transformed)) return false;
-            } else if (!emit_version(value, version_sequence, type, !transformed)) return false;
+                } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
+            } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
         }
         if (!retention) break;
         // All contributors were captured before advancing any input, so their
@@ -6844,6 +6919,7 @@ bool MergePartition(const std::string& data_directory,
             chunk_objects.back().end_page_index;
     }
     if (actual_pages > 0) {
+        FinalizeRecordPage(output_buffer + (actual_pages - 1) * kPageSize);
         size_t bytes_to_write_final = actual_pages * kPageSize;  // block-aligned
         page_writer.Submit(sstable_fd, output_buffer, bytes_to_write_final);
         output_buffer = nullptr;  // owned by the writer from here
@@ -8212,6 +8288,8 @@ std::optional<BucketMetadata> CompactRuns(
         run.vpmeta_path = data_directory + "/" + bucket_id + ".vpmeta";
         run.skip_leading_partial = source_meta->leading_partial;
         run.record_format = source_meta->record_format;
+        run.page_format = source_meta->page_format;
+        run.checksum_kind = source_meta->checksum_kind;
         run.record_base_seq = source_meta->record_base_seq;
         output_record_format = std::max(output_record_format, run.record_format);
         const auto source_sequence_range = bucket_id_allocator->GetRunSeqRange(
@@ -9129,7 +9207,7 @@ std::optional<BucketMetadata> CompactRuns(
             const auto& paths = input_runs[i].sst_paths;
             input_first_keys[i].resize(paths.size());
             for (size_t s = 1; s < paths.size(); ++s) {
-                input_first_keys[i][s] = SstableFirstKey(paths[s], input_runs[i].record_format);
+                input_first_keys[i][s] = SstableFirstKey(paths[s], input_runs[i].record_format, input_runs[i].page_format);
                 if (input_first_keys[i][s].empty()) {
                     input_first_keys[i].clear();
                     break;
@@ -10316,6 +10394,8 @@ std::optional<BucketMetadata> CompactRuns(
             run.vpmeta_path = input_runs[i].vpmeta_path;
             run.recency_rank = input_runs[i].recency_rank;
             run.record_format = input_runs[i].record_format;
+            run.page_format = input_runs[i].page_format;
+            run.checksum_kind = input_runs[i].checksum_kind;
             run.record_base_seq = input_runs[i].record_base_seq;
             run.legacy_sequence = input_runs[i].legacy_sequence;
             run.skip_leading_partial = input_runs[i].skip_leading_partial || (s_lo > 0);
@@ -10495,6 +10575,8 @@ std::optional<BucketMetadata> CompactRuns(
         for (int p = 0; p < P_eff; ++p) {
             if (!pok[static_cast<size_t>(p)]) {
                 if (merge_retry_context != nullptr) merge_retry_context->ThrowIfCompactionStopped();
+                if (perrs[static_cast<size_t>(p)] == std::errc::illegal_byte_sequence)
+                    throw IoShutdownError(EILSEQ);
                 std::cerr << "[tiering] FATAL: merge partition " << p << " of "
                           << P_eff << " failed (" << output_bucket_id << "): "
                           << perrs[static_cast<size_t>(p)].message() << std::endl;
@@ -11191,6 +11273,8 @@ std::optional<BucketMetadata> CompactRuns(
     metadata.bucket_id = output_bucket_id;
     metadata.bucket_number = output_bucket_uint16;
     metadata.record_format = output_record_format;
+    metadata.page_format = kChecksummedPageFormat;
+    metadata.checksum_kind = kXxh3PageChecksum;
     metadata.file_number = output_file_number;
     metadata.record_base_seq = min_seq;
     metadata.record_max_seq = max_seq;
@@ -12292,7 +12376,7 @@ std::optional<BucketMetadata> CompactRuns(
 // Reads two pages so a key spanning page 0's payload still parses. Returns
 // empty on any error — callers fall back to fewer/no splitters or an
 // unpartitioned merge, never to a wrong boundary.
-std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format) {
+std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format, uint32_t page_format) {
     std::vector<uint8_t> key;
     const int fd = axiom::storage::open(sst_path.c_str(), O_RDONLY);
     if (fd < 0) return key;
@@ -12300,14 +12384,17 @@ std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t recor
     const ssize_t n = axiom::storage::read(fd, raw, sizeof(raw));
     axiom::storage::close(fd);
     if (n < static_cast<ssize_t>(kPageSize)) return key;
+    const size_t page_end = RecordPageEnd(page_format);
+    if (!VerifyRecordPage(raw, page_format)) return key;
     const size_t h = RecordPageOffset(raw, record_format);
-    if (h < 2 || h >= kPageSize) return key;  // continuation-only or corrupt page
+    if (h < 2 || h >= page_end) return key;  // continuation-only or corrupt page
     // Logical stream from the first fresh record (page 1's header stripped).
     std::vector<uint8_t> logical;
-    logical.reserve(2 * (kPageSize - 2));
-    logical.insert(logical.end(), raw + h, raw + kPageSize);
+    logical.reserve(2 * (page_end - 2));
+    logical.insert(logical.end(), raw + h, raw + page_end);
     if (n >= static_cast<ssize_t>(2 * kPageSize)) {
-        logical.insert(logical.end(), raw + kPageSize + 2, raw + 2 * kPageSize);
+        if (!VerifyRecordPage(raw + kPageSize, page_format)) return key;
+        logical.insert(logical.end(), raw + kPageSize + 2, raw + kPageSize + page_end);
     }
     const auto decoded = DecodeVarint64(logical.data(), logical.size());
     if (decoded.first == 0) return key;

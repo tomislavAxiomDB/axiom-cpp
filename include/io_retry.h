@@ -49,7 +49,7 @@ class IoShutdownError : public std::system_error {
 public:
     explicit IoShutdownError(int error)
         : std::system_error(error, std::system_category(),
-                            "storage refused I/O during terminal close") {}
+                            "terminal storage failure") {}
 };
 
 // A healthy terminal close stops only speculative disk maintenance, after its

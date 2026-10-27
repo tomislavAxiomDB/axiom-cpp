@@ -244,11 +244,60 @@ void MergeChains(const std::string& directory, size_t partitions) {
     }
     Require(!reader.Next(key, value) && !reader.Status(), "resolved compaction leaked old history");
 }
+
+void RebasedPayloads(const std::string& directory, bool aligned) {
+    std::filesystem::create_directories(directory);
+    axiom::BucketIdAllocator allocator(directory, 31);
+    std::error_code error;
+    Require(allocator.Load(error) && !error, "cannot load rebase allocator");
+    Model model;
+    std::vector<std::string> inputs;
+    const size_t sizes[] = {0, 1, 117, 127, 128, 255, 4090, 4094, 4096, (1u << 20) + 23};
+    uint64_t first_base = 0;
+    for (uint8_t source = 0; source < 2; ++source) {
+        axiom::Memtable table(4u << 20);
+        const uint64_t base = source == 0 ? 1 : (uint64_t{1} << 42);
+        for (uint8_t i = 0; i < 40; ++i) {
+            Bytes key = source == 0 && i == 0 ? Bytes{} : Bytes{source, i};
+            if (i == 1) key.resize(128, source);
+            Bytes value(sizes[i % std::size(sizes)]);
+            for (size_t j = 0; j < value.size(); ++j)
+                value[j] = static_cast<uint8_t>(j * 31 + i * 7 + source);
+            const uint64_t sequence = base + i;
+            Require(table.Put(key.data(), key.size(), value.data(), value.size(), sequence) ==
+                axiom::Memtable::PutResult::kInserted, "cannot prepare rebased payload");
+            model[key].emplace(sequence, Record{std::move(value), axiom::RecordType::kPut});
+        }
+        const auto id = allocator.AllocateBucket(error);
+        auto md = axiom::FlushMemtables({&table}, id, directory, 16, 1, 3,
+            nullptr, error, nullptr, aligned, 0, axiom::kTypedRecordFormat);
+        Require(md && !error, "cannot flush rebased payloads");
+        if (source == 0) first_base = md->record_base_seq;
+        else {
+            Require(md->record_base_seq > first_base &&
+                axiom::RecordVarint64Size(((base - first_base) << 3) + 1) >
+                axiom::RecordVarint64Size(((base - md->record_base_seq) << 3) + 1),
+                "test must force a wider sequence header during compaction");
+        }
+        Require(allocator.RegisterCompactedRun(allocator.ParseBucketId(id), md->record_base_seq,
+            md->record_max_seq, error) && !error, "cannot register rebased payloads");
+        inputs.push_back(id);
+    }
+    auto output = Compact(directory, inputs, allocator, nullptr, 1, aligned);
+    Require(output.record_base_seq == first_base, "compaction changed the expected output base");
+    Check(directory, output, model, {}, true, {});
+    // A second merge takes the unchanged-encoding path. Both paths must
+    // preserve the same payloads and absolute sequences after metadata reload.
+    output = Compact(directory, {output.bucket_id}, allocator, nullptr, 1, aligned);
+    Check(directory, output, model, {}, true, {});
+}
 } // namespace
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
         ("axiom-compaction-versions-" + std::to_string(getpid()));
     try {
+        RebasedPayloads((root / "rebase-packed").string(), false);
+        RebasedPayloads((root / "rebase-aligned").string(), true);
         MergeChains((root / "merge-serial").string(), 1);
         MergeChains((root / "merge-partitioned").string(), 4);
         Exercise((root / "serial").string(), false, 1, false);

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <fcntl.h>
 #include <utility>
 #define XXH_INLINE_ALL
@@ -180,14 +181,37 @@ void WalFlushCoverage::Publish(uint64_t before) {
 }
 
 std::vector<std::string> WalFlushCoverage::ValidateRetainedLogs(size_t read_buffer_bytes,
-    std::vector<std::string>* replay, size_t maximum_payload) const {
-    std::vector<std::string> logs;
+    std::vector<std::string>* replay, size_t maximum_payload, TailRepair* repair) const {
+    std::vector<std::string> logs, paths;
+    std::string newest;
+    uint64_t newest_id = 0;
     std::error_code error;
+    if (repair) *repair = {};
+    // Directory order is unspecified, and lexical order puts wal-10 before
+    // wal-9. A successor, even an empty one, seals every predecessor's tail.
     for (const auto& entry : storage::fs::directory_iterator(directory_, error)) {
         if (entry.path().extension() != ".wal") continue;
         const std::string path = entry.path().string();
+        const std::string name = entry.path().filename().string();
+        if (name.size() < 9 || name.compare(0, 4, "wal-") != 0) Corrupt(path);
+        const char* begin = name.data() + 4;
+        const char* end = name.data() + name.size() - 4;
+        uint64_t id = 0;
+        const auto parsed = std::from_chars(begin, end, id);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || id == UINT64_MAX ||
+            (end - begin > 1 && *begin == '0')) Corrupt(path);
+        if (newest.empty() || id > newest_id) { newest = path; newest_id = id; }
+        paths.push_back(path);
+    }
+    if (error) throw std::system_error(error, "scan retained WALs");
+    for (const auto& path : paths) {
         if (wal_frame::IsFramed(path)) {
-            const auto result = wal_frame::Read(path, maximum_payload ? maximum_payload : read_buffer_bytes);
+            const auto result = wal_frame::Read(path, maximum_payload ? maximum_payload : read_buffer_bytes,
+                                                 {}, repair && path == newest);
+            if (result.incomplete_tail) {
+                if (path != newest) Corrupt(path + ": incomplete sealed WAL");
+                if (repair) *repair = {path, result.file_bytes, result.valid_bytes};
+            }
             if (result.frames == 0 || result.last < covered_before_) logs.push_back(path);
             else if (replay) replay->push_back(path);
             else throw std::system_error(std::make_error_code(std::errc::operation_not_supported),
@@ -199,8 +223,23 @@ std::vector<std::string> WalFlushCoverage::ValidateRetainedLogs(size_t read_buff
                 "WAL record replay is required before opening retained log: " + path);
         logs.push_back(path);
     }
-    if (error) throw std::system_error(error, "scan retained WALs");
     return logs;
+}
+
+void WalFlushCoverage::RepairTail(const TailRepair& repair) const {
+    if (repair.path.empty()) return;
+    Fd fd{storage::open(repair.path.c_str(), O_RDWR | O_CLOEXEC)};
+    if (fd.value < 0) IoError("open WAL tail for repair");
+    struct stat info{};
+    if (storage::fstat(fd.value, &info) != 0) IoError("stat WAL tail for repair");
+    if (info.st_size < 0 || uint64_t(info.st_size) != repair.original_bytes ||
+        repair.valid_bytes > repair.original_bytes)
+        Corrupt(repair.path + ": WAL changed after recovery validation");
+    if (storage::ftruncate(fd.value, static_cast<off_t>(repair.valid_bytes)) != 0)
+        IoError("truncate torn WAL tail");
+    if (storage::fsync(fd.value) != 0) IoError("sync repaired WAL tail");
+    if (storage::close(std::exchange(fd.value, -1)) != 0) IoError("close repaired WAL tail");
+    SyncDirectory(directory_);
 }
 
 void WalFlushCoverage::RetireCoveredLogs(const std::vector<std::string>& logs) const {

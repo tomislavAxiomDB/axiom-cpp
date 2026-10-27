@@ -16,8 +16,15 @@
 // the offset. Paths and page POSITIONS are not identities (eager-supersession
 // republications shift positions; bucket numbers are reused), but a sealed
 // sstable's bytes at a given offset never change for the life of its
-// incarnation, so a hit can never serve another file's bytes. Pages of a
-// retired bucket are dropped eagerly by incarnation and could not alias anyway.
+// incarnation, so a hit can never serve another file's bytes. A new physical
+// run always gets a new incarnation and an incarnation is never reissued, so
+// pages of unlinked files and retired runs cannot alias. Database therefore
+// does not drop them: nothing references them again, so the CLOCK hand clears
+// their bit on its first pass and reuses the slot on its second. (Dropping them
+// eagerly walked every resident page under each shard lock once per unlinked
+// SST, ~700 times in 220 s of 5B YCSB A. Each walk took ~100 ms at a 4 GiB
+// floor and grows with residency; at a 68 GiB floor readers waited 3.6-11 ms
+// per shard lock and A fell from 1.80M to 0.67M ops/s. Measured 2026-10-26.)
 //
 // MEMORY. Up to budget / page_bytes slots, allocated once per shard (page-aligned,
 // touched lazily so RSS grows only as the cache fills), plus slot/map/shard
@@ -217,8 +224,9 @@ public:
         inserts_.fetch_add(1, std::memory_order_relaxed);
     }
 
-    // Removes every page of a retired bucket incarnation. O(resident) under the
-    // shard locks; called at bucket retirement, which is rare.
+    // Removes every page of an incarnation (or one of its files). O(resident)
+    // under the shard locks, so Database does not call it on retirement (see
+    // IDENTITY above); dead pages age out under CLOCK instead.
     void DropFile(uint64_t incarnation, uint64_t sstable) {
         DropIncarnation(incarnation, sstable);
     }

@@ -371,9 +371,14 @@ void Exercise(const std::string& path, bool aligned, bool wal) {
     auto config = Config(path, aligned, wal);
     Model model;
     // Legacy files remain readable while typed Delete/Put records replace them.
-    config.record_format_version = axiom::kLegacyRecordFormat;
     {
-        axiom::Database db(config);
+        // Build the historical-format input without WAL retention: legacy
+        // records cannot encode the sequence history required by today's WAL.
+        // The typed Put/Delete rounds below retain the requested WAL mode.
+        auto legacy = config;
+        legacy.record_format_version = axiom::kLegacyRecordFormat;
+        legacy.disable_wal = true;
+        axiom::Database db(legacy);
         for (unsigned n = 1; n < 100; ++n) {
             const Bytes key = Key(n), value(23, static_cast<uint8_t>(n));
             Require(!db.Put(key.data(), key.size(), value.data(), value.size()), "legacy Put");

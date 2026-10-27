@@ -6,6 +6,39 @@ namespace axiom {
 
 constexpr uint16_t kRecordPageBytes = 4096;
 constexpr uint16_t kRecordPageContinuesGroup = 0x8000;
+// Page layout is independent of the record codec. Metadata versions <= 7
+// imply layout 1; new writers always use layout 2 and XXH3's low 32 bits.
+constexpr uint32_t kLegacyPageFormat = 1;
+constexpr uint32_t kChecksummedPageFormat = 2;
+constexpr uint32_t kNoPageChecksum = 0;
+constexpr uint32_t kXxh3PageChecksum = 1;
+constexpr uint16_t kChecksummedPageEnd = kRecordPageBytes - 4;
+constexpr uint16_t kChecksummedPagePayload = kChecksummedPageEnd - 2;
+
+constexpr bool ValidRecordPageFormat(uint32_t format, uint32_t checksum) {
+    return (format == kLegacyPageFormat && checksum == kNoPageChecksum) ||
+           (format == kChecksummedPageFormat && checksum == kXxh3PageChecksum);
+}
+constexpr uint16_t RecordPageEnd(uint32_t format) {
+    return format == kChecksummedPageFormat ? kChecksummedPageEnd : kRecordPageBytes;
+}
+// Keep both divisors constant so per-record coordinate arithmetic retains
+// compiler strength reduction when mixed page layouts are present.
+inline size_t RecordPageIndex(size_t logical, uint32_t format) {
+    return format == kChecksummedPageFormat ? logical / kChecksummedPagePayload
+                                           : logical / (kRecordPageBytes - 2);
+}
+inline size_t RecordPagePosition(size_t logical, uint32_t format) {
+    return format == kChecksummedPageFormat ? logical % kChecksummedPagePayload
+                                           : logical % (kRecordPageBytes - 2);
+}
+
+// The writer's existing zeroed buffers supply deterministic tail padding.
+// Finalize exactly once after the last payload/header write, before handing
+// the page to asynchronous I/O. Verification precedes decode/cache admission;
+// immutable cache hits need no checksum work or extra cache state.
+void FinalizeRecordPage(uint8_t* page);
+bool VerifyRecordPage(const void* page, uint32_t format);
 
 // Zero marks a page containing only a previous record's continuation. A typed
 // record-start page may additionally say its first key continues the previous

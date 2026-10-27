@@ -1,8 +1,10 @@
 #ifndef AXIOM_FLUSH_SORT_EXECUTOR_H
 #define AXIOM_FLUSH_SORT_EXECUTOR_H
 
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <exception>
 #include <functional>
@@ -50,9 +52,15 @@ public:
     // batch requires actual workers (thread_count >= 2); the inline-only sort
     // configuration refuses it rather than running a task before its required
     // coordinator. An empty batch invokes coordinator exactly once.
+    // Optional count-element output measures each ordinal from the committed
+    // enqueue (while holding the queue lock) to its worker starting execution.
+    // Each worker writes only its own element; the caller may inspect the array
+    // after the join, including when a callback throws. No output is written
+    // if enqueue fails. Storage must remain alive through this call.
     void RunCoordinated(size_t count,
                         const std::function<void(size_t)>& task,
-                        const std::function<void()>& coordinator);
+                        const std::function<void()>& coordinator,
+                        uint64_t* queue_wait_ns = nullptr);
 
     size_t thread_count() const noexcept { return thread_count_; }
 
@@ -63,6 +71,8 @@ private:
         std::condition_variable completed;
         size_t remaining = 0;
         std::exception_ptr first_error;
+        std::chrono::steady_clock::time_point enqueued_at;
+        uint64_t* queue_wait_ns = nullptr;
     };
 
     struct Task {

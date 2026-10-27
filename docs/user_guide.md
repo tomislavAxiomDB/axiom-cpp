@@ -75,21 +75,22 @@ database effects; `DB::Write` validates it and publishes it. Use family handles 
 cross-family batches so that ownership can be checked. Operation order inside a
 batch matters when multiple operations touch the same key.
 
-The current atomic-batch and transaction implementations require WAL to be
-disabled. WAL-enabled batch/transaction requests are rejected before effects;
-they are not silently downgraded. `WriteOptions::sync = true` also returns
-`NotSupported` before effects. Single point operations retain the existing
-WAL-enabled path, but the full recovery and synchronous-durability qualification
-is deferred. Preserve the chosen application's durability requirements when
-selecting a supported workflow.
+WAL is enabled by default. Point operations, atomic batches, range deletes and
+transactions support it. `WriteOptions::sync = true` waits for the write's WAL
+prefix and any rotated predecessors to become durable before returning success.
+With `sync = false`, publication precedes durability; a crash can lose recent
+writes. The periodic barrier interval is a scheduling target, not a guaranteed
+loss-window bound. Requesting sync with WAL disabled returns `InvalidArgument`.
+See [the WAL contract](wal_design.md) for framing, recovery and error semantics.
 
 With WAL disabled, acknowledged data can still reside only in memory. `Flush()`
 publishes the current memtable data, and graceful `Close()` flushes accepted data
 and joins admitted background work. Unfinished disk compactions may stop with
 their durable recovery inputs preserved. Neither operation substitutes for the
-deferred crash/power-loss qualification. Inspect the returned Close status;
-storage failure must not be treated as successful durability. The representative
-semantic benchmarks explicitly use WAL-off mode for both engines.
+full power-loss qualification. Process-crash and injected-I/O tests cover the
+WAL-backed path separately. Inspect the returned Close status; storage failure
+must not be treated as successful durability. Benchmark reports must state the
+durability mode of every engine; WAL-off and synchronous results are separate.
 
 `WriteOptions::no_slowdown` returns `Busy` before installation/logging when write
 admission would wait. It is not an execution deadline. Lock timeouts govern

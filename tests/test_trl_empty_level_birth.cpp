@@ -23,8 +23,10 @@
 //     migration completes and adopts the independent birth, and route
 //     conservation holds on the migrated level.
 #include "trl_map.h"
+#include "handle_table.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -56,7 +58,19 @@ int main() {
     constexpr uint16_t kL0Value = 3;
     constexpr uint32_t kL0 = 0;
     constexpr uint32_t kBottomLevel = 1;
-    constexpr size_t kRoutes = 20000;
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+    constexpr uint64_t kHandleBytes = 0;
+#else
+    constexpr uint64_t kHandleBytes = sizeof(HandleEntry);
+#endif
+    // Cross the q14 capacity-preparation threshold by one route to require
+    // exactly the q14->q15 migration exercised below. That threshold is the
+    // dense cost of the added Chunk, lock and live handle per nominal chunk,
+    // expressed in bits saved by widening. Derive it independently from the
+    // actual object sizes rather than accepting an already-ready capacity.
+    constexpr size_t kRoutes =
+        ((uint64_t{1} << 14) / axiom::kTrlSlotsPerChunk) *
+            (sizeof(axiom::Chunk) + sizeof(std::atomic<uint8_t>) + kHandleBytes) * 8u + 1u;
 
     // L0-like recycled generation slot physically before the bottom level,
     // both at K = 20.

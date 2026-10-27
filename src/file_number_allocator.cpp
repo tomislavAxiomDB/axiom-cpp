@@ -13,6 +13,11 @@
 namespace axiom {
 namespace {
 constexpr std::array<uint8_t, 8> kMagic{'A', 'X', 'F', 'N', 'U', 'M', '0', '1'};
+// Version 2 also commits the database's checksummed-page capability. Every
+// new run reserves a file number before creating output. Reusing that durable
+// barrier avoids another control file/fsync, and pre-checksum binaries reject
+// the new magic before routing recovery or orphan cleanup can mutate the DB.
+constexpr std::array<uint8_t, 8> kChecksummedMagic{'A', 'X', 'F', 'N', 'U', 'M', '0', '2'};
 constexpr size_t kBytes = 24;
 void Put64(uint8_t* out, uint64_t value) {
     for (size_t i = 0; i < 8; ++i) out[i] = static_cast<uint8_t>(value >> (8 * i));
@@ -60,7 +65,8 @@ FileNumberAllocator::FileNumberAllocator(std::string directory, uint64_t recover
     if (storage::close(fd) != 0 && !error) error = SystemError();
     if (error) throw std::system_error(error, path);
     const uint64_t reserved = Get64(bytes.data() + 8);
-    if (!std::equal(kMagic.begin(), kMagic.end(), bytes.begin()) ||
+    if ((!std::equal(kMagic.begin(), kMagic.end(), bytes.begin()) &&
+         !std::equal(kChecksummedMagic.begin(), kChecksummedMagic.end(), bytes.begin())) ||
         Get64(bytes.data() + 16) != XXH3_64bits(bytes.data(), 16) ||
         reserved < recovered_minimum || reserved == 0)
         throw std::system_error(Corruption(), path);
@@ -71,7 +77,7 @@ FileNumberAllocator::FileNumberAllocator(std::string directory, uint64_t recover
 
 std::error_code FileNumberAllocator::Reserve(uint64_t next_before) {
     std::array<uint8_t, kBytes> bytes{};
-    std::copy(kMagic.begin(), kMagic.end(), bytes.begin());
+    std::copy(kChecksummedMagic.begin(), kChecksummedMagic.end(), bytes.begin());
     Put64(bytes.data() + 8, next_before);
     Put64(bytes.data() + 16, XXH3_64bits(bytes.data(), 16));
     const std::string path = directory_ + '/' + kStateFile;

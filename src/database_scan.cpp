@@ -188,10 +188,12 @@ struct RunCursor {
     bool rewind_group = true;
     size_t fence_limit = 0;      // exclusive: pages where a record may begin
     size_t readable_limit = 0;   // exclusive: pages a record may continue into
+    size_t page_end = kPageBytes;
     size_t offset = kPageBytes;  // parse offset; >= kPageBytes loads a page
     uint32_t page_records = 0;   // records decoded on the current entry page
     bool exhausted = false;
     bool failed = false;
+    bool corrupt = false;
     bool entry_page_published = false;
     const char* failure = nullptr;
     MemSpan key{};
@@ -333,7 +335,7 @@ bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
     ++c.pages_decoded;
     ++c.next_page;
     const uint16_t start = RecordPageOffset(c.page, c.metadata->record_format);
-    if (start < 2 || start >= kPageBytes) {
+    if (start < 2 || start >= c.page_end) {
         c.Fail("entry-page-header");
         return false;
     }
@@ -369,7 +371,7 @@ template <class Reader, class Integer>
 bool ReadVarint(RunCursor& c, Reader& read, Integer& out) {
     Integer v = 0;
     for (size_t i = 0; i < (sizeof(Integer) * 8 + 6) / 7; ++i) {
-        if (c.offset >= kPageBytes && !LoadContinuationPage(c, read)) return false;
+        if (c.offset >= c.page_end && !LoadContinuationPage(c, read)) return false;
         const uint8_t b = c.page[c.offset++];
         if (v > (std::numeric_limits<Integer>::max() >> 7)) break;
         v = (v << 7) | (b & 127);
@@ -385,7 +387,7 @@ bool ReadVarint(RunCursor& c, Reader& read, Integer& out) {
 template <class Reader>
 bool ReadBytes(RunCursor& c, Reader& read, uint32_t n, RunCursor::FieldRef& f) {
     f.len = n;
-    if (c.offset + n <= kPageBytes) {
+    if (c.offset + n <= c.page_end) {
         f.page_ptr = c.page + c.offset;
         f.in_scratch = false;
         f.present = true;
@@ -401,9 +403,9 @@ bool ReadBytes(RunCursor& c, Reader& read, uint32_t n, RunCursor::FieldRef& f) {
     f.present = true;
     uint32_t done = 0;
     while (done < n) {
-        if (c.offset >= kPageBytes && !LoadContinuationPage(c, read)) return false;
+        if (c.offset >= c.page_end && !LoadContinuationPage(c, read)) return false;
         const uint32_t take = static_cast<uint32_t>(
-            std::min<size_t>(n - done, kPageBytes - c.offset));
+            std::min<size_t>(n - done, c.page_end - c.offset));
         c.scratch.insert(c.scratch.end(), c.page + c.offset,
                          c.page + c.offset + take);
         c.offset += take;
@@ -415,16 +417,16 @@ bool ReadBytes(RunCursor& c, Reader& read, uint32_t n, RunCursor::FieldRef& f) {
 // Advances to the next record. false when exhausted or failed.
 template <class Reader>
 bool SkipValue(RunCursor& c, Reader& read, uint32_t n) {
-    if (n <= kPageBytes - c.offset) { c.offset += n; return true; }
+    if (n <= c.page_end - c.offset) { c.offset += n; return true; }
     c.PreserveInPageFields();
-    const size_t remaining = n - (kPageBytes - c.offset);
-    const size_t last = c.next_page + (remaining - 1) / (kPageBytes - 2);
+    const size_t remaining = n - (c.page_end - c.offset);
+    const size_t last = c.next_page + RecordPageIndex(remaining - 1, c.metadata->page_format);
     if (last >= c.readable_limit || !EnsurePage(c, read, last)) {
         c.Fail("skip-value-eof"); return false;
     }
     ++c.pages_decoded;
     c.next_page = last + 1;
-    c.offset = 3 + (remaining - 1) % (kPageBytes - 2);
+    c.offset = 3 + RecordPagePosition(remaining - 1, c.metadata->page_format);
     c.entry_page_published = last < c.fence_limit &&
         (c.metadata->chunks.empty() || c.metadata->chunk_for_page(last) != nullptr);
     return true;
@@ -435,7 +437,7 @@ bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws, bool value = true
                 const Slice* point_key = nullptr, uint64_t read_before = UINT64_MAX) {
     for (;;) {
         if (c.exhausted) return false;
-        if (c.offset >= kPageBytes && !LoadEntryPage(c, read, ws)) return false;
+        if (c.offset >= c.page_end && !LoadEntryPage(c, read, ws)) return false;
         c.record_page = c.cur_page;
         c.record_offset = static_cast<uint16_t>(c.offset);
         c.scratch.clear();
@@ -445,7 +447,7 @@ bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws, bool value = true
         if (!ReadVarint(c, read, internal_key_len)) return false;
         if (internal_key_len == 0) {
             // Padding sentinel: no further record begins on this page.
-            c.offset = kPageBytes;
+            c.offset = c.page_end;
             continue;
         }
         const uint64_t key_len = internal_key_len -
@@ -469,7 +471,7 @@ bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws, bool value = true
             const auto k = c.Resolve(c.key_ref);
             const int cmp = Slice(k.data, k.len).compare(*point_key);
             if (cmp > 0 || (cmp != 0 && (c.cur_page != c.record_page ||
-                                       value_len >= kPageBytes - c.offset))) {
+                                       value_len >= c.page_end - c.offset))) {
                 c.exhausted = true;
                 return false;
             }
@@ -480,7 +482,7 @@ bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws, bool value = true
         c.key = c.Resolve(c.key_ref);
         c.value = c.Resolve(c.value_ref);
         ++c.page_records;
-        if (!c.entry_page_published) c.offset = kPageBytes;
+        if (!c.entry_page_published) c.offset = c.page_end;
         return true;
     }
 }
@@ -517,9 +519,9 @@ bool AdvanceReverseRun(RunCursor& c, Reader& read, ScanWorkspace& ws,
             // record starts we decode here, just as the forward path does.
             ++c.pages_decoded;
             const auto offset = RecordPageOffset(c.page, md.record_format);
-            if (offset < 2 || offset >= kPageBytes) { c.Fail("reverse-page-header"); return false; }
+            if (offset < 2 || offset >= c.page_end) { c.Fail("reverse-page-header"); return false; }
             c.offset = offset;
-            while (c.cur_page == page && c.offset < kPageBytes && c.page[c.offset] != 0) {
+            while (c.cur_page == page && c.offset < c.page_end && c.page[c.offset] != 0) {
                 if (!AdvanceRun(c, read, ws, false)) return false;
                 if (c.record_page != page) break;
                 c.reverse_offsets.push_back(c.record_offset);
@@ -530,7 +532,7 @@ bool AdvanceReverseRun(RunCursor& c, Reader& read, ScanWorkspace& ws,
                                          c.reverse_before);
         if (it == c.reverse_offsets.begin()) {
             c.reverse_page = md.previous_valid_page(page);
-            c.reverse_before = kPageBytes;
+            c.reverse_before = c.page_end;
             continue;
         }
         if (!PositionRun(c, read, page, *(it - 1)) || !AdvanceRun(c, read, ws, false)) return false;
@@ -787,6 +789,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             md.get_page_offset_in_sstable(r.first_page) * kPageBytes);
         reqs[i].result = -1;
         r.result = -1;
+        r.corrupt = false;
         // Page cache: serve the leading resident pages of the group from
         // memory and read only the missing suffix. A group's page count varies
         // with the scan length (uniform 1..100), so the same hot start key asks
@@ -954,19 +957,26 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             // Populate the cache with pages the device just returned (full
             // cache hits set fd = -1 and are skipped here; a partial hit
             // inserts only the suffix that was read).
-            if (page_cache_ && issued && r.result > 0) {
+            if (issued && r.result > 0) {
                 const BucketMetadata& md = *r.metadata;
                 const uint64_t off0 =
                     md.get_page_offset_in_sstable(r.first_page) + prefix[i];
                 const size_t got = static_cast<size_t>(r.result) / kPageBytes;
-                for (size_t p = 0; p < got; ++p) {
+                r.corrupt = static_cast<size_t>(r.result) % kPageBytes != 0;
+                for (size_t p = 0; p < got && !r.corrupt; ++p) {
+                    const uint8_t* page = r.buf + (prefix[i] + p) * kPageBytes;
+                    if (!VerifyRecordPage(page, md.page_format)) {
+                        r.corrupt = true;
+                        break;
+                    }
                     const PageCache::Key k{md.fd_cache_incarnation, pins[i].key.sstable_id, off0 + p};
-                    page_cache_->Insert(k, r.buf + (prefix[i] + p) * kPageBytes);
+                    if (page_cache_) page_cache_->Insert(k, page);
                 }
             }
             // A cached prefix is valid data whether or not the suffix read
             // succeeded: report prefix + suffix pages.
-            if (prefix[i] > 0) {
+            if (r.corrupt) r.result = -1;
+            if (prefix[i] > 0 && !r.corrupt) {
                 const ssize_t suffix = r.result > 0 ? r.result : 0;
                 r.result = static_cast<ssize_t>(prefix[i] * kPageBytes) + suffix;
             }
@@ -1310,6 +1320,7 @@ bool Database::ScanSession::IssueWave(RunCursor* primary, size_t first) {
         RunCursor& c = runs[wave_targets[k].first];
         const int target = wave_targets[k].second;
         const ScanPageRead& r = wave[k];
+        if (r.corrupt) { c.corrupt = true; c.Fail("page-checksum"); }
         const size_t got = r.result > 0
             ? static_cast<size_t>(r.result) / kPageBytes : 0;
         if (got == 0) {
@@ -1554,6 +1565,7 @@ void Database::ScanSession::InitialWave(bool overlap_memory) {
     for (size_t k = 0; k < wave.size(); ++k) {
         RunCursor& c = runs[wave_targets[k].first];
         const ScanPageRead& r = wave[k];
+        if (r.corrupt) { c.corrupt = true; c.Fail("page-checksum"); }
         const size_t got = r.result > 0
             ? static_cast<size_t>(r.result) / kPageBytes : 0;
         if (got == 0) { c.Fail("first-wave-read"); continue; }
@@ -1663,6 +1675,7 @@ bool Database::ScanSession::Open(std::error_code& error) {
                                                           md->published_max_seq) >= read_before) continue;
             RunCursor c;
             c.metadata = md;
+            c.page_end = RecordPageEnd(md->page_format);
             c.bucket = bucket;
             if (defer_covered && !reverse) {
                 const auto redirect = bucket_route_range_redirects_.find(bucket);
@@ -2016,7 +2029,10 @@ bool Database::ScanSession::Finish(std::error_code& error) {
                   << " stage=" << (bad && bad->failure ? bad->failure : "?")
                   << " next_page=" << (bad ? bad->next_page : 0) << '\n';
         db_.scan_stat_errors_.fetch_add(1, std::memory_order_relaxed);
-        error = std::make_error_code(std::errc::io_error);
+        const bool corrupt = std::any_of(runs.begin(), runs.end(),
+            [](const RunCursor& c) { return c.corrupt; });
+        error = std::make_error_code(corrupt ? std::errc::illegal_byte_sequence : std::errc::io_error);
+        if (corrupt) out.Clear();
         return false;
     }
     db_.scan_stat_completed_runs_.fetch_add(consulted - reported_consulted, std::memory_order_relaxed);
@@ -2620,6 +2636,7 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                     auto& cursor = cursors[i];
                     cursor = RunCursor{};
                     cursor.metadata = std::move(md);
+                    cursor.page_end = RecordPageEnd(cursor.metadata->page_format);
                     cursor.recency = cursor.metadata->published_max_seq;
                     cursor.fence_limit = cursor.metadata->fence_pages();
                     cursor.readable_limit = cursor.metadata->num_pages();
@@ -2667,6 +2684,7 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                 auto& cursor = cursors[page.key];
                 const auto& read = reads[request[p]];
                 if (read.result != static_cast<ssize_t>(kPageBytes)) {
+                    cursor.corrupt = read.corrupt;
                     cursor.Fail("MultiGet first wave"); continue;
                 }
                 if (read.buf != cursor.slab[0]) std::memcpy(cursor.slab[0], read.buf, kPageBytes);
@@ -2680,6 +2698,7 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                 read.pages = 1; read.buf = cursor.slab[slab];
                 ReadScanPages(&read, 1);
                 if (read.result != static_cast<ssize_t>(kPageBytes)) {
+                    cursor.corrupt = read.corrupt;
                     cursor.Fail("MultiGet continuation"); return false;
                 }
                 cursor.slab_first[slab] = page; cursor.slab_pages[slab] = 1;
@@ -2703,9 +2722,11 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                         }
                     }
                     if (!following && (cursor.cur_page != cursor.record_page ||
-                        cursor.offset == kPageBytes || cursor.page[cursor.offset] == 0)) break;
+                        cursor.offset == cursor.page_end || cursor.page[cursor.offset] == 0)) break;
                 }
-                if (cursor.failed) statuses[key.output] = Status::IOError("MultiGet leased page read failed");
+                if (cursor.failed) statuses[key.output] = cursor.corrupt
+                    ? Status::Corruption("MultiGet page checksum mismatch")
+                    : Status::IOError("MultiGet leased page read failed");
             }
         }
         for (size_t i = 0; i < n; ++i) {

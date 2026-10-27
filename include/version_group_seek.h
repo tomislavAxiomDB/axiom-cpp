@@ -13,15 +13,16 @@ namespace axiom {
 template <typename Read>
 bool RewindVersionGroup(const BucketMetadata& metadata, const uint8_t* key,
                         size_t key_size, size_t& candidate, Read&& read) {
+    const size_t page_end = RecordPageEnd(metadata.page_format);
     const uint8_t* page = read(candidate, true);
     if (!page) return false;
     for (;;) {
         size_t offset = RecordPageOffset(page, metadata.record_format);
-        if (offset < 2 || offset >= kRecordPageBytes) return false;
+        if (offset < 2 || offset >= page_end) return false;
         if (!RecordPageContinuesGroup(page, metadata.record_format)) return true;
         size_t loaded = candidate;
         const auto byte = [&](uint8_t& value) {
-            if (offset == kRecordPageBytes) {
+            if (offset == page_end) {
                 if (++loaded >= metadata.readable_page_limit(candidate)) return false;
                 page = read(loaded, false);
                 if (!page) return false;

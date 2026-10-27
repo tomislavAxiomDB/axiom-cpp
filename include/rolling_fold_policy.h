@@ -3,6 +3,38 @@
 #include <cstdint>
 
 namespace axiom {
+// Compare a resident with the sizes currently produced upstream, not with a
+// target inferred from an older run farther down the tree. For N same-tier
+// inputs containing I pages, s=I/N and a normal K-input output has S=K*s.
+// Compare ratios: include R only when it is closer to s than S on a
+// logarithmic size scale, R < sqrt(s*S), or R^2*N^2 < I^2*K. The geometric
+// boundary follows the actual upstream sizes and existing fanout, without
+// another size threshold. Ties remain separate.
+inline constexpr bool ShouldGrowResidentByIncomingSize(
+    uint64_t incoming_pages, uint32_t incoming_runs, uint32_t source_fanout,
+    uint64_t resident_pages) {
+    if (incoming_pages == 0 || resident_pages == 0 || source_fanout < 2 ||
+        incoming_runs == 0 || incoming_runs > source_fanout)
+        return false;
+    // Squared uint64 pages times squared uint32 run counts require 192 bits.
+    // Keep the exact upper 128 and lower 64 bits; no floating-point rounding
+    // or overflowing intermediate may move a boundary or admit extra work.
+    struct Product { unsigned __int128 upper; uint64_t lower; };
+    const auto scaled_square = [](uint64_t pages, uint64_t factor) constexpr {
+        const unsigned __int128 square =
+            static_cast<unsigned __int128>(pages) * pages;
+        const unsigned __int128 low =
+            static_cast<unsigned __int128>(static_cast<uint64_t>(square)) * factor;
+        const unsigned __int128 high = (square >> 64) * factor + (low >> 64);
+        return Product{high, static_cast<uint64_t>(low)};
+    };
+    const auto resident = scaled_square(resident_pages,
+        static_cast<uint64_t>(incoming_runs) * incoming_runs);
+    const auto incoming = scaled_square(incoming_pages, source_fanout);
+    return resident.upper < incoming.upper ||
+        (resident.upper == incoming.upper && resident.lower < incoming.lower);
+}
+
 // Payload work, not sparse virtual SST extents or nominal level capacity.
 // Division avoids overflow at the uint64 boundary. Tiny feeders cannot
 // repeatedly rewrite a large resident; a fold grows it by >=5x before dedup.

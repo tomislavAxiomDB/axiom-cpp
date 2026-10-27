@@ -26,6 +26,10 @@
 namespace axiom {
 struct RollingSizingTestPeer {
     static inline std::shared_ptr<const BucketMetadata> pinned_image;
+    static void IndependentSizedResident(Database& db) {
+        if (db.CanGrowYoungPreterminal(1))
+            throw std::runtime_error("normally sized resident was selected for mandatory growth");
+    }
     static void BottomSiblingPlan(Database& db, bool scan_driven) {
         if (!db.CanGrowYoungResident(2, false) || !db.CanGrowYoungResident(2, true))
             throw std::runtime_error("small bottom sibling has no growth path");
@@ -37,6 +41,24 @@ struct RollingSizingTestPeer {
                     return p.source_tier == 2 && p.grow_resident;
                 })) throw std::runtime_error("scan plan excluded small bottom sibling");
         }
+    }
+    static void FullDestinationOverridesFreeSlotSizing(Database& db) {
+        const auto source = db.bucket_id_allocator_->GetCompleteRunsInTier(2);
+        const auto residents = db.bucket_id_allocator_->GetCompleteRunsInTier(3);
+        if (residents.size() != 2 || source.empty())
+            throw std::runtime_error("small sibling case is not a full destination");
+        uint64_t incoming = 0, young = 0;
+        {
+            std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            for (const auto& run : source)
+                incoming += db.bucket_metadata_.at(run.id)->data_pages();
+            young = db.bucket_metadata_.at(residents.back().id)->data_pages();
+        }
+        if (ShouldGrowResidentByIncomingSize(incoming, source.size(),
+                db.RunsPerMergeForTier(2), young))
+            throw std::runtime_error("small sibling case accidentally meets free-slot sizing");
+        if (!db.CanGrowYoungResident(2, false) || db.TierWantsMerge(3, 4))
+            throw std::runtime_error("free-slot sizing vetoed the cheaper full-destination replacement");
     }
     static void HoldReference(Database& db, bool held) {
         std::lock_guard<std::mutex> lock(db.compacting_mutex_);
@@ -83,10 +105,12 @@ struct RollingSizingTestPeer {
                 return p.source_tier == 2 && !p.grow_resident;
             })) throw std::runtime_error("hypothetical upstream growth blocked runnable coalescing");
     }
-    static void Inspect(Database& db, bool) {
+    static void Inspect(Database& db, bool scan_driven) {
         // Required preterminal work is due by count (no mass hold); young
         // growth of the preterminal is still preferred by the scheduler.
-        if (!db.CanGrowYoungPreterminal(1) || db.TierWantsMerge(3))
+        if (!db.CanGrowYoungResident(1, scan_driven))
+            throw std::runtime_error("resident growth missing for the tested demand");
+        if (db.TierWantsMerge(3))
             throw std::runtime_error("bottom merge due without a full bottom");
         for (const auto& plan : db.SnapshotScanFoldTopology(4))
             // In-place siblings do not promote into the protected bottom.
@@ -100,7 +124,7 @@ struct RollingSizingTestPeer {
     // "cannot grow": measured in every 5B run, the 562 GB bottom rewrite began
     // inside exactly this window of an unrelated feeder-resident fold.
     // The settled check still decides on settled tiers only.
-    static void RetireWindowHolds(Database& db, bool full) {
+    static void RetireWindowHolds(Database& db, bool full, bool scan_driven) {
         const auto feeder = db.bucket_id_allocator_->GetCompleteRunsInTier(1);
         if (feeder.empty()) throw std::runtime_error("held fixture has no feeder run");
         const uint32_t id = feeder.front().id;
@@ -112,7 +136,7 @@ struct RollingSizingTestPeer {
         db.bucket_id_allocator_->NotifyCompactedRunComplete(id);
         if (wants_bottom || wants_preterminal)
             throw std::runtime_error("retiring feeder run lifted the bottom hold");
-        if (!db.CanGrowYoungPreterminal(1) || db.TierWantsMerge(3))
+        if (!db.CanGrowYoungResident(1, scan_driven) || db.TierWantsMerge(3))
             throw std::runtime_error("retirement window did not restore the held state");
     }
     static void PinAndInspect(Database& db, uint16_t id) {
@@ -312,11 +336,39 @@ template<class F> bool Until(F f) {
         std::this_thread::sleep_for(1ms);
     }
 }
+// Two incoming full merges each have approximately the same payload as an
+// existing destination run. They must use the two free slots, even though
+// the deeper reference would prescribe much larger destination runs.
+void IndependentSizedResident(const fs::path& dir, size_t resident_records = 4096) {
+    std::cerr << "independent resident case: " << dir.filename() << '\n';
+    Model model;
+    for (unsigned round = 0; round != 2; ++round) {
+        Add(dir, model, 2, 8, round, resident_records, 512);
+        const auto residents = Bottom(dir, 12, 4);
+        const auto bottom = Bottom(dir);
+        axiom::Database db(Config(dir));
+        axiom::RollingSizingTestPeer::IndependentSizedResident(db);
+        Trigger(db, model, round);
+        Require(Until([&] {
+            Check(db, model);
+            return db.GetBucketIdAllocator()->GetCompleteRunsInTier(2).size() == 3 + round &&
+                db.CompactionQuiescent();
+        }), "independent normal-sized output did not make progress");
+        Unchanged(residents); Unchanged(bottom);
+        Require(db.GetBucketIdAllocator()->NumTiers() == 4, "normal peers changed depth");
+        Check(db, model, true); db.Shutdown();
+        axiom::Database reopened(Config(dir));
+        Check(reopened, model, true); reopened.Shutdown();
+    }
+}
 void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch = 0,
          bool upper = false, bool stable_upper = false, bool singleton = false) {
     std::cerr << "rolling sizing case: " << dir.filename() << '\n';
     Model model;
-    for (unsigned round = 0; round < (optional ? 1u : 4u); ++round) {
+    // Once a small resident reaches normal incoming size, later writes must
+    // create independent peers. IndependentSizedResident covers that next
+    // stage; repeated forced growth is no longer the required write policy.
+    for (unsigned round = 0; round < 1; ++round) {
         Add(dir,model,residents,singleton ? 1 : scan_batch ? scan_batch : (optional ? 2 : 8),round,
             scan_batch ? 8192 : 512, scan_batch ? 64 : 512, upper, stable_upper,
             upper && stable_upper ? 8192 : 0);
@@ -326,8 +378,8 @@ void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch
         axiom::Database db(Config(dir, optional));
         if (upper) axiom::RollingSizingTestPeer::UpperPlan(db);
         else {
-            axiom::RollingSizingTestPeer::Inspect(db,residents == 4);
-            axiom::RollingSizingTestPeer::RetireWindowHolds(db,residents == 4);
+            axiom::RollingSizingTestPeer::Inspect(db,optional);
+            axiom::RollingSizingTestPeer::RetireWindowHolds(db,residents == 4,optional);
         }
         if (scan_batch) axiom::RollingSizingTestPeer::SubfractionFeeder(db, scan_batch);
         const auto old = db.GetBucketIdAllocator()->GetCompleteRunsInTier(2).back().id;
@@ -457,6 +509,7 @@ void SmallBottomEligibility(const fs::path& dir) {
     Model model; Add(dir,model,3,0,0,512,512,false,false,0,true,4096);
     axiom::Database db(Config(dir));
     axiom::RollingSizingTestPeer::BottomSiblingPlan(db,false);
+    axiom::RollingSizingTestPeer::FullDestinationOverridesFreeSlotSizing(db);
     Check(db,model,true); db.Shutdown();
 }
 void SmallBottomSibling(const fs::path& dir, bool optional, bool full_source = false) {
@@ -671,7 +724,8 @@ int main(int argc, char** argv) {
         const bool count_only = argc == 2 && std::string(argv[1]) == "--count-progress";
         const bool bottom_only = argc == 2 && std::string(argv[1]) == "--bottom-sibling";
         const bool bottom_crash = argc == 2 && std::string(argv[1]) == "--bottom-sibling-crash";
-        Require(argc == 1 || crash_only || poll_only || count_only || bottom_only || bottom_crash,
+        const bool size_distance = argc == 2 && std::string(argv[1]) == "--size-distance";
+        Require(argc == 1 || crash_only || poll_only || count_only || bottom_only || bottom_crash || size_distance,
                 "unknown test case group");
         // Quiescence is a snapshot, not a monotonic event: another legal job
         // may start after success. A poller must return its successful sample,
@@ -684,6 +738,16 @@ int main(int argc, char** argv) {
         setenv("AXIOM_EXACT_COHORT_CARRY","1",1); setenv("AXIOM_FUSE_UPPER_COHORTS","1",1);
         std::string pattern = (fs::temp_directory_path()/"axiom-sizing-XXXXXX").string();
         Require(mkdtemp(pattern.data()) != nullptr, "mkdtemp"); const fs::path root(pattern);
+        if (size_distance) {
+            IndependentSizedResident(root/"normal-peers");
+            // An output only twice the resident's size is already closer
+            // by ratio than one upstream run. The old arithmetic rule
+            // rewrites this resident even though an independent slot exists.
+            IndependentSizedResident(root/"half-sized-peers",2048);
+            fs::remove_all(root);
+            std::cout << "normal-sized peers, independent progress and reopen PASS\n";
+            return 0;
+        }
         if (bottom_only || bottom_crash) {
             if (bottom_only) {
                 SmallBottomEligibility(root/"bottom-eligibility");

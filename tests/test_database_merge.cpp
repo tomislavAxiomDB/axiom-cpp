@@ -1,3 +1,4 @@
+#include "support/feature_wal_mode.h"
 #include "axiom/db.h"
 #include <algorithm>
 #include <atomic>
@@ -34,7 +35,7 @@ private:
 };
 axiom::Options Fixture(const std::shared_ptr<const axiom::MergeOperator>& operation) {
     // Existing bounded column-family correctness fixture; never a benchmark profile.
-    axiom::Options o; o.disable_wal = true; o.memory_budget_bytes = 8u << 20;
+    axiom::Options o; o.disable_wal = !axiom::test::feature_wal_enabled; o.memory_budget_bytes = 8u << 20;
     o.memtable_shards = 2; o.adaptive_memtable_shards = false; o.memtable_bytes = 256u << 10;
     o.flush_threads = 2; o.compaction_threads = 2; o.k_l0 = 2; o.k_general = 2; o.routing_bits = 12;
     if (operation) o.merge_operators.emplace("default", operation);
@@ -198,7 +199,8 @@ void Transactions(const std::string& path) {
     Ok(db->Close());
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    axiom::test::ParseFeatureWalMode(argc, argv);
     const auto root = std::filesystem::temp_directory_path() / ("axiom-merge-" + std::to_string(getpid()));
     try {
         ModelAndReopen((root / "model").string()); FailuresAndConcurrency((root / "concurrent").string());

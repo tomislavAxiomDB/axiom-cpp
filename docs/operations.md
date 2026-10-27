@@ -130,15 +130,22 @@ storage error. It does not cancel another database sharing the I/O workers.
 Repeated Close retains that error; subsequent operations are rejected. This is
 terminal failure handling, not a universal I/O deadline. General production
 background-error/resume handling, `CancelAllBackgroundWork`, `Resume` and WAL's
-own error hardening remain unfinished.
+remaining error hardening remain unfinished. WAL write/sync failures are sticky
+and cannot produce a successful synchronous acknowledgement.
 
 Failed close preserves unpublished WAL records. Recovery validates retained logs
 against a durable, checksummed flush-coverage boundary before deleting any of
-them. Covered records can be retired; uncovered or truncated logs cause Open to
-return `NotSupported` without changing the logs, including when WAL is disabled
-for the new Open. General WAL entry replay remains deferred. Preserve the logs
-and diagnose the original error rather than treating refusal as successful
-recovery.
+them. Complete version-3 frames above that boundary are replayed with their
+original sequence identities, including when WAL is disabled for the new Open.
+Recovery flushes the replayed data and persists coverage before retiring its
+logs. An uncovered legacy log still returns `NotSupported`.
+
+Only the newest numerically numbered WAL may have its damaged terminal suffix
+truncated. Recovery validates every log and other startup metadata first, then
+syncs the truncation before replay. A later recognizable frame, damage in an
+older WAL, a corrupt file header, or invalid checksummed operations returns
+`Corruption`; failed validation does not truncate or retire any log. Preserve
+those files for diagnosis. There is no skip-corrupted-records recovery mode.
 
 Plan transient free space for overlapping input/output files and reader pins.
 Steady database size alone does not bound compaction peak usage. In a shared

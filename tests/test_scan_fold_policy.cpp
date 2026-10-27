@@ -529,6 +529,57 @@ void RollingOversizedOptionalPricesResident() {
 }
 
 void RollingRelativeSizing() {
+    using axiom::ShouldGrowResidentByIncomingSize;
+    // Measured A regression: seven source runs contain 9,678,055 pages;
+    // their full eight-run output already matches the 11,060,416-page
+    // resident. A larger next-tier reference must not force its rewrite.
+    Require(!ShouldGrowResidentByIncomingSize(9678055, 7, 8, 11060416),
+            "normal-sized resident rewritten to satisfy a deeper size target");
+    Require(ShouldGrowResidentByIncomingSize(800, 8, 8, 100) &&
+            !ShouldGrowResidentByIncomingSize(800, 8, 8, 400) &&
+            !ShouldGrowResidentByIncomingSize(800, 8, 8, 800),
+            "upstream-sized resident and half-sized output were not distinguished");
+    Require(ShouldGrowResidentByIncomingSize(700, 7, 8, 282) &&
+            !ShouldGrowResidentByIncomingSize(700, 7, 8, 283) &&
+            ShouldGrowResidentByIncomingSize(300, 3, 4, 199) &&
+            !ShouldGrowResidentByIncomingSize(300, 3, 4, 200) &&
+            !ShouldGrowResidentByIncomingSize(300, 3, 4, 201),
+            "strict geometric boundary or partial-batch projection is wrong");
+    // Actual v23 load decisions: two modest size differences must stay
+    // separate; the much smaller residents remain eligible for growth.
+    Require(!ShouldGrowResidentByIncomingSize(1212444, 7, 8, 701973) &&
+            !ShouldGrowResidentByIncomingSize(9763199, 7, 8, 5636657) &&
+            ShouldGrowResidentByIncomingSize(6062207, 4, 4, 1423322) &&
+            ShouldGrowResidentByIncomingSize(48580649, 4, 4, 13015998),
+            "measured resident rewrites do not follow their size scales");
+    Require(ShouldGrowResidentByIncomingSize(UINT64_MAX, 8, 8, UINT64_MAX / 4) &&
+            !ShouldGrowResidentByIncomingSize(UINT64_MAX, 8, 8, UINT64_MAX / 2) &&
+            !ShouldGrowResidentByIncomingSize(UINT64_MAX, 8, 8, UINT64_MAX) &&
+            !ShouldGrowResidentByIncomingSize(UINT64_MAX, UINT32_MAX, UINT32_MAX, UINT64_MAX),
+            "incoming size comparison overflows");
+    // UINT64_MAX is divisible by 65535. K=65535^2 and N=K put this
+    // full-width resident exactly on the boundary, beyond 128-bit products.
+    constexpr uint32_t large_fanout = uint32_t{65535} * 65535;
+    constexpr uint64_t large_midpoint = UINT64_MAX / 65535;
+    Require(ShouldGrowResidentByIncomingSize(UINT64_MAX, large_fanout,
+                large_fanout, large_midpoint - 1) &&
+            !ShouldGrowResidentByIncomingSize(UINT64_MAX, large_fanout,
+                large_fanout, large_midpoint) &&
+            !ShouldGrowResidentByIncomingSize(UINT64_MAX, large_fanout,
+                large_fanout, large_midpoint + 1),
+            "full-width geometric tie or adjacent comparison rounded");
+    for (uint32_t k = 2; k <= 8; ++k)
+        for (uint32_t n = 1; n <= k; ++n)
+            for (uint64_t i = 1; i <= 32; ++i)
+                for (uint64_t r = 1; r <= 32; ++r)
+                    Require(ShouldGrowResidentByIncomingSize(i, n, k, r) ==
+                            (r*r*n*n < i*i*k), "geometric comparison disagrees with bounded exact arithmetic");
+    Require(!ShouldGrowResidentByIncomingSize(0, 8, 8, 1) &&
+            !ShouldGrowResidentByIncomingSize(800, 0, 8, 100) &&
+            !ShouldGrowResidentByIncomingSize(800, 9, 8, 100) &&
+            !ShouldGrowResidentByIncomingSize(800, 1, 1, 100) &&
+            !ShouldGrowResidentByIncomingSize(800, 8, 8, 0),
+            "invalid source or resident gained a mandatory growth job");
     using axiom::ShouldGrowRollingPreterminal;
     // Observed record counts stand in for proportional payload pages here.
     Require(ShouldGrowRollingPreterminal(2743317264, 47760512, 8521679, 4, 4),

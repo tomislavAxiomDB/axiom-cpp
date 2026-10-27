@@ -175,7 +175,7 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
         uint64_t count = 0; bool deleted = false;
         if (!paths.empty()) {
             SortedRunReader reader;
-            if (!reader.Open(paths, staging + "/bucket-0.vpmeta", false, 0, false, nullptr, 0, {}, kTypedRecordFormat, 0, 0))
+            if (!reader.Open(paths, staging + "/bucket-0.vpmeta", false, 0, false, nullptr, 0, {}, kTypedRecordFormat, 0, 0, md.page_format, md.checksum_kind))
                 return Status::Corruption("cannot open external SST reader");
             std::vector<uint8_t> key, value, seek;
             std::string previous; bool have_previous = false;

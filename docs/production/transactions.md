@@ -2,9 +2,11 @@
 
 M6 builds on the public DB facade, shared snapshots, sequence-bearing reads and
 atomic WriteBatch publication. It does not change the established engine or
-benchmark configuration. Synchronous/WAL-backed commit remains the deferred
-recovery milestone and must reject before effects until that implementation
-exists.
+benchmark configuration. WAL-backed commits serialize the complete transaction
+as one checksummed frame. Synchronous commits release publication and key
+ownership before waiting for their durable WAL prefix. A failed durability
+barrier reports an error with an uncertain outcome, not a guaranteed rollback.
+See [the WAL contract](../wal_design.md) for recovery and qualification limits.
 
 Transactions retain one snapshot and private point writes. Commit validates
 each written/GetForUpdate key against its snapshot boundary; serializable mode

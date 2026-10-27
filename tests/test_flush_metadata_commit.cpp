@@ -114,9 +114,8 @@ void CheckCase(const std::filesystem::path& directory, CrashPoint point,
     const bool bitmap_committed = point == CrashPoint::AfterRename || point == CrashPoint::None;
     Require(std::filesystem::exists(directory / "bucket-0.vpmeta") == bitmap_committed,
             "legacy bitmap committed before the format image: " + directory.string());
-    if (typed)
-        Require(std::filesystem::exists(directory / "bucket-0.rmeta") == committed,
-                "typed recovery commit is missing or premature: " + directory.string());
+    Require(std::filesystem::exists(directory / "bucket-0.rmeta") == committed,
+                "checksummed recovery commit is missing or premature: " + directory.string());
     size_t sst_files = 0;
     for (const auto& entry : std::filesystem::directory_iterator(directory))
         sst_files += entry.path().extension() == ".sst";
@@ -244,13 +243,13 @@ int main(int argc, char** argv) {
             std::filesystem::remove_all(path, error);
         }
     } cleanup{directory};
-    if (typed) {
+    {
         CheckCase(directory / "before-format", CrashPoint::BeforeFormat, 95, false);
         CheckCase(directory / "after-format", CrashPoint::AfterFormat, 96, true);
     }
     CheckCase(directory / "separator-gap", CrashPoint::Separators, 91, false);
-    CheckCase(directory / "partial-bitmap", CrashPoint::PartialBitmap, 92, typed);
-    CheckCase(directory / "before-commit", CrashPoint::BeforeRename, 93, typed);
+    CheckCase(directory / "partial-bitmap", CrashPoint::PartialBitmap, 92, true);
+    CheckCase(directory / "before-commit", CrashPoint::BeforeRename, 93, true);
     CheckCase(directory / "after-commit", CrashPoint::AfterRename, 94, true);
     CheckCase(directory / "complete", CrashPoint::None, 0, true);
     std::cout << "flush metadata commit crash boundaries passed\n";

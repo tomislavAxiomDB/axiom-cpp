@@ -24,12 +24,17 @@ bool IsFramed(const std::string& path);
 
 struct Result {
     uint64_t first = UINT64_MAX, last = 0, frames = 0;
+    uint64_t file_bytes = 0, valid_bytes = 0;
     bool incomplete_tail = false;
 };
 // Bounded by the configured maximum write image, never an on-disk length alone.
-// All complete frames are checked before invoking the callback. A physically
-// incomplete final frame is ignored; checksum/encoding corruption is an error.
+// Each complete frame is checked before invoking its callback. A physically
+// incomplete final frame is ignored. Only recovery of the newest numbered WAL
+// may tolerate an integrity failure after its last valid frame; a later valid
+// frame header or checksummed semantic error still refuses recovery. Reading
+// never truncates: callers must validate ALL logs before repairing valid_bytes.
 Result Read(const std::string& path, size_t maximum_payload,
-            const std::function<void(uint64_t, const WriteBatch&)>& apply = {});
+            const std::function<void(uint64_t, const WriteBatch&)>& apply = {},
+            bool tolerate_corrupted_tail = false);
 
 } // namespace axiom::wal_frame

@@ -18,8 +18,10 @@ namespace axiom::detail {
 //
 // One producer owns each lane and calls ProducerFinished exactly once, also on
 // failure. Run has one caller and runs once. The coordinator outlives all calls;
-// borrowed hashes remain immutable until SubmitAndWait returns. In particular,
-// cancellation cannot release a span while its persistence callback uses it.
+// SubmitAndWait borrows hashes until it returns. SubmitFinal instead borrows
+// caller-owned hashes until Run returns/throws: the producer may finish while
+// persistence is pending, but the outer flush still owns the span. Neither
+// acceptance nor ProducerFinished means durable success; only Run does.
 class FlushWitnessCoordinator {
 public:
     using Persist = std::function<bool(const std::string&, const uint64_t*, size_t)>;
@@ -36,7 +38,7 @@ public:
             throw std::invalid_argument("invalid flush witness descriptor");
         std::unique_lock<std::mutex> lock(mutex_);
         Slot& slot = slots_[lane];
-        if (slot.finished || slot.occupied)
+        if (slot.finished || slot.occupied || slot.final_submitted)
             throw std::logic_error("flush witness lane already finished or occupied");
         if (aborted_) return false;
         // Assign the potentially allocating name before publishing the slot.
@@ -56,11 +58,35 @@ public:
         return success;
     }
 
+    // The last SST has drained and fsynced. Its hashes belong to the outer
+    // flush, not the worker, so retaining this one descriptor need not retain
+    // an executor worker. The caller must still call ProducerFinished, even if
+    // later cleanup fails, and must keep the span immutable until Run exits.
+    bool SubmitFinal(size_t lane, const std::string& segment_id,
+                     const uint64_t* hashes, size_t count) {
+        CheckLane(lane);
+        if (segment_id.empty() || (count != 0 && hashes == nullptr))
+            throw std::invalid_argument("invalid final flush witness descriptor");
+        std::lock_guard<std::mutex> lock(mutex_);
+        Slot& slot = slots_[lane];
+        if (slot.finished || slot.occupied || slot.final_submitted)
+            throw std::logic_error("flush witness lane already finished or occupied");
+        if (aborted_) return false;
+        // A throwing name allocation must not publish a partial descriptor.
+        slot.segment_id = segment_id;
+        slot.hashes = hashes;
+        slot.count = count;
+        slot.final_submitted = true;
+        slot.occupied = true;
+        changed_.notify_all();
+        return true;
+    }
+
     void ProducerFinished(size_t lane) {
         CheckLane(lane);
         std::lock_guard<std::mutex> lock(mutex_);
         Slot& slot = slots_[lane];
-        if (slot.finished || slot.occupied)
+        if (slot.finished || (slot.occupied && !slot.final_submitted))
             throw std::logic_error("flush witness producer finished twice or while submitting");
         slot.finished = true;
         changed_.notify_all();
@@ -84,7 +110,9 @@ public:
             });
             if (aborted_) return false;
             const size_t lane = ReadyLane();
-            if (lane == lanes_) return true;  // Every producer has finished.
+            // Finished producers can still have a final descriptor. Persist
+            // every ready slot before declaring the whole flush durable.
+            if (lane == lanes_) return true;
             Slot& slot = slots_[lane];
             slot.processing = true;
             next_lane_ = (lane + 1) % lanes_;
@@ -118,6 +146,7 @@ private:
         bool occupied = false;
         bool processing = false;
         bool finished = false;
+        bool final_submitted = false;
     };
 
     void CheckLane(size_t lane) const {

@@ -12,6 +12,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <sys/mman.h>
+#include <unistd.h>
 
 namespace {
 
@@ -132,6 +134,89 @@ bool CheckOrdinaryFifteenInputProvenance() {
     for (uint64_t hash : hashes)
         if (!ExpectRoute(map, hash, destination, true,
                          "ordinary fifteen-input provenance")) return false;
+    return true;
+}
+
+bool CheckSourceMaskWordBoundaries() {
+    // Every set input position is a physical witness, even when many positions
+    // name the same logical value. Separate source levels exercise projection.
+    // Place the complete mask against an inaccessible page and also at a
+    // deliberately unaligned address. No padding may be read as part of a word.
+    const long page_size = ::sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) return false;
+    const size_t page = static_cast<size_t>(page_size);
+    void* allocation = ::mmap(nullptr, page * 2, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (allocation == MAP_FAILED) return false;
+    struct MappingGuard {
+        void* allocation;
+        size_t bytes;
+        ~MappingGuard() { ::munmap(allocation, bytes); }
+    } guard{allocation, page * 2};
+    auto* end = static_cast<uint8_t*>(allocation) + page;
+    if (::mprotect(end, page, PROT_NONE) != 0) return false;
+    for (size_t inputs_count : {8u, 9u, 15u, 16u, 17u, 25u, 33u, 41u,
+                               49u, 57u, 63u, 64u, 65u, 129u}) {
+        // No flag, a cleared flag with an extra stride byte, and a discarded
+        // output. In particular, 64 sources plus discard uses a 9-byte stride.
+        for (unsigned flag_mode : {0u, 1u, 2u}) {
+            const bool has_discard = flag_mode != 0;
+            const bool discarded = flag_mode == 2;
+            const size_t bytes = (inputs_count + has_discard + 7u) / 8u;
+            if (bytes + 1 >= page) return false;
+            for (size_t gap : {0u, 1u}) {
+                std::vector<axiom::TRLMap::LevelConfig> levels;
+                for (uint16_t value : {0u, 1u, 2u}) {
+                    axiom::TRLMap::LevelConfig level;
+                    level.bitSpacePower = 11;
+                    level.lookaheadBits = 4;
+                    level.valueBits = 0;
+                    level.valueMin = level.valueMax = value;
+                    levels.push_back(level);
+                }
+                axiom::TRLMap map(levels);
+                map.SetInsertDeltaCap(0);
+                for (uint16_t value : {0u, 1u, 2u}) map.NotifyBucketCreated(value);
+                const uint64_t requested = UINT64_C(0x91a2c00000001234);
+                const uint64_t neighbor = UINT64_C(0x91a2c00000002345);
+                std::vector<uint16_t> inputs(inputs_count);
+                std::array<std::vector<uint64_t>, 2> sources;
+                for (auto& source : sources) source.push_back(neighbor);
+                uint8_t* mask = end - bytes - gap;
+                std::memset(mask, 0, bytes);
+                uint64_t contributors = 0;
+                for (size_t vi = 0; vi < inputs_count; ++vi) {
+                    inputs[vi] = static_cast<uint16_t>(vi % 2);
+                    if (flag_mode != 1 && vi % 5 != 0 && vi + 1 != inputs_count) continue;
+                    mask[vi / 8] |= static_cast<uint8_t>(1u << (vi % 8));
+                    sources[inputs[vi]].push_back(requested);
+                    ++contributors;
+                }
+                if (discarded)
+                    mask[inputs_count / 8] |= static_cast<uint8_t>(1u << (inputs_count % 8));
+                for (uint16_t value : {0u, 1u})
+                    map.PutHashBatch(sources[value].data(), sources[value].size(), value);
+                uint64_t hash = requested;
+                {
+                    auto freeze = map.AcquireSweepWidthFreeze();
+                    const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+                        &hash, mask, 1, bytes, 2, inputs, -1, true, 0, has_discard);
+                    if (stats.source_routes != contributors ||
+                        stats.removed_routes != contributors ||
+                        stats.inserted_routes != static_cast<unsigned>(!discarded) ||
+                        stats.discarded_records != static_cast<unsigned>(discarded) ||
+                        map.CountPackedEntriesForValuesWidthFrozen({0}) != 1 ||
+                        map.CountPackedEntriesForValuesWidthFrozen({1}) != 1 ||
+                        map.CountPackedEntriesForValuesWidthFrozen({2}) !=
+                            static_cast<unsigned>(!discarded)) return false;
+                }
+                for (size_t byte = 0; byte < bytes; ++byte)
+                    if (mask[byte] != 0) return false;
+                if (!ExpectRoute(map, neighbor, 0, true, "word-mask neighbor") ||
+                    !ExpectRoute(map, neighbor, 1, true, "word-mask neighbor")) return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -324,6 +409,10 @@ bool CheckTombstoneRetirement() {
 }  // namespace
 
 int main() {
+    if (!CheckSourceMaskWordBoundaries()) {
+        std::cerr << "bounded source-mask projection failed\n";
+        return 1;
+    }
     if (!CheckTombstoneRetirement()) {
         std::cerr << "covered tombstone route retirement failed\n";
         return 1;

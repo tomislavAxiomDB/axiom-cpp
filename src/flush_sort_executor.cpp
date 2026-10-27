@@ -107,7 +107,7 @@ std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
 
 void FlushSortExecutor::RunCoordinated(
     size_t count, const std::function<void(size_t)>& task,
-    const std::function<void()>& coordinator) {
+    const std::function<void()>& coordinator, uint64_t* queue_wait_ns) {
     if (!coordinator || (count != 0 && !task)) {
         throw std::invalid_argument("empty coordinated flush callback");
     }
@@ -143,6 +143,9 @@ void FlushSortExecutor::RunCoordinated(
             throw;
         }
         batch.remaining = count;
+        batch.queue_wait_ns = queue_wait_ns;
+        if (queue_wait_ns != nullptr)
+            batch.enqueued_at = std::chrono::steady_clock::now();
     }
     work_available_.notify_all();
 
@@ -182,6 +185,10 @@ void FlushSortExecutor::WorkerMain() {
 
         std::exception_ptr error;
         try {
+            if (task.batch->queue_wait_ns != nullptr)
+                task.batch->queue_wait_ns[task.output_index] =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - task.batch->enqueued_at).count();
             IoRetryScope retry_scope(task.batch->retry_context);
             // The parent flush scope already accounts this interval's wall
             // time. Charge only delegated on-CPU time here so nested parallel

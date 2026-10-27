@@ -1,3 +1,4 @@
+#include "support/feature_wal_mode.h"
 #include "axiom/db.h"
 #include "column_family_registry.h"
 #include "version_retention.h"
@@ -26,7 +27,7 @@ void Ok(const axiom::Status& status) { if (!status.ok()) throw std::runtime_erro
 axiom::Options Options() {
     // The established column-family correctness fixture, not a benchmark profile.
     axiom::Options result;
-    result.disable_wal = true; result.memory_budget_bytes = 8u << 20;
+    result.disable_wal = !axiom::test::feature_wal_enabled; result.memory_budget_bytes = 8u << 20;
     result.memtable_shards = 2; result.adaptive_memtable_shards = false;
     result.memtable_bytes = 256u << 10; result.flush_threads = 2;
     result.compaction_threads = 2; result.k_l0 = 2; result.k_general = 2; result.routing_bits = 12;
@@ -302,7 +303,8 @@ void PessimisticOwnership(const std::string& path) {
     db.reset(); Ok(retained->Rollback());
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    axiom::test::ParseFeatureWalMode(argc, argv);
     const auto root = std::filesystem::temp_directory_path() / ("axiom-transactions-" + std::to_string(getpid()));
     try {
         ConflictsAndSavepoints((root / "conflicts").string());

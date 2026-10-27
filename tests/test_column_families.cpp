@@ -1,3 +1,4 @@
+#include "support/feature_wal_mode.h"
 #include "axiom/db.h"
 #include "column_family_registry.h"
 #include "database.h"
@@ -18,7 +19,7 @@ void Require(bool condition, const std::string& message) {
 void Ok(const axiom::Status& status) { Require(status.ok(), status.ToString()); }
 axiom::Options Options() {
     axiom::Options options;
-    options.disable_wal = true;
+    options.disable_wal = !axiom::test::feature_wal_enabled;
     options.memory_budget_bytes = 8u << 20;
     options.memtable_shards = 2;
     options.adaptive_memtable_shards = false;
@@ -201,7 +202,8 @@ void AtomicFamilies(const std::string& path) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    axiom::test::ParseFeatureWalMode(argc, argv);
     const auto root = std::filesystem::temp_directory_path() / ("axiom-families-" + std::to_string(getpid()));
     try {
         Prefixes(); ModelAndReopen((root / "model").string()); AtomicFamilies((root / "atomic").string());

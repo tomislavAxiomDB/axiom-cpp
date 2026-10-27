@@ -54,11 +54,12 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
                            CompactionReadPipeline* read_pipeline,
                            size_t read_chunk_bytes, OptionalCompactionIo* optional_io,
                            uint32_t record_format, uint64_t record_base_seq,
-                           uint64_t legacy_sequence) {
+                           uint64_t legacy_sequence, uint32_t page_format, uint32_t checksum_kind) {
     Close();
     status_.clear();
-    if (record_format == 0) {
-        record_format = kLegacyRecordFormat;
+    if (record_format == 0 || page_format == 0) {
+        if (record_format == 0) record_format = kLegacyRecordFormat;
+        if (page_format == 0) page_format = kLegacyPageFormat;
         const std::filesystem::path path(vpmeta_path);
         const std::string directory = path.parent_path().string();
         const std::string bucket = path.stem().string();
@@ -72,10 +73,18 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
             status_ = metadata.load_from_disk(directory, bucket);
             if (status_) return false;
             record_format = metadata.record_format;
+            page_format = metadata.page_format;
+            checksum_kind = metadata.checksum_kind;
             record_base_seq = metadata.record_base_seq;
             legacy_sequence = metadata.record_max_seq;
         }
     }
+    if (!ValidRecordPageFormat(page_format, checksum_kind)) {
+        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+        return false;
+    }
+    page_format_ = page_format;
+    page_end_ = RecordPageEnd(page_format);
     record_format_ = record_format;
     record_base_seq_ = record_base_seq;
     legacy_sequence_ = legacy_sequence;
@@ -110,7 +119,8 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
             std::cerr << "[SortedRunReader::Open] stat failed path=" << path << " errno=" << errno << " " << strerror(errno) << std::endl;
             return false;
         }
-        if ((st.st_size % kPageSize) != 0) {
+        if (st.st_size < 0 || (st.st_size % kPageSize) != 0) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
             std::cerr << "[SortedRunReader::Open] sst size not multiple of page path=" << path << " size=" << st.st_size << " kPageSize=" << kPageSize << std::endl;
             return false;
         }
@@ -185,7 +195,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     discarded_prefix_bytes_ = 0;
     // run_stream_offset_ is the logical byte offset of the buffer start, the same
     // page * payload_per_page relation the sstable-rollover path uses.
-    run_stream_offset_ = static_cast<size_t>(start_page) * (kPageSize - 2);
+    run_stream_offset_ = static_cast<size_t>(start_page) * (page_end_ - 2);
     // Landing mid-run, the first page can hold the tail of a record that started
     // on an earlier page; the page's 2-byte header points at the first fresh
     // record, which is exactly what the leading-partial skip consumes.
@@ -252,7 +262,7 @@ void SortedRunReader::Close() {
 }
 
 size_t SortedRunReader::LogicalToFileOffset(size_t logical_offset) const {
-    const size_t payload_per_page = kPageSize - 2;  // all pages reserve 2-byte header
+    const size_t payload_per_page = page_end_ - 2;  // all pages reserve 2-byte header
     size_t remaining = logical_offset;
     for (uint64_t p = 0; p < total_pages_; p++) {
         if (remaining < payload_per_page) {
@@ -270,8 +280,7 @@ size_t SortedRunReader::GetCurrentSstIndex() const {
 size_t SortedRunReader::SstIndexForLogicalOffset(
     size_t logical_offset) const {
     if (sst_paths_.empty() || sst_page_offsets_.size() <= 1) return 0;
-    const size_t payload_per_page = kPageSize - 2;
-    const uint64_t page_index = static_cast<uint64_t>(logical_offset / payload_per_page);
+    const uint64_t page_index = RecordPageIndex(logical_offset, page_format_);
     for (size_t i = 0; i < sst_paths_.size(); ++i) {
         if (page_index < sst_page_offsets_[i + 1])
             return i;
@@ -524,6 +533,10 @@ bool SortedRunReader::RefillBuffer() {
     discarded_prefix_bytes_ = 0;
 
     size_t bytes_read = static_cast<size_t>(n);
+    if (bytes_read % kPageSize != 0) {
+        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+        return false;
+    }
     size_t num_pages = bytes_read / kPageSize;
 
     // Overlap the NEXT chunk's read with parsing this one. Same file only --
@@ -548,6 +561,10 @@ bool SortedRunReader::RefillBuffer() {
     size_t payload_out = 0;
     for (size_t p = 0; p < num_pages; p++) {
         uint8_t* page = read_buffer_ + p * kPageSize;
+        if (!VerifyRecordPage(page, page_format_)) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+            return false;
+        }
         size_t first = data_start;
         if (pending_initial_skip_) {
             // Mid-run subset open: the 2-byte page header is the in-page offset
@@ -555,7 +572,7 @@ bool SortedRunReader::RefillBuffer() {
             // before it are the tail of a record that started in a preceding
             // (not opened) sstable — the previous partition's responsibility.
             const size_t h = RecordPageOffset(page, record_format_);
-            if (h >= kPageSize) {
+            if (h >= page_end_) {
                 status_ = std::make_error_code(std::errc::illegal_byte_sequence);
                 return false;
             }
@@ -566,11 +583,11 @@ bool SortedRunReader::RefillBuffer() {
             // SST ownership, and entry logging remain page-exact even when a
             // partition begins after an incoming continuation tail.
             run_stream_offset_ =
-                static_cast<size_t>(global_page_ + p) * (kPageSize - 2) +
+                static_cast<size_t>(global_page_ + p) * (page_end_ - 2) +
                 (h - 2);
             first = h;
         }
-        const size_t kept = kPageSize - first;
+        const size_t kept = page_end_ - first;
         std::memmove(read_buffer_ + payload_out, page + first, kept);
         payload_out += kept;
     }
@@ -725,16 +742,16 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             // refill performs the ordinary fd rollover; at end-of-run it
             // naturally reaches total_pages_. Keeping padding in the logical
             // address space preserves exact SST/progress bookkeeping.
-            constexpr size_t kPayloadPerPage = kPageSize - 2;
+            const size_t kPayloadPerPage = page_end_ - 2;
             const size_t logical_pos = run_stream_offset_ + parse_pos_;
-            const size_t in_page = logical_pos % kPayloadPerPage;
+            const size_t in_page = RecordPagePosition(logical_pos, page_format_);
             if (in_page != 0) parse_pos_ += kPayloadPerPage - in_page;
             DiscardConsumedPrefix();
             continue;
         }
         last_record_sst_index_ =
             SstIndexForLogicalOffset(record_stream_offset);
-        last_record_page_ = record_stream_offset / (kPageSize - 2);
+        last_record_page_ = RecordPageIndex(record_stream_offset, page_format_);
         if (log_entries_) {
             size_t key_varint_start = LogicalToFileOffset(record_stream_offset);
             std::cerr << "  key_len_varint stream_pos=" << key_varint_start
@@ -832,9 +849,9 @@ bool SortedRunReader::NextView(RecordView& view,
             // Same zero-tail sentinel as Next: skip one physical page's
             // remaining logical payload, not the rest of the whole chunk.
             parse_pos_ += key_varint_size;
-            constexpr size_t kPayloadPerPage = kPageSize - 2;
+            const size_t kPayloadPerPage = page_end_ - 2;
             const size_t in_page =
-                (run_stream_offset_ + parse_pos_) % kPayloadPerPage;
+                RecordPagePosition(run_stream_offset_ + parse_pos_, page_format_);
             if (in_page != 0) parse_pos_ += kPayloadPerPage - in_page;
             DiscardConsumedPrefix();
             continue;
@@ -869,7 +886,7 @@ bool SortedRunReader::NextView(RecordView& view,
 
         last_record_sst_index_ = SstIndexForLogicalOffset(
             run_stream_offset_ + record_start);
-        last_record_page_ = (run_stream_offset_ + record_start) / (kPageSize - 2);
+        last_record_page_ = RecordPageIndex(run_stream_offset_ + record_start, page_format_);
         parse_pos_ = value_start + value_size;
         view.key_data = read_buffer_ + key_start;
         view.key_size = key_size;

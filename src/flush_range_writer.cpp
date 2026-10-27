@@ -116,6 +116,8 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
     result.metadata.file_number = o.file_number;
     result.metadata.bucket_number = bucket_number;
     result.metadata.record_format = o.record_format;
+    result.metadata.page_format = kChecksummedPageFormat;
+    result.metadata.checksum_kind = kXxh3PageChecksum;
     result.metadata.record_base_seq = o.record_base_seq;
     result.metadata.record_max_seq = o.record_max_seq;
     result.metadata.point_max_seq = 0;
@@ -286,7 +288,7 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         separators.clear();
         separator_count = 0;
     };
-    const auto seal_sstable = [&] {
+    const auto seal_sstable = [&](bool final) {
         auto start = Clock::now();
         const int drain_error = writer.Drain();
         profile.page_drain_ns += Elapsed(start);
@@ -296,10 +298,17 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         const int sync_result = axiom::storage::fsync(sstable.value);
         profile.sstable_fsync_ns += Elapsed(start);
         if (sync_result != 0) FailErrno();
-        if (o.persist_witness) {
+        // Only ordinary input has outer-owned hash storage that survives this
+        // worker. Streaming hashes are local and must be acknowledged here.
+        const bool handoff = !Streaming && final && o.submit_final_witness;
+        const auto& witness = handoff ? o.submit_final_witness : o.persist_witness;
+        // A close failure must fail the producer before its final descriptor
+        // is accepted. The persistence callback needs only the name and hashes.
+        if (handoff) sstable.Close();
+        if (witness) {
             std::error_code witness_error;
             start = Clock::now();
-            const bool persisted = o.persist_witness(segment,
+            const bool persisted = witness(segment,
                 Streaming ? streamed_hashes.data() : o.hashes + sstable_hash_begin,
                 Streaming ? streamed_hashes.size() : result.hash_count - sstable_hash_begin, witness_error);
             profile.witness_ns += Elapsed(start);
@@ -309,7 +318,7 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         }
         sstable_hash_begin = result.hash_count;
         if constexpr (Streaming) streamed_hashes.clear();
-        sstable.Close();
+        if (!handoff) sstable.Close();
     };
 
     const auto produce_begin = Clock::now();
@@ -441,8 +450,8 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         const uint64_t encoded_size = static_cast<uint64_t>(key_varint_bytes) + key.len +
                                       value_varint_bytes + value.len;
         const size_t offset = position % kPageBytes;
-        const size_t remaining = kPageBytes - offset;
-        const size_t padding = o.align_small_records && encoded_size <= kPageBytes - 2 &&
+        const size_t remaining = kChecksummedPageEnd - offset;
+        const size_t padding = o.align_small_records && encoded_size <= kChecksummedPagePayload &&
             offset > 2 && remaining < encoded_size ? remaining : 0;
         // Most records fit strictly inside their current page. They need no
         // per-slice page/buffer/SST checks: emit the same four pieces directly
@@ -480,11 +489,15 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
             if (slice_index == 1 && !begun) { begin_record(); begun = true; }
             const Slice& slice = slices[slice_index];
             if (copied == slice.size) { ++slice_index; copied = 0; continue; }
-            const size_t count = std::min(kPageBytes - position % kPageBytes, slice.size - copied);
+            const size_t count = std::min(kChecksummedPageEnd - position % kPageBytes, slice.size - copied);
             std::memcpy(output + position, slice.bytes + copied, count);
             copied += count;
             position += count;
-            pages_in_buffer += position % kPageBytes == 0;
+            if (position % kPageBytes == kChecksummedPageEnd) {
+                FinalizeRecordPage(output + position - kChecksummedPageEnd);
+                position += kPageBytes - kChecksummedPageEnd;
+                ++pages_in_buffer;
+            }
             if (pages_in_buffer == o.pages_before_flush) {
                 writer.SubmitAt(sstable.value, output, buffer_bytes,
                     static_cast<off_t>(pages_in_sstable * kPageBytes));
@@ -498,7 +511,7 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
             }
             if (position % kPageBytes == 0) position += 2;
             if (pages_in_sstable == kPagesPerSstable) {
-                seal_sstable();
+                seal_sstable(false);
                 ++sstable_id;
                 open_sstable();
                 pages_in_sstable = 0;
@@ -513,6 +526,7 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         close_chunk((sstable_id - o.first_sstable_id) * kPagesPerSstable +
                     pages_in_sstable + actual_pages);
     if (actual_pages != 0) {
+        FinalizeRecordPage(output + (actual_pages - 1) * kPageBytes);
         const size_t bytes = actual_pages * kPageBytes;
         writer.SubmitAt(sstable.value, output, bytes,
             static_cast<off_t>(pages_in_sstable * kPageBytes));
@@ -520,7 +534,7 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         output = nullptr;
         append_valid_pages(actual_pages);
     }
-    seal_sstable();
+    seal_sstable(true);
     profile.writer_depth_max = writer.max_depth_seen();
     profile.writer_depth_final = writer.depth_limit();
     profile.produce_ns = Elapsed(produce_begin);

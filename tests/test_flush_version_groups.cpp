@@ -124,7 +124,8 @@ void CheckStream(const std::vector<std::string>& paths, const Model& model,
                  const std::vector<uint64_t>& boundaries, bool borrowed) {
     axiom::SortedRunReader reader;
     Require(reader.Open(paths, "unused.vpmeta", false, 0, false, nullptr, 4096, nullptr,
-                        axiom::kTypedRecordFormat, 0), "cannot open version stream");
+                        axiom::kTypedRecordFormat, 0, 0, axiom::kChecksummedPageFormat,
+                        axiom::kXxh3PageChecksum), "cannot open version stream");
     std::vector<uint8_t> key, value;
     for (const auto& [expected_key, versions] : model) {
         std::set<uint64_t, std::greater<uint64_t>> wanted{versions.rbegin()->first};

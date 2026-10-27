@@ -5,6 +5,7 @@
 #include "flush.h"
 #include "sorted_run_reader.h"
 #include "varint.h"
+#include "record_page.h"
 
 #include <algorithm>
 #include <array>
@@ -29,7 +30,7 @@ constexpr size_t kRecords = 1000;
 constexpr size_t kKeySize = 8;
 constexpr size_t kValueSize = 120;
 constexpr size_t kEncodedRecordSize = 1 + kKeySize + 1 + kValueSize;
-constexpr size_t kRecordsPerPage = (kPageSize - kHeaderSize) / kEncodedRecordSize;
+constexpr size_t kRecordsPerPage = (axiom::kChecksummedPageEnd - kHeaderSize) / kEncodedRecordSize;
 
 std::array<uint8_t, kKeySize> KeyFor(uint64_t value) {
     std::array<uint8_t, kKeySize> key{};
@@ -76,6 +77,7 @@ bool ValidatePhysicalPacking(const std::string& path, size_t expected_records) {
         input.read(reinterpret_cast<char*>(page.data()), page.size());
         if (input.gcount() != static_cast<std::streamsize>(page.size()))
             return false;
+        if (!axiom::VerifyRecordPage(page.data(), axiom::kChecksummedPageFormat)) return false;
         const size_t first = (static_cast<size_t>(page[0]) << 8) | page[1];
         if (first != kHeaderSize) {
             std::cerr << "page " << page_index
@@ -85,18 +87,18 @@ bool ValidatePhysicalPacking(const std::string& path, size_t expected_records) {
 
         size_t off = first;
         size_t page_records = 0;
-        while (off < page.size() && page[off] != 0) {
+        while (off < axiom::kChecksummedPageEnd && page[off] != 0) {
             const auto [key_len, key_varint] =
-                axiom::DecodeVarint(page.data() + off, page.size() - off);
+                axiom::DecodeVarint(page.data() + off, axiom::kChecksummedPageEnd - off);
             if (key_varint == 0 || key_len != kKeySize) return false;
             off += key_varint;
-            if (off + key_len > page.size()) return false;
+            if (off + key_len > axiom::kChecksummedPageEnd) return false;
             off += key_len;
             const auto [value_len, value_varint] =
-                axiom::DecodeVarint(page.data() + off, page.size() - off);
+                axiom::DecodeVarint(page.data() + off, axiom::kChecksummedPageEnd - off);
             if (value_varint == 0 || value_len != kValueSize) return false;
             off += value_varint;
-            if (off + value_len > page.size()) {
+            if (off + value_len > axiom::kChecksummedPageEnd) {
                 std::cerr << "record straddled page " << page_index << '\n';
                 return false;
             }
@@ -112,8 +114,8 @@ bool ValidatePhysicalPacking(const std::string& path, size_t expected_records) {
                       << " expected=" << expected_on_page << '\n';
             return false;
         }
-        if (off < page.size() &&
-            !std::all_of(page.begin() + static_cast<ptrdiff_t>(off), page.end(),
+        if (off < axiom::kChecksummedPageEnd &&
+            !std::all_of(page.begin() + static_cast<ptrdiff_t>(off), page.begin() + axiom::kChecksummedPageEnd,
                          [](uint8_t byte) { return byte == 0; })) {
             std::cerr << "nonzero aligned-page tail on page " << page_index << '\n';
             return false;

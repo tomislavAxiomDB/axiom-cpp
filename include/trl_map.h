@@ -209,10 +209,35 @@ public:
         uint8_t alt_width = 0;
         bool alt_width_active = false;
         bool read_suppressed = false;  // write-only spare during bottom birth
+        bool refresh_membership_valid = false;
+        // A refresh changes only named values, not every value sharing this
+        // level. The common singleton uses inline metadata and no allocation.
+        uint16_t refresh_value = 0;
         // Initial per-value policy, and the derived mask in GetLevelLayout().
         // Live values below kTrlMaxValueId use the fixed atomic lifetime bitmap,
         // not a potentially stale copy of this mask in an RCU layout.
         uint64_t read_suppressed_values = 0;
+        struct RefreshMembers {
+            uint16_t value_min = 0;  // original anchor, independent of rebases
+            std::vector<uint64_t> bits;
+        };
+        // Immutable across RCU/config copies. Only multi-value groups allocate
+        // a bitmap: ceil(value-span/64) words, at most 8192 payload bytes.
+        // Transient epoch metadata is not part of the durable layout format.
+        std::shared_ptr<const RefreshMembers> refresh_members;
+
+        bool RefreshesValue(uint16_t value) const noexcept {
+            if (!alt_width_active || !refresh_membership_valid ||
+                value < valueMin || value > valueMax)
+                return false;
+            if (!refresh_members) return value == refresh_value;
+            if (value < refresh_members->value_min) return false;
+            const size_t local = static_cast<size_t>(
+                value - refresh_members->value_min);
+            return local / 64u < refresh_members->bits.size() &&
+                (refresh_members->bits[local / 64u] &
+                 (uint64_t{1} << (local % 64u))) != 0;
+        }
     };
 
     // Continuation-bit stats for one chunk.
@@ -678,6 +703,8 @@ public:
     // can re-witness those entries at the level's current full lookahead width.  Readers
     // accept both encodings until FinishValueWidthRefresh publishes the all-full registry.
     bool BeginValueWidthRefresh(uint16_t value);
+    // Members must share one old width, including zero. Finish on any member
+    // closes the whole group after the caller has drained every member.
     bool BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values);
     bool ValueWidthRefreshActive(uint16_t value) const;
     void FinishValueWidthRefresh(uint16_t value);
@@ -908,8 +935,11 @@ public:
     // Choose the quotient width that minimizes resident routing bytes for a
     // physical-entry population while preserving one map-wide K.  The
     // candidate cost includes packed lookahead bits, allocated Chunk segments,
-    // and the per-chunk lock table; value/continuation bits are constant across
-    // candidates and therefore do not affect the minimizing bsp.
+    // the per-chunk lock table, and allocator handles for at most one nonempty
+    // buffer per nominal chunk (bounded by the physical-entry population).
+    // Value/continuation bits are constant across candidates and therefore do
+    // not affect the minimizing bsp. Allocator retention and block rounding
+    // remain outside this model; it is not an exact prediction of process RSS.
     static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
                                                uint32_t contract_keff);
     // Same cost minimization restricted to reachable quotient widths. The
@@ -917,24 +947,28 @@ public:
     static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
                                                uint32_t contract_keff,
                                                uint32_t max_quotient_bits);
-    // Resident bits one quotient slot costs in that model: its share of a
-    // Chunk plus the chunk's lock byte. Segment rounding is ignored, which is
-    // exact once a level spans whole segments.
-    static constexpr double kQuotientSlotCostBits =
-        static_cast<double>(sizeof(Chunk) * 8u + 8u) /
+    // Resident bits one quotient slot costs in a densely populated map: its
+    // share of a Chunk, its lock byte, and its allocator handle. Segment
+    // rounding is ignored, which is exact once a level spans whole segments.
+    // The allocator reports its own handle size (zero for direct malloc);
+    // the runtime query only returns sizeof its handle entry, without
+    // allocation.
+    static inline const double kQuotientSlotCostBits =
+        static_cast<double>((sizeof(Chunk) + 1u +
+                             TrlEntriesHandleSlotBytes()) * 8u) /
         static_cast<double>(kTrlSlotsPerChunk);
     // Fill (physical entries per slot) at and beyond which one more quotient
     // bit always lowers resident bytes: it frees one packed lookahead bit per
     // entry and costs kQuotientSlotCostBits per slot of the doubled table.
-    // The cost is convex in bsp, so this is the largest fill the minimizer
-    // ever keeps once a level spans whole segments, and the capacity bound
-    // for sizing a level ahead of a merge (1.07 with the 136-byte Chunk).
-    static constexpr double kMemoryOptimalMaxFill = kQuotientSlotCostBits;
+    // This is the largest fill the dense-map minimizer keeps once a level
+    // spans whole segments, and the capacity bound for sizing ahead of a
+    // merge. Sparse maps can add fewer handles, never more than this bound.
+    static inline const double kMemoryOptimalMaxFill = kQuotientSlotCostBits;
     // Continuous optimum of the same cost, C(f) = a/f + log2 f at
-    // f = a * ln 2 (0.742 with the 136-byte Chunk). Integer bsp keeps the
+    // f = a * ln 2. Integer bsp keeps the dense-map
     // minimizer between kMemoryOptimalMaxFill / 2 and kMemoryOptimalMaxFill;
     // the governor's compaction-time hysteresis band is centred on this.
-    static constexpr double kMemoryOptimalFill =
+    static inline const double kMemoryOptimalFill =
         kQuotientSlotCostBits * 0.69314718055994530942;
     // Persist the population-derived K high-water mark across a geometric
     // layout publication/restart.  Physical tier birth must never advance this
@@ -1355,6 +1389,16 @@ private:
         // test: no false negatives, so no reader ever misses, at the cost of extra false
         // positives only until the merge finishes and every entry is at full width -- then
     };
+
+    // One per physical input, replacing the existing uint32_t level vector
+    // without increasing the published-relocation scratch reservation.
+    struct PublishedSourceEncoding {
+        uint16_t level = 0;
+        uint8_t width = 0;
+    };
+    static_assert(sizeof(PublishedSourceEncoding) == sizeof(uint32_t),
+                  "published source metadata must retain its existing bound");
+    static uint8_t PublishedSourceWidth(const LevelState& level, uint16_t value);
 
     // Lookahead match honouring a live transition. w is the value's registry width; wAlt is
     // the level's alternate width. Never narrows the match set, so it cannot

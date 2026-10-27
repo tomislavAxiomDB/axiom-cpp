@@ -1,4 +1,5 @@
 #include "flush_range_writer.h"
+#include "record_page.h"
 
 #include <algorithm>
 #include <array>
@@ -32,7 +33,7 @@ std::string Segment(uint64_t id) {
     return name.str();
 }
 
-std::vector<uint8_t> ReadFile(const fs::path& path) {
+std::vector<uint8_t> ReadFile(const fs::path& path, bool verify = true) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     Require(bool(in), "cannot reopen SST");
     const auto size = in.tellg();
@@ -41,6 +42,8 @@ std::vector<uint8_t> ReadFile(const fs::path& path) {
     in.seekg(0);
     if (!bytes.empty()) in.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
     Require(bool(in), "short SST read");
+    for (size_t p = 0; verify && p < bytes.size(); p += kPage)
+        Require(axiom::VerifyRecordPage(bytes.data() + p, 2), "invalid output page checksum");
     return bytes;
 }
 
@@ -51,6 +54,8 @@ std::array<uint8_t, kPage> ReadPage(const fs::path& path, size_t page) {
     std::array<uint8_t, kPage> bytes{};
     in.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
     Require(bool(in), "short page read");
+    for (size_t p = 0; p < bytes.size(); p += kPage)
+        Require(axiom::VerifyRecordPage(bytes.data() + p, 2), "invalid output page checksum");
     return bytes;
 }
 
@@ -118,7 +123,9 @@ struct PayloadReader {
     uint8_t Byte() {
         if (position % kPage == 0) position += 2;
         Require(position < size, "payload overread");
-        return data[position++];
+        const uint8_t result = data[position++];
+        if (position % kPage == kPage - 4) position += 4;
+        return result;
     }
     uint32_t Varint() {
         uint32_t number = 0;
@@ -164,8 +171,8 @@ void CheckMultiRecordPageOracle(const fs::path& directory, bool aligned) {
     size_t strictly_inside = 0;
     const auto emit = [&](uint8_t byte) {
         expected[position++] = byte;
-        if (position % kPage == 0) {
-            position += 2;
+        if (position % kPage == kPage - 4) {
+            position += 6;
             expected.resize((position / kPage + 1) * kPage, 0);
         }
     };
@@ -177,7 +184,7 @@ void CheckMultiRecordPageOracle(const fs::path& directory, bool aligned) {
         for (size_t i = 0; i < key.len; ++i) encoded.push_back(key.data[i]);
         AppendOracleVarint(encoded, value.len);
         for (size_t i = 0; i < value.len; ++i) encoded.push_back(value.data[i]);
-        const size_t remaining = kPage - position % kPage;
+        const size_t remaining = kPage - 4 - position % kPage;
         const bool pad = aligned && position % kPage > 2 && encoded.size() > remaining;
         if (pad) {
             for (size_t i = 0; i < remaining; ++i) emit(0);
@@ -197,6 +204,10 @@ void CheckMultiRecordPageOracle(const fs::path& directory, bool aligned) {
     std::error_code error;
     Require(axiom::WriteFlushRange(options, &result, error) && !error,
             "multi-record page write failed");
+    for (size_t p = 0; p < expected.size(); p += kPage) {
+        const auto hash = static_cast<uint32_t>(XXH3_64bits(expected.data() + p, kPage - 4));
+        for (unsigned i = 0; i < 4; ++i) expected[p + kPage - 4 + i] = hash >> (8 * i);
+    }
     Require(ReadFile(directory / (Segment(0) + ".sst")) == expected,
             "same-page path differs from independent complete-page oracle");
     Require(result.hash_count == input.slots.size(), "same-page hash count mismatch");
@@ -206,7 +217,7 @@ void CheckMultiRecordPageOracle(const fs::path& directory, bool aligned) {
 }
 
 void CheckExactPageAndEmpty(const fs::path& directory) {
-    Input exact(1, 4083);  // 1 + 8 + 2 + 4083 == 4094, exactly one payload page.
+    Input exact(1, 4079);  // 1 + 8 + 2 + 4079 == 4090, exactly one payload page.
     auto options = exact.Options(directory / "exact");
     axiom::FlushRangeWriteResult result;
     std::error_code error;
@@ -217,8 +228,8 @@ void CheckExactPageAndEmpty(const fs::path& directory) {
     PayloadReader reader{bytes.data(), bytes.size()};
     reader.Record(exact.snapshots[0][0].key(), exact.snapshots[0][0].value());
     Require(reader.position == kPage, "exact payload did not end at page boundary");
-    Require(std::all_of(bytes.begin() + kPage, bytes.end(), [](uint8_t b) { return b == 0; }),
-            "header-only page must remain zero");
+    Require(std::all_of(bytes.begin() + kPage, bytes.end() - 4, [](uint8_t b) { return b == 0; }),
+            "header-only page payload must remain zero");
     Require(result.metadata.chunks.size() == 1 &&
             result.metadata.chunks[0].end_page_index == 2 &&
             result.metadata.valid_pages_bitmap.size() == 1 &&
@@ -258,8 +269,8 @@ void CheckExactPageAndEmpty(const fs::path& directory) {
 void CheckAlignmentRolloverAndSpill(const fs::path& directory) {
     constexpr size_t full_pages = kSstPages - 1;
     constexpr size_t count = full_pages + 4;
-    Input input(count, 4083);
-    std::vector<uint8_t> partial(4067, 0x42);  // 4078 encoded bytes, 16 bytes left.
+    Input input(count, 4079);
+    std::vector<uint8_t> partial(4063, 0x42);  // 4074 encoded bytes, 16 bytes left.
     std::vector<uint8_t> small(30, 0x13);      // 40 encoded bytes, forces padding.
     constexpr uint32_t large_size = 65537;
     std::vector<uint8_t> large(large_size + sizeof(uint32_t));
@@ -279,14 +290,37 @@ void CheckAlignmentRolloverAndSpill(const fs::path& directory) {
     options.chunk_num_pages = 1024;
     std::vector<std::string> names;
     std::vector<std::vector<uint64_t>> witnesses;
-    options.persist_witness = [&](const std::string& segment, const uint64_t* hashes,
-                                  size_t n, std::error_code&) {
+    const auto record_witness = [&](const std::string& segment, const uint64_t* hashes,
+                                    size_t n) {
         // Borrowed span must already describe a completely written, reopenable SST.
         Require(fs::file_size(directory / (segment + ".sst")) % kPage == 0,
                 "witness callback preceded complete pages");
         names.push_back(segment);
         witnesses.emplace_back(hashes, hashes + n);
         return true;
+    };
+    unsigned synchronous = 0, final = 0;
+    const uint64_t* retained_final_hashes = nullptr;
+    size_t retained_final_count = 0;
+    options.persist_witness = [&](const std::string& segment, const uint64_t* hashes,
+                                  size_t n, std::error_code&) {
+        ++synchronous;
+        Require(segment == Segment(5), "intermediate SST used final handoff");
+        return record_witness(segment, hashes, n);
+    };
+    options.submit_final_witness = [&](const std::string& segment, const uint64_t* hashes,
+                                       size_t n, std::error_code&) {
+        ++final;
+        Require(segment == Segment(6), "final handoff selected wrong SST");
+        for (const auto& entry : fs::directory_iterator("/proc/self/fd")) {
+            std::error_code error;
+            const auto target = fs::read_symlink(entry.path(), error);
+            Require(error || target != directory / (segment + ".sst"),
+                    "final descriptor accepted before SST close");
+        }
+        retained_final_hashes = hashes;
+        retained_final_count = n;
+        return record_witness(segment, hashes, n);
     };
     axiom::FlushRangeWriteResult result;
     std::error_code error;
@@ -295,6 +329,11 @@ void CheckAlignmentRolloverAndSpill(const fs::path& directory) {
     Require(names == std::vector<std::string>({Segment(5), Segment(6)}), "witness seal order changed");
     Require(witnesses.size() == 2 && witnesses[0].size() == kSstPages && witnesses[1].size() == 3,
             "alignment padding assigned witness to preceding SST");
+    Require(synchronous == 1 && final == 1 && retained_final_count == 3 &&
+            retained_final_hashes == input.hashes.data() + kSstPages &&
+            std::equal(retained_final_hashes, retained_final_hashes + retained_final_count,
+                       witnesses[1].begin()),
+            "final handoff did not retain the outer-owned final hash span");
     for (size_t i = 0; i < count; ++i) {
         const uint64_t expected = XXH3_64bits(input.keys[i].data(), input.keys[i].size());
         Require(input.hashes[i] == expected, "hash order/content mismatch");
@@ -308,7 +347,7 @@ void CheckAlignmentRolloverAndSpill(const fs::path& directory) {
         Require(page[0] == 0 && page[1] == 2, "aligned first-record offset changed");
         PayloadReader reader{page.data(), page.size()};
         reader.Record(input.snapshots[0][page_index].key(), input.snapshots[0][page_index].value());
-        Require(std::all_of(page.begin() + reader.position, page.end(),
+        Require(std::all_of(page.begin() + std::min(reader.position, kPage - 4), page.end() - 4,
                             [](uint8_t b) { return b == 0; }), "alignment tail not zero");
     }
     const auto tail = ReadFile(directory / (Segment(6) + ".sst"));
@@ -329,7 +368,8 @@ void CheckAlignmentRolloverAndSpill(const fs::path& directory) {
             "rollover chunk boundary separator count changed");
 }
 
-void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacity_failure) {
+void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacity_failure,
+                          bool final_handoff = false) {
     Input input(128, 9000);
     auto options = input.Options(directory);
     size_t callbacks = 0;
@@ -338,6 +378,10 @@ void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacit
         if (throwing) throw std::runtime_error("injected witness refusal");
         return false;
     };
+    if (final_handoff) {
+        options.submit_final_witness = std::move(options.persist_witness);
+        options.persist_witness = {};
+    }
     if (capacity_failure) options.hash_capacity = 32;
     const size_t threads = ThreadCount();
     axiom::FlushRangeWriteResult result;
@@ -354,7 +398,7 @@ void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacit
         Require(result.telemetry.bytes_submitted >= 65536, "capacity failure lacked in-flight writes");
     }
     const auto path = directory / (Segment(0) + ".sst");
-    const auto before = ReadFile(path);
+    const auto before = ReadFile(path, false);
     Require(!before.empty() && before.size() % kPage == 0, "failed output not complete submitted pages");
     for (const auto& entry : fs::directory_iterator("/proc/self/fd")) {
         std::error_code link_error;
@@ -365,8 +409,49 @@ void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacit
     // into the replacement after its failed lane has relinquished ownership.
     { std::ofstream out(path, std::ios::binary | std::ios::trunc); out << "reused"; }
     for (size_t i = 0; i < 100; ++i) std::this_thread::yield();
-    Require(ReadFile(path) == std::vector<uint8_t>({'r','e','u','s','e','d'}),
+    Require(ReadFile(path, false) == std::vector<uint8_t>({'r','e','u','s','e','d'}),
             "late page write after failed return");
+}
+
+void CheckStreamingWitnessRemainsSynchronous(const fs::path& directory) {
+    Input input(3, 100);
+    auto options = input.Options(directory);
+    options.snapshots = nullptr;
+    options.ranges = nullptr;
+    options.hashes = nullptr;
+    options.hash_capacity = 0;
+    options.record_max_seq = input.slots.size();
+    size_t next = 0;
+    options.next_record = [&](axiom::SortedInputRecord& record, std::error_code&) {
+        if (next == input.slots.size()) return false;
+        const auto& source = input.snapshots[0][next++];
+        record = {source.key(), source.value(), source.sequence_number(), source.type()};
+        return true;
+    };
+    unsigned synchronous = 0, handed_off = 0;
+    options.persist_witness = [&](const std::string& segment, const uint64_t* hashes,
+                                  size_t count, std::error_code&) {
+        ++synchronous;
+        Require(segment == Segment(0) && count == input.keys.size(),
+                "streaming witness geometry changed");
+        for (size_t i = 0; i < count; ++i)
+            Require(hashes[i] == XXH3_64bits(input.keys[i].data(), input.keys[i].size()),
+                    "streaming witness lost its local hashes");
+        return true;
+    };
+    options.submit_final_witness = [&](const std::string&, const uint64_t*, size_t,
+                                       std::error_code&) {
+        ++handed_off;
+        return false;
+    };
+    axiom::FlushRangeWriteResult result;
+    std::error_code error;
+    Require(axiom::WriteFlushRange(options, &result, error) && !error &&
+            synchronous == 1 && handed_off == 0 && result.hash_count == input.keys.size(),
+            "streaming local hashes escaped through final handoff");
+    const auto bytes = ReadFile(directory / (Segment(0) + ".sst"));
+    PayloadReader reader{bytes.data(), bytes.size()};
+    for (const auto& record : input.snapshots[0]) reader.Record(record.key(), record.value());
 }
 
 void CheckExclusiveCreate(const fs::path& directory) {
@@ -374,12 +459,12 @@ void CheckExclusiveCreate(const fs::path& directory) {
     auto options = input.Options(directory);
     const auto path = directory / (Segment(0) + ".sst");
     { std::ofstream out(path, std::ios::binary); out << "existing-authority"; }
-    const auto before = ReadFile(path);
+    const auto before = ReadFile(path, false);
     axiom::FlushRangeWriteResult result;
     std::error_code error;
     Require(!axiom::WriteFlushRange(options, &result, error) &&
             error == std::make_error_condition(std::errc::file_exists), "overlapping ID was not refused");
-    Require(ReadFile(path) == before && result.metadata.sstable_ids.empty() &&
+    Require(ReadFile(path, false) == before && result.metadata.sstable_ids.empty() &&
             input.hashes[0] == UINT64_MAX, "exclusive refusal modified existing output");
 }
 }  // namespace
@@ -399,7 +484,10 @@ int main() {
         CheckAlignmentRolloverAndSpill(directory / "rollover");
         CheckReturnedFailure(directory / "false", false, false);
         CheckReturnedFailure(directory / "throw", true, false);
+        CheckReturnedFailure(directory / "final-false", false, false, true);
+        CheckReturnedFailure(directory / "final-throw", true, false, true);
         CheckReturnedFailure(directory / "capacity", false, true);
+        CheckStreamingWitnessRemainsSynchronous(directory / "streaming");
         CheckExclusiveCreate(directory / "exclusive");
         std::cout << "flush range writer boundary/failure tests passed\n";
         return 0;

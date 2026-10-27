@@ -1,3 +1,4 @@
+#include "support/feature_wal_mode.h"
 #include "axiom/db.h"
 #include "bucket_id_allocator.h"
 #include "bucket_metadata.h"
@@ -20,7 +21,7 @@ void Require(bool ok, const std::string& reason) { if (!ok) throw std::runtime_e
 void Ok(const axiom::Status& status) { Require(status.ok(), status.ToString()); }
 axiom::Options Fixture() {
     // The existing correctness fixture is separate from benchmark profiles.
-    axiom::Options o; o.disable_wal = true; o.memory_budget_bytes = 8u << 20;
+    axiom::Options o; o.disable_wal = !axiom::test::feature_wal_enabled; o.memory_budget_bytes = 8u << 20;
     o.memtable_shards = 2; o.adaptive_memtable_shards = false; o.memtable_bytes = 256u << 10;
     o.flush_threads = 2; o.compaction_threads = 2; o.k_l0 = 2; o.k_general = 2; o.routing_bits = 12;
     return o;
@@ -193,7 +194,8 @@ void AutomaticAfterManual(const std::string& path) {
     Require(PhysicalRecords(path) == model.size(), "automatic/manual transitions lost physical identity");
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    axiom::test::ParseFeatureWalMode(argc, argv);
     const auto root = std::filesystem::temp_directory_path() / ("axiom-manual-" + std::to_string(getpid()));
     try { Semantics((root / "semantics").string()); Concurrent((root / "concurrent").string());
         FamiliesAndBounds((root / "families").string());

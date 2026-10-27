@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bucket_metadata.h"
+#include "record_page.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -52,8 +53,8 @@ inline std::optional<FlushWorkspaceEstimate> EstimateFlushWorkspace(
         2 * stream + 2 * encoded + 24});
     const Wide extra = (lanes - 1) * (fence_peak + 65536 +
         96 * shards + 32 * leaves + pages_before_flush + 2048 + l);
-    const Wide max_pages = (Wide{input_bytes} * (aligned ? 2 : 1) + 4093) /
-        4094 + lanes;
+    const Wide max_pages = (Wide{input_bytes} * (aligned ? 2 : 1) +
+        kChecksummedPagePayload - 1) / kChecksummedPagePayload + lanes;
     const Wide id_block = max_pages / 16384 + 2;
     const Wide chunks = max_pages / chunk_num_pages + lanes;
     const Wide assembly = 65536 +

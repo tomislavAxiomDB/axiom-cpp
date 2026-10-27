@@ -19,6 +19,16 @@ bool HasValue(const std::vector<uint16_t>& candidates, uint16_t value) {
            candidates.end();
 }
 
+uint64_t FirstPopulationRequiringQuotient(unsigned target_bsp) {
+    // Select data that actually opens the requested capacity migration. The
+    // successor geometry and parent-domain assertions remain fixed below;
+    // test_trl_memory_geometry independently checks the sizing coefficient.
+    const uint64_t smaller_capacity = static_cast<uint64_t>(
+        static_cast<double>(uint64_t{1} << (target_bsp - 1u)) *
+        axiom::TRLMap::kMemoryOptimalMaxFill);
+    return smaller_capacity + 1u;
+}
+
 axiom::TRLMap::LevelConfig FusedSplitConfig(bool append = false,
                                            unsigned promoted_bits = 1) {
     axiom::TRLMap::LevelConfig cfg;
@@ -704,7 +714,8 @@ int main() {
     }
     map.SetInsertDeltaCap(0);
 
-    constexpr size_t kRoutes = 20000;
+    const size_t kRoutes = FirstPopulationRequiringQuotient(
+        bottom.bitSpacePower + 1u);
     std::vector<uint64_t> hashes;
     hashes.reserve(kRoutes);
     std::mt19937_64 rng(0x4c415a5957494445ULL);
@@ -931,9 +942,11 @@ int main() {
     std::vector<uint64_t> jump_hashes(hashes.begin(), hashes.begin() + 700);
     jump_map.PutHashBatch(jump_hashes.data(), jump_hashes.size(), kBottom,
                           std::string());
+    const uint64_t jump_projected = FirstPopulationRequiringQuotient(
+        jump_bottom.bitSpacePower + 2u);
     uint32_t jump_keff = 0;
     if (jump_map.PrepareLevelCapacityForRegeneration(
-            0, 2500, 20, &jump_keff) !=
+            0, jump_projected, 20, &jump_keff) !=
             axiom::TRLMap::RegenerationCapacityResult::kReady ||
         jump_keff != 20) {
         std::cerr << "multi-bit bottom capacity preparation failed\n";

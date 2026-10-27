@@ -17,7 +17,15 @@ and performance proof does not by itself establish crash durability or complete 
 
 Goal: turn Axiom from a benchmark-proven point-read engine into a general-purpose, production-grade
 embedded key-value engine that relational layers (tables plus secondary indexes plus transactions)
-and graph layers (adjacency lists, property lookups, traversals) can sit on. Axiom must keep what
+and graph layers (adjacency lists, property lookups, traversals) can sit on.
+
+**Scope extended by the author on 2026-10-19:** Axiom itself provides the relational layer
+(tables, secondary indexes, constraints, transactional maintenance) and the graph layer (adjacency,
+properties, traversals) on top of the key-value and transaction core, and must demonstrate that it
+outclasses the engines used for each of these workload classes. Evaluation is against industry
+leaders and academic state of the art, and the claim to prove is a superior RUM (read, update,
+memory) trade-off together with superior performance. Only larger-than-memory, on-disk systems are
+in scope: the database never fits in RAM. Section 8 defines the evaluation program. Axiom must keep what
 makes it worth using: about one data-file probe per Get, about 10.5 routing bits per physical entry,
 and its load and point-read throughput.
 
@@ -29,6 +37,7 @@ The document has seven parts:
 5. Milestones with implementation tasks
 6. Testing plan
 7. Risks, open questions and appendices
+8. Product scope and evaluation program (added 2026-10-19)
 
 ---
 
@@ -469,6 +478,39 @@ section 6.2.
 - **WL-4 Snapshot-pinned churn.** A long-lived snapshot during a 5B-scale update phase. Measures
   space amplification, routing bits per physical entry and Get cost.
 
+### 3.13 Relational layer (REL)
+Axiom provides an embedded relational storage layer: schema, encoding, indexes and access paths.
+SQL parsing, planning and optimisation are not part of it; a SQL front end may sit on it later.
+- **REL-1 Tables and encoding.** Tables with typed columns and a primary key, stored as ordered keys
+  through the reference encodings library (order-preserving, including NULLs and composite keys).
+  - Acceptance: round-trip and ordering tests for every column type and composite key.
+- **REL-2 Secondary indexes.** Unique and non-unique, single and composite, and covering (included
+  columns). Every index entry is maintained atomically with its base row, in the same transaction or
+  WriteBatch.
+  - Acceptance: randomized model test. After any sequence of inserts, updates and deletes (committed
+    and rolled back), every index equals the one rebuilt from the base table, and a unique violation
+    returns a Status, never a duplicate.
+- **REL-3 Access paths.** Primary-key point and range reads; index point and range reads, with and
+  without covering; batched index-to-row lookups through MultiGet.
+- **REL-4 Constraints and online DDL.** Primary and unique enforcement; create and drop index while
+  writes continue (backfill plus a consistent cutover).
+- **REL-5 Transactions.** REL-1 to REL-4 inside TX-1/TX-2 with snapshot and serializable isolation,
+  and durable commit through TX-4.
+
+### 3.14 Graph layer (GR)
+Axiom provides an embedded graph storage layer with a traversal API. A graph query language (Cypher
+or GQL) is not part of it for now.
+- **GR-1 Model.** Vertices and edges with labels and properties. Adjacency is stored as ordered keys
+  (vertex, label, direction, neighbour) with edge properties inline or by reference; both directions
+  of an edge are maintained atomically.
+- **GR-2 Traversal API.** Neighbours by label, direction and property filter with limit and order;
+  k-hop expansion; batched multi-source expansion (prefix scans plus MultiGet); a BFS shortest-path
+  helper. Results stream through iterators.
+- **GR-3 Updates.** Transactional vertex and edge insert and removal, including removal of incident
+  edges, and maintained per-(vertex, label) degree counts.
+  - Acceptance: randomized model test against an in-memory reference graph; LinkBench and LDBC SNB
+    Interactive drivers (section 8).
+
 ---
 
 ## 4. Design decisions (recommended; finalize in spec docs before coding)
@@ -726,6 +768,15 @@ until the end of M8 to find out whether the new semantics perform adequately.
 | M6 | Transactions, merge operators, filters, TTL and manual compaction | Conflict/isolation tests, read-your-own-writes, relational and graph workloads |
 | M7 | Ingest, checkpoints, backups, options, metrics and operational APIs | Functional round trips, consistent checkpoint/restore reads, observable state and applicable error tests |
 | M8 | C API, binding compatibility, encodings and complete workload coverage | Binding tests, graph/relational/delete workloads, performance reports and capability documentation |
+| M9 | Relational layer (REL-1 to REL-5) | Index/base-table model tests, online index build, TPC-C-style and index-heavy workloads |
+| M10 | Graph layer (GR-1 to GR-3) | Reference-graph model tests, LinkBench and LDBC SNB Interactive drivers |
+| M11 | Evaluation program (section 8) | Comparator harness, RUM measurement tooling, frontier reports against industry and academic engines |
+
+**Revised 2026-10-19 (author):** M9 and M10 follow the current performance work. Published
+comparisons (M11) are gated on durability parity: DUR-1, DUR-2, TX-4 and the checksum items
+INT-1/INT-2 must land first, because comparator engines fsync their commits. The rest of M1 and M2
+keeps its place after that gate; the remaining M7/M8 items (C API, RocksDB shim, logging, metrics)
+continue alongside.
 
 Bring forward only feature-enabling pieces from M0-M2, and implement reader lifetime with M4:
 
@@ -1099,6 +1150,51 @@ All of the following:
     target.
 11. **Log-line contract** with the frozen harness: some engine log lines are parsed by validators
     (Appendix C). The logging conversion must keep them.
+
+---
+
+## 8. Product scope and evaluation program (author direction, 2026-10-19)
+
+### 8.1 Scope
+- Larger-than-memory, on-disk embedded engines only. Every engine gets the same memory budget, and
+  the dataset is at least ten times that budget (for example the 1B-record relational image).
+- Out of scope, and stated as such in every report: in-memory stores and in-memory OLTP engines
+  (Redis, Memgraph, Silo- or Cicada-style systems) and columnar analytical engines.
+
+### 8.2 Workload classes
+- **Key-value:** YCSB A-F and the db_bench-style micro suite (M8).
+- **Transactional:** the TPC-C-style relational driver (documented simplifications; not a compliant
+  TPC-C result) and YCSB+T.
+- **Relational with indexes:** TPC-C-style plus index-heavy point, range and covering-index mixes
+  (M9).
+- **Graph:** LinkBench and LDBC SNB Interactive (M10).
+- **Deletes and history:** WL-3 queue/delete and WL-4 snapshot-pinned churn.
+
+### 8.3 Comparators
+- **Industry:** RocksDB (including TransactionDB and its relational/index stacks), WiredTiger and
+  LMDB; for graph, Neo4j, ArangoDB (RocksDB engine) and NebulaGraph.
+- **Academic state of the art:** SplinterDB, PebblesDB, WiscKey-style key-value separation
+  (Titan/BlobDB), the Monkey/Dostoevsky LSM design points (as tuned RocksDB configurations), and
+  Kùzu for graph.
+- Each comparator runs on the same hardware and device region, with a matched memory budget (cache,
+  memtables and index), matched durability (sync or group commit), vendor-recommended or published
+  tuning, and the same dataset and key/value encoding.
+
+### 8.4 RUM measurement
+- **Read:** device bytes and I/Os per operation, by operation type, with p50 and p99 latency.
+- **Update:** device bytes written per byte ingested over the whole run, compaction included.
+- **Memory:** resident index/routing bits per entry, peak RSS and on-disk space amplification.
+- Report a frontier over each engine's configuration space (memory budget, compaction style), not
+  single points. "Superior RUM trade-off" means Axiom's frontier dominates at equal memory.
+
+### 8.5 Reporting rules
+- Durability parity first (section 5, revised order): no published comparison before DUR-1, DUR-2,
+  TX-4, INT-1 and INT-2. Every report states each engine's sync mode.
+- Full-duration runs, at least two runs per arm, every configuration published, and losses reported
+  next to wins. "Superior" means measured dominance on the stated metrics, not an isolated fast
+  interval.
+- The benchmark-protocol rules of section 1 (serial lock, author approval for new baselines) apply
+  to every comparator run.
 
 ---
 

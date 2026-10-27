@@ -1,3 +1,4 @@
+#include "support/feature_wal_mode.h"
 #include "axiom/db.h"
 #include "uring_read.h"
 #include <array>
@@ -37,7 +38,7 @@ public:
 };
 axiom::Options Options() {
     // Established transaction correctness fixture, not representative settings.
-    axiom::Options o; o.disable_wal = true; o.memory_budget_bytes = 8u << 20;
+    axiom::Options o; o.disable_wal = !axiom::test::feature_wal_enabled; o.memory_budget_bytes = 8u << 20;
     o.memtable_shards = 2; o.adaptive_memtable_shards = false; o.memtable_bytes = 256u << 10;
     o.flush_threads = 2; o.compaction_threads = 2; o.k_l0 = 2; o.k_general = 2; o.routing_bits = 12;
     o.merge_operators["default"] = std::make_shared<Append>(); return o;
@@ -300,7 +301,8 @@ void Ttl(const std::string& path) {
     Ok(committed->Rollback()); Ok(db->Close());
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    axiom::test::ParseFeatureWalMode(argc, argv);
     const auto root = std::filesystem::temp_directory_path() / ("axiom-transaction-multiget-" + std::to_string(getpid()));
     try {
         SnapshotsAndOverlay((root / "snapshots").string());

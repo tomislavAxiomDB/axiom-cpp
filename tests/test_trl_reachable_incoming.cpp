@@ -1,4 +1,5 @@
 #include "trl_map.h"
+#include "handle_table.h"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,19 @@ namespace {
 using Map = axiom::TRLMap;
 using Result = Map::RegenerationCapacityResult;
 using Runs = std::array<std::vector<uint64_t>, 4>;
+
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+constexpr uint64_t kHandleBytes = 0;
+#else
+constexpr uint64_t kHandleBytes = sizeof(HandleEntry);
+#endif
+// Demand q22 before restricting growth to the residents' known bits. The
+// q21->q22 doubling stays within one 4096-Chunk segment, so the added cost is
+// 2048 locks and live handles; widening saves one packed bit per route.
+// Derive the population from the actual objects, not the sizing function.
+constexpr uint64_t kIncomingBound =
+    ((uint64_t{1} << 21) / axiom::kTrlSlotsPerChunk) *
+        (sizeof(std::atomic<uint8_t>) + kHandleBytes) * 8u + 1u;
 
 void Require(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
@@ -103,7 +117,7 @@ void Settle(Map& map, uint32_t level, uint64_t hold) {
 
 void Check(uint32_t quotient, uint32_t field, uint32_t oldest_width,
            uint32_t newer_width, uint32_t target_k, uint32_t expected_quotient,
-           bool fresh, bool foreign = false, uint64_t bound = 101372) {
+           bool fresh, bool foreign = false, uint64_t bound = kIncomingBound) {
     Map::LevelConfig cfg;
     cfg.bitSpacePower = quotient;
     cfg.lookaheadBits = field;
@@ -240,7 +254,7 @@ void CheckRefreshEnablesGrowth() {
     map.NotifyBucketCreatedCapped(2, 21);
     map.MarkMergeTransition({0}, {0});
     uint64_t hold = 0;
-    Require(map.PrepareLevelForActiveIncoming(0, 101372, 23, &hold) == Result::kReady,
+    Require(map.PrepareLevelForActiveIncoming(0, kIncomingBound, 23, &hold) == Result::kReady,
             "could not reserve selected-value refresh capacity");
     Settle(map, 0, hold);
     Require(map.GetValueWidth(0) == 0 && map.GetValueWidth(1) == 1,
@@ -269,7 +283,7 @@ void CheckRefreshEnablesGrowth() {
     map.NotifyBucketCreated(3);
     map.MarkMergeTransition({0}, {0});
     hold = 0;
-    Require(map.PrepareLevelForActiveIncoming(0, 101372, 24, &hold, 3) == Result::kReady,
+    Require(map.PrepareLevelForActiveIncoming(0, kIncomingBound, 24, &hold, 3) == Result::kReady,
             "repaid resident precision did not permit quotient growth");
     const auto level = map.GetLevelLayout().front();
     Require(level.cfg.bitSpacePower == 22 && level.cfg.lookaheadBits == 2 && hold != 0,
@@ -293,6 +307,8 @@ void CheckRefreshEnablesGrowth() {
 
 int main() {
     try {
+        Require(Map::MemoryOptimalBitSpacePower(kIncomingBound, 26) == 22,
+                "test population must demand q22 before resident precision caps growth");
         Check(21, 1, 0, 1, 23, 21, true);  // Exact failure: live zero-width resident.
         Check(21, 1, 0, 1, 23, 21, true, true);
         Check(20, 4, 1, 3, 26, 21, true);  // Only part of the ideal jump is reachable.

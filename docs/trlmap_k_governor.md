@@ -64,13 +64,15 @@ K        = ceil( log2(U / lambda_p) )
 cost_i(bsp) = packed_bits(N_i, K-bsp)
             + allocated_chunk_segment_bits(bsp)
             + chunk_lock_bits(bsp)
+            + live_allocator_handle_bits(N_i, bsp)
 bsp_i   = argmin cost_i(bsp)
 la_i    = K - bsp_i
 ```
 
 - `bsp_i` is chosen from the legal integer geometries using the bytes the
-  implementation actually allocates. This includes 4,096-chunk segment
-  rounding instead of approximating the table with a continuous fill target.
+  representation requires. This includes 4,096-chunk segment rounding and
+  allocator handles, rather than a continuous fill target. Block rounding
+  and history-dependent allocator retention remain outside the model.
 - `K` is the integral output space needed to hold negative-query FPR at `p`.
 - `la_i` is the remainder. Deep/large levels (big bsp) get short lookahead;
   shallow/small levels (small bsp) get long lookahead — all sharing one uniform
@@ -301,3 +303,26 @@ widen point, `TRLMap::kMemoryOptimalMaxFill = a` (1.07 entries/slot): beyond
 it one more quotient bit always lowers resident bytes. The band is centred on
 `TRLMap::kMemoryOptimalFill = a ln 2` (0.742). Both constants are derived
 from `sizeof(Chunk)` and the per-chunk lock byte.
+
+## 11. Allocator handles included in geometry cost (2026-10-23)
+
+Each nonempty chunk's packed buffer also owns an allocator handle. The model
+now charges `min(N, nominal_chunks) * TrlEntriesHandleSlotBytes()` bytes:
+one live handle per populated chunk, bounded by the number of entries. This
+is a conservative population-only bound, attained by dense maps. It excludes
+unused segment-padding chunks. The allocator supplies its own handle size;
+the current Rinne entry is 24 bytes, while direct-malloc builds report zero.
+
+For densely populated, whole-segment maps, the slot coefficient is therefore
+`a = 8 * (sizeof(Chunk) + 1 + handle_bytes) / slots_per_chunk`.
+The pre-merge capacity bound and governor's hysteresis centre use this same
+coefficient (`a` and `a * ln(2)`). With the current Rinne layout, `a` is
+1.2578125 bits per slot. The 30-to-31 quotient-bit crossover moves from
+1,149,239,296 to 1,350,565,888 physical routes, preserving K and the existing
+tie-break toward the wider quotient at equal modeled cost.
+
+This changes allocation decisions, not RSS or physical routing accounting:
+those measurements already include resident handle-table pages. The model
+charges live cells rather than previously touched free cells, so a smaller
+chosen representation need not immediately reclaim allocator high-water
+pages. Any throughput or resident-memory improvement requires measurement.

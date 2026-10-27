@@ -538,6 +538,8 @@ struct BucketMetadata {
     std::shared_ptr<PhysicalRunFiles> physical_files;
     std::shared_ptr<PhysicalRunView> physical_view;
     uint32_t record_format = 1;
+    uint32_t page_format = 1;
+    uint32_t checksum_kind = 0;
     uint64_t record_base_seq = 0;
     uint64_t record_max_seq = 0;
     // Upper bound for point records only. The run envelope also includes range

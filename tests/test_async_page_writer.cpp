@@ -74,9 +74,10 @@ void CheckFile(const fs::path& path, const std::vector<uint8_t>& expected) {
     Require(bool(stream) && actual == expected, "completed write bytes changed");
 }
 
-void CheckPartialAndFullReacquisition(const fs::path& path) {
+void CheckPartialAndFullReacquisition(const fs::path& path,
+                                    axiom::IoAccount::Class io_class) {
     File file(path);  // Outlives the writer, including on a failed assertion.
-    Writer writer(kBuffer, 1, axiom::IoAccount::kFlushWrite,
+    Writer writer(kBuffer, 1, io_class,
                   Writer::RecyclePolicy::kReuseUntilDrain);
     std::vector<uint8_t> expected;
     constexpr std::array<size_t, 5> sizes{{kPage, kBuffer, 2 * kPage, kBuffer, kPage}};
@@ -97,9 +98,10 @@ void CheckPartialAndFullReacquisition(const fs::path& path) {
     CheckFile(path, expected);
 }
 
-void CheckLazySuffixAndHeldBuffer(const fs::path& path) {
+void CheckLazySuffixAndHeldBuffer(const fs::path& path,
+                                axiom::IoAccount::Class io_class) {
     File file(path);
-    Writer writer(kBuffer, 2, axiom::IoAccount::kFlushWrite,
+    Writer writer(kBuffer, 2, io_class,
                   Writer::RecyclePolicy::kReuseUntilDrain);
     uint8_t* held = writer.Acquire();
     std::memset(held, 0xA7, kBuffer);
@@ -145,8 +147,9 @@ void CheckLazySuffixAndHeldBuffer(const fs::path& path) {
     CheckFile(path, expected);
 }
 
-void CheckRepeatedRollovers(const fs::path& directory) {
-    Writer writer(kBuffer, 2, axiom::IoAccount::kFlushWrite,
+void CheckRepeatedRollovers(const fs::path& directory,
+                           axiom::IoAccount::Class io_class) {
+    Writer writer(kBuffer, 2, io_class,
                   Writer::RecyclePolicy::kReuseUntilDrain);
     uint8_t* carry = writer.Acquire();
     carry[17] = 0x80;
@@ -339,9 +342,15 @@ int main() {
                 "cannot configure deterministic writer retry");
         // The first submitted buffer survives one injected environmental
         // refusal before it may be zeroed/recycled; file bytes verify retry.
-        CheckPartialAndFullReacquisition(directory / "partial-full");
-        CheckLazySuffixAndHeldBuffer(directory / "held");
-        CheckRepeatedRollovers(directory);
+        for (const auto io_class : {axiom::IoAccount::kFlushWrite,
+                                    axiom::IoAccount::kCompactWrite}) {
+            const fs::path kind = directory /
+                (io_class == axiom::IoAccount::kFlushWrite ? "flush" : "compaction");
+            fs::create_directory(kind);
+            CheckPartialAndFullReacquisition(kind / "partial-full", io_class);
+            CheckLazySuffixAndHeldBuffer(kind / "held", io_class);
+            CheckRepeatedRollovers(kind, io_class);
+        }
         CheckExceptionJoin(directory / "exception");
         CheckDefaultDiscard(directory / "default");
         CheckPositionalPooled(directory / "positional");

@@ -1,3 +1,4 @@
+#include "support/feature_wal_mode.h"
 #include "axiom/backup.h"
 #include "axiom/db.h"
 #include "storage_io.h"
@@ -28,7 +29,7 @@ void Ok(const axiom::Status& status) { Require(status.ok(), status.ToString()); 
 axiom::Options Fixture() {
     // Same bounded correctness profile as test_checkpoint, never a benchmark.
     axiom::Options options;
-    options.disable_wal = true; options.memory_budget_bytes = 8u << 20;
+    options.disable_wal = !axiom::test::feature_wal_enabled; options.memory_budget_bytes = 8u << 20;
     options.memtable_shards = 2; options.adaptive_memtable_shards = false;
     options.memtable_bytes = 256u << 10; options.flush_threads = 2;
     options.compaction_threads = 2; options.k_l0 = 2; options.k_general = 2;
@@ -197,7 +198,8 @@ void Crashes(const std::string& root) {
     }
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    axiom::test::ParseFeatureWalMode(argc, argv);
     char pattern[] = "/tmp/axiom-backup-XXXXXX";
     const char* directory = mkdtemp(pattern); if (!directory) return 1;
     const std::string root(directory);

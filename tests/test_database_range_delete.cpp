@@ -161,8 +161,8 @@ void ModelAndReopen(const axiom::DatabaseConfig& config) {
         Verify(db, model);
         Require(db.DeleteRange("z", "a").IsInvalidArgument() &&
                 db.DeleteRange("a", "a").IsInvalidArgument(), "invalid range accepted");
-        Require(db.DeleteRange(axiom::WriteOptions{false, true}, "a", "z").IsNotSupported(),
-                "unsupported sync range accepted");
+        Require(db.DeleteRange(axiom::WriteOptions{false, true}, "a", "z").IsInvalidArgument(),
+                "sync range without WAL accepted");
         // A private allocation refusal cannot publish the valid Put prefix.
         batch.Clear();
         Check(batch.Put(Slice(Key(2)), "must not publish"));
@@ -371,8 +371,24 @@ int main(int argc, char** argv) {
         MissingSidecar(Config((root / "corrupt").string(), mode), true);
         auto wal = Config((root / "wal").string(), mode);
         wal.disable_wal = false;
-        axiom::Database db(wal);
-        Require(db.DeleteRange("a", "z").IsNotSupported(), "unframed WAL range accepted");
+        {
+            axiom::Database db(wal);
+            Put(db, Bytes{'a'}, Bytes{1});
+            Put(db, Bytes{'m'}, Bytes{2});
+            Put(db, Bytes{'z'}, Bytes{3});
+            Check(db.DeleteRange(axiom::WriteOptions{false, true}, "a", "z"));
+        }
+        {
+            axiom::Database db(wal);
+            Bytes value;
+            std::error_code error;
+            for (uint8_t key : {'a', 'm'})
+                Require(!db.Get(&key, 1, value, error) && !error,
+                        "synchronous WAL range resurrected a deleted key");
+            const uint8_t end = 'z';
+            Require(db.Get(&end, 1, value, error) && !error && value == Bytes{3},
+                    "synchronous WAL range deleted its exclusive endpoint");
+        }
         std::cout << "PASS range model, batch order, independent publication, reads and recovery\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << " evidence=" << root << '\n';

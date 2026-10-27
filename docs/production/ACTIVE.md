@@ -1,3 +1,48 @@
+# Main integration — 2026-10-27
+
+The user requested committing the accepted stack to main. The qualified
+performance changes, refresh-deletion fix, WAL hardening and page checksums are
+included with their tests, documentation and recorded benchmark tooling. See
+`bench/checkpoints/20261027-main-integration/README.md` for source identity and
+preservation details. Native source and validated configuration are unchanged
+from the completed qualification and TX/A5B/E5B sequence. No benchmark is active.
+The broader publishable-product objective remains open; historical entries below
+describe their state at the time and do not authorize restarting old runs.
+
+# Page checksum implementation and measurements — 2026-10-27
+
+The user approved the simple checksum format and requested efficient implementation
+followed by representative benchmarking. The implementation uses a four-byte
+XXH3 trailer, metadata v8, verified cache admission and the existing durable
+file-number reservation as its old-reader barrier. See `docs/format_v2.md` and
+`bench/checkpoints/20261027-page-checksums/README.md` and `status.json` in that
+directory. Qualification passed: 107 release and 107 ASan/UBSan checks, four
+old/new binary compatibility cases, plus corruption regression and cache-hit
+verification checks. The requested TX → fresh A5B → fresh E5B sequence completed
+with validation, reopen, transient memory bounds, namespace retirement and
+permission restoration passing. Rates were 62,494.75 commits/s, 2,208,880 ops/s
+and 179,365 ops/s, respectively: +0.09%, -2.85% and +0.61% against accepted
+pre-checksum TX/A runs and the E repeat. These are independent runs, not proof
+of zero overhead; the report retains the A slowdown and all tail/lifecycle costs.
+No configuration or shared-harness changes were made. The user accepted the
+observed variation after the complete sequence. Implementation remains
+uncommitted; the publishable-product objective remains open.
+
+UPDATE 2026-10-27: Product-readiness work resumed after the user accepted the
+qualified TRLMap refresh-deletion fix. Parent product objective remains OPEN;
+this is not a request to resume the historical optimization runs below.
+Current work is durable recovery and WAL-enabled feature coverage. Newest-WAL
+tail repair, rejection of older/interior corruption, and WAL-backed family-drop
+completion are implemented. All 90 selected tests PASS in release and
+ASan/UBSan, including 30 tail-recovery cases and six family-drop crash/error
+cases on each routing path. No representative benchmark or configuration change.
+Current checkpoint: bench/checkpoints/20261027-durability-hardening/status.json.
+Evidence: /mnt/ebs-archive/axiom-durability-hardening.20261027.
+The page-checksum proposal was subsequently approved, implemented and benchmarked
+as recorded above. Branch consolidation remains uncommitted; primary
+main checkout is untouched. CI/packaging/operability, C API, relational M9,
+graph M10, remaining evaluation and deployment phases are still required.
+
 UPDATE 2026-10-09T17:10:59.256663+00:00: Parent ACTIVE. Completed snapshot-cut162114 PASS: measured52,663.949024/s (+11.707% versus committed47,144.641597; +0.822% retained Rocks52,234.724766),94,795,525 measured commits. Four means beat Rocks; Stock14.336761ms and aggregate tails remain worse. Severe compaction minimum1,954.513/s unresolved. Updated/reopened exact counters+10k relations PASS; reopen64.419043s/close1.159906s. Source403/frozen1434/DSO14 integrity PASS; resource80775 and review91423 reaped actual0; all processes gone/raw root:disk0660. Full root archive62,737,248B/SHA18689fe97bda0772a0648718ebb0706e8db9c775a745fe783ca5ab6c50e5dad7/fullcomparePASS, archive actual0. User authorizes commit this completed improvement, then continue per-level migration/local-coordinate/shared-budget compaction fix; no new Rocks/settings. No active benchmark. Next stage exact source/library, held-deep/shallow-progress frozen baseline failure, implement and qualify before fresh Axiom proof.
 
 UPDATE 2026-10-09T16:51:05.870621+00:00: Parent ACTIVE. User directs per-level migration ownership for disjoint TRLMap levels and dynamic pacing without hard global staging promotion. Current frozen snapshot-cut162114 stays active/main1738522/native1738626/resource80775. Read-only source/log evidence: Layout::mig is singleton; PrepareLevelForActiveIncoming growth refuses unrelated active staging; deep optional bucket56/tier3->4 producer618.470–723.949s owns epoch79; required tiers0/1 incoming-growth repeatedly blocked. Pacer finite0.948–2.052GB/s initially, but107 exact-staging range promotions/372byte-control samples; terminal unlimited.700–720s~1,985/s, modifying attempts50–54ms vsRO5–10ms; raw5.1–5.5GB/s/native12cores; recovers56–61k/s after723–730s completion. One-secondminimum1,954.513/s,no zeros so far. Decision /tmp/axiom-disjoint-migrations-decision.md: per-level immutable migration state/local authority coordinates, exact-owner release and independently composed completion, one shared existing transient allowance; deterministic held-deep/shallow-progress baseline-fail/candidate-pass. Preserve active source403 through full cleanup/model/reopen/reap80775actual0/completion archive; then native implementation under flock and required gates/fresh proof. No config/newRocks/extra commit/subagents/stop. Snapshot spin/direct StockLevel timing gap remains separate, do not claim old profiles explain current candidate.

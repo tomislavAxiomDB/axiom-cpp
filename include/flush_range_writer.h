@@ -61,6 +61,13 @@ struct FlushRangeWriteOptions {
     // The callback must not retain or modify the borrowed hash span.
     std::function<bool(const std::string&, const uint64_t*, size_t,
                        std::error_code&)> persist_witness;
+    // Optional handoff for the FINAL SST of ordinary borrowed-snapshot input.
+    // Called after drain/fsync/close, with the same record-start hash span. Acceptance
+    // permits the worker to return, not publication: the outer caller must keep
+    // hashes immutable and join persistence before exposing routes/metadata.
+    // Intermediate SSTs and streaming-local hashes always use persist_witness.
+    std::function<bool(const std::string&, const uint64_t*, size_t,
+                       std::error_code&)> submit_final_witness;
 };
 
 struct FlushRangeWriteTelemetry {
