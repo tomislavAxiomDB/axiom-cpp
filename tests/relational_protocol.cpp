@@ -57,6 +57,9 @@ r::Schema Schema(const Json& value) {
     r::Schema schema; schema.name = value.at("name"); schema.primary_key = value.at("primary").get<std::vector<uint32_t>>();
     for (const auto& column : value.at("columns")) schema.columns.push_back({column.at("name"), static_cast<r::Type>(column.at("type").get<unsigned>()), column.value("nullable", false)});
     for (const auto& index : value.value("indexes", Json::array())) schema.indexes.push_back(Index(index));
+    for (const auto& key : value.value("foreign_keys", Json::array()))
+        schema.foreign_keys.push_back({key.at("name"), key.at("columns").get<std::vector<uint32_t>>(),
+            key.value("referenced_table", uint64_t{0}), key.value("referenced_columns", std::vector<uint32_t>{})});
     return schema;
 }
 std::vector<uint32_t> All(const r::Schema& schema) { std::vector<uint32_t> out; for (size_t n = 0; n < schema.columns.size(); ++n) out.push_back(n); return out; }

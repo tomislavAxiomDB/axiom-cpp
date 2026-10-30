@@ -19,6 +19,7 @@ def main():
     parser.add_argument('--oracle', type=Path, required=True)
     parser.add_argument('--resource-profile', type=Path)
     parser.add_argument('--engine', choices=('myrocks','innodb'), default='myrocks')
+    parser.add_argument('--extra-indexes', action='store_true', help='Same expanded indexes, explicitly without native FKs (MyRocks only)')
     args = parser.parse_args()
     with open('/mnt/nvme1/.axiom-benchmark.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -27,6 +28,8 @@ def main():
         oracle = args.oracle.resolve()
         assert json.loads((oracle/'result.json').read_text())['state'] == 'PASS'
         plan = json.loads((oracle/'postgresql-plan.json').read_text())
+        assert not args.extra_indexes or (args.engine == 'myrocks' and not plan.get('foreign_keys', False))
+        plan['extra_indexes'] = args.extra_indexes
         (packet/'mixed.json').write_text((oracle/'mixed.json').read_text())
         plan.update(mixed_profile=str(packet/'mixed.json'), axiom_path=str(packet/'unused-axiom'),
                     myrocks_socket=str(packet/'socket/mysql.sock'),
@@ -60,6 +63,33 @@ def main():
             runtime.stop()
             runtime.start()
             run('restart', ('--verify', str(packet/'totals.json')))
+            # The new mode must preserve the logical contents and enforce its
+            # exact index catalog across restart. Reading through every added
+            # index also checks maintenance after the concurrent mutations.
+            if args.extra_indexes:
+                for table, index, columns in (
+                    ('stocks', 'stocks_by_item', 'i,w'),
+                    ('order_lines', 'lines_by_stock', 'w,i,d,o,l'),
+                    ('histories', 'histories_by_customer', 'w,d,c,h')):
+                    query = f'SELECT {columns} FROM {table} FORCE INDEX({{}}) ORDER BY {columns}'
+                    assert runtime.sql(query.format(index), 'orders_bench') == runtime.sql(query.format('PRIMARY'), 'orders_bench')
+                wrong = dict(plan, extra_indexes=False)
+                wrong_path = packet/'wrong-index-mode.json'
+                wrong_path.write_text(json.dumps(wrong, indent=2)+'\n')
+                rejected = subprocess.run([command[0], str(wrong_path), args.engine, '--verify', str(packet/'totals.json')],
+                    env=env, capture_output=True, text=True)
+                (packet/'wrong-index-mode.jsonl').write_text(rejected.stdout)
+                (packet/'wrong-index-mode.stderr').write_text(rejected.stderr)
+                assert rejected.returncode == 1 and 'MariaDB index schema drift' in rejected.stdout
+                wrong['extra_indexes'] = True
+                wrong['foreign_keys'] = True
+                wrong_path = packet/'unsupported-fk-mode.json'
+                wrong_path.write_text(json.dumps(wrong, indent=2)+'\n')
+                rejected = subprocess.run([command[0], str(wrong_path), args.engine, '--check-config'],
+                    env=env, capture_output=True, text=True)
+                (packet/'unsupported-fk-mode.jsonl').write_text(rejected.stdout)
+                (packet/'unsupported-fk-mode.stderr').write_text(rejected.stderr)
+                assert rejected.returncode == 1 and 'MyRocks is not an enforced-FK comparator' in rejected.stdout
             # Duplicate primary/secondary uniqueness and statement rollback are
             # checked explicitly: no bulk-load/unique-check bypass is permitted.
             before = runtime.sql('SELECT ytd FROM warehouses WHERE w=1', 'orders_bench')
@@ -85,6 +115,9 @@ def main():
             result.update(state='PASS', engine=args.engine, returncode=0, operations=1000, compared_tables=9,
                 concurrent_attempts=2000, concurrent_callers=4, server_restart='PASS',
                 duplicate_and_error_rollback='PASS',
+                extra_indexes=args.extra_indexes, foreign_keys=plan.get('foreign_keys', False),
+                added_index_contents='PASS' if args.extra_indexes else 'NOT_APPLICABLE',
+                schema_mode_rejection='PASS' if args.extra_indexes else 'NOT_APPLICABLE',
                 trace_sha256=hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest())
         except BaseException as error:
             result.update(state='FAILED', error=repr(error))

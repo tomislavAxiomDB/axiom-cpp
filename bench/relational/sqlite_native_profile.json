@@ -1,0 +1,42 @@
+{
+  "profile": "sqlite-native-v1",
+  "version": "3.54.1",
+  "pragmas": {
+    "journal_mode": "wal",
+    "synchronous": 2,
+    "foreign_keys": 1,
+    "read_uncommitted": 0,
+    "locking_mode": "normal",
+    "page_size": 4096,
+    "cache_size": -2000,
+    "mmap_size": 0,
+    "wal_autocheckpoint": 1000,
+    "busy_timeout": 5000,
+    "temp_store": 0,
+    "threads": 0,
+    "query_only": 0,
+    "automatic_index": 1
+  },
+  "memory_allowance": "existing-unlimited",
+  "memory_swap_max_bytes": 0,
+  "schema": "STRICT; composite primary keys WITHOUT ROWID, single INTEGER primary keys use rowid",
+  "load_chunk_bytes": "derive from effective per-connection native cache allowance and LogicalLoadBytes, whole disjoint ranges with FK-ready queue",
+  "busy_timeout_reference": "5s connection timeout used by existing Python SQLite correctness fixtures; native handler admits each transaction, mixed failed attempts are counted without retries",
+  "native_defaults_preserved": [
+    "cache_size",
+    "page_size",
+    "mmap_size",
+    "wal_autocheckpoint",
+    "temp_store",
+    "threads",
+    "automatic_index"
+  ],
+  "selected_semantics": [
+    "WAL",
+    "FULL synchronous commits",
+    "foreign_keys ON",
+    "BEGIN IMMEDIATE for writes, BEGIN for read-only operations",
+    "one connection per caller, private cache and NOMUTEX connection mode with native cross-connection locking"
+  ],
+  "dependency": "Private upstream3.54.1 amalgamation, SHA3 verified against upstream download page; no installed package upgrade"
+}

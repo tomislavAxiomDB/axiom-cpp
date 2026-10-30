@@ -38,6 +38,13 @@ compaction-free interval comparison and the observed load, memory, I/O and
 final-allocation costs. It is not an all-axis no-regression claim. No further
 optimization attempt was queued.
 
+The existing FK/index work then resumed. [Foreign-key correctness qualification](relational_foreign_keys.md)
+passed after repairing parent delete/restore within one transaction. This new
+fix remains separate from the accepted performance snapshot. Representative FK
+throughput, large online-index build rates and the index-heavy matrix remain
+unfinished. Membership-acceleration research stays deferred. No commit or push
+has been performed.
+
 **2026-10-28 investigation:** The author deferred positive-membership acceleration
 research and requested analysis of the relational API cost. The completed
 [investigation](relational_api_cost_investigation.md) identifies repeated reads,

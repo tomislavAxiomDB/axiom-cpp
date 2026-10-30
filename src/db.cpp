@@ -802,13 +802,21 @@ struct Transaction::Impl {
     TransactionLockManager::OwnerId pessimistic_owner = 0;
     TransactionWriteSet writes;
     std::set<std::string, std::less<>> reads, for_update;
-    struct EmptyRange { std::string first, end; };
+    struct EmptyRange { std::string first, end; std::optional<std::string> restored_key; };
     std::vector<EmptyRange> empty_ranges;
     struct SavePoint { TransactionWriteSet writes; size_t empty_ranges; };
     std::vector<SavePoint> savepoints;
     ~Impl() { Finish(); }
     Status Ready() const {
         return done ? Status::Aborted("transaction has ended") : db->Ready();
+    }
+    bool RangeRequired(const EmptyRange& range) const {
+        if (!range.restored_key) return true;
+        const auto restored = writes.Find(*range.restored_key);
+        // A final Put publishes the parent in this same atomic batch. Its
+        // ordinary write ownership/validation is required even when the child
+        // range no longer is. No committed-view read can waive this predicate.
+        return !restored || restored->type != RecordType::kPut;
     }
     void Finish() {
         done = true;
@@ -1239,6 +1247,14 @@ Status Transaction::RollbackToSavePoint() {
 Status Transaction::Rollback() { impl_->Finish(); return Status::OK(); }
 
 Status Transaction::RequireEmptyRange(const ColumnFamilyHandle& family, Slice lower, Slice upper) {
+    return AddEmptyRange(family, lower, upper, {});
+}
+Status Transaction::RequireEmptyRangeUnlessPut(const ColumnFamilyHandle& family, Slice lower,
+                                             Slice upper, Slice restored_key) {
+    return AddEmptyRange(family, lower, upper, restored_key);
+}
+Status Transaction::AddEmptyRange(const ColumnFamilyHandle& family, Slice lower, Slice upper,
+                                std::optional<Slice> restored_key) {
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
     auto status = impl_->Ready();
     if (status.ok()) status = impl_->db->Family(family, family.owner_);
@@ -1250,6 +1266,10 @@ Status Transaction::RequireEmptyRange(const ColumnFamilyHandle& family, Slice lo
         Impl::EmptyRange range;
         status = EncodeKey(family.id(), lower, &range.first);
         if (status.ok()) status = EncodeKey(family.id(), upper, &range.end);
+        if (status.ok() && restored_key) {
+            range.restored_key.emplace();
+            status = EncodeKey(family.id(), *restored_key, &*range.restored_key);
+        }
         if (status.ok()) impl_->empty_ranges.push_back(std::move(range));
         return status;
     } catch (const std::bad_alloc&) { return Status::Busy("empty-range allocation failed"); }
@@ -1273,7 +1293,8 @@ Status Transaction::Commit() {
         for (const auto& key : impl_->reads)
             if (!impl_->writes.Contains(key) && !impl_->for_update.count(key)) requests.push_back({key, {}, false});
         if (impl_->read_range) requests.push_back({Slice("", 0), Slice("\2", 1), true});
-        for (const auto& range : impl_->empty_ranges) requests.push_back({range.first, range.end, true});
+        for (const auto& range : impl_->empty_ranges)
+            if (impl_->RangeRequired(range)) requests.push_back({range.first, range.end, true});
         DB::Impl::KeyAccessGuard guard(*impl_->db, requests.data(), requests.size(),
             impl_->options.lock_timeout_ms, impl_->write_options.no_slowdown, lock, impl_->pessimistic_owner);
         if (!guard.status.ok()) {
@@ -1295,6 +1316,7 @@ Status Transaction::Commit() {
         if (!status.ok()) return status;
         if (changed) return Status::Busy("transaction key changed after its snapshot");
         for (const auto& range : impl_->empty_ranges) {
+            if (!impl_->RangeRequired(range)) continue;
             status = impl_->CheckFamily(range.first); if (!status.ok()) return status;
             // Only our private tombstones may hide current committed keys.
             // No snapshot-old absence is accepted, and no full-range copy is

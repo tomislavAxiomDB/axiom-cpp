@@ -18,7 +18,7 @@ inline constexpr std::array<const char*, 10> names{
     "order_lines", "new_orders", "histories"};
 inline constexpr std::array<unsigned, 10> primary_fields{0,1,2,3,1,2,3,4,3,1};
 inline constexpr std::array<unsigned, 10> value_fields{0,1,2,3,1,3,3,5,0,4};
-inline std::array<r::Schema, 10> Schemas() {
+inline std::array<r::Schema, 10> Schemas(bool foreign_keys = false, bool extra_indexes = false) {
     const std::array<std::vector<const char*>, 10> columns{{{}, {"w", "ytd"},
         {"w", "d", "next_order", "ytd"}, {"w", "d", "c", "balance", "payments", "deliveries"},
         {"i", "price"}, {"w", "i", "quantity", "ytd", "orders"},
@@ -34,7 +34,44 @@ inline std::array<r::Schema, 10> Schemas() {
     }
     result[Customer].columns[3].type = r::Type::kInt64;
     result[Order].indexes.push_back({"orders_by_customer", {0,1,3}, {}});
+    if (foreign_keys || extra_indexes) {
+        result[Stock].indexes.push_back({"stocks_by_item", {1}, {}});
+        result[OrderLine].indexes.push_back({"lines_by_stock", {0,4}, {}});
+        result[History].indexes.push_back({"histories_by_customer", {1,2,3}, {}});
+    }
+    if (foreign_keys) {
+        // Table enum values are symbolic here; the native adapter resolves
+        // these to actual catalog IDs before CreateTable/DescribeTable.
+        result[District].foreign_keys.push_back({"district_warehouse", {0}, Warehouse, {0}});
+        result[Customer].foreign_keys.push_back({"customer_district", {0,1}, District, {0,1}});
+        result[Stock].foreign_keys.push_back({"stock_warehouse", {0}, Warehouse, {0}});
+        result[Stock].foreign_keys.push_back({"stock_item", {1}, Item, {0}});
+        result[Order].foreign_keys.push_back({"order_customer", {0,1,3}, Customer, {0,1,2}});
+        result[OrderLine].foreign_keys.push_back({"line_order", {0,1,2}, Order, {0,1,2}});
+        result[OrderLine].foreign_keys.push_back({"line_stock", {0,4}, Stock, {0,1}});
+        result[NewOrder].foreign_keys.push_back({"new_order_order", {0,1,2}, Order, {0,1,2}});
+        result[History].foreign_keys.push_back({"history_customer", {1,2,3}, Customer, {0,1,2}});
+    }
     return result;
+}
+inline std::array<uint64_t, 10> InitialCounts(const Shape& s) {
+    const auto districts = s.warehouses * s.districts, orders = districts * s.initial_orders;
+    return {0, s.warehouses, districts, districts * s.customers, s.items,
+        s.warehouses * s.items, orders, orders * s.lines, orders, 0};
+}
+inline uint64_t EntriesPerRow(Table table, bool foreign_keys) {
+    return 1 + (table == Order || (foreign_keys && (table == Stock || table == OrderLine || table == History)));
+}
+inline uint64_t InitialEntries(const Shape& s, bool foreign_keys) {
+    const auto counts = InitialCounts(s); uint64_t entries = 0;
+    for (size_t t = 1; t < counts.size(); ++t) entries += counts[t] * EntriesPerRow(Table(t), foreign_keys);
+    return entries;
+}
+inline uint64_t LogicalLoadBytes(const Shape& s, Table table, bool foreign_keys) {
+    const auto index_bytes = table == Order ? 4 * sizeof(uint64_t) :
+        !foreign_keys ? 0 : table == Stock ? 2 * sizeof(uint64_t) :
+        table == OrderLine ? 5 * sizeof(uint64_t) : table == History ? 4 * sizeof(uint64_t) : 0;
+    return primary_fields[table] * sizeof(uint64_t) + (table == NewOrder ? 0 : s.value_bytes) + index_bytes;
 }
 inline uint64_t U(const r::Value& value) {
     if (const auto* integer = std::get_if<uint64_t>(&value)) return *integer;
@@ -71,6 +108,31 @@ inline InitialRow Initial(const Shape& shape, uint64_t ordinal) {
     return {OrderLine, Full(OrderLine, Numbers({w, district, order, line}),
         {item, Shape::OrderQuantity, Shape::Price(item) * Shape::OrderQuantity, 0, 0}, shape), 1};
 }
+// Map a table-local ordinal back to the original generator. There is only one
+// definition of row contents, regardless of the FK dependency scheduling.
+inline InitialRow InitialInTable(const Shape& s, Table table, uint64_t ordinal) {
+    if (ordinal >= InitialCounts(s)[table]) throw std::out_of_range("table load ordinal");
+    if (table == Item) return Initial(s, ordinal);
+    uint64_t w = 0, district = 0, offset = 0;
+    if (table == Warehouse) w = ordinal;
+    else if (table == Stock) { w = ordinal / s.items; offset = 1 + ordinal % s.items; }
+    else {
+        uint64_t in_district = 1;
+        if (table == Customer) in_district = s.customers;
+        else if (table == Order || table == NewOrder) in_district = s.initial_orders;
+        else if (table == OrderLine) in_district = s.initial_orders * s.lines;
+        const auto combined = ordinal / in_district;
+        w = combined / s.districts; district = combined % s.districts;
+        offset = 1 + s.items + district * s.per_district;
+        const auto local = ordinal % in_district;
+        if (table == Customer) offset += 1 + local;
+        else if (table == Order || table == NewOrder)
+            offset += 1 + s.customers + local * (s.lines + 3) + (table == NewOrder ? 2 : 0);
+        else if (table == OrderLine)
+            offset += 1 + s.customers + (local / s.lines) * (s.lines + 3) + 3 + local % s.lines;
+    }
+    return Initial(s, s.items + w * s.per_warehouse + offset);
+}
 inline r::Row Primary(Table table, const r::Row& row) { return {row.begin(), row.begin() + primary_fields[table]}; }
 inline r::ScanOptions Prefix(const r::Row& prefix, bool reverse = false) {
     r::ScanOptions result; result.lower = prefix; result.upper = prefix;
@@ -82,8 +144,8 @@ inline constexpr std::array<const char*, 5> kind_names{"new-order","payment","or
 struct Request { Kind kind; uint64_t warehouse, district, customer, amount, identity; };
 class Operations {
 public:
-    Operations(r::Transaction& tx, const std::array<r::TableId, 10>& tables, const Shape& shape)
-        : tx_(tx), tables_(tables), shape_(shape) {}
+    Operations(r::Transaction& tx, const std::array<r::TableId, 10>& tables, const Shape& shape, bool foreign_keys = false)
+        : tx_(tx), tables_(tables), shape_(shape), foreign_keys_(foreign_keys) {}
     axiom::Status Execute(const Request& request, Outcome* result, uint64_t threshold) {
         const auto w = request.warehouse, d = request.district, c = request.customer;
         switch (request.kind) {
@@ -121,13 +183,14 @@ private:
             const auto item = shape_.ItemForLine(order, l); item_keys.push_back(Numbers({item})); stock_keys.push_back(Numbers({w,item}));
         }
         REL_CHECK(Many(Item, item_keys, &items)); REL_CHECK(Many(Stock, stock_keys, &stocks, true));
+        if (foreign_keys_) REL_CHECK(Insert(Order, {w,d,order}, {c,0,shape_.lines}));
         for (uint64_t l = 1; l <= shape_.lines; ++l) {
             auto& stock = stocks[l-1]; const auto quantity = U(stock[2]);
             stock[2] = quantity >= Shape::OrderQuantity + 10 ? quantity - Shape::OrderQuantity : quantity + 91 - Shape::OrderQuantity;
             stock[3] = U(stock[3]) + Shape::OrderQuantity; stock[4] = U(stock[4]) + 1; REL_CHECK(Update(Stock, stock));
             REL_CHECK(Insert(OrderLine, {w,d,order,l}, {U(item_keys[l-1][0]),Shape::OrderQuantity,U(items[l-1][1])*Shape::OrderQuantity,0,0}));
         }
-        REL_CHECK(Insert(Order, {w,d,order}, {c,0,shape_.lines}));
+        if (!foreign_keys_) REL_CHECK(Insert(Order, {w,d,order}, {c,0,shape_.lines}));
         REL_CHECK(Insert(NewOrder, {w,d,order}, {})); out->order = order; return {};
     }
     axiom::Status Pay(uint64_t w, uint64_t d, uint64_t c, uint64_t amount, uint64_t identity) {
@@ -185,5 +248,6 @@ private:
     r::Transaction& tx_;
     const std::array<r::TableId, 10>& tables_;
     const Shape& shape_;
+    const bool foreign_keys_;
 };
 } // namespace relational_comparison

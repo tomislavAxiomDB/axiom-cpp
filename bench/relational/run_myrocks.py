@@ -59,7 +59,15 @@ def main():
             import json
             config = json.loads(check.stdout.splitlines()[-1])
             assert config['axiom_effective'] == read(plan['engine_profile'])['engines']['axiom']
-            assert config['records'] == 999561142 and config['mixed_profile'] == read(plan['mixed_profile'])
+            foreign_keys = plan.get('foreign_keys', False)
+            extra_indexes = plan.get('extra_indexes', False)
+            assert type(foreign_keys) is bool and config['foreign_keys'] == foreign_keys
+            assert type(extra_indexes) is bool and config['extra_indexes'] == extra_indexes
+            assert not foreign_keys or engine == 'innodb'
+            assert not extra_indexes or (engine == 'myrocks' and not foreign_keys)
+            assert config['records'] == (1768361142 if foreign_keys or extra_indexes else 999561142)
+            assert config['base_rows'] == 941901142 and config['fk_constraints'] == (9 if foreign_keys else 0)
+            assert config['mixed_profile'] == read(plan['mixed_profile'])
             scratch = Path(plan['scratch'])
             assert not scratch.exists(), 'Scratch namespace already exists'
             assert shutil.disk_usage(scratch.parent).free >= plan['minimum_scratch_free_bytes'], 'Insufficient scratch space'

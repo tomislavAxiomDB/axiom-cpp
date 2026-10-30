@@ -4,6 +4,7 @@
 #include "axiom/iterator.h"
 #include "axiom/options.h"
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace axiom {
@@ -64,6 +65,13 @@ public:
     // check and publication, preventing concurrent inserts (phantoms). A
     // violated predicate returns Busy. TTL families are not supported.
     Status RequireEmptyRange(const ColumnFamilyHandle& family, Slice lower, Slice upper);
+    // The same predicate, waived only if the final private writes contain a
+    // Put of restored_key in this family. That Put retains ordinary conflict
+    // ownership/validation. Used when a relational parent is deleted and then
+    // restored in the same transaction. A Delete or unresolved Merge does not
+    // waive the predicate; savepoint rollback restores the applicable writes.
+    Status RequireEmptyRangeUnlessPut(const ColumnFamilyHandle& family, Slice lower,
+                                     Slice upper, Slice restored_key);
     Status SetSavePoint();
     Status RollbackToSavePoint();
     Status Rollback();
@@ -78,6 +86,8 @@ private:
                     std::vector<uint8_t>* values, Status* statuses, bool for_update);
     enum class WriteKind { kPut, kDelete, kMerge, kInsert };
     Status Buffer(const ColumnFamilyHandle& family, Slice key, Slice value, WriteKind kind);
+    Status AddEmptyRange(const ColumnFamilyHandle& family, Slice lower, Slice upper,
+                         std::optional<Slice> restored_key);
     std::unique_ptr<Impl> impl_;
 };
 } // namespace axiom

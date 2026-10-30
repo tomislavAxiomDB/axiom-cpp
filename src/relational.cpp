@@ -454,7 +454,7 @@ struct Transaction::Impl {
         }
         return {};
     }
-    Status CheckChildren(TableId id, const Row& before, const Row* after) {
+    Status CheckChildren(TableId id, const TableLayout& parent, const Row& before, const Row* after) {
         if (catalog->incoming.empty()) return {};
         const auto found = catalog->incoming.find(id); if (found == catalog->incoming.end()) return {};
         for (const auto& reference : found->second) {
@@ -473,7 +473,16 @@ struct Transaction::Impl {
             if (cursor->Valid()) return Status::InvalidArgument("foreign-key RESTRICT: " + key.name);
             // Snapshot absence alone permits write skew. Revalidate the exact
             // child span in the latest view under native commit range ownership.
-            status = transaction->RequireEmptyRange(*db->family, lower, upper); if (!status.ok()) return status;
+            // Restoring this exact referenced key in our final writes makes
+            // that requirement obsolete; a different parent key never does.
+            std::string parent_tuple;
+            status = EncodeTuple(parent.schema, key.referenced_columns, fields, true, &parent_tuple);
+            if (!status.ok()) return status;
+            const auto parent_key = (reference.parent_index ?
+                IndexPrefix(id, reference.parent_index, parent.storage_format) :
+                RowPrefix(id, parent.storage_format)) + parent_tuple;
+            status = transaction->RequireEmptyRangeUnlessPut(*db->family, lower, upper, parent_key);
+            if (!status.ok()) return status;
         }
         return {};
     }
@@ -791,7 +800,7 @@ Status Transaction::Write(TableId id, const Row* key, const Row* row, unsigned m
         // (including a self-reference) and may grow the observation map.
         if (result.ok() && observed != impl_->observed.end())
             impl_->Refresh(observed->second, *table, row, true);
-        if (result.ok() && exists) result = impl_->CheckChildren(id, before, row);
+        if (result.ok() && exists) result = impl_->CheckChildren(id, *table, before, row);
         if (result.ok() && row) result = impl_->CheckParents(id, *table, *row, exists ? &before : nullptr);
         return result;
     });

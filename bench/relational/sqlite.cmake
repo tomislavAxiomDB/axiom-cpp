@@ -1,0 +1,8 @@
+option(AXIOM_RELATIONAL_SQLITE "Include optional disk-backed SQLite comparison adapter" OFF)
+if(AXIOM_RELATIONAL_SQLITE)
+    find_path(AXIOM_RELATIONAL_SQLITE_INCLUDE_DIR sqlite3.h REQUIRED)
+    find_library(AXIOM_RELATIONAL_SQLITE_LIBRARY sqlite3 REQUIRED)
+    target_compile_definitions(order_comparison PRIVATE AXIOM_RELATIONAL_SQLITE=1)
+    target_include_directories(order_comparison PRIVATE ${AXIOM_RELATIONAL_SQLITE_INCLUDE_DIR})
+    target_link_libraries(order_comparison PRIVATE ${AXIOM_RELATIONAL_SQLITE_LIBRARY} ${CMAKE_DL_LIBS})
+endif()

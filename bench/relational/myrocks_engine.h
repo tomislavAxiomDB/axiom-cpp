@@ -58,11 +58,15 @@ private:
 class MyRocksEngine final : public Engine {
 public:
     MyRocksEngine(const std::string& socket,const Shape& shape,uint64_t threshold,
-                  const std::string& schema_path,bool fresh,bool innodb=false,uint64_t load_buffer_bytes=0)
-        : socket_(socket),shape_(shape),innodb_(innodb),load_buffer_bytes_(load_buffer_bytes),control_(socket,"orders_bench",innodb) {
+                  const std::string& schema_path,bool fresh,bool innodb=false,uint64_t load_buffer_bytes=0,bool foreign_keys=false,bool extra_indexes=false)
+        : socket_(socket),shape_(shape),innodb_(innodb),foreign_keys_(foreign_keys),expanded_indexes_(foreign_keys || extra_indexes),
+          load_buffer_bytes_(load_buffer_bytes),control_(socket,"orders_bench",innodb) {
+        Require(!foreign_keys_ || innodb_, "MyRocks cannot run the enforced-FK arm");
+        Require(!extra_indexes || (!innodb_ && !foreign_keys_), "Index-only mode is a MyRocks comparator");
         if(fresh) {
             std::ifstream input(schema_path); Require(bool(input),"MyRocks schema file unavailable");
             std::string sql(std::istreambuf_iterator<char>(input),{});
+            if(foreign_keys_) ParentFirstNewOrder(&sql, false);
             if(innodb_) {
                 const std::string from="ENGINE=ROCKSDB",to="ENGINE=InnoDB";
                 size_t at=0,count=0;
@@ -75,6 +79,7 @@ public:
             size_t start=0;
             while((pos=sql.find(marker,start))!=std::string::npos) {control_.Exec(sql.substr(start,pos-start));start=pos+marker.size();}
             control_.Exec(sql.substr(start));
+            if(expanded_indexes_) for(const auto& statement:ForeignKeyDdl(foreign_keys_)) control_.Exec(statement);
             std::string values;
             for(const auto n:{shape.warehouses,shape.districts,shape.customers,shape.items,shape.initial_orders,
                 shape.lines,shape.stock_window,threshold,uint64_t(shape.value_bytes)}) {
@@ -85,6 +90,7 @@ public:
         auto tables=control_.Exec("SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA='orders_bench'");
         Require(mysql_num_rows(tables.get())==10,"MyRocks table count mismatch");
         while(auto row=mysql_fetch_row(tables.get())) Require(std::string(row[1])==(innodb_?"InnoDB":"ROCKSDB"),"application table storage engine drift");
+        VerifySchema();
     }
     class Connection final : public Session {
     public:
@@ -202,13 +208,28 @@ public:
             // Bound logical row+index bytes per transaction by an equal share
             // of the actual default memtable. This is not an RSS cap: native
             // lock/write-batch overhead and cache are measured at group level.
-            const auto bytes=primary_fields[t]*sizeof(uint64_t)+(t==NewOrder?0:shape_.value_bytes)+
-                (t==Order?4*sizeof(uint64_t):0);
-            batch[t]=std::min<uint64_t>(envelope/bytes,lock_limit/(t==Order?2:1));Require(batch[t]>0,"load row exceeds envelope");
+            const auto bytes=LogicalLoadBytes(shape_,Table(t),expanded_indexes_);
+            batch[t]=std::min<uint64_t>(envelope/bytes,lock_limit/EntriesPerRow(Table(t),expanded_indexes_));Require(batch[t]>0,"load row exceeds envelope");
             batches[names[t]]={{"rows",batch[t]},{"logical_bytes_per_row",bytes}};
             if(t!=NewOrder)fields[t]+=",UNHEX(REPEAT('00',"+std::to_string(shape_.value_bytes-1-value_fields[t]*8)+"))";
         }
         Emit({{"event","load-plan"},{"logical_bytes_per_transaction",envelope},{"max_row_locks",lock_limit},{"batches",batches}});
+        if(foreign_keys_) {
+            // History has no initial rows, but the scheduler validates all
+            // table capacities without inventing a separate resource budget.
+            batch[History]=std::max<uint64_t>(1,envelope/LogicalLoadBytes(shape_,History,true));
+            ForeignKeyLoad(shape_,callers,batch,[&](size_t) {
+                auto db=std::make_shared<MyConnection>(socket_,"orders_bench",true);
+                auto checks=db->Exec("SELECT @@foreign_key_checks");
+                Require(std::string(mysql_fetch_row(checks.get())[0])=="1","InnoDB FK checks disabled");
+                return [&,db](Table table,uint64_t first,uint64_t end) {
+                    db->Exec("INSERT INTO "+std::string(names[table])+" SELECT "+fields[table]+" FROM seq_"+
+                        std::to_string(first)+"_to_"+std::to_string(end-1));
+                    Require(mysql_affected_rows(db->get())==end-first,"InnoDB FK chunk count");
+                };
+            });
+            return;
+        }
         std::array<std::unique_ptr<LoadWorkQueue>,10> queues;
         Json chunks=Json::object();
         for(size_t t=1;t<9;++t) {
@@ -216,7 +237,7 @@ public:
             chunks[names[t]]=std::min(queues[t]->chunk(),batch[t]);
         }
         Emit({{"event","load-scheduling"},{"policy","shared-chunks-v2"},{"chunk_rows",chunks}});
-        std::atomic<uint64_t> completed{0};std::atomic<bool> cancel{false};std::vector<std::future<void>> jobs;const auto begin=Ns();
+        std::atomic<uint64_t> completed{0},rows{0};std::atomic<bool> cancel{false};std::vector<std::future<void>> jobs;const auto begin=Ns();
         for(size_t c=0;c<callers;++c)jobs.push_back(std::async(std::launch::async,[&,c]{
             try {
                 MyConnection db(socket_,"orders_bench",innodb_);
@@ -226,7 +247,8 @@ public:
                         const auto n=end-start;
                         db.Exec("INSERT INTO "+std::string(names[t])+" SELECT "+fields[t]+" FROM seq_"+std::to_string(start)+"_to_"+std::to_string(start+n-1));
                         Require(mysql_affected_rows(db.get())==n,"MyRocks load row count mismatch");
-                        completed.fetch_add(n*(t==Order?2:1),std::memory_order_relaxed);
+                        completed.fetch_add(n*EntriesPerRow(t,expanded_indexes_),std::memory_order_relaxed);
+                        rows.fetch_add(n,std::memory_order_relaxed);
                     }
                 }
             }catch(...){cancel.store(true);throw;}
@@ -234,12 +256,14 @@ public:
         std::exception_ptr error;
         for(auto& job:jobs) {
             while(job.wait_for(std::chrono::seconds(5))!=std::future_status::ready)
-                Emit({{"event","progress"},{"phase","load"},{"completed",completed.load()},{"seconds",(Ns()-begin)/1e9}});
+                Emit({{"event","progress"},{"phase","load"},{"completed",completed.load()},{"rows",rows.load()},{"seconds",(Ns()-begin)/1e9}});
             try{job.get();}catch(...){if(!error)error=std::current_exception();}
         }
-        if(error)std::rethrow_exception(error);const auto count=completed.load();Require(count==shape_.records,"MyRocks initial entry count mismatch");
+        if(error)std::rethrow_exception(error);const auto count=completed.load();
+        Require(count==InitialEntries(shape_,expanded_indexes_),"MyRocks initial entry count mismatch");
         const auto seconds=(Ns()-begin)/1e9;
         Emit({{"event","phase"},{"phase","load"},{"seconds",seconds},{"records",count},{"entries_s",count/seconds},{"callers",callers},
+            {"rows",rows.load()},{"index_entries",count-rows.load()},{"rows_s",rows.load()/seconds},
             {"load_scheduling","shared-chunks-v2"},
             {"load_method","native INSERT SELECT, shared disjoint chunks, bounded transactions, automatic indexes, synchronous WAL"}});
     }
@@ -263,9 +287,37 @@ public:
     }
     void Close() override {} // controller owns real server shutdown/restart
 private:
+    void VerifySchema() {
+        auto constraints=control_.Exec(
+            "SELECT CONCAT(k.CONSTRAINT_NAME,':',k.TABLE_NAME,':',GROUP_CONCAT(k.COLUMN_NAME ORDER BY k.ORDINAL_POSITION SEPARATOR ','),':',"
+            "k.REFERENCED_TABLE_NAME,':',GROUP_CONCAT(k.REFERENCED_COLUMN_NAME ORDER BY k.ORDINAL_POSITION SEPARATOR ',')),"
+            "r.UPDATE_RULE='RESTRICT' AND r.DELETE_RULE='RESTRICT' "
+            "FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r "
+            "ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME "
+            "WHERE k.TABLE_SCHEMA='orders_bench' AND k.REFERENCED_TABLE_NAME IS NOT NULL "
+            "GROUP BY k.CONSTRAINT_NAME,k.TABLE_NAME,k.REFERENCED_TABLE_NAME,r.UPDATE_RULE,r.DELETE_RULE");
+        std::set<std::string> actual;
+        while(auto row=mysql_fetch_row(constraints.get())) {
+            Require(std::string(row[1])=="1","MariaDB FK mode drift"); actual.insert(row[0]);
+        }
+        Require(actual==ForeignKeyCatalogRows(foreign_keys_),"MariaDB FK schema drift");
+        auto indexes=control_.Exec(
+            "SELECT CONCAT(INDEX_NAME,':',TABLE_NAME,':',GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',')),"
+            "MIN(NON_UNIQUE)=1 AND COUNT(SUB_PART)=0 "
+            "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='orders_bench' AND INDEX_NAME<>'PRIMARY' GROUP BY INDEX_NAME,TABLE_NAME");
+        actual.clear();
+        while(auto row=mysql_fetch_row(indexes.get())) {
+            Require(std::string(row[1])=="1","MariaDB index mode drift"); actual.insert(row[0]);
+        }
+        Require(actual==IndexCatalogRows(expanded_indexes_),"MariaDB index schema drift");
+        auto checks=control_.Exec("SELECT @@foreign_key_checks");
+        Require(std::string(mysql_fetch_row(checks.get())[0])=="1","MariaDB FK checks disabled");
+    }
     std::string socket_;
     Shape shape_;
     bool innodb_;
+    const bool foreign_keys_;
+    const bool expanded_indexes_;
     uint64_t load_buffer_bytes_;
     MyConnection control_;
 };

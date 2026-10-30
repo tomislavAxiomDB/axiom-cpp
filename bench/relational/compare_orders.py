@@ -22,7 +22,10 @@ def main():
     parser.add_argument('--postgres-root', type=Path, required=True)
     parser.add_argument('--engine-profile', type=Path, required=True)
     parser.add_argument('--postgres-resource-profile', type=Path)
+    parser.add_argument('--foreign-keys', action='store_true')
+    parser.add_argument('--extra-indexes', action='store_true', help='Axiom four-index/no-FK enforcement comparison')
     args = parser.parse_args()
+    assert not (args.foreign_keys and args.extra_indexes), 'Select enforcement or its index-only ablation'
     with open('/mnt/nvme1/.axiom-benchmark.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         args.packet.mkdir(parents=True, exist_ok=False)
@@ -39,7 +42,8 @@ def main():
             expected = None
             summaries = {}
             for engine in ('axiom', 'postgresql', 'legacy'):
-                plan = {'profile': 'correctness-fixture', 'shape': {'warehouses': 2, 'districts': 2, 'customers': 20,
+                plan = {'profile': 'correctness-fixture', 'foreign_keys': args.foreign_keys and engine != 'legacy',
+                        'extra_indexes': args.extra_indexes and engine == 'axiom', 'shape': {'warehouses': 2, 'districts': 2, 'customers': 20,
                         'items': 40, 'initial_orders': 20, 'lines': 5, 'stock_window': 20, 'stock_threshold': 20, 'value_bytes': 128},
                         'loaders': 2, 'queries': 1000, 'validation_keys': 100,
                         'mixed_profile': str(packet / 'mixed.json'), 'engine_profile': str(args.engine_profile.resolve()),
@@ -69,7 +73,8 @@ def main():
                                                    str(packet / (engine + '-totals.json'))], stdout=output, stderr=errors, env=env)
                     if verified.returncode:
                         raise RuntimeError('PostgreSQL server-restart verification failed')
-            result.update(state='PASS', operations_per_engine=1000, summaries=summaries,
+            result.update(state='PASS', foreign_keys=args.foreign_keys, extra_indexes=args.extra_indexes,
+                          operations_per_engine=1000, summaries=summaries,
                           concurrent_attempts_per_engine=2000, concurrent_callers=4, postgres_server_restart='PASS',
                           compared_tables=9, state_checks=['initial', 'updated', 'reopened'],
                           trace_sha256=hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest())

@@ -4,6 +4,8 @@
 #include "../workloads/concurrent_read_phase.h"
 #include "../workloads/relational_operations.h"
 #include "../../src/relational_codec.h"
+#include "order_fk_load.h"
+#include "order_fk_schema.h"
 #include <libpq-fe.h>
 
 namespace relational_comparison {
@@ -88,14 +90,37 @@ private:
 class AxiomEngine final : public Engine {
 public:
     AxiomEngine(const std::string& path, const SemanticEngine::Settings& settings, const Shape& shape,
-                uint64_t threshold, uint64_t load_bytes, bool fresh)
-        : shape_(shape), threshold_(threshold), load_bytes_(load_bytes),
+                uint64_t threshold, uint64_t load_bytes, bool fresh, bool foreign_keys = false, bool extra_indexes = false)
+        : shape_(shape), threshold_(threshold), load_bytes_(load_bytes), foreign_keys_(foreign_keys),
+          expanded_indexes_(foreign_keys || extra_indexes),
           mount_(std::make_unique<axiom::storage::Mount>(settings.storage_root, settings.storage)) {
         Check(r::Database::Open(settings.options, path, &db_));
-        const auto schemas = Schemas();
+        auto schemas = Schemas(foreign_keys_, expanded_indexes_);
         for (size_t t = 1; t < tables_.size(); ++t) {
+            for (auto& fk : schemas[t].foreign_keys) {
+                Require(tables_[fk.referenced_table] != 0, "FK parent must be created first");
+                fk.referenced_table = tables_[fk.referenced_table];
+            }
             if (fresh) Check(db_->CreateTable(schemas[t], &tables_[t]));
             else Check(db_->FindTable(names[t], &tables_[t]));
+            r::Schema actual; Check(db_->DescribeTable(tables_[t], &actual));
+            const auto& expected = schemas[t];
+            Require(actual.name == expected.name && actual.primary_key == expected.primary_key &&
+                actual.columns.size() == expected.columns.size() && actual.indexes.size() == expected.indexes.size() &&
+                actual.foreign_keys.size() == expected.foreign_keys.size(), "Axiom order schema drift");
+            for (size_t c = 0; c < actual.columns.size(); ++c)
+                Require(actual.columns[c].name == expected.columns[c].name && actual.columns[c].type == expected.columns[c].type &&
+                    actual.columns[c].nullable == expected.columns[c].nullable, "Axiom order column drift");
+            for (size_t i = 0; i < actual.indexes.size(); ++i) {
+                const auto& a = actual.indexes[i]; const auto& e = expected.indexes[i];
+                Require(a.name == e.name && a.columns == e.columns && a.include == e.include && a.unique == e.unique &&
+                    a.nulls_distinct == e.nulls_distinct && a.state == r::IndexState::kReady, "Axiom order index drift");
+            }
+            for (size_t i = 0; i < actual.foreign_keys.size(); ++i) {
+                const auto& a = actual.foreign_keys[i]; const auto& e = expected.foreign_keys[i];
+                Require(a.name == e.name && a.columns == e.columns && a.referenced_table == e.referenced_table &&
+                    a.referenced_columns == e.referenced_columns, "Axiom order FK drift");
+            }
         }
     }
     class Connection final : public Session {
@@ -104,7 +129,9 @@ public:
         axiom::Status Execute(const Request& request, Outcome* out, bool commit) override {
             std::unique_ptr<r::Transaction> tx; axiom::WriteOptions writes; writes.sync = true;
             auto status = engine_.db_->BeginTransaction(writes, {}, &tx); if (!status.ok()) return status;
-            Operations operation(*tx, engine_.tables_, engine_.shape_);
+            // Preserve parent-first statement order in the four-index arm
+            // when FK definitions are omitted, isolating enforcement cost.
+            Operations operation(*tx, engine_.tables_, engine_.shape_, engine_.expanded_indexes_);
             status = operation.Execute(request, out, engine_.threshold_);
             if (status.ok() && commit) status = tx->Commit();
             if (!status.ok() || !commit) { const auto rollback = tx->Rollback(); if (!rollback.ok()) return rollback; }
@@ -120,7 +147,18 @@ public:
             std::unique_ptr<r::Cursor> cursor; Check(tx->Scan(engine_.tables_[table], {}, &cursor));
             std::vector<r::Row> rows;
             while (cursor->Valid()) { rows.push_back(cursor->row()); cursor->Next(); }
-            Check(cursor->status()); cursor.reset(); Check(tx->Rollback()); return rows;
+            Check(cursor->status()); cursor.reset();
+            if (engine_.expanded_indexes_) {
+                auto expected=rows; std::sort(expected.begin(),expected.end());
+                const auto schemas=Schemas(true);
+                for (const auto& index:schemas[table].indexes) {
+                    Check(tx->ScanIndex(engine_.tables_[table],index.name,{},&cursor)); std::vector<r::Row> actual;
+                    while(cursor->Valid()) {actual.push_back(cursor->row());cursor->Next();}
+                    Check(cursor->status());cursor.reset();std::sort(actual.begin(),actual.end());
+                    Require(actual==expected,"FK supporting index differs from complete base rows");
+                }
+            }
+            Check(tx->Rollback()); return rows;
         }
     private:
         AxiomEngine& engine_;
@@ -161,6 +199,25 @@ public:
                 charges[t] += 8 + codec::IndexPrefix(tables_[t], index.id, 2).size() + indexed.size() + owner.size() + value.size() + 32;
             }
         }
+        if (expanded_indexes_) {
+            // Keep the FK run's exact load scheduling and transaction limits
+            // for its four-index/no-enforcement ablation. Only catalog FK
+            // definitions differ; this does not bypass an enabled constraint.
+            std::array<uint64_t, 10> limits{};
+            for (size_t t = 1; t < limits.size(); ++t) {
+                Require(charges[t] <= load_bytes_, "FK row exceeds established WAL envelope");
+                limits[t] = load_bytes_ / charges[t];
+            }
+            Emit({{"event","load-plan"},{"encoded_transaction_envelope_bytes",load_bytes_},{"encoded_bytes_per_row",charges}});
+            ForeignKeyLoad(shape_, callers, limits, [&](size_t) {
+                return [&](Table table, uint64_t first, uint64_t end) {
+                    std::unique_ptr<r::Transaction> tx; Check(db_->BeginTransaction({}, {}, &tx));
+                    for (auto n = first; n < end; ++n) Check(tx->Insert(tables_[table], InitialInTable(shape_, table, n).row));
+                    Check(tx->Commit());
+                };
+            });
+            return;
+        }
         struct alignas(64) State { std::unique_ptr<r::Transaction> tx; uint64_t bytes = 0; };
         std::vector<State> states(callers);
         const auto claim_limit = std::max<uint64_t>(1, load_bytes_ / *std::max_element(charges.begin(), charges.end()));
@@ -197,6 +254,8 @@ public:
 private:
     Shape shape_;
     uint64_t threshold_, load_bytes_;
+    const bool foreign_keys_;
+    const bool expanded_indexes_;
     std::unique_ptr<axiom::storage::Mount> mount_;
     std::unique_ptr<r::Database> db_;
     std::array<r::TableId, 10> tables_{};
@@ -234,11 +293,14 @@ private:
 class PostgresEngine final : public Engine {
 public:
     PostgresEngine(const std::string& connection, const Shape& shape, uint64_t threshold,
-                   const std::string& schema_path, bool fresh)
-        : connection_(connection), shape_(shape), control_(connection) {
+                   const std::string& schema_path, bool fresh, bool foreign_keys = false)
+        : connection_(connection), shape_(shape), foreign_keys_(foreign_keys), control_(connection) {
         if (fresh) {
             std::ifstream input(schema_path); Require(bool(input), "PostgreSQL schema file unavailable");
-            control_.Exec(std::string(std::istreambuf_iterator<char>(input), {}));
+            std::string sql(std::istreambuf_iterator<char>(input), {});
+            if (foreign_keys_) ParentFirstNewOrder(&sql, true);
+            control_.Exec(sql);
+            if (foreign_keys_) for (const auto& statement : ForeignKeyDdl()) control_.Exec(statement);
             std::string values;
             for (const auto n : {shape.warehouses,shape.districts,shape.customers,shape.items,
                 shape.initial_orders,shape.lines,shape.stock_window,threshold,uint64_t(shape.value_bytes)}) {
@@ -247,6 +309,7 @@ public:
             }
             control_.Exec("INSERT INTO bench_shape VALUES(" + values + ")");
         }
+        VerifySchema();
     }
     class Connection final : public Session {
     public:
@@ -316,6 +379,23 @@ public:
         std::array<std::unique_ptr<LoadWorkQueue>,10> queues;
         const auto memory=control_.Exec("SELECT pg_size_bytes(current_setting('work_mem'))");
         const auto statement_bytes=uint64_t(std::stoull(PQgetvalue(memory.get(),0,0)));
+        if (foreign_keys_) {
+            std::array<uint64_t, 10> limits{};
+            for (size_t t = 1; t < limits.size(); ++t)
+                limits[t] = std::max<uint64_t>(1, statement_bytes / LogicalLoadBytes(shape_, Table(t), true));
+            Emit({{"event","load-plan"},{"statement_byte_reference",statement_bytes}});
+            ForeignKeyLoad(shape_, callers, limits, [&](size_t) {
+                auto db = std::make_shared<PgConnection>(connection_);
+                return [db](Table table, uint64_t first, uint64_t end) {
+                    const auto result = db->Exec("SELECT bench_load_chunk(" + std::to_string(table) + "," +
+                        std::to_string(first) + "," + std::to_string(end) + ")");
+                    // The retained function counts only its original index;
+                    // ForeignKeyLoad accounts for all enabled indexes.
+                    Require(std::stoull(PQgetvalue(result.get(),0,0)) == (end-first)*(table==Order?2:1), "PostgreSQL FK chunk count");
+                };
+            });
+            return;
+        }
         Json chunks=Json::object();
         for (size_t t=1;t<9;++t) {
             const auto bytes=primary_fields[t]*sizeof(uint64_t)+(t==NewOrder?0:shape_.value_bytes)+
@@ -369,8 +449,38 @@ public:
     }
     void Close() override {} // connection destruction; controller owns server shutdown/restart
 private:
+    void VerifySchema() {
+        const auto constraints = control_.Exec(
+            "SELECT c.conname||':'||t.relname||':'||"
+            "(SELECT string_agg(a.attname,',' ORDER BY k.n) FROM unnest(c.conkey) WITH ORDINALITY k(id,n) JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.id)||':'||p.relname||':'||"
+            "(SELECT string_agg(a.attname,',' ORDER BY k.n) FROM unnest(c.confkey) WITH ORDINALITY k(id,n) JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.id),"
+            "c.confupdtype='r' AND c.confdeltype='r' AND c.confmatchtype='s' AND NOT c.condeferrable AND c.convalidated "
+            "FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_class p ON p.oid=c.confrelid "
+            "JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND c.contype='f'");
+        std::set<std::string> actual;
+        for (int row = 0; row < PQntuples(constraints.get()); ++row) {
+            Require(std::string(PQgetvalue(constraints.get(),row,1)) == "t", "PostgreSQL FK mode drift");
+            actual.insert(PQgetvalue(constraints.get(),row,0));
+        }
+        Require(actual == ForeignKeyCatalogRows(foreign_keys_), "PostgreSQL FK schema drift");
+        const auto indexes = control_.Exec(
+            "SELECT i.relname||':'||t.relname||':'||"
+            "(SELECT string_agg(a.attname,',' ORDER BY k.n) FROM unnest(x.indkey) WITH ORDINALITY k(id,n) JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.id),"
+            "x.indisvalid AND x.indisready AND NOT x.indisunique "
+            "FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_class t ON t.oid=x.indrelid "
+            "JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND NOT x.indisprimary");
+        actual.clear();
+        for (int row = 0; row < PQntuples(indexes.get()); ++row) {
+            Require(std::string(PQgetvalue(indexes.get(),row,1)) == "t", "PostgreSQL index mode drift");
+            actual.insert(PQgetvalue(indexes.get(),row,0));
+        }
+        Require(actual == IndexCatalogRows(foreign_keys_), "PostgreSQL index schema drift");
+        auto checks = control_.Exec("SELECT current_setting('session_replication_role')='origin'");
+        Require(std::string(PQgetvalue(checks.get(),0,0)) == "t", "PostgreSQL FK triggers bypassed");
+    }
     std::string connection_;
     Shape shape_;
+    const bool foreign_keys_;
     PgConnection control_;
 };
 } // namespace relational_comparison

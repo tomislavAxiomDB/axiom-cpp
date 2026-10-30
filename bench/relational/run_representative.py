@@ -92,7 +92,8 @@ def verify_memory_allowance(plan, group):
     if policy == 'existing-unlimited':
         expected = {'memory.max': 'max', 'memory.high': 'max'}
     else:
-        assert policy == 'bounded-postgresql-v1' and plan['engine'] == 'postgresql', 'Unknown memory policy'
+        assert (policy, plan['engine']) in (('bounded-postgresql-v1', 'postgresql'),
+                                           ('bounded-sqlite-v1', 'sqlite')), 'Unknown memory policy'
         limit = plan['memory_max_bytes']
         assert type(limit) is int and 0 < limit < 2**63, 'Invalid total memory allowance'
         assert plan['memory_swap_max_bytes'] == 0, 'Bounded run must not spill private memory to swap'
@@ -213,7 +214,15 @@ def main():
             assert checked.returncode == 0, 'Configuration preflight failed before database creation'
             config = json.loads(checked.stdout.splitlines()[-1])
             assert config['axiom_effective'] == read(plan['engine_profile'])['engines']['axiom']
-            assert config['records'] == 999561142 and config['mixed_profile'] == read(plan['mixed_profile'])
+            foreign_keys = plan.get('foreign_keys', False)
+            extra_indexes = plan.get('extra_indexes', False)
+            assert type(foreign_keys) is bool and config['foreign_keys'] == foreign_keys
+            assert type(extra_indexes) is bool and config['extra_indexes'] == extra_indexes
+            assert not extra_indexes or (engine == 'axiom' and not foreign_keys)
+            assert config['records'] == (1768361142 if foreign_keys or extra_indexes else 999561142)
+            assert config['secondary_indexes'] == (4 if foreign_keys or extra_indexes else 1)
+            assert config['base_rows'] == 941901142 and config['fk_constraints'] == (9 if foreign_keys else 0)
+            assert config['mixed_profile'] == read(plan['mixed_profile'])
             if engine == 'postgresql':
                 scratch = Path(plan['scratch'])
                 assert not scratch.exists(), 'PostgreSQL scratch already exists'

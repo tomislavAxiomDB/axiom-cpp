@@ -30,6 +30,31 @@ pool, redo capacity, native workers, allocator and durability settings are
 verified before loading and on restart. Add `--innodb-packet PACKET` to
 `summarize_rum.py` only after the full representative lifecycle passes.
 
+The SQLite order adapter is optional: add `-DAXIOM_RELATIONAL_SQLITE=ON` and
+provide `AXIOM_RELATIONAL_SQLITE_INCLUDE_DIR` and
+`AXIOM_RELATIONAL_SQLITE_LIBRARY`. It uses prepared native C API statements,
+strict tables, composite primary keys without rowids, four secondary indexes,
+and nine immediate foreign keys. Every caller owns its connection; SQLite
+provides writer admission without a separate harness mutex. Whole load chunks
+are bounded by the effective native per-connection cache allowance. Mixed
+failed attempts are counted and are never retried by the harness.
+
+`sqlite_native_profile.json` records the new SQLite 3.54.1 profile: a real disk
+file, WAL/FULL, foreign keys enabled, native cache/checkpoint defaults, a five
+second native busy timeout, and measured uncapped service memory with no swap.
+The private upstream library avoids changing the installed runtime. This release
+includes the [WAL reset race fix](https://www.sqlite.org/wal.html); the earlier
+Python semantic fixture's SQLite version is a separate recorded dependency.
+
+`compare_sqlite.py --packet DIR --binary BIN --sqlite-library LIB
+--sqlite-profile PROFILE --oracle-packet PASS_FIXTURE` checks the exact retained
+business trace, every table and index, concurrent attempts, constraint failures,
+rollback, new-process reopen and committed WAL recovery after abrupt exit.
+`run_sqlite.py PLAN` requires the sealed full-scale plan and records cgroup
+memory including filesystem cache, CPU, device I/O, final allocation and an
+independent-process verification. A configured SQLite cache is not a cap on its
+total filesystem-cache footprint.
+
 ## Library tests
 
 ```sh

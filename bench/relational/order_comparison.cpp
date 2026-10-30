@@ -2,6 +2,9 @@
 #ifdef AXIOM_RELATIONAL_MYROCKS
 #include "myrocks_engine.h"
 #endif
+#ifdef AXIOM_RELATIONAL_SQLITE
+#include "sqlite_engine.h"
+#endif
 #include <limits>
 
 namespace {
@@ -54,7 +57,8 @@ struct Profile {
                 weights==std::array<uint64_t,5>{45,88,92,96,100}, "representative workload configuration drift");
             const auto allowance = plan.at("memory_allowance");
             Require(allowance=="existing-unlimited" ||
-                (allowance=="bounded-postgresql-v1" && plan.at("engine")=="postgresql" &&
+                (((allowance=="bounded-postgresql-v1" && plan.at("engine")=="postgresql") ||
+                  (allowance=="bounded-sqlite-v1" && plan.at("engine")=="sqlite")) &&
                  plan.at("memory_max_bytes").is_number_unsigned() &&
                  plan.at("memory_max_bytes").get<uint64_t>()>0 &&
                  plan.at("memory_max_bytes").get<uint64_t>()<=uint64_t{INT64_MAX} &&
@@ -268,20 +272,51 @@ int main(int argc,char** argv) {
     try {
         Require(argc>=3 && argc<=5,"usage: order_comparison PLAN ENGINE [--check-config | --verify TOTALS.json]");
         const Profile profile(argv[1]);const std::string engine=argv[2];
+        const bool foreign_keys=profile.plan.value("foreign_keys",false);
+        const bool extra_indexes=profile.plan.value("extra_indexes",false);
         Require(engine=="axiom" || engine=="postgresql" || engine=="legacy"
 #ifdef AXIOM_RELATIONAL_MYROCKS
             || engine=="myrocks" || engine=="innodb"
 #endif
+#ifdef AXIOM_RELATIONAL_SQLITE
+            || engine=="sqlite"
+#endif
             ,"unknown comparison engine");
         Require(engine!="legacy" || !profile.production,"retained baseline replaces representative legacy rerun");
+        Require(!foreign_keys || engine!="myrocks","MyRocks is not an enforced-FK comparator");
+        Require(!extra_indexes || ((engine=="axiom" || engine=="myrocks") && !foreign_keys),
+            "Index-only mode requires Axiom or MyRocks with foreign_keys=false");
         if(profile.production)Require(profile.plan.at("engine")==engine,"plan/engine mismatch");
         if(engine=="innodb")Require(profile.plan.at("load_buffer_bytes")==ReadJson(profile.plan.at("engine_profile")).at("engines").at("rocksdb").at("write_buffer_bytes"),
             "InnoDB load envelope must preserve the recorded MariaDB transaction budget");
+#ifdef AXIOM_RELATIONAL_SQLITE
+        Json sqlite_profile;
+        if(engine=="sqlite") {
+            Require(foreign_keys && !extra_indexes,"SQLite arm requires all four indexes and native foreign keys");
+            sqlite_profile=ReadJson(profile.plan.at("sqlite_profile"));
+            Require((sqlite_profile.at("profile")=="sqlite-native-v1" || sqlite_profile.at("profile")=="sqlite-restart-v1") &&
+                sqlite_profile.at("version")==sqlite3_libversion() &&
+                sqlite_profile.at("pragmas").at("journal_mode")=="wal" &&
+                sqlite_profile.at("pragmas").at("synchronous")==2 &&
+                sqlite_profile.at("pragmas").at("foreign_keys")==1 &&
+                sqlite_profile.at("pragmas").at("read_uncommitted")==0,"SQLite profile/durability/FK drift");
+            if(sqlite_profile.at("profile")=="sqlite-restart-v1")Require(
+                sqlite_profile.at("checkpoint_mode")=="restart" && sqlite_profile.at("checkpoint_pages")==1000 &&
+                sqlite_profile.at("pragmas").at("wal_autocheckpoint")==0,
+                "SQLite RESTART policy must preserve the original 1000-page threshold");
+            Emit({{"event","sqlite-config"},{"profile",sqlite_profile},{"source_id",sqlite3_sourceid()},
+                {"path",profile.plan.at("sqlite_path")},{"schema_layout","STRICT; composite PK WITHOUT ROWID; single INTEGER PK rowid"}});
+        }
+#endif
         Emit({{"event","config"},{"engine",engine},{"profile",profile.plan.at("profile")},{"shape",profile.plan.at("shape")},
             {"mixed_profile",profile.mixed},{"axiom_effective",SemanticEngine::Configuration(profile.settings)},
             {"memory_allowance",profile.plan.value("memory_allowance",std::string("fixture"))},
             {"memory_max_bytes",profile.plan.value("memory_max_bytes",uint64_t{0})},
-            {"records",profile.shape.records},{"automatic_indexes",true},{"tpc_c_compliant",false}});
+            {"records",c::InitialEntries(profile.shape,foreign_keys || extra_indexes)},{"base_rows",c::InitialEntries(profile.shape,false)-c::InitialCounts(profile.shape)[c::Order]},
+            {"extra_indexes",extra_indexes},
+            {"secondary_indexes",c::IndexCatalogRows(foreign_keys || extra_indexes).size()},
+            {"foreign_keys",foreign_keys && engine!="legacy"},{"fk_constraints",foreign_keys && engine!="legacy"?9:0},
+            {"fixture_oracle_only",engine=="legacy"},{"automatic_indexes",true},{"tpc_c_compliant",false}});
         if(argc==4){Require(std::string(argv[3])=="--check-config","unknown argument");return 0;}
         if(argc==5)Require(std::string(argv[3])=="--verify","unknown verification argument");
         auto open=[&](bool fresh)->std::unique_ptr<c::Engine> {
@@ -293,14 +328,18 @@ int main(int argc,char** argv) {
                     result->threshold=profile.threshold;return result;
                 }
                 const auto envelope=ReadJson(profile.plan.at("engine_profile")).at("engines").at("axiom").at("wal_max_bytes").get<uint64_t>();
-                return std::make_unique<c::AxiomEngine>(profile.plan.at("axiom_path"),settings,profile.shape,profile.threshold,envelope,fresh);
+                return std::make_unique<c::AxiomEngine>(profile.plan.at("axiom_path"),settings,profile.shape,profile.threshold,envelope,fresh,foreign_keys,extra_indexes);
             }
 #ifdef AXIOM_RELATIONAL_MYROCKS
             if(engine=="myrocks" || engine=="innodb")return std::make_unique<c::MyRocksEngine>(profile.plan.at("myrocks_socket"),profile.shape,
-                profile.threshold,profile.plan.at("myrocks_schema"),fresh,engine=="innodb",profile.plan.value("load_buffer_bytes",uint64_t{0}));
+                profile.threshold,profile.plan.at("myrocks_schema"),fresh,engine=="innodb",profile.plan.value("load_buffer_bytes",uint64_t{0}),foreign_keys,extra_indexes);
+#endif
+#ifdef AXIOM_RELATIONAL_SQLITE
+            if(engine=="sqlite")return std::make_unique<c::SQLiteEngine>(profile.plan.at("sqlite_path"),profile.shape,
+                profile.threshold,sqlite_profile,fresh);
 #endif
             return std::make_unique<c::PostgresEngine>(profile.plan.at("postgres_connection"),profile.shape,
-                profile.threshold,profile.plan.at("postgres_schema"),fresh);
+                profile.threshold,profile.plan.at("postgres_schema"),fresh,foreign_keys);
         };
         if(argc==5) {
             const auto recorded=ReadJson(argv[4]); Totals expected{recorded.at("orders"),recorded.at("payments"),
