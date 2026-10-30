@@ -157,6 +157,12 @@ public:
             std::vector<r::Row> rows;const auto count=mysql_num_rows(result.get());
             for(uint64_t n=0;n<count;++n)rows.push_back(Decode(table,result.get()));return rows;
         }
+        IndexProbe ProbeIndex(const IndexBuild& spec,uint64_t value,uint64_t max_order) override {
+            auto result=db_.Exec("SELECT COUNT(*),COALESCE(SUM(o<="+std::to_string(max_order)+"),0) FROM order_lines FORCE INDEX("+
+                spec.name+") WHERE "+spec.columns.at(0)+"="+std::to_string(value));
+            const auto row=mysql_fetch_row(result.get());Require(row && row[0] && row[1],"MariaDB index probe result missing");
+            return {std::stoull(row[0]),std::stoull(row[1])};
+        }
     private:
         [[noreturn]] static void Fail(MYSQL_STMT* stmt) {throw MySqlError(mysql_stmt_errno(stmt),mysql_stmt_sqlstate(stmt),mysql_stmt_error(stmt));}
         r::Row Decode(Table table,MYSQL_RES* result) {
@@ -267,6 +273,27 @@ public:
             {"load_scheduling","shared-chunks-v2"},
             {"load_method","native INSERT SELECT, shared disjoint chunks, bounded transactions, automatic indexes, synchronous WAL"}});
     }
+    void BuildIndex(const IndexBuild& spec,const std::function<void(uint64_t)>&) override {
+        // Own connection: the build may run while Mixed uses control_ for Resources().
+        MyConnection db(socket_,"orders_bench",innodb_);
+        db.Exec("ALTER TABLE order_lines ADD INDEX "+spec.name+"("+IndexColumns(spec)+"), ALGORITHM=INPLACE, LOCK="+IndexLock());
+    }
+    void DropIndex(const IndexBuild& spec) override {
+        control_.Exec("ALTER TABLE order_lines DROP INDEX "+spec.name+", ALGORITHM=INPLACE, LOCK="+IndexLock());
+    }
+    // MyRocks rejects LOCK=NONE for ADD INDEX (MariaDB 1845); SHARED is its
+    // strongest supported mode and blocks writes until the build finishes.
+    std::string IndexLock() const { return innodb_?"NONE":"SHARED"; }
+    std::string IndexBuildMethod() const override {
+        return "ALTER TABLE ADD INDEX, ALGORITHM=INPLACE, LOCK="+IndexLock()+(innodb_?"; writes continue":"; writes block (LOCK=NONE unsupported)");
+    }
+    std::pair<uint64_t,uint64_t> CountIndexAndTable(const IndexBuild& spec) override {
+        auto count=[&](const std::string& index) {
+            auto result=control_.Exec("SELECT COUNT(*) FROM order_lines FORCE INDEX("+index+")");
+            const auto row=mysql_fetch_row(result.get());Require(row && row[0],"MariaDB count missing");return std::stoull(row[0]);
+        };
+        return {count(spec.name),count("PRIMARY")};
+    }
     void Flush() override {
         if(innodb_) {
             std::string tables;
@@ -309,7 +336,7 @@ private:
         while(auto row=mysql_fetch_row(indexes.get())) {
             Require(std::string(row[1])=="1","MariaDB index mode drift"); actual.insert(row[0]);
         }
-        Require(actual==IndexCatalogRows(expanded_indexes_),"MariaDB index schema drift");
+        Require(IndexRowsMatch(actual,IndexCatalogRows(expanded_indexes_)),"MariaDB index schema drift");
         auto checks=control_.Exec("SELECT @@foreign_key_checks");
         Require(std::string(mysql_fetch_row(checks.get())[0])=="1","MariaDB FK checks disabled");
     }

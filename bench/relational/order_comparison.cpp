@@ -6,6 +6,8 @@
 #include "sqlite_engine.h"
 #endif
 #include <limits>
+#include <numeric>
+#include <optional>
 
 namespace {
 namespace c = relational_comparison;
@@ -23,6 +25,7 @@ struct Profile {
     size_t loaders, callers;
     uint64_t threshold, queries, validation_keys, warmup_ns, measure_ns, seed;
     std::array<uint64_t,5> weights{};
+    std::optional<c::IndexBuild> index_build; uint64_t index_samples=0;
     explicit Profile(const std::string& path) : plan(ReadJson(path)) {
         const auto& s = plan.at("shape");
         shape = {s.at("warehouses"),s.at("districts"),s.at("customers"),s.at("items"),
@@ -44,6 +47,16 @@ struct Profile {
             Require(weight && weight <= UINT64_MAX-cumulative,"invalid operation weight"); weights[n]=cumulative+=weight;
         }
         Require(mixed.at("sample_seconds") == 1, "preserve one-second mixed samples");
+        if (plan.contains("index_build")) {
+            // M9 large online-index evaluation: one new order_lines index, built
+            // idle after load and again online from the start of measurement.
+            const auto& spec = plan.at("index_build");
+            Require(spec.at("table") == "order_lines" && spec.at("columns").at(0) == "i",
+                "index build validation derives per-item order_lines counts");
+            index_build = c::IndexBuild{spec.at("name"), spec.at("columns").get<std::vector<std::string>>()};
+            index_samples = spec.at("samples");
+            Require(!index_build->name.empty() && index_samples, "invalid index build plan");
+        }
         const auto profile = ReadJson(plan.at("engine_profile"));
         const auto expected = profile.at("engines").at("axiom");
         settings=SemanticEngine::BuildSettings(plan.at("axiom_path"),expected,production,profile.at("raw_capacity_bytes"),true);
@@ -94,7 +107,11 @@ void Add(Totals* total,const c::Request& request,const c::Outcome& outcome) {
 }
 // Same ordinal distribution, weights, two-stage deadlines, and no retry of
 // failed attempts as relational_mixed.cpp. Every committed operation counts.
-Totals Mixed(c::Engine& db,const Profile& profile,uint64_t ordinal_base=0) {
+// at_measurement (optional) starts concurrent maintenance once measurement
+// begins, or at the start when there is no warmup; it runs at most once.
+// index_rows (optional) is reported in each one-second sample.
+Totals Mixed(c::Engine& db,const Profile& profile,uint64_t ordinal_base=0,
+             const std::function<void()>& at_measurement={},const std::atomic<uint64_t>* index_rows=nullptr) {
     struct alignas(64) Caller {
         std::array<std::array<Count,5>,2> counts;
         std::array<std::array<std::atomic<uint64_t>,5>,2> committed{},attempts{};
@@ -144,11 +161,16 @@ Totals Mixed(c::Engine& db,const Profile& profile,uint64_t ordinal_base=0) {
             }
             stages.push_back(types);
         }
-        Emit({{"event","mixed-sample"},{"monotonic_ns",Ns()},{"stages",stages},{"process_io",ProcessIO()}});
+        Json row{{"event","mixed-sample"},{"monotonic_ns",Ns()},{"stages",stages},{"process_io",ProcessIO()}};
+        if (index_rows) row["index_build_rows"]=index_rows->load(std::memory_order_relaxed);
+        Emit(row);
     };
+    bool launched=false;
+    auto launch=[&] { if (at_measurement && !launched && Ns()>=warm_end) { launched=true; at_measurement(); } };
+    launch();
     std::exception_ptr error;
     for (auto& job:jobs) {
-        while (job.wait_for(std::chrono::seconds(1))!=std::future_status::ready) sample();
+        while (job.wait_for(std::chrono::seconds(1))!=std::future_status::ready) { sample(); launch(); }
         try {job.get();} catch (...) {if(!error)error=std::current_exception();}
     }
     if(error)std::rethrow_exception(error);
@@ -265,6 +287,63 @@ Json Snapshot(c::Engine& engine) {
 template<class Function> void Timed(const char* phase,Function function) {
     const auto begin=Ns();function();Emit({{"event","maintenance"},{"phase",phase},{"seconds",(Ns()-begin)/1e9}});
 }
+// Initial order lines per item, from the generator: every warehouse/district
+// repeats the same initial orders. Workload operations never delete lines.
+std::vector<uint64_t> InitialItemLines(const c::Shape& shape) {
+    std::vector<uint64_t> count(shape.items+1);
+    for(uint64_t o=1;o<=shape.initial_orders;++o)for(uint64_t l=1;l<=shape.lines;++l)++count.at(shape.ItemForLine(o,l));
+    for(auto& n:count)n*=shape.warehouses*shape.districts;
+    return count;
+}
+// Sampled items must match the generated initial lines exactly (and in total
+// when no orders were added); the whole index must match the table row count.
+void ValidateIndex(c::Engine& engine,const Profile& profile,const std::vector<uint64_t>& initial,const std::string& stage,bool settled) {
+    const auto& spec=*profile.index_build; const auto begin=Ns(); uint64_t sampled=0;
+    {
+        auto session=engine.Connect();
+        for(uint64_t n=0;n<profile.index_samples;++n) {
+            const auto item=1+Mix(n^0x51ed270b)%profile.shape.items;
+            const auto probe=session->ProbeIndex(spec,item,profile.shape.initial_orders);
+            Require(probe.initial==initial[item],"index entries for initial order lines differ from generated rows");
+            Require(settled?probe.entries==initial[item]:probe.entries>=initial[item],"index entries for a sampled item differ");
+            sampled+=probe.entries;
+        }
+    }
+    const auto counted=Ns(); const auto [entries,rows]=engine.CountIndexAndTable(spec);
+    Require(entries==rows,"index entry count differs from order_lines rows");
+    if(settled)Require(rows==std::accumulate(initial.begin(),initial.end(),uint64_t{0}),"order_lines rows differ from generated rows");
+    Emit({{"event","validation"},{"stage","index-"+stage},{"status","PASS"},{"samples",profile.index_samples},
+        {"sampled_entries",sampled},{"index_entries",entries},{"table_rows",rows},
+        {"probe_seconds",(counted-begin)/1e9},{"count_seconds",(Ns()-counted)/1e9}});
+}
+// Idle build after load: progress callbacks run on this thread.
+void BuildIndexIdle(c::Engine& db,const Profile& profile,const std::vector<uint64_t>& initial) {
+    const auto& spec=*profile.index_build; const auto begin=Ns(); auto last=begin;
+    db.BuildIndex(spec,[&](uint64_t rows) {
+        const auto now=Ns(); if(now-last<5000000000ULL)return; last=now;
+        Emit({{"event","progress"},{"phase","index-build-idle"},{"rows",rows},{"seconds",(now-begin)/1e9}});
+    });
+    const auto seconds=(Ns()-begin)/1e9, rows=double(std::accumulate(initial.begin(),initial.end(),uint64_t{0}));
+    Emit({{"event","phase"},{"phase","index-build-idle"},{"index",spec.name},{"columns",spec.columns},{"method",db.IndexBuildMethod()},
+        {"seconds",seconds},{"rows",rows},{"rows_s",rows/seconds}});
+}
+// Online build concurrent with the mixed workload; the build thread never emits.
+struct OnlineBuild {
+    std::future<void> job; std::atomic<uint64_t> rows{0}; uint64_t begin=0,end=0; bool concurrent=false;
+    void Launch(c::Engine& db,const c::IndexBuild& spec,bool during_mixed) {
+        concurrent=during_mixed;
+        job=std::async(std::launch::async,[this,&db,&spec] {
+            begin=Ns(); db.BuildIndex(spec,[this](uint64_t n){rows.store(n,std::memory_order_relaxed);}); end=Ns();
+        });
+    }
+    void Finish(c::Engine& db,const c::IndexBuild& spec) {
+        if(!job.valid())Launch(db,spec,false);
+        job.get();
+        Emit({{"event","phase"},{"phase","index-build-online"},{"index",spec.name},{"columns",spec.columns},{"method",db.IndexBuildMethod()},
+            {"concurrent_with_mixed",concurrent},{"begin_monotonic_ns",begin},{"end_monotonic_ns",end},
+            {"seconds",(end-begin)/1e9},{"progress_rows",rows.load()}});
+    }
+};
 } // namespace
 
 int main(int argc,char** argv) {
@@ -272,6 +351,7 @@ int main(int argc,char** argv) {
     try {
         Require(argc>=3 && argc<=5,"usage: order_comparison PLAN ENGINE [--check-config | --verify TOTALS.json]");
         const Profile profile(argv[1]);const std::string engine=argv[2];
+        c::PlannedIndex()=profile.index_build;
         const bool foreign_keys=profile.plan.value("foreign_keys",false);
         const bool extra_indexes=profile.plan.value("extra_indexes",false);
         Require(engine=="axiom" || engine=="postgresql" || engine=="legacy"
@@ -350,6 +430,13 @@ int main(int argc,char** argv) {
         }
         std::unique_ptr<c::Engine> db;Timed("open",[&]{db=open(true);});db->Load(profile.loaders);
         Timed("load-flush",[&]{db->Flush();});ValidateInitial(*db,profile); Totals totals;
+        std::vector<uint64_t> item_lines; OnlineBuild online;
+        auto launch_online=[&]{online.Launch(*db,*profile.index_build,true);};
+        if(profile.index_build) {
+            item_lines=InitialItemLines(profile.shape);
+            BuildIndexIdle(*db,profile,item_lines); ValidateIndex(*db,profile,item_lines,"idle",true);
+            Timed("index-drop",[&]{db->DropIndex(*profile.index_build);});
+        }
         if(!profile.production) {
             Emit({{"event","fixture-state"},{"stage","initial"},{"tables",Snapshot(*db)}});
             auto session=db->Connect();Json outcomes=Json::array();
@@ -361,12 +448,17 @@ int main(int argc,char** argv) {
             }
             session.reset();Emit({{"event","fixture-outcomes"},{"operations",outcomes}});
             Emit({{"event","fixture-state"},{"stage","updated"},{"tables",Snapshot(*db)}});
+        } else if(profile.index_build) {
+            totals=Mixed(*db,profile,0,launch_online,&online.rows);
+            online.Finish(*db,*profile.index_build); ValidateIndex(*db,profile,item_lines,"online",false);
         } else totals=Mixed(*db,profile);
         Validate(*db,profile,totals,"updated");Timed("close",[&]{db->Close();db.reset();});
         Timed("reopen",[&]{db=open(false);});Validate(*db,profile,totals,"reopened");
+        if(profile.index_build && profile.production)ValidateIndex(*db,profile,item_lines,"reopened",false);
         if(!profile.production)Emit({{"event","fixture-state"},{"stage","reopened"},{"tables",Snapshot(*db)}});
         if(!profile.production) {
-            const auto concurrent=Mixed(*db,profile,profile.queries);
+            const auto concurrent=profile.index_build?Mixed(*db,profile,profile.queries,launch_online,&online.rows):Mixed(*db,profile,profile.queries);
+            if(profile.index_build){online.Finish(*db,*profile.index_build);ValidateIndex(*db,profile,item_lines,"online",false);}
             totals.orders+=concurrent.orders;totals.payments+=concurrent.payments;totals.cents+=concurrent.cents;totals.deliveries+=concurrent.deliveries;
             Validate(*db,profile,totals,"concurrent");Timed("concurrent-close",[&]{db->Close();db.reset();});
             Timed("concurrent-reopen",[&]{db=open(false);});Validate(*db,profile,totals,"concurrent-reopened");

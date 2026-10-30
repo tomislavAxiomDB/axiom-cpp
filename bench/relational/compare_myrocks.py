@@ -54,6 +54,11 @@ def main():
                 assert proc.returncode == 0 and events[-1].get('status') == 'PASS', events[-1] if events else proc.returncode
                 return events
             events = run('run')
+            if plan.get('index_build'):
+                # Oracle plan requested the idle + concurrent online order_lines index build.
+                stages = {e['stage'] for e in events if e['event'] == 'validation' and e['stage'].startswith('index-')}
+                assert stages == {'index-idle', 'index-online'}, stages
+                assert next(e for e in events if e.get('phase') == 'index-build-online')['concurrent_with_mixed']
             comparable = lambda rows: [r for r in rows if r['event'] in ('fixture-state', 'fixture-outcomes')]
             actual = comparable(events)
             for engine in ('axiom', 'postgresql', 'legacy'):

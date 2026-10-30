@@ -9,12 +9,18 @@
 #include <libpq-fe.h>
 
 namespace relational_comparison {
+// One secondary index built online on an existing order_lines table.
+struct IndexBuild { std::string name; std::vector<std::string> columns; };
+struct IndexProbe { uint64_t entries = 0, initial = 0; };
 class Session {
 public:
     virtual ~Session() = default;
     virtual axiom::Status Execute(const Request&, Outcome*, bool commit = true) = 0;
     virtual r::Row Get(Table, const r::Row&) = 0;
     virtual std::vector<r::Row> All(Table) = 0; // bounded fixture validation only
+    // Through the named ready index only: order lines whose first indexed
+    // column equals value, and how many of those belong to orders <= max_order.
+    virtual IndexProbe ProbeIndex(const IndexBuild&, uint64_t, uint64_t) { throw std::runtime_error("index probe unsupported"); }
 };
 class Engine {
 public:
@@ -24,7 +30,27 @@ public:
     virtual void Flush() = 0;
     virtual Json Resources() = 0;
     virtual void Close() = 0;
+    // Native online creation while writes may continue; returns once queryable.
+    virtual void BuildIndex(const IndexBuild&, const std::function<void(uint64_t)>&) { throw std::runtime_error("online index build unsupported"); }
+    virtual std::string IndexBuildMethod() const { return "unsupported"; }
+    virtual void DropIndex(const IndexBuild&) { throw std::runtime_error("index drop unsupported"); }
+    // Every entry of the named index, and every order_lines row by primary key.
+    virtual std::pair<uint64_t, uint64_t> CountIndexAndTable(const IndexBuild&) { throw std::runtime_error("index count unsupported"); }
 };
+inline std::string IndexColumns(const IndexBuild& spec) {
+    std::string out;
+    for (const auto& column : spec.columns) out += (out.empty() ? "" : ",") + column;
+    return out;
+}
+// The one order_lines index a plan builds online. Reopened catalogs may carry
+// exactly this index in addition to the fixed workload indexes.
+inline std::optional<IndexBuild>& PlannedIndex() { static std::optional<IndexBuild> planned; return planned; }
+inline bool IndexRowsMatch(const std::set<std::string>& actual, std::set<std::string> expected) {
+    if (actual == expected) return true;
+    if (!PlannedIndex()) return false;
+    expected.insert(PlannedIndex()->name + ":order_lines:" + IndexColumns(*PlannedIndex()));
+    return actual == expected;
+}
 // Fixture oracle using the original, unchanged business-operation definitions.
 // Representative runs reuse the retained baseline instead of rerunning it.
 class LegacyEngine final : public Engine {
@@ -105,13 +131,20 @@ public:
             else Check(db_->FindTable(names[t], &tables_[t]));
             r::Schema actual; Check(db_->DescribeTable(tables_[t], &actual));
             const auto& expected = schemas[t];
+            const bool planned = t == OrderLine && PlannedIndex() && actual.indexes.size() == expected.indexes.size() + 1;
+            if (planned) {
+                const auto& added = actual.indexes.back(); std::vector<std::string> columns;
+                for (const auto column : added.columns) columns.push_back(actual.columns.at(column).name);
+                Require(added.name == PlannedIndex()->name && columns == PlannedIndex()->columns && added.include.empty() &&
+                    !added.unique && added.state == r::IndexState::kReady, "Axiom planned index drift");
+            }
             Require(actual.name == expected.name && actual.primary_key == expected.primary_key &&
-                actual.columns.size() == expected.columns.size() && actual.indexes.size() == expected.indexes.size() &&
+                actual.columns.size() == expected.columns.size() && actual.indexes.size() == expected.indexes.size() + planned &&
                 actual.foreign_keys.size() == expected.foreign_keys.size(), "Axiom order schema drift");
             for (size_t c = 0; c < actual.columns.size(); ++c)
                 Require(actual.columns[c].name == expected.columns[c].name && actual.columns[c].type == expected.columns[c].type &&
                     actual.columns[c].nullable == expected.columns[c].nullable, "Axiom order column drift");
-            for (size_t i = 0; i < actual.indexes.size(); ++i) {
+            for (size_t i = 0; i < expected.indexes.size(); ++i) {
                 const auto& a = actual.indexes[i]; const auto& e = expected.indexes[i];
                 Require(a.name == e.name && a.columns == e.columns && a.include == e.include && a.unique == e.unique &&
                     a.nulls_distinct == e.nulls_distinct && a.state == r::IndexState::kReady, "Axiom order index drift");
@@ -160,10 +193,43 @@ public:
             }
             Check(tx->Rollback()); return rows;
         }
+        IndexProbe ProbeIndex(const IndexBuild& spec, uint64_t value, uint64_t max_order) override {
+            std::unique_ptr<r::Transaction> tx; Check(engine_.db_->BeginTransaction({}, {}, &tx));
+            r::ScanOptions options; options.lower = options.upper = r::Row{value}; options.upper_inclusive = true;
+            options.projection = {2}; // o, carried by the index's primary-key suffix
+            std::unique_ptr<r::Cursor> cursor; Check(tx->ScanIndex(engine_.tables_[OrderLine], spec.name, options, &cursor));
+            IndexProbe probe;
+            for (; cursor->Valid(); cursor->Next()) { ++probe.entries; probe.initial += U(cursor->row()[0]) <= max_order; }
+            Check(cursor->status()); Check(tx->Rollback()); return probe;
+        }
     private:
         AxiomEngine& engine_;
     };
     std::unique_ptr<Session> Connect() override { return std::make_unique<Connection>(*this); }
+    void BuildIndex(const IndexBuild& spec, const std::function<void(uint64_t)>& progress) override {
+        r::Schema schema; Check(db_->DescribeTable(tables_[OrderLine], &schema));
+        r::Index index; index.name = spec.name;
+        for (const auto& name : spec.columns) {
+            const auto found = std::find_if(schema.columns.begin(), schema.columns.end(), [&](const auto& c) { return c.name == name; });
+            Require(found != schema.columns.end(), "index column missing");
+            index.columns.push_back(static_cast<uint32_t>(found - schema.columns.begin()));
+        }
+        Check(db_->BeginIndex(tables_[OrderLine], index));
+        Check(db_->ResumeIndex(tables_[OrderLine], spec.name, progress));
+    }
+    void DropIndex(const IndexBuild& spec) override { Check(db_->DropIndex(tables_[OrderLine], spec.name)); }
+    std::string IndexBuildMethod() const override { return "BeginIndex+ResumeIndex: durable batches up to the WAL envelope; writes continue"; }
+    std::pair<uint64_t, uint64_t> CountIndexAndTable(const IndexBuild& spec) override {
+        std::unique_ptr<r::Transaction> tx; Check(db_->BeginTransaction({}, {}, &tx));
+        r::ScanOptions options; options.projection = {0};
+        uint64_t entries = 0, rows = 0; std::unique_ptr<r::Cursor> cursor;
+        Check(tx->ScanIndex(tables_[OrderLine], spec.name, options, &cursor));
+        for (; cursor->Valid(); cursor->Next()) ++entries;
+        Check(cursor->status());
+        Check(tx->Scan(tables_[OrderLine], options, &cursor));
+        for (; cursor->Valid(); cursor->Next()) ++rows;
+        Check(cursor->status()); Check(tx->Rollback()); return {entries, rows};
+    }
     void Load(size_t callers) override {
         // Derive the encoded-byte transaction envelope from the established
         // WAL flush budget. There is no invented fixed record batch capacity.
@@ -354,6 +420,16 @@ public:
             for (int n = 0; n < PQntuples(result.get()); ++n) rows.push_back(Decode(table, result.get(), n));
             return rows;
         }
+        IndexProbe ProbeIndex(const IndexBuild& spec, uint64_t value, uint64_t max_order) override {
+            db_.Exec("SET enable_seqscan=off; SET enable_bitmapscan=off");
+            const auto column = spec.columns.at(0), where = " FROM order_lines WHERE " + column + "=" + std::to_string(value);
+            auto plan = db_.Exec("EXPLAIN SELECT o" + where); std::string text;
+            for (int n = 0; n < PQntuples(plan.get()); ++n) text += PQgetvalue(plan.get(), n, 0);
+            Require(text.find(spec.name) != std::string::npos, "PostgreSQL probe did not use the built index");
+            auto result = db_.Exec("SELECT count(*), count(*) FILTER (WHERE o<=" + std::to_string(max_order) + ")" + where);
+            db_.Exec("RESET enable_seqscan; RESET enable_bitmapscan");
+            return {std::stoull(PQgetvalue(result.get(), 0, 0)), std::stoull(PQgetvalue(result.get(), 0, 1))};
+        }
     private:
         r::Row Decode(Table table, PGresult* result, int n) {
             const auto schema = Schemas()[table]; r::Row row;
@@ -438,6 +514,26 @@ public:
             {"load_method","native INSERT SELECT, shared disjoint chunks, automatic indexes"}});
     }
     void Flush() override { control_.Exec("CHECKPOINT"); control_.Exec("ANALYZE"); }
+    void BuildIndex(const IndexBuild& spec, const std::function<void(uint64_t)>&) override {
+        // Own connection: the build may run while Mixed uses control_ for Resources().
+        PgConnection db(connection_);
+        db.Exec("CREATE INDEX CONCURRENTLY " + spec.name + " ON order_lines(" + IndexColumns(spec) + ")");
+        auto state = db.Exec("SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid='" + spec.name + "'::regclass");
+        Require(PQntuples(state.get()) == 1 && std::string(PQgetvalue(state.get(), 0, 0)) == "t", "PostgreSQL concurrent index is not valid");
+    }
+    void DropIndex(const IndexBuild& spec) override { control_.Exec("DROP INDEX CONCURRENTLY " + spec.name); }
+    std::string IndexBuildMethod() const override { return "CREATE INDEX CONCURRENTLY; writes continue"; }
+    std::pair<uint64_t, uint64_t> CountIndexAndTable(const IndexBuild& spec) override {
+        // Only the built index leads with these columns; forbid heap and bitmap plans.
+        control_.Exec("SET enable_seqscan=off; SET enable_bitmapscan=off");
+        auto plan = control_.Exec("EXPLAIN SELECT count(" + spec.columns.at(0) + ") FROM order_lines WHERE " + spec.columns.at(0) + ">=0");
+        std::string text; for (int n = 0; n < PQntuples(plan.get()); ++n) text += PQgetvalue(plan.get(), n, 0);
+        Require(text.find(spec.name) != std::string::npos, "PostgreSQL count did not use the built index");
+        auto entries = control_.Exec("SELECT count(" + spec.columns.at(0) + ") FROM order_lines WHERE " + spec.columns.at(0) + ">=0");
+        control_.Exec("RESET enable_seqscan; RESET enable_bitmapscan");
+        auto rows = control_.Exec("SELECT count(*) FROM order_lines");
+        return {std::stoull(PQgetvalue(entries.get(), 0, 0)), std::stoull(PQgetvalue(rows.get(), 0, 0))};
+    }
     Json Resources() override {
         auto result = control_.Exec("SELECT pg_database_size(current_database()),version(),current_setting('shared_buffers'),"
             "current_setting('fsync'),current_setting('full_page_writes'),current_setting('synchronous_commit'),"
@@ -474,7 +570,7 @@ private:
             Require(std::string(PQgetvalue(indexes.get(),row,1)) == "t", "PostgreSQL index mode drift");
             actual.insert(PQgetvalue(indexes.get(),row,0));
         }
-        Require(actual == IndexCatalogRows(foreign_keys_), "PostgreSQL index schema drift");
+        Require(IndexRowsMatch(actual, IndexCatalogRows(foreign_keys_)), "PostgreSQL index schema drift");
         auto checks = control_.Exec("SELECT current_setting('session_replication_role')='origin'");
         Require(std::string(PQgetvalue(checks.get(),0,0)) == "t", "PostgreSQL FK triggers bypassed");
     }

@@ -24,6 +24,8 @@ def main():
     parser.add_argument('--postgres-resource-profile', type=Path)
     parser.add_argument('--foreign-keys', action='store_true')
     parser.add_argument('--extra-indexes', action='store_true', help='Axiom four-index/no-FK enforcement comparison')
+    parser.add_argument('--index-build', action='store_true',
+                        help='Also build order_lines(i) idle after load and online during the concurrent phase (Axiom, PostgreSQL)')
     args = parser.parse_args()
     assert not (args.foreign_keys and args.extra_indexes), 'Select enforcement or its index-only ablation'
     with open('/mnt/nvme1/.axiom-benchmark.lock', 'a') as lock:
@@ -49,6 +51,8 @@ def main():
                         'mixed_profile': str(packet / 'mixed.json'), 'engine_profile': str(args.engine_profile.resolve()),
                         'axiom_path': str(packet / (engine + '-db')), 'postgres_connection': postgres.connection,
                         'postgres_schema': str(Path(__file__).resolve().with_name('postgres_order.sql'))}
+                if args.index_build and engine != 'legacy':
+                    plan['index_build'] = {'table': 'order_lines', 'name': 'lines_by_item', 'columns': ['i'], 'samples': 40}
                 path = packet / (engine + '-plan.json')
                 path.write_text(json.dumps(plan, indent=2) + '\n')
                 env = dict(postgres.environment, TMPDIR=str(packet))
@@ -73,7 +77,14 @@ def main():
                                                    str(packet / (engine + '-totals.json'))], stdout=output, stderr=errors, env=env)
                     if verified.returncode:
                         raise RuntimeError('PostgreSQL server-restart verification failed')
-            result.update(state='PASS', foreign_keys=args.foreign_keys, extra_indexes=args.extra_indexes,
+            if args.index_build:
+                for engine in ('axiom', 'postgresql'):
+                    events = [json.loads(line) for line in (packet / (engine + '.jsonl')).read_text().splitlines()]
+                    stages = {event['stage'] for event in events if event['event'] == 'validation' and event['stage'].startswith('index-')}
+                    assert stages == {'index-idle', 'index-online'}, (engine, stages)
+                    online = next(event for event in events if event.get('phase') == 'index-build-online')
+                    assert online['concurrent_with_mixed'], f'{engine} online build did not overlap the mixed phase'
+            result.update(state='PASS', foreign_keys=args.foreign_keys, extra_indexes=args.extra_indexes, index_build=args.index_build,
                           operations_per_engine=1000, summaries=summaries,
                           concurrent_attempts_per_engine=2000, concurrent_callers=4, postgres_server_restart='PASS',
                           compared_tables=9, state_checks=['initial', 'updated', 'reopened'],
