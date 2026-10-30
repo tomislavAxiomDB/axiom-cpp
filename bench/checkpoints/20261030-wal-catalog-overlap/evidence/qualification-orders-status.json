@@ -1,0 +1,20 @@
+{
+  "state": "PASS",
+  "pid": 1497239,
+  "start_ticks": 375389962,
+  "invocation_id": "825b5eddb090465398e0a67858ce0994",
+  "argv": [
+    "/usr/bin/python3",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/source/bench/relational/compare_orders.py",
+    "--packet",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/orders-fixture",
+    "--binary",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-performance/order_comparison",
+    "--postgres-root",
+    "/mnt/nvme1/axiom-relational-layer.20261027/dependencies/sysroot",
+    "--engine-profile",
+    "/mnt/ebs-archive/axiom-relational-layer.20261027/profiles/snapshot_production_profile.json"
+  ],
+  "utc": "2026-10-30T06:58:24.032097+00:00",
+  "returncode": 0
+}

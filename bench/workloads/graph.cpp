@@ -200,13 +200,14 @@ int main(int argc, char** argv) {
         SemanticEngine::CheckStorage(settings, true);
         std::unique_ptr<SemanticEngine> db;
         Timed("open", [&] { db = std::make_unique<SemanticEngine>(options.path, settings); });
-        Report("load", ConcurrentReadPhase("load", options.writers, model.records, 0, [&](size_t) {
+        Report("load", ConcurrentLoadPhase("load", options.writers, model.records, [&](size_t) {
             return [&, value = std::vector<uint8_t>(options.value_bytes)](uint64_t ordinal, Latency& latency) mutable {
                 const auto key = model.Key(ordinal); graph_workload::Payload(key, &value);
                 const auto begin = Ns(); const auto status = db->Put(key, {value.data(), value.size()}); latency.Add(Ns() - begin);
                 Check(status); return uint64_t{1};
             };
-        }), options.writers);
+        }, NoLoadFinish{}, LoadClaimLimit(actual, options.writers,
+            options.value_bytes + model.Key(model.records - 1).size())), options.writers);
         Timed("flush", [&] { db->Flush(); });
         Validate(*db, options, model, "loaded");
         Emit({{"event", "resources"}, {"phase", "loaded"}, {"after", db->Resources()}});

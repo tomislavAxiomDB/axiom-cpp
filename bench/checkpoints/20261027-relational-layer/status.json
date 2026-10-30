@@ -1,0 +1,88 @@
+{
+  "state": "IMPLEMENTATION_AND_COMPARISON_COMPLETE",
+  "parent_objective": "Design and implement a reusable relational layer on a branch, qualify it and test it against other relational engines without changing validated Axiom settings.",
+  "branch": "feat/relational-layer-20261027",
+  "base_commit": "afa89e02522184ab8f00186b2ef3692a3fbd2468",
+  "worktree": "/home/ubuntu/axiom-relational-layer",
+  "design": "docs/relational_layer.md",
+  "existing_capability": "Durable transactional KV, encodings and hand-maintained relational benchmark tables; no reusable catalog/table/index layer.",
+  "completed": [
+    "Catalog, typed rows, transactional CRUD and automatic indexes implemented",
+    "Streaming primary/index cursors and projections implemented",
+    "Online index creation, resume and drop implemented",
+    "Four release relational modes passed before added hardening tests",
+    "PostgreSQL 18.6 and SQLite 3.46.1 matched Axiom on 1262 commands each",
+    "25/25 selected release regression checks passed",
+    "25/25 selected ASan/UBSan regression checks passed",
+    "New API, PostgreSQL and unchanged legacy operations match all nine tables on 1000 deterministic transactions",
+    "2000 concurrent attempts per engine passed committed-counter and full relation invariants; PostgreSQL server restart verified",
+    "ASan/UBSan business-operation parity and concurrent/restart checks passed",
+    "Corrected benchmark build matches prior uninstrumented core/driver flags; four library modes and business parity passed",
+    "Both representative effective-configuration preflights passed; frozen source/binary/profile manifest sealed",
+    "PostgreSQL full representative arm PASS: 25381.9619787587 commits/s, final validation and server restart verified",
+    "Axiom full representative arm PASS: final-state/reopen validation, all 5905 retained nodes preserved and raw permissions restored",
+    "Comparison and per-operation latency/resource/variation analysis documented",
+    "Current C++/SQL/test/build files verified identical to the qualified benchmark source snapshot"
+  ],
+  "active_run": null,
+  "configuration_changes": [],
+  "next_action": "Review the implementation and measured costs. No active run, promised future work, commit or push.",
+  "objective_complete": true,
+  "updated_utc": "2026-10-28T00:49:17.443190+00:00",
+  "postgres_load": {
+    "records": 999561142,
+    "seconds": 2042.423687952,
+    "entries_s": 489399.50505680346
+  },
+  "postgresql_result": {
+    "packet": "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-postgresql",
+    "state": "PASS",
+    "committed_s": 25381.9619787587,
+    "measurement_seconds": 1800.02629577,
+    "committed": 45688199
+  },
+  "launch_correction": {
+    "rejected_packet": "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom",
+    "reason": "Runner compared live tuple allocations with archived JSON lists. All 5905 retained nodes unchanged; no native DB opened.",
+    "seal": "/mnt/ebs-archive/axiom-relational-layer.20261027/launch-correction-1/seal-complete.json",
+    "unit_tests": "2/2 PASS; packaged runner also verified against the live read-only catalog."
+  },
+  "axiom_load": {
+    "records": 999561142,
+    "seconds": 765.436657851,
+    "entries_s": 1305870.4881032426,
+    "flush_seconds": 0.176028265,
+    "initial_validation": "PASS"
+  },
+  "axiom_mixed_clock": {
+    "begin_monotonic_ns": 3555949382910289,
+    "warmup_end_monotonic_ns": 3556549382910289,
+    "measurement_end_monotonic_ns": 3558349382910289
+  },
+  "axiom_result": {
+    "packet": "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom-r1",
+    "state": "PASS",
+    "committed_s": 47685.92095818168,
+    "measurement_seconds": 1800.007261583,
+    "committed": 85835004,
+    "group_peak_gib": 5.425457000732422,
+    "permission_restore": "PASS",
+    "retained_nodes_verified": 5905
+  },
+  "performance": {
+    "axiom_over_postgresql": 1.878732660544067,
+    "new_api_change_vs_handwritten_percent": -23.696120315150758,
+    "acceptance": "Measured cost reported; no performance-parity claim or user acceptance inferred.",
+    "configuration_changes": []
+  },
+  "results_document": "docs/relational_layer_results.md",
+  "comparison_artifact": "/mnt/ebs-archive/axiom-relational-layer.20261027/comparison.json",
+  "remaining_product_qualification": [
+    "Large online-index build rates",
+    "Separate index-heavy performance matrix",
+    "Performance optimization/acceptance of the measured new-API overhead",
+    "SQL front end, foreign keys, decimal types and general migrations remain outside the implemented scope",
+    "Broader production-readiness/evaluation matrix remains open"
+  ],
+  "delivery_manifest": "/mnt/ebs-archive/axiom-relational-layer.20261027/delivery/manifest.json"
+}

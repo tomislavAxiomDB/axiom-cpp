@@ -24,6 +24,7 @@
 #include <atomic>
 #include <system_error>
 #include "hazard_slot_domain.h"
+#include "hazard_snapshot.h"
 #include "write_sequence_domain.h"
 #include "write_publication_epoch.h"
 #include "snapshot_registry.h"
@@ -1267,6 +1268,7 @@ private:
     friend class DatabaseIterator;
     friend class DB;
     friend class Transaction;
+    friend struct ReadableMemoryTestPeer;
     // Only the facade may supply this proof: every conflicting point/range
     // mutation owns exact-key access through the lifetime of this call.
     Status WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch,
@@ -1278,10 +1280,15 @@ private:
     std::function<void(const char*)> ingest_test_hook_;
     SnapshotMutationGate snapshot_mutations_;
     bool OwnsSnapshot(const Snapshot& snapshot) const;
+    struct PublishedReadMetadata;
+    void ResolveReadLeases(const PublishedReadMetadata& view, const uint8_t* key, size_t key_len,
+        const std::vector<uint16_t>& candidates,
+        absl::InlinedVector<std::shared_ptr<const BucketMetadata>, 8>& leases,
+        bool& had_unresolved) const;
+#if AXIOM_MERGE_LOCALIZE_VERIFY
     void ResolveReadCandidates(const uint8_t* key, size_t key_len,
         std::vector<uint16_t>& candidates, absl::InlinedVector<uint16_t, 8>& bucket_order,
         bool& had_unresolved);
-#if AXIOM_MERGE_LOCALIZE_VERIFY
     void ResolvePendingOutputsLegacy(const absl::InlinedVector<uint16_t, 4>& unresolved,
         const std::unordered_map<uint16_t, std::vector<uint16_t>>& pending,
         absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8>& by_recency, bool& had_unresolved);
@@ -1534,6 +1541,34 @@ private:
     // neither in memory nor on disk.
     std::vector<MemtableSet*> flushing_sets_;
     mutable std::mutex flush_queue_mutex_;
+    // Read membership is independent of worker assignment. Each image owns
+    // one reference per set; short probes pin the image instead of touching
+    // the scheduler mutex or every set's shared reader count.
+    struct ReadableMemory {
+        using Sets = TrackedHeapVector<MemtableSet*, TrackedHeapTag::kSnapshotReaders>;
+        explicit ReadableMemory(Sets entries) noexcept : sets(std::move(entries)) {
+            for (auto* set : sets) set->AddReader();
+        }
+        ~ReadableMemory() { for (auto* set : sets) set->ReleaseReader(); }
+        static void* operator new(size_t bytes) {
+            void* p = ::operator new(bytes);
+            RecordTrackedHeapAllocation(TrackedHeapTag::kSnapshotReaders, p, bytes);
+            return p;
+        }
+        static void operator delete(void* p) noexcept {
+            RecordTrackedHeapDeallocation(TrackedHeapTag::kSnapshotReaders, p, sizeof(ReadableMemory));
+            ::operator delete(p);
+        }
+        const Sets sets;
+    };
+    using ReadableMemoryDomain = HazardSnapshot<ReadableMemory>;
+    ReadableMemoryDomain readable_memory_;
+    // All preparation/commit pairs are serialized by flush_queue_mutex_.
+    // Preparation can throw; Commit allocates nothing and precedes withdrawal
+    // of the active owner or destruction of a completed set.
+    ReadableMemoryDomain::PreparedPublication PrepareReadableMemoryLocked(
+        MemtableSet* add, MemtableSet* const* remove = nullptr, size_t count = 0);
+    ReadableMemoryDomain::PreparedPublication PrepareEmptyReadableMemoryLocked();
     // Write backpressure: lock-free mirror of flush_queue_.size() so Put's
     // fast path never touches flush_queue_mutex_; cv wakes stop-stalled
     // writers when a flush worker pops (and on shutdown).
@@ -1984,6 +2019,7 @@ private:
         wal_retire_ns_{0}, wal_retire_max_depth_{0}, wal_retired_{0};
     // Pipeline completion mark the pending barrier must await before fsync.
     uint64_t wal_sync_mark_ = 0;
+    uint64_t wal_sync_append_end_ = 0; // exact page-aligned prefix of the captured file
     WalWritePipeline* wal_sync_pipeline_ = nullptr;
     void WalRetireThreadMain();
     void EnqueueWalRetire(std::unique_ptr<WAL> wal);
@@ -2027,7 +2063,7 @@ private:
     void WalDrainThreadMain();
     void WalSyncThreadMain();
     bool TryScheduleWalSync();
-    bool PrepareWalSync(int& fd, uint64_t& mark, WalWritePipeline*& pipeline,
+    bool PrepareWalSync(int& fd, uint64_t& mark, uint64_t& append_end, WalWritePipeline*& pipeline,
                         uint64_t& before, std::string& retired_path);
     void StopWalSyncThread();
     // Rotation, async flavor: pre-generates the next WAL path (so callers pair
@@ -2134,20 +2170,15 @@ private:
     // including retired runs. Updated before metadata becomes discoverable.
     // Conflict checks newer than this bound need only their pinned memtables.
     std::atomic<uint64_t> published_record_max_seq_{0};
-    // shared_mutex: Get holds it SHARED across its whole bucket-probe section
-    // (including disk reads), so concurrent readers scale; flush/compaction
-    // metadata updates take it exclusive for microseconds.
+    // Writer/administrative serialization. Foreground readers use the immutable
+    // published view below and never acquire this mutex.
     mutable std::shared_mutex bucket_metadata_mutex_;
     // Diagnostic active-call counts only. Physical files belong to immutable
     // metadata views; compaction never waits on this recycled routing domain.
     std::array<std::atomic<uint32_t>, 1u << 16> bucket_reader_refs_{};
-    // Direct route-resolution lifetime boundary. Readers hold shared only
-    // from TRL lookup through physical lease acquisition (never across I/O);
-    // retirement takes exclusive before suppressing old route values and
-    // erasing metadata/redirects.  Once a reader owns a physical lease, that
-    // per-run reference -- rather than a global resolver epoch -- protects its
-    // files.  Disjoint compactions therefore serialize only this short
-    // visibility transition, not their merge construction or route transfer.
+    // Compatibility boundary for the old resolver oracle in verification
+    // builds and directed tests. Production readers and writers use immutable
+    // publication/hazard selection and do not acquire this mutex.
     mutable std::shared_mutex routed_resolver_lifetime_mutex_;
     
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
@@ -2185,15 +2216,16 @@ private:
     // Scan I/O: one contiguous multi-page read per request, all requests of a
     // wave issued together (UringRead::PreadBatch). Pins each request's fd for
     // the duration, charges each to the IoScheduler as kGetRead, and records
-    // pread(2)-style results. Pages are not validity-checked here; the decoder
-    // consults the bitmap.
+    // verified-prefix byte counts. Corrupt bytes never enter a slab's readable
+    // extent or the cache. Record-start validity remains the decoder's bitmap
+    // decision. A corrupt speculative suffix does not invalidate its prefix.
     struct ScanPageRead {
         const BucketMetadata* metadata = nullptr;
         size_t first_page = 0;
         size_t pages = 0;
         uint8_t* buf = nullptr;
         ssize_t result = -1;
-        bool corrupt = false;
+        bool corrupt = false; // First page after a positive result is corrupt.
     };
     // Optional independent CPU preparation overlaps the first submitted read
     // group. Exceptions are deferred until requests drain and fd pins release.
@@ -2508,6 +2540,38 @@ private:
     absl::flat_hash_map<uint16_t, uint16_t> run_generation_bindings_;
     uint16_t bottom_route_value_ = 0;
     std::optional<uint16_t> bottom_resident_bucket_;
+
+    // Pending status is part of read publication, not a per-key lookup of
+    // compaction scheduler state. Updated under the metadata writer guard
+    // before a producer exposes routes and before its memory owner disappears.
+    std::set<uint16_t> read_pending_flush_, read_pending_merge_;
+    struct PublishedReadMetadata {
+        decltype(bucket_metadata_) buckets;
+        decltype(range_tombstone_runs_) ranges;
+        decltype(bucket_route_redirects_) redirects;
+        decltype(bucket_route_range_redirects_) range_redirects;
+        decltype(bucket_scan_range_redirects_) scan_redirects;
+        decltype(young_transitions_) young;
+        decltype(run_generation_bindings_) bindings;
+        BottomTransition bottom;
+        std::optional<uint16_t> resident;
+        std::set<uint16_t> pending_flush, pending_merge;
+    };
+    using ReadMetadataDomain = HazardSnapshot<PublishedReadMetadata>;
+    ReadMetadataDomain read_metadata_;
+    class MetadataWriteGuard {
+    public:
+        explicit MetadataWriteGuard(Database& db);
+        ~MetadataWriteGuard() noexcept(false);
+        MetadataWriteGuard(const MetadataWriteGuard&) = delete;
+        MetadataWriteGuard& operator=(const MetadataWriteGuard&) = delete;
+    private:
+        Database& db_;
+        int exceptions_;
+        ReadMetadataDomain::Retired retired_;
+        std::unique_lock<std::shared_mutex> lock_;
+    };
+    ReadMetadataDomain::Retired PublishReadMetadataLocked();
 
     // Helper function to read a page from a bucket by page index
     // Computes SSTable path and page offset automatically from metadata

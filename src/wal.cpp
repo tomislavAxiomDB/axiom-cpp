@@ -181,9 +181,10 @@ std::error_code WAL::WaitRetiredBlocksLocked() {
     return std::error_code();
 }
 
-std::error_code WAL::PublishForBarrier(uint64_t* mark) {
+std::error_code WAL::PublishForBarrier(uint64_t* mark, uint64_t* append_end) {
     std::lock_guard<std::mutex> lock(buffer_.lock);
     if (mark) *mark = 0;
+    if (append_end) *append_end = 0;
     if (pipeline_open_error_) return pipeline_open_error_;
     if (const auto error = PadFramedBoundary()) return error;
     if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && !pipeline_detached_) {
@@ -198,6 +199,8 @@ std::error_code WAL::PublishForBarrier(uint64_t* mark) {
                 if (const auto error = write_pipeline_->PublishStaged()) return error;
             }
             if (mark) *mark = write_pipeline_->Mark();
+            if (append_end && config_.framed)
+                *append_end = static_cast<uint64_t>(write_pipeline_->EndOffset());
         }
         return std::error_code();
     }

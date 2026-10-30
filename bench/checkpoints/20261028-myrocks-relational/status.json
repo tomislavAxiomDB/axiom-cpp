@@ -1,0 +1,153 @@
+{
+  "state": "COMPARISON_COMPLETE",
+  "parent_objective": "Qualify MyRocks and evaluate relational engines along read/update/memory axes using validated KV resource budgets and native parallelism. Preserve Axiom configuration; map RocksDB KV profile into MyRocks and use meaningful PostgreSQL equivalents.",
+  "authorized_utc": "2026-10-28T01:20:22.902113+00:00",
+  "worktree": "/home/ubuntu/axiom-relational-layer",
+  "packet": "/mnt/ebs-archive/axiom-myrocks-relational.20261028",
+  "scratch": "/mnt/nvme1/axiom-myrocks-relational.20261028",
+  "controls": "/mnt/ebs-archive/axiom-relational-layer.20261027/comparison.json",
+  "initial_entries": 999561142,
+  "loaders": 16,
+  "callers": 96,
+  "warmup_seconds": 600,
+  "measurement_seconds": 1800,
+  "axiom_configuration_changes": [],
+  "active_run": null,
+  "objective_complete": true,
+  "next_action": "Current comparison is verified and documented. Broader saturation/repetition and production release requirements remain open; no successor benchmark is queued.",
+  "latest_user_direction": "User explicitly stopped9GiB early at04:59:01UTC to see6GiB sooner. Keep SQL shared buffers1GiB and all other settings.6GiB is now running.",
+  "direction_utc": "2026-10-28T01:45:40.162732+00:00",
+  "rejected_profile": "512MiB common read cache/128MiB Axiom write pipeline with reduced background workers: NOT executed, temporary option edits fully removed.",
+  "qualification": "MyRocks default-profile fixture-3 PASS: exact 1000-operation trace and 9-table parity; 2000 concurrent attempts; rollback, duplicate constraints, real restart.",
+  "load": {
+    "records": 999561142,
+    "seconds": 1497.027043244,
+    "entries_s": 667697.4517667961,
+    "initial_validation": "PASS"
+  },
+  "remaining_order": [],
+  "sequence": {
+    "unit": "axiom-ycsb-eval-relational-rum-sequence-20261028.service",
+    "pid": 47586,
+    "started_utc": "2026-10-28T02:23:17.552678+00:00",
+    "status": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/sequence-status.json",
+    "tracked_status": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/sequence/tracked-service.status",
+    "behavior": "launches sealed Axiom after MyRocks PASS/inactive, then PostgreSQL; exits on failure, no replacement",
+    "state": "FAILED_AFTER_USER_STOP_NO_SUCCESSOR"
+  },
+  "warmup_commits": 8074326,
+  "measurement_begin_monotonic_ns": 3565066943170087,
+  "measurement_end_monotonic_ns": 3566866943170087,
+  "latest_side_question": {
+    "request": "Which comparison targets are realistic from an external suggestion of InnoDB/Aurora/LeanStore?",
+    "answer": "Recommend same-server MariaDB/InnoDB first, Oracle MySQL/InnoDB production control next; LeanStore lower priority with explicit artifact and durability qualification (prior bounded KV campaign already rejected), Aurora later separate replicated-service/cost comparison. Measure whole-group memory, not RSS alone; no NAND-wear/power claims from host I/O/CPU; multiple approved RUM points and repeatability needed for frontier.",
+    "new_benchmarks_authorized": false,
+    "current_sequence_unchanged": true
+  },
+  "limits_methodology": "docs/relational_myrocks_comparison.md: Establishing the engines' limits; fixed resource point is not a frontier. Later saturation and budget sweeps need explicit profiles, bottleneck evidence, repeatability, full lifecycle accounting, and approval for established-setting changes.",
+  "completed": [
+    "myrocks",
+    "axiom",
+    "postgresql6GiB"
+  ],
+  "myrocks_result": {
+    "commits_s": 15447.745772123166,
+    "committed": 27806024,
+    "full_lifecycle": "PASS"
+  },
+  "axiom_load": {
+    "records": 999561142,
+    "seconds": 744.853402497,
+    "entries_s": 1341956.8718477134,
+    "initial_validation": "PASS"
+  },
+  "axiom_mixed_begin_monotonic_ns": 3567691088137401,
+  "axiom_warmup_end_monotonic_ns": 3568291088137401,
+  "axiom_measurement_end_monotonic_ns": 3570091088137401,
+  "axiom_warmup_commits": 27913850,
+  "axiom_result": {
+    "commits_s": 47531.94527311246,
+    "committed": 85557869,
+    "full_lifecycle": "PASS",
+    "peak_client_rss_kib": 5365512
+  },
+  "interrupted_postgresql": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql",
+  "replacement_packet": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory9g",
+  "memory_cap_bytes": 6442450944,
+  "postgresql_load": {
+    "records": 999561142,
+    "seconds": 1525.426517541,
+    "entries_s": 655266.6618194764
+  },
+  "postgresql_mixed_begin_monotonic_ns": 3572619779301212,
+  "postgresql_warmup_end_monotonic_ns": 3573219779301212,
+  "postgresql_measurement_end_monotonic_ns": 3575019779301212,
+  "next_packet": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory6g",
+  "interrupted_9gib_packet": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory9g",
+  "memory_breakdown_request": {
+    "user_question": "How much of6GiB is required index/database memory versus page cache?",
+    "load_snapshot": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory6g/memory-breakdown-load.json",
+    "load_gib": {
+      "file_cache_excluding_shmem": 4.726715087890625,
+      "shared_memory_shmem": 1.0452003479003906,
+      "private_anonymous": 0.10801315307617188,
+      "kernel": 0.11592864990234375
+    },
+    "next_action": "Completed: measurement means are in comparison.json and the report."
+  },
+  "postgresql6_load": {
+    "records": 999561142,
+    "seconds": 1684.520319206,
+    "entries_s": 593380.2819731756,
+    "initial_validation": "PASS"
+  },
+  "postgresql6_mixed_begin_monotonic_ns": 3575817897927111,
+  "postgresql6_warmup_end_monotonic_ns": 3576417897927111,
+  "postgresql6_measurement_end_monotonic_ns": 3578217897927111,
+  "postgresql6_warmup_commits": 11871200,
+  "completed_utc": "2026-10-28T06:16:38.607920+00:00",
+  "last_completed_run": {
+    "state": "PASS",
+    "unit": "axiom-ycsb-eval-relational-rum-postgresql-memory6g-20261028.service",
+    "engine": "postgresql",
+    "started_utc": "2026-10-28T05:01:32Z",
+    "controller_pid": 79205,
+    "controller_start_ticks": 357409363,
+    "native_pid": 85864,
+    "native_start_ticks": 357825376,
+    "command": [
+      "/mnt/ebs-archive/axiom-myrocks-relational.20261028/postgresql-bounded-preparation/bin/order_comparison",
+      "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory6g/plan.json",
+      "postgresql",
+      "--verify",
+      "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory6g/totals.json"
+    ],
+    "phase": "server-restart",
+    "finished_utc": "2026-10-28T06:11:04Z"
+  },
+  "comparison": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/comparison.json",
+  "report": "/home/ubuntu/axiom-relational-layer/docs/relational_myrocks_comparison.md",
+  "final_verification": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/analysis-final/verification.json",
+  "broader_evaluation_complete": false,
+  "postgresql6_result": {
+    "commits_s": 20731.912150580214,
+    "committed": 37319257,
+    "full_lifecycle": "PASS",
+    "peak_group_gib": 6.000247955322266,
+    "oom": 0
+  },
+  "memory_cap_comparison": {
+    "matched_measurement_prefix_seconds": 720,
+    "interrupted_cap_bytes": 9663676416,
+    "completed_cap_bytes": 6442450944,
+    "interrupted_prefix_committed_s": 21438.463063884625,
+    "completed_prefix_committed_s": 21099.02285961912,
+    "completed_vs_interrupted_prefix_percent": -1.5833234092108461,
+    "limit": "One observation per cap; the interrupted arm lacks final validation, full-run latency and restart verification."
+  },
+  "open_findings": [
+    "Axiom 30-second throughput minimum 10,680/s, with two slowest windows at 1200\u20131260 seconds; cause unassigned.",
+    "Axiom clean reopen 64.420s; SQL server starts 1.047s MyRocks and 0.119s PostgreSQL, validation separate.",
+    "One observation per competitor profile; saturation/frontier, repeatability and broader production acceptance remain open."
+  ]
+}

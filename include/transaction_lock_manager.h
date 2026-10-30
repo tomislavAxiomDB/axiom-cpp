@@ -27,18 +27,27 @@ public:
 private:
     friend struct TransactionLockManagerTestPeer;
     struct Key {
-        std::string bytes;
+        std::string_view bytes;
         size_t hash;
-        static Key Copy(Slice bytes) {
-            return {bytes.ToString(), std::hash<std::string_view>{}(bytes.view())};
+        static Key View(Slice bytes) {
+            return {bytes.view(), std::hash<std::string_view>{}(bytes.view())};
         }
         bool Equals(const Key& other) const {
             return hash == other.hash && bytes == other.bytes;
         }
     };
-    struct KeyEntry { Key key; OwnerId owner = 0; };
-    using Keys = std::list<KeyEntry>;
-    struct Chain { std::mutex mutex; Keys keys; };
+    struct KeyEntry {
+        Key key{};
+        OwnerId owner = 0;
+        KeyEntry* previous = nullptr;
+        KeyEntry* next = nullptr;
+    };
+    // Existing owners can acquire incrementally and reentrantly. Their stable
+    // list nodes own individual bytes; fresh commit owners use compact arrays.
+    struct OwnedKeyEntry : KeyEntry { std::string owned; };
+    struct KeyBatch { std::vector<char> bytes; std::vector<KeyEntry> entries; };
+    using Keys = std::list<OwnedKeyEntry>;
+    struct Chain { std::mutex mutex; KeyEntry* first = nullptr; };
     struct Range { std::string first, end; OwnerId owner; };
     using Ranges = std::list<Range>;
     struct Owner {
@@ -46,14 +55,17 @@ private:
         // before draining this local mutex. No registry lock waits for it.
         std::mutex mutex;
         std::atomic<bool> ended{false};
-        std::vector<Keys::iterator> keys;
+        std::vector<KeyEntry*> keys;
+        Keys owned_keys;
+        std::unique_ptr<KeyBatch> batch;
         std::vector<Ranges::iterator> ranges;
         std::set<OwnerId> waiting_for; // Protected by the registry mutex.
     };
     using Owners = std::map<OwnerId, std::shared_ptr<Owner>>;
     struct Prepared {
         Keys keys;
-        std::vector<Keys::iterator> order;
+        std::unique_ptr<KeyBatch> batch;
+        std::vector<KeyEntry*> order;
         Ranges ranges;
     };
 public:
@@ -89,7 +101,6 @@ public:
             ++generation_;
         }
         changed_.notify_all();
-        Keys keys;
         Ranges ranges;
         auto& owner = *retired.mapped();
         {
@@ -100,7 +111,7 @@ public:
                     for (auto key : owner.keys) {
                         auto& chain = chains_[Index(key->key.hash)];
                         std::lock_guard<std::mutex> guard(chain.mutex);
-                        keys.splice(keys.end(), chain.keys, key);
+                        Remove(chain, key);
                     }
                     indexed_keys_.fetch_sub(owner.keys.size(), std::memory_order_relaxed);
                 }
@@ -109,7 +120,7 @@ public:
                 if (!closed_.load(std::memory_order_acquire)) {
                     for (auto key : owner.keys) {
                         auto& chain = chains_[Index(key->key.hash)];
-                        keys.splice(keys.end(), chain.keys, key);
+                        Remove(chain, key);
                     }
                     indexed_keys_.fetch_sub(owner.keys.size(), std::memory_order_relaxed);
                     for (auto range : owner.ranges) ranges.splice(ranges.end(), ranges_, range);
@@ -133,7 +144,7 @@ public:
         }
         changed_.notify_all();
         std::unique_lock<std::shared_mutex> layout(layout_mutex_);
-        for (size_t i = 0; i < chain_count_; ++i) chains_[i].keys.clear();
+        for (size_t i = 0; i < chain_count_; ++i) chains_[i].first = nullptr;
         ranges_.clear();
         indexed_keys_.store(0, std::memory_order_relaxed);
         // Awakened acquisitions may still borrow owner descriptors. Release
@@ -155,9 +166,21 @@ public:
     }
 private:
     size_t Index(size_t hash) const { return hash & (chain_count_ - 1); }
-    static Keys::iterator Find(Chain& chain, const Key& key) {
-        return std::find_if(chain.keys.begin(), chain.keys.end(),
-                            [&](const KeyEntry& entry) { return entry.key.Equals(key); });
+    static KeyEntry* Find(Chain& chain, const Key& key) {
+        for (auto* entry = chain.first; entry; entry = entry->next)
+            if (entry->key.Equals(key)) return entry;
+        return nullptr;
+    }
+    static void Add(Chain& chain, KeyEntry* key) {
+        key->previous = nullptr; key->next = chain.first;
+        if (chain.first) chain.first->previous = key;
+        chain.first = key;
+    }
+    static void Remove(Chain& chain, KeyEntry* key) {
+        if (key->previous) key->previous->next = key->next;
+        else chain.first = key->next;
+        if (key->next) key->next->previous = key->previous;
+        key->previous = key->next = nullptr;
     }
     // Grow from actual concurrent live-key demand. The singleton and geometric
     // growth are index representation, not a fixed stripe count or admission
@@ -180,11 +203,10 @@ private:
         std::unique_lock<std::shared_mutex> layout(layout_mutex_);
         if (target <= chain_count_) return Status::OK();
         for (size_t i = 0; i < chain_count_; ++i) {
-            auto& keys = chains_[i].keys;
-            while (!keys.empty()) {
-                auto key = keys.begin();
-                auto& destination = replacement[key->key.hash & (target - 1)].keys;
-                destination.splice(destination.end(), keys, key);
+            auto& chain = chains_[i];
+            while (auto* key = chain.first) {
+                Remove(chain, key);
+                Add(replacement[key->key.hash & (target - 1)], key);
             }
         }
         chains_.swap(replacement);
@@ -213,7 +235,7 @@ private:
                 const auto& request = requests[i];
                 if (request.range)
                     prepared.ranges.push_back({request.first.ToString(), request.end.ToString(), 0});
-                else keys.push_back(Key::Copy(request.first));
+                else keys.push_back(Key::View(request.first));
             }
             std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
                 return a.hash != b.hash ? a.hash < b.hash : a.bytes < b.bytes;
@@ -221,9 +243,35 @@ private:
             keys.erase(std::unique(keys.begin(), keys.end(),
                 [](const Key& a, const Key& b) { return a.Equals(b); }), keys.end());
             prepared.order.reserve(keys.size());
-            for (auto& key : keys) {
-                prepared.keys.push_back({std::move(key), 0});
-                prepared.order.push_back(std::prev(prepared.keys.end()));
+            if (create) {
+                // The newly registered owner cannot have reentrant entries.
+                // Deduplicate borrowed requests first, then copy each exact
+                // key once into a single batch. No per-key allocation/free.
+                prepared.batch = std::make_unique<KeyBatch>();
+                size_t bytes = 0;
+                for (const auto& key : keys) {
+                    if (key.bytes.size() > SIZE_MAX - bytes) throw std::bad_alloc();
+                    bytes += key.bytes.size();
+                }
+                prepared.batch->bytes.resize(bytes);
+                prepared.batch->entries.resize(keys.size());
+                size_t offset = 0;
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    auto& entry = prepared.batch->entries[i];
+                    const auto& key = keys[i];
+                    if (!key.bytes.empty()) std::memcpy(prepared.batch->bytes.data() + offset,
+                                                       key.bytes.data(), key.bytes.size());
+                    entry.key = {key.bytes.empty() ? std::string_view{} :
+                        std::string_view(prepared.batch->bytes.data() + offset, key.bytes.size()), key.hash};
+                    offset += key.bytes.size(); prepared.order.push_back(&entry);
+                }
+            } else {
+                for (const auto& key : keys) {
+                    prepared.keys.emplace_back();
+                    auto& entry = prepared.keys.back();
+                    entry.owned = key.bytes; entry.key = {entry.owned, key.hash};
+                    prepared.order.push_back(&entry);
+                }
             }
             if (create) {
                 Owners staged;
@@ -252,14 +300,14 @@ private:
         {
             std::unique_lock<std::mutex> local(owner->mutex);
             try {
-                if (prepared.keys.size() > owner->keys.max_size() - owner->keys.size() ||
+                if (prepared.order.size() > owner->keys.max_size() - owner->keys.size() ||
                     prepared.ranges.size() > owner->ranges.max_size() - owner->ranges.size())
                     throw std::bad_alloc();
-                owner->keys.reserve(owner->keys.size() + prepared.keys.size());
+                owner->keys.reserve(owner->keys.size() + prepared.order.size());
                 owner->ranges.reserve(owner->ranges.size() + prepared.ranges.size());
                 std::vector<std::unique_lock<std::mutex>> guards;
                 guards.reserve(prepared.order.size());
-                result = Grow(prepared.keys.size());
+                result = Grow(prepared.order.size());
                 if (result.ok()) result = AcquirePrepared(id, *owner, prepared, guards, deadline, no_wait, waited);
             } catch (const std::bad_alloc&) {
                 result = Status::Busy("transaction lock allocation failed");
@@ -310,19 +358,19 @@ private:
                 // Chains are guarded in directory order; ranges exclude point
                 // mutations through layout ownership. The entire request is
                 // checked before any installation, with no allocation after it.
-                for (const auto& key : prepared.keys) {
-                    auto& chain = chains_[Index(key.key.hash)];
-                    const auto found = Find(chain, key.key);
-                    if (found != chain.keys.end() && found->owner != id) conflicts.insert(found->owner);
+                for (const auto* key : prepared.order) {
+                    auto& chain = chains_[Index(key->key.hash)];
+                    const auto* found = Find(chain, key->key);
+                    if (found && found->owner != id) conflicts.insert(found->owner);
                     for (const auto& range : ranges_)
-                        if (range.owner != id && key.key.bytes >= range.first && key.key.bytes < range.end)
+                        if (range.owner != id && key->key.bytes >= range.first && key->key.bytes < range.end)
                             conflicts.insert(range.owner);
                 }
                 for (const auto& request : prepared.ranges) {
                     for (size_t i = 0; i < chain_count_; ++i)
-                        for (const auto& key : chains_[i].keys)
-                            if (key.owner != id && key.key.bytes >= request.first && key.key.bytes < request.end)
-                                conflicts.insert(key.owner);
+                        for (auto* key = chains_[i].first; key; key = key->next)
+                            if (key->owner != id && key->key.bytes >= request.first && key->key.bytes < request.end)
+                                conflicts.insert(key->owner);
                     for (const auto& range : ranges_)
                         if (range.owner != id && request.first < range.end && request.end > range.first)
                             conflicts.insert(range.owner);
@@ -331,11 +379,21 @@ private:
                     size_t installed = 0;
                     for (auto key : prepared.order) {
                         auto& chain = chains_[Index(key->key.hash)];
-                        if (Find(chain, key->key) != chain.keys.end()) continue; // Reentrant.
+                        if (Find(chain, key->key)) continue; // Reentrant.
                         key->owner = id;
-                        chain.keys.splice(chain.keys.end(), prepared.keys, key);
+                        Add(chain, key);
                         owner.keys.push_back(key);
                         ++installed;
+                    }
+                    if (prepared.batch) owner.batch = std::move(prepared.batch);
+                    else {
+                        // Only installed persistent nodes survive; duplicates
+                        // are reclaimed with Prepared, outside chain guards.
+                        for (auto it = prepared.keys.begin(); it != prepared.keys.end();) {
+                            auto current = it++;
+                            if (current->owner == id)
+                                owner.owned_keys.splice(owner.owned_keys.end(), prepared.keys, current);
+                        }
                     }
                     indexed_keys_.fetch_add(installed, std::memory_order_relaxed);
                     while (!prepared.ranges.empty()) {

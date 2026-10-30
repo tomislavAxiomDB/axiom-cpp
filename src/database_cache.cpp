@@ -118,7 +118,9 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
         }
         {
             std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+            auto readable = PrepareReadableMemoryLocked(set);
             flush_queue_.push_back({set, std::move(wal_path)});
+            readable.Commit();
             AccountImmutableMemtableSet();
             flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
             active_memtable_set_.store(nullptr, std::memory_order_release);

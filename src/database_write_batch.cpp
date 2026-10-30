@@ -383,7 +383,9 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
             if (previous->GetSequenceRange()) {
                 previous->RequestImmediateFlush();
                 std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+                auto readable = PrepareReadableMemoryLocked(previous);
                 flush_queue_.emplace_back(previous, std::string{});
+                readable.Commit();
                 AccountImmutableMemtableSet();
                 flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                 active_memtable_set_.store(nullptr, std::memory_order_release);
@@ -404,6 +406,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         // sequence reservations. No reader can discover this deque entry yet.
         std::unique_lock<std::mutex> queue_lock(flush_queue_mutex_);
         std::unique_lock<std::mutex> state_lock(batch_state_mutex_);
+        auto readable = PrepareReadableMemoryLocked(owners.prepared.get());
         flush_queue_.emplace_back(owners.prepared.get(), std::string{});
         struct QueueRollback {
             Database& db;
@@ -431,6 +434,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         for (Memtable* table : owners.prepared->GetMemtables())
             table->SetSequenceBaseForPublication(publication.first());
         ActivateMemtableSet(owners.prepared.get(), empty_rollback.previous);
+        readable.Commit();
         AccountImmutableMemtableSet();
         flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
         preparing_batch_set_ = nullptr;
@@ -634,7 +638,9 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
             if (options.no_slowdown) {
                 if (!queue_lock.try_lock()) return Status::Busy("flush queue is active");
             } else queue_lock.lock();
+            auto readable = PrepareReadableMemoryLocked(set);
             flush_queue_.emplace_back(set, std::string{});
+            readable.Commit();
             AccountImmutableMemtableSet();
             flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
             active_memtable_set_.store(nullptr, std::memory_order_release);

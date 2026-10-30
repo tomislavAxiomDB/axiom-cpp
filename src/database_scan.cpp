@@ -171,6 +171,29 @@ struct RunCursor {
     MemSpan deferred_through{};
     bool deferred = false;
     bool initial_read_done = false;
+    // Covered source keys are obsolete even when the output has NO record
+    // (a collected tombstone). Retain every interval, not just the interval
+    // containing the initial seek. The usual exact publication shares the
+    // destination's existing ranges without copying keys or allocating.
+    std::shared_ptr<const BucketMetadata> covered_by;
+    std::unique_ptr<BucketMetadataRanges> coverage_intersection;
+    size_t coverage_position = 0;
+    const BucketMetadataRanges& Coverage() const {
+        return coverage_intersection ? *coverage_intersection : covered_by->published_key_ranges;
+    }
+    const BucketMetadataRange* CoveredRange(MemSpan candidate, bool reverse) {
+        if (!covered_by) return nullptr;
+        const auto& ranges = Coverage();
+        while (coverage_position < ranges.size()) {
+            const auto& range = ranges[reverse ? ranges.size() - 1 - coverage_position : coverage_position];
+            const Slice candidate_key(candidate.data, candidate.len);
+            const int first = candidate_key.compare({range.first.data(), range.first.size()});
+            const int last = candidate_key.compare({range.second.data(), range.second.size()});
+            if (reverse ? first < 0 : last > 0) { ++coverage_position; continue; }
+            return first >= 0 && last <= 0 ? &range : nullptr;
+        }
+        return nullptr;
+    }
     // Borrowed from the immutable metadata lease. Sequential page advances
     // inside one chunk need no additional binary search.
     const ChunkEntry* entry_chunk = nullptr;
@@ -185,6 +208,7 @@ struct RunCursor {
     size_t next_page = 0;        // next page index to decode
     MemSpan seek_key{};          // borrowed start bound for the initial rewind
     bool range_seek = false;    // forward >= end, reverse < begin after a range jump
+    bool range_seek_exclusive = false;
     bool rewind_group = true;
     size_t fence_limit = 0;      // exclusive: pages where a record may begin
     size_t readable_limit = 0;   // exclusive: pages a record may continue into
@@ -962,21 +986,26 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
                 const uint64_t off0 =
                     md.get_page_offset_in_sstable(r.first_page) + prefix[i];
                 const size_t got = static_cast<size_t>(r.result) / kPageBytes;
-                r.corrupt = static_cast<size_t>(r.result) % kPageBytes != 0;
-                for (size_t p = 0; p < got && !r.corrupt; ++p) {
+                size_t verified = 0;
+                for (size_t p = 0; p < got; ++p) {
                     const uint8_t* page = r.buf + (prefix[i] + p) * kPageBytes;
                     if (!VerifyRecordPage(page, md.page_format)) {
                         r.corrupt = true;
                         break;
                     }
+                    ++verified;
                     const PageCache::Key k{md.fd_cache_incarnation, pins[i].key.sstable_id, off0 + p};
                     if (page_cache_) page_cache_->Insert(k, page);
                 }
+                r.corrupt |= static_cast<size_t>(r.result) % kPageBytes != 0;
+                // A speculative suffix must not invalidate complete records
+                // in already verified pages. Expose only the verified prefix;
+                // reaching the bad page rereads it and reports corruption.
+                if (r.corrupt) r.result = static_cast<ssize_t>(verified * kPageBytes);
             }
             // A cached prefix is valid data whether or not the suffix read
             // succeeded: report prefix + suffix pages.
-            if (r.corrupt) r.result = -1;
-            if (prefix[i] > 0 && !r.corrupt) {
+            if (prefix[i] > 0) {
                 const ssize_t suffix = r.result > 0 ? r.result : 0;
                 r.result = static_cast<ssize_t>(prefix[i] * kPageBytes) + suffix;
             }
@@ -1187,14 +1216,12 @@ void Database::ScanSession::CaptureSets(absl::InlinedVector<MemtableSet*, 8>& se
             my_rhazard.store(nullptr, std::memory_order_release);
         }
     }
-    std::lock_guard<std::mutex> lock(db_.flush_queue_mutex_);
-    for (auto it = db_.flush_queue_.rbegin(); it != db_.flush_queue_.rend(); ++it) {
-        it->first->AddReader();
-        sets.push_back(it->first);
-    }
-    for (auto it = db_.flushing_sets_.rbegin(); it != db_.flushing_sets_.rend(); ++it) {
-        (*it)->AddReader();
-        sets.push_back(*it);
+    static thread_local ReadableMemoryDomain::Lease memory_lease;
+    ReadableMemoryDomain::Guard memory(db_.readable_memory_, memory_lease);
+    if (memory.get()) for (auto* set : memory->sets) {
+        if (std::find(sets.begin(), sets.end(), set) != sets.end()) continue;
+        sets.push_back(set);
+        set->AddReader();
     }
 }
 
@@ -1320,11 +1347,10 @@ bool Database::ScanSession::IssueWave(RunCursor* primary, size_t first) {
         RunCursor& c = runs[wave_targets[k].first];
         const int target = wave_targets[k].second;
         const ScanPageRead& r = wave[k];
-        if (r.corrupt) { c.corrupt = true; c.Fail("page-checksum"); }
         const size_t got = r.result > 0
             ? static_cast<size_t>(r.result) / kPageBytes : 0;
         if (got == 0) {
-            if (&c == primary) c.Fail("wave-read");
+            if (&c == primary) { c.corrupt = r.corrupt; c.Fail(r.corrupt ? "page-checksum" : "wave-read"); }
             c.slab_pages[target] = 0;
             continue;
         }
@@ -1565,10 +1591,9 @@ void Database::ScanSession::InitialWave(bool overlap_memory) {
     for (size_t k = 0; k < wave.size(); ++k) {
         RunCursor& c = runs[wave_targets[k].first];
         const ScanPageRead& r = wave[k];
-        if (r.corrupt) { c.corrupt = true; c.Fail("page-checksum"); }
         const size_t got = r.result > 0
             ? static_cast<size_t>(r.result) / kPageBytes : 0;
-        if (got == 0) { c.Fail("first-wave-read"); continue; }
+        if (got == 0) { c.corrupt = r.corrupt; c.Fail(r.corrupt ? "page-checksum" : "first-wave-read"); continue; }
         c.slab_first[1] = r.first_page;
         c.slab_pages[1] = got;
         c.pages_read += got;
@@ -1584,14 +1609,22 @@ bool Database::ScanSession::AdvanceSource(RunCursor& c) {
             return false;
         if (c.range_seek) {
             const int cmp = Slice(c.key.data, c.key.len).compare(Slice(c.seek_key.data, c.seek_key.len));
-            if (reverse ? cmp >= 0 : cmp < 0) continue;
+            if (reverse ? cmp >= 0 : cmp < 0 || (c.range_seek_exclusive && cmp == 0)) continue;
             c.range_seek = false;
         }
-        const uint64_t maximum = c.metadata->record_format == kTypedRecordFormat ?
-            std::min(c.metadata->record_max_seq, c.metadata->point_max_seq) : c.recency;
-        const auto covered = CoveredInterval(Slice(c.key.data, c.key.len), maximum);
-        if (!covered) return true;
-        const Slice target = reverse ? covered->begin : covered->end;
+        Slice target;
+        if (const auto* covered = c.CoveredRange(c.key, reverse)) {
+            const auto& bound = reverse ? covered->first : covered->second;
+            target = {bound.data(), bound.size()};
+            c.range_seek_exclusive = true; // Compaction coverage is inclusive.
+        } else {
+            const uint64_t maximum = c.metadata->record_format == kTypedRecordFormat ?
+                std::min(c.metadata->record_max_seq, c.metadata->point_max_seq) : c.recency;
+            const auto tombstone = CoveredInterval(Slice(c.key.data, c.key.len), maximum);
+            if (!tombstone) return true;
+            target = reverse ? tombstone->begin : tombstone->end;
+            c.range_seek_exclusive = false; // Range tombstone end is exclusive.
+        }
         range_seek_key.clear();
         if (!target.empty()) range_seek_key.assign(target.data(), target.data() + target.size());
         const size_t page = c.metadata->find_candidate_page(range_seek_key);
@@ -1616,56 +1649,52 @@ bool Database::ScanSession::Open(std::error_code& error) {
     sets_registered_ = true;
     set_retirements_ = MemtableSet::Retirements();
 
-    // ── 2. Published runs: lease every one under the metadata lock. ──
+    // ── 2. Published runs: lease one immutable metadata view. ──
     static const bool defer_covered = [] {
         const char* e = std::getenv("AXIOM_SCAN_DEFER_COVERED");
         return e == nullptr || e[0] != '0';
     }();
     {
-        std::shared_lock<std::shared_mutex> route_lifetime(
-            db_.routed_resolver_lifetime_mutex_);
-        std::shared_lock<std::shared_mutex> metadata_lock(db_.bucket_metadata_mutex_);
-        const auto& bucket_metadata_ = db_.bucket_metadata_;
-        const auto& bucket_route_range_redirects_ = db_.bucket_route_range_redirects_;
-        const auto& bucket_scan_range_redirects_ = db_.bucket_scan_range_redirects_;
-        const auto& bottom_transition_ = db_.bottom_transition_;
+        static thread_local ReadMetadataDomain::Lease metadata_lease;
+        ReadMetadataDomain::Guard view(db_.read_metadata_, metadata_lease);
+        const auto& bucket_metadata_ = view->buckets;
+        const auto& bucket_route_range_redirects_ = view->range_redirects;
+        const auto& bucket_scan_range_redirects_ = view->scan_redirects;
+        const auto& bottom_transition_ = view->bottom;
         // Resolve only exact source->output relationships, never infer
         // coverage from recency or from an unsuccessful fence lookup. Require
         // the output to be in this same immutable, physically leased snapshot.
-        const auto covered_through = [&](uint16_t source, uint16_t output,
-                                         const BucketMetadataRanges& ranges) {
-            MemSpan result{};
+        const auto capture_coverage = [&](RunCursor& cursor, uint16_t source, uint16_t output,
+                                          const BucketMetadataRanges& ranges) {
             const auto target = bucket_metadata_.find(output);
-            if (source == output || target == bucket_metadata_.end()) return result;
+            if (source == output || target == bucket_metadata_.end()) return;
             // Keep the covering output active. Chained transitions take the
             // ordinary read path instead of depending on another deferred run.
             if (bucket_route_range_redirects_.contains(output) ||
                 bucket_scan_range_redirects_.contains(output) ||
                 (bottom_transition_.active &&
-                 bottom_transition_.old_bucket == output)) return result;
-            for (const auto& range : ranges) {
-                const MemSpan first{range.first.data(),
-                                    static_cast<uint32_t>(range.first.size())};
-                const MemSpan last{range.second.data(),
-                                   static_cast<uint32_t>(range.second.size())};
-                if (MemSpanLess(start, first) || MemSpanLess(last, start)) continue;
-                for (const auto& published : target->second->published_key_ranges) {
-                    const MemSpan output_first{
-                        published.first.data(),
-                        static_cast<uint32_t>(published.first.size())};
-                    const MemSpan output_last{
-                        published.second.data(),
-                        static_cast<uint32_t>(published.second.size())};
-                    if (MemSpanLess(start, output_first) ||
-                        MemSpanLess(output_last, start) ||
-                        MemSpanLess(last, output_last)) continue;
-                    // This bound is no wider than the source's redirect and
-                    // points into the shared output image, which survives map
-                    // replacement and source retirement until the session ends.
-                    return output_last;
+                 bottom_transition_.old_bucket == output)) return;
+            const auto& destination = *target->second;
+            if ((destination.record_format == kTypedRecordFormat ? destination.record_base_seq :
+                    destination.published_max_seq) >= read_before) return;
+            cursor.covered_by = target->second;
+            if (ranges != destination.published_key_ranges) {
+                // A narrower redirect authorizes only its intersection with
+                // durable output coverage. Own copied endpoints only in this
+                // unusual case; ordinary publication shares the output image.
+                cursor.coverage_intersection = std::make_unique<BucketMetadataRanges>();
+                for (const auto& range : ranges) for (const auto& published : destination.published_key_ranges) {
+                    const auto& first = std::max(range.first, published.first);
+                    const auto& last = std::min(range.second, published.second);
+                    if (first <= last) cursor.coverage_intersection->emplace_back(first, last);
                 }
+                std::sort(cursor.coverage_intersection->begin(), cursor.coverage_intersection->end());
             }
-            return result;
+            if (!defer_covered || reverse) return;
+            if (const auto* range = cursor.CoveredRange(start, false))
+                cursor.deferred_through = {range->second.data(), static_cast<uint32_t>(range->second.size())};
+            cursor.deferred = cursor.deferred_through.data != nullptr;
+            deferred_runs += cursor.deferred;
         };
         runs.reserve(bucket_metadata_.size());
         for (const auto& [bucket, md] : bucket_metadata_) {
@@ -1677,27 +1706,22 @@ bool Database::ScanSession::Open(std::error_code& error) {
             c.metadata = md;
             c.page_end = RecordPageEnd(md->page_format);
             c.bucket = bucket;
-            if (defer_covered && !reverse) {
+            {
                 const auto redirect = bucket_route_range_redirects_.find(bucket);
                 if (redirect != bucket_route_range_redirects_.end()) {
-                    c.deferred_through = covered_through(
-                        bucket, redirect->second.output, redirect->second.ranges);
+                    capture_coverage(c, bucket, redirect->second.output, redirect->second.ranges);
                 } else if (const auto scan_redirect =
                                bucket_scan_range_redirects_.find(bucket);
                            scan_redirect != bucket_scan_range_redirects_.end()) {
                     const auto target = bucket_metadata_.find(scan_redirect->second);
                     if (target != bucket_metadata_.end())
-                        c.deferred_through = covered_through(
-                            bucket, scan_redirect->second,
+                        capture_coverage(c, bucket, scan_redirect->second,
                             target->second->published_key_ranges);
                 } else if (bottom_transition_.active &&
                            bottom_transition_.old_bucket == bucket) {
-                    c.deferred_through = covered_through(
-                        bucket, bottom_transition_.new_bucket,
+                    capture_coverage(c, bucket, bottom_transition_.new_bucket,
                         bottom_transition_.ranges);
                 }
-                c.deferred = c.deferred_through.data != nullptr;
-                deferred_runs += c.deferred;
             }
             runs.push_back(std::move(c));
         }
@@ -2032,7 +2056,7 @@ bool Database::ScanSession::Finish(std::error_code& error) {
         const bool corrupt = std::any_of(runs.begin(), runs.end(),
             [](const RunCursor& c) { return c.corrupt; });
         error = std::make_error_code(corrupt ? std::errc::illegal_byte_sequence : std::errc::io_error);
-        if (corrupt) out.Clear();
+        if (corrupt && (!resolution || !resolution->preserve_scan_prefix)) out.Clear();
         return false;
     }
     db_.scan_stat_completed_runs_.fetch_add(consulted - reported_consulted, std::memory_order_relaxed);
@@ -2360,7 +2384,11 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
     };
     struct SetGuard {
         absl::InlinedVector<MemtableSet*, 8> sets;
-        void Reset() { for (auto* set : sets) set->ReleaseReader(); sets.clear(); }
+        size_t owned = 0;
+        void Reset() {
+            for (size_t i = 0; i < owned; ++i) sets[i]->ReleaseReader();
+            owned = 0; sets.clear();
+        }
         ~SetGuard() { Reset(); }
     };
     struct Window {
@@ -2418,19 +2446,18 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                     try { memory.sets.push_back(set); }
                     catch (...) { hazard.store(nullptr, std::memory_order_release); throw; }
                     set->AddReader();
+                    ++memory.owned;
                     hazard.store(nullptr, std::memory_order_release);
                     break;
                 }
                 hazard.store(nullptr, std::memory_order_release);
             }
         }
-        {
-            std::lock_guard<std::mutex> lock(flush_queue_mutex_);
-            for (const auto& entry : flush_queue_) {
-                memory.sets.push_back(entry.first); entry.first->AddReader();
-            }
-            for (auto* set : flushing_sets_) { memory.sets.push_back(set); set->AddReader(); }
-        }
+        static thread_local ReadableMemoryDomain::Lease memory_lease;
+        ReadableMemoryDomain::Guard readable(readable_memory_, memory_lease);
+        if (readable.get()) for (auto* set : readable->sets)
+            if (std::find(memory.sets.begin(), memory.sets.end(), set) == memory.sets.end())
+                memory.sets.push_back(set);
         const auto include_range = [](KeyRead& key, std::optional<uint64_t> range) {
             if (range && (!key.range || *range > *key.range)) key.range = range;
         };
@@ -2519,6 +2546,8 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
         // winner at or above it dominates every disk point and range record.
         // Merge winners still resolve their older base in ResolveMergeRead.
         const uint64_t disk_upper_bound = published_record_max_seq_.load(std::memory_order_acquire);
+        memory.Reset();
+        readable.Reset();
         std::array<Slice, kBatchKeys> routed_keys;
         std::array<size_t, kBatchKeys> routed_indices;
         size_t routed_count = 0;
@@ -2529,50 +2558,42 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
         }
         if (routed_count != 0) {
             AXIOM_READ_STAGE_SCOPE(route_stage, RoutingAndLeases);
-            std::shared_lock<std::shared_mutex> lifetime(routed_resolver_lifetime_mutex_);
-            if (trlmap_authoritative_ && config_.trlmap_routed_reads)
-                trl_map_->GetBatch(routed_keys.data(), routed_count, routes.data());
-            // Resolve every routed key first (ResolveReadCandidates takes its
-            // own guards, including compacting_mutex_, which is never nested
-            // inside the metadata guard), then look all candidates up under ONE
-            // shared metadata guard for the window instead of one per key.
-            std::array<absl::InlinedVector<uint16_t, 8>, kBatchKeys> orders;
-            std::array<bool, kBatchKeys> resolved{};
+            static thread_local ReadMetadataDomain::Lease metadata_lease;
+            ReadMetadataDomain::Guard view(read_metadata_, metadata_lease);
+            if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
+                for (;;) {
+                    trl_map_->GetBatch(routed_keys.data(), routed_count, routes.data());
+                    if (view.Current()) break;
+                    view.Refresh();
+                }
+            }
+            // Every key in the batch shares one coherent metadata publication.
+            // Resolution returns physical leases directly: no per-key metadata
+            // mutex, scheduler mutex, allocator lookup or second map walk.
             for (size_t r = 0; r < routed_count; ++r) {
                 const size_t i = routed_indices[r];
                 auto& key = work[i];
                 bool unresolved = false;
-                auto& order = orders[r];
+                absl::InlinedVector<std::shared_ptr<const BucketMetadata>, 8> leases;
                 if (trlmap_authoritative_ && config_.trlmap_routed_reads)
-                    ResolveReadCandidates(reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
-                        batch_keys[i].size(), routes[r], order, unresolved);
-                else for (const auto& bucket : GetBucketsByRecency())
-                    order.push_back(static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket)));
+                    ResolveReadLeases(*view, reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
+                        batch_keys[i].size(), routes[r], leases, unresolved);
+                else {
+                    for (const auto& entry : view->buckets) leases.push_back(entry.second);
+                    std::sort(leases.begin(), leases.end(), [](const auto& x, const auto& y) {
+                        return x->published_max_seq > y->published_max_seq;
+                    });
+                }
                 if (unresolved) {
-                    statuses[key.output] = Status::Corruption("unresolved authoritative route"); continue;
+                    statuses[key.output] = Status::Corruption("unresolved authoritative route");
+                    continue;
                 }
-                resolved[r] = true;
+                for (const auto& entry : view->ranges)
+                    include_range(key, entry.second->index().CoveringSequence(batch_keys[i], read_before));
+                for (auto& lease : leases) key.candidates.push_back(std::move(lease));
             }
-            std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
-            for (size_t r = 0; r < routed_count; ++r) {
-                if (!resolved[r]) continue;
-                const size_t i = routed_indices[r];
-                auto& key = work[i];
-                for (const auto& [bucket, ranges] : range_tombstone_runs_)
-                    include_range(key, ranges->index().CoveringSequence(batch_keys[i], read_before));
-                for (uint16_t bucket : orders[r]) {
-                    for (unsigned hop = 0; hop < 4; ++hop) {
-                        const auto redirect = bucket_route_redirects_.find(bucket);
-                        if (redirect == bucket_route_redirects_.end() || redirect->second == bucket) break;
-                        bucket = redirect->second;
-                    }
-                    const auto found = bucket_metadata_.find(bucket);
-                    if (found == bucket_metadata_.end()) {
-                        statuses[key.output] = Status::Corruption("routed run has no metadata"); break;
-                    }
-                    key.candidates.push_back(found->second);
-                }
-            }
+            // The shared view is unpinned before planning or issuing disk I/O.
+
         }
     };
     struct NextPreparation {

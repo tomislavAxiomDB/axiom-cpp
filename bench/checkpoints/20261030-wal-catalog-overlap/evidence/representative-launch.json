@@ -1,0 +1,21 @@
+{
+  "utc": "2026-10-30T06:58:35.543572+00:00",
+  "unit": "axiom-ycsb-eval-relational-wal-catalog-overlap-r1-20261030.service",
+  "systemd": "ActiveState=active\nInvocationID=770f090b0f974d098cda6893d0be9e5a\nMainPID=1497710\nExecMainStatus=0\n",
+  "run_status": {
+    "state": "RUNNING",
+    "unit": "axiom-ycsb-eval-relational-wal-catalog-overlap-r1-20261030.service",
+    "engine": "axiom",
+    "started_utc": "2026-10-30T06:58:30Z",
+    "controller_pid": 1497710,
+    "controller_start_ticks": 375391231,
+    "native_pid": 1497724,
+    "native_start_ticks": 375391665,
+    "command": [
+      "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/bin/order_comparison",
+      "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/plan-executable.json",
+      "axiom"
+    ],
+    "phase": "run"
+  }
+}

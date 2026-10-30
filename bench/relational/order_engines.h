@@ -1,0 +1,376 @@
+#pragma once
+#include "order_model.h"
+#include "../workloads/semantic_engine.h"
+#include "../workloads/concurrent_read_phase.h"
+#include "../workloads/relational_operations.h"
+#include "../../src/relational_codec.h"
+#include <libpq-fe.h>
+
+namespace relational_comparison {
+class Session {
+public:
+    virtual ~Session() = default;
+    virtual axiom::Status Execute(const Request&, Outcome*, bool commit = true) = 0;
+    virtual r::Row Get(Table, const r::Row&) = 0;
+    virtual std::vector<r::Row> All(Table) = 0; // bounded fixture validation only
+};
+class Engine {
+public:
+    virtual ~Engine() = default;
+    virtual std::unique_ptr<Session> Connect() = 0;
+    virtual void Load(size_t callers) = 0;
+    virtual void Flush() = 0;
+    virtual Json Resources() = 0;
+    virtual void Close() = 0;
+};
+// Fixture oracle using the original, unchanged business-operation definitions.
+// Representative runs reuse the retained baseline instead of rerunning it.
+class LegacyEngine final : public Engine {
+public:
+    LegacyEngine(const std::string& path, const SemanticEngine::Settings& settings, const Shape& shape)
+        : shape_(shape), db_(path,settings,true) { Require(shape.records<=100003,"legacy adapter is fixture-only"); }
+    class Connection final : public Session {
+    public:
+        explicit Connection(LegacyEngine& engine):engine_(engine){}
+        axiom::Status Execute(const Request& request,Outcome* out,bool commit) override {
+            auto tx=engine_.db_.BeginTransaction(); relational_workload::Operations operations(*tx,engine_.shape_);
+            axiom::Status status;
+            switch(request.kind) {
+                case Kind::NewOrder: status=operations.NewOrderTxn(request.warehouse,request.district,request.customer,&out->order);break;
+                case Kind::Payment: status=operations.PaymentTxn(request.warehouse,request.district,request.customer,request.amount,request.identity);break;
+                case Kind::OrderStatus: status=operations.OrderStatusTxn(request.warehouse,request.district,request.customer,&out->order,&out->amount);break;
+                case Kind::Delivery: status=operations.DeliveryTxn(request.warehouse,request.district,request.identity,&out->order,&out->amount);break;
+                case Kind::StockLevel: status=operations.StockLevelTxn(request.warehouse,request.district,engine_.threshold,&out->amount);break;
+            }
+            if(status.ok() && commit)status=tx->Commit();
+            if(!status.ok() || !commit)Check(tx->Rollback());
+            return status;
+        }
+        r::Row Get(Table table,const r::Row& key) override {
+            axiom::encoding::Tuple tuple;for(const auto& value:key)tuple.Unsigned(U(value));
+            std::vector<uint8_t> bytes;Check(engine_.db_.Get(axiom::encoding::TableRow(table,tuple),&bytes));
+            return Decode(table,key,{bytes.data(),bytes.size()});
+        }
+        std::vector<r::Row> All(Table table) override {
+            const auto prefix=axiom::encoding::TablePrefix(table),limit=*axiom::encoding::PrefixSuccessor(prefix);
+            axiom::ReadOptions options;options.iterate_lower_bound=prefix;options.iterate_upper_bound=limit;
+            auto cursor=engine_.db_.NewIterator(options);cursor->SeekToFirst();std::vector<r::Row> rows;
+            while(cursor->Valid()) {
+                r::Row key;for(const auto n:relational_workload::DecodePrimary(cursor->key(),prefix.size()))key.emplace_back(n);
+                rows.push_back(Decode(table,std::move(key),cursor->value()));cursor->Next();
+            }
+            Check(cursor->status());return rows;
+        }
+    private:
+        r::Row Decode(Table table,r::Row key,axiom::Slice bytes) {
+            if(table==NewOrder){Require(bytes.empty(),"nonempty legacy queue payload");return key;}
+            const auto values=relational_workload::Decode(bytes);Require(values.size()==value_fields[table],"legacy row shape");
+            for(const auto value:values)key.emplace_back(value);
+            if(table==Customer)key[3]=Signed(U(key[3]));
+            key.emplace_back(std::string(engine_.shape_.value_bytes-1-values.size()*8,'\0'));return key;
+        }
+        LegacyEngine& engine_;
+    };
+    std::unique_ptr<Session> Connect() override{return std::make_unique<Connection>(*this);}
+    void Load(size_t callers) override {
+        const auto load=ConcurrentLoadPhase("load",callers,shape_.records,[&](size_t){return [&](uint64_t ordinal,Latency& latency){
+            const auto [key,value]=shape_.Initial(ordinal);const auto begin=Ns();Check(db_.Put(key,value));latency.Add(Ns()-begin);return uint64_t{1};};});
+        Require(load.keys==shape_.records,"legacy load count");
+    }
+    void Flush() override{db_.Flush();}
+    Json Resources() override{return db_.Resources();}
+    void Close() override{db_.Close();}
+    uint64_t threshold=20;
+private:
+    Shape shape_;
+    SemanticEngine db_;
+};
+class AxiomEngine final : public Engine {
+public:
+    AxiomEngine(const std::string& path, const SemanticEngine::Settings& settings, const Shape& shape,
+                uint64_t threshold, uint64_t load_bytes, bool fresh)
+        : shape_(shape), threshold_(threshold), load_bytes_(load_bytes),
+          mount_(std::make_unique<axiom::storage::Mount>(settings.storage_root, settings.storage)) {
+        Check(r::Database::Open(settings.options, path, &db_));
+        const auto schemas = Schemas();
+        for (size_t t = 1; t < tables_.size(); ++t) {
+            if (fresh) Check(db_->CreateTable(schemas[t], &tables_[t]));
+            else Check(db_->FindTable(names[t], &tables_[t]));
+        }
+    }
+    class Connection final : public Session {
+    public:
+        explicit Connection(AxiomEngine& engine) : engine_(engine) {}
+        axiom::Status Execute(const Request& request, Outcome* out, bool commit) override {
+            std::unique_ptr<r::Transaction> tx; axiom::WriteOptions writes; writes.sync = true;
+            auto status = engine_.db_->BeginTransaction(writes, {}, &tx); if (!status.ok()) return status;
+            Operations operation(*tx, engine_.tables_, engine_.shape_);
+            status = operation.Execute(request, out, engine_.threshold_);
+            if (status.ok() && commit) status = tx->Commit();
+            if (!status.ok() || !commit) { const auto rollback = tx->Rollback(); if (!rollback.ok()) return rollback; }
+            return status;
+        }
+        r::Row Get(Table table, const r::Row& key) override {
+            std::unique_ptr<r::Transaction> tx; Check(engine_.db_->BeginTransaction({}, {}, &tx));
+            r::Row row; Check(tx->Get(engine_.tables_[table], key, &row)); Check(tx->Rollback()); return row;
+        }
+        std::vector<r::Row> All(Table table) override {
+            Require(engine_.shape_.records <= 100003, "full comparison scans are fixture-only");
+            std::unique_ptr<r::Transaction> tx; Check(engine_.db_->BeginTransaction({}, {}, &tx));
+            std::unique_ptr<r::Cursor> cursor; Check(tx->Scan(engine_.tables_[table], {}, &cursor));
+            std::vector<r::Row> rows;
+            while (cursor->Valid()) { rows.push_back(cursor->row()); cursor->Next(); }
+            Check(cursor->status()); cursor.reset(); Check(tx->Rollback()); return rows;
+        }
+    private:
+        AxiomEngine& engine_;
+    };
+    std::unique_ptr<Session> Connect() override { return std::make_unique<Connection>(*this); }
+    void Load(size_t callers) override {
+        // Derive the encoded-byte transaction envelope from the established
+        // WAL flush budget. There is no invented fixed record batch capacity.
+        Require(load_bytes_ != 0, "recorded load byte envelope is required");
+        std::array<uint64_t, 10> charges{};
+        for (size_t t = 1; t < charges.size(); ++t) {
+            // New tables use compact storage. Derive the charge from the real
+            // encoder, keeping the same WAL byte envelope and conservative
+            // native framing allowance used by the validated loader.
+            namespace codec = r::detail;
+            r::Schema schema; Check(db_->DescribeTable(tables_[t], &schema));
+            r::Row sample;
+            for (const auto& column : schema.columns) {
+                if (column.type == r::Type::kBytes) sample.emplace_back(std::string(shape_.value_bytes - 1 - value_fields[t] * 8, '\0'));
+                else if (column.type == r::Type::kInt64) sample.emplace_back(int64_t{0});
+                else sample.emplace_back(uint64_t{0});
+            }
+            std::vector<uint32_t> stored;
+            for (auto column : codec::AllColumns(schema))
+                if (std::find(schema.primary_key.begin(), schema.primary_key.end(), column) == schema.primary_key.end()) stored.push_back(column);
+            codec::ValueLayout layout; layout.Compile(schema, stored);
+            std::string value, primary; Check(codec::EncodeValue(schema, layout, sample, &value));
+            Check(codec::EncodeTuple(schema, schema.primary_key, codec::Select(sample, schema.primary_key), true, &primary));
+            charges[t] = 8 + codec::RowPrefix(tables_[t], 2).size() + primary.size() + value.size() + 32;
+            for (const auto& index : schema.indexes) {
+                Require(!index.unique, "order workload index kind changed");
+                std::vector<uint32_t> suffix;
+                for (auto column : schema.primary_key)
+                    if (std::find(index.columns.begin(), index.columns.end(), column) == index.columns.end()) suffix.push_back(column);
+                std::string indexed, owner; Check(codec::EncodeTuple(schema, index.columns, codec::Select(sample, index.columns), true, &indexed));
+                Check(codec::EncodeTuple(schema, suffix, codec::Select(sample, suffix), true, &owner));
+                layout.Compile(schema, index.include); Check(codec::EncodeValue(schema, layout, sample, &value));
+                charges[t] += 8 + codec::IndexPrefix(tables_[t], index.id, 2).size() + indexed.size() + owner.size() + value.size() + 32;
+            }
+        }
+        struct alignas(64) State { std::unique_ptr<r::Transaction> tx; uint64_t bytes = 0; };
+        std::vector<State> states(callers);
+        const auto claim_limit = std::max<uint64_t>(1, load_bytes_ / *std::max_element(charges.begin(), charges.end()));
+        const auto load = ConcurrentLoadPhase("load", callers, shape_.records, [&](size_t caller) {
+            auto* state = &states[caller];
+            return [&, state](uint64_t ordinal, Latency& latency) {
+                const auto begin = Ns(); auto row = Initial(shape_, ordinal);
+                if (row.entries) {
+                    if (state->tx && state->bytes + charges[row.table] > load_bytes_) {
+                        Check(state->tx->Commit()); state->tx.reset(); state->bytes = 0;
+                    }
+                    if (!state->tx) Check(db_->BeginTransaction({}, {}, &state->tx));
+                    Check(state->tx->Insert(tables_[row.table], row.row)); state->bytes += charges[row.table];
+                }
+                latency.Add(Ns() - begin); return uint64_t{row.entries};
+            };
+        }, [&](size_t caller) {
+            auto& state = states[caller];
+            if (state.tx) { Check(state.tx->Commit()); state.tx.reset(); }
+        }, claim_limit);
+        Require(load.keys == shape_.records, "automatic-index load count mismatch");
+        Emit({{"event","phase"},{"phase","load"},{"seconds",load.seconds},{"records",load.keys},
+              {"entries_s",load.keys/load.seconds},{"callers",callers},{"encoded_transaction_envelope_bytes",load_bytes_},{"load_scheduling","shared-chunks-v2"},
+              {"caller_calls",load.caller_calls},{"caller_seconds",load.caller_seconds}});
+    }
+    void Flush() override { Check(db_->Flush()); }
+    Json Resources() override {
+        std::string text; Require(db_->GetProperty("axiom.stats", &text), "Axiom stats unavailable");
+        auto result = Json::parse(text); const auto pool = mount_->stats();
+        result["shared_pool_allocated_bytes"] = pool.allocated_bytes;
+        result["shared_pool_capacity_bytes"] = pool.capacity_bytes; return result;
+    }
+    void Close() override { if (db_) { Check(db_->Close()); db_.reset(); } mount_.reset(); }
+private:
+    Shape shape_;
+    uint64_t threshold_, load_bytes_;
+    std::unique_ptr<axiom::storage::Mount> mount_;
+    std::unique_ptr<r::Database> db_;
+    std::array<r::TableId, 10> tables_{};
+};
+
+class PgConnection {
+public:
+    using Result = std::unique_ptr<PGresult, decltype(&PQclear)>;
+    explicit PgConnection(const std::string& connection) : db_(PQconnectdb(connection.c_str()), PQfinish) {
+        Require(db_ && PQstatus(db_.get()) == CONNECTION_OK, db_ ? PQerrorMessage(db_.get()) : "libpq allocation failed");
+        Exec("SET default_transaction_isolation='repeatable read'; SET synchronous_commit=on");
+    }
+    Result Exec(const std::string& sql) {
+        Result result(PQexec(db_.get(), sql.c_str()), PQclear); Check(Status(result.get())); return result;
+    }
+    static axiom::Status Status(PGresult* result) {
+        if (!result) return axiom::Status::IOError("libpq returned no result");
+        const auto code = PQresultStatus(result);
+        if (code == PGRES_TUPLES_OK || code == PGRES_COMMAND_OK) return {};
+        const char* state = PQresultErrorField(result, PG_DIAG_SQLSTATE);
+        if (state && (!std::strcmp(state,"40001") || !std::strcmp(state,"40P01")))
+            return axiom::Status::Busy(PQresultErrorMessage(result));
+        return axiom::Status::IOError(PQresultErrorMessage(result));
+    }
+    void Prepare(const std::string& name, const std::string& sql, int count) {
+        Result result(PQprepare(db_.get(), name.c_str(), sql.c_str(), count, nullptr), PQclear); Check(Status(result.get()));
+    }
+    Result Prepared(const std::string& name, const std::vector<std::string>& parameters) {
+        std::vector<const char*> values; for (const auto& value : parameters) values.push_back(value.c_str());
+        return Result(PQexecPrepared(db_.get(), name.c_str(), values.size(), values.data(), nullptr, nullptr, 0), PQclear);
+    }
+private:
+    std::unique_ptr<PGconn, decltype(&PQfinish)> db_;
+};
+class PostgresEngine final : public Engine {
+public:
+    PostgresEngine(const std::string& connection, const Shape& shape, uint64_t threshold,
+                   const std::string& schema_path, bool fresh)
+        : connection_(connection), shape_(shape), control_(connection) {
+        if (fresh) {
+            std::ifstream input(schema_path); Require(bool(input), "PostgreSQL schema file unavailable");
+            control_.Exec(std::string(std::istreambuf_iterator<char>(input), {}));
+            std::string values;
+            for (const auto n : {shape.warehouses,shape.districts,shape.customers,shape.items,
+                shape.initial_orders,shape.lines,shape.stock_window,threshold,uint64_t(shape.value_bytes)}) {
+                if (!values.empty()) values += ',';
+                values += std::to_string(n);
+            }
+            control_.Exec("INSERT INTO bench_shape VALUES(" + values + ")");
+        }
+    }
+    class Connection final : public Session {
+    public:
+        explicit Connection(PostgresEngine& engine) : engine_(engine), db_(engine.connection_) {
+            db_.Prepare("new_order", "SELECT * FROM bench_new_order($1,$2,$3)", 3);
+            db_.Prepare("payment", "SELECT * FROM bench_payment($1,$2,$3,$4,$5)", 5);
+            db_.Prepare("order_status", "SELECT * FROM bench_order_status($1,$2,$3)", 3);
+            db_.Prepare("delivery", "SELECT * FROM bench_delivery($1,$2,$3)", 3);
+            db_.Prepare("stock_level", "SELECT * FROM bench_stock_level($1,$2)", 2);
+        }
+        axiom::Status Execute(const Request& request, Outcome* out, bool commit) override {
+            const std::array<const char*,5> queries{"new_order","payment","order_status","delivery","stock_level"};
+            std::vector<std::string> parameters{std::to_string(request.warehouse),std::to_string(request.district)};
+            if (request.kind == Kind::NewOrder || request.kind == Kind::Payment || request.kind == Kind::OrderStatus)
+                parameters.push_back(std::to_string(request.customer));
+            if (request.kind == Kind::Payment) { parameters.push_back(std::to_string(request.amount)); parameters.push_back(std::to_string(request.identity)); }
+            if (request.kind == Kind::Delivery) parameters.push_back(std::to_string(request.identity));
+            if (!commit) db_.Exec("BEGIN ISOLATION LEVEL REPEATABLE READ");
+            auto result = db_.Prepared(queries[static_cast<unsigned>(request.kind)], parameters);
+            const auto status = PgConnection::Status(result.get());
+            if (!commit) db_.Exec("ROLLBACK");
+            if (!status.ok()) return status;
+            if (PQntuples(result.get()) != 1 || PQnfields(result.get()) != 2)
+                return axiom::Status::Corruption("PostgreSQL business result shape");
+            out->order = std::stoull(PQgetvalue(result.get(),0,0)); out->amount = std::stoull(PQgetvalue(result.get(),0,1)); return {};
+        }
+        r::Row Get(Table table, const r::Row& key) override {
+            const auto schema = Schemas()[table]; std::string where;
+            for (size_t n = 0; n < key.size(); ++n) {
+                if (n) where += " AND ";
+                where += schema.columns[n].name + "=" + std::to_string(U(key[n]));
+            }
+            auto result = db_.Exec("SELECT * FROM " + std::string(names[table]) + " WHERE " + where);
+            Require(PQntuples(result.get()) == 1, "PostgreSQL required row missing"); return Decode(table, result.get(), 0);
+        }
+        std::vector<r::Row> All(Table table) override {
+            Require(engine_.shape_.records <= 100003, "full comparison scans are fixture-only");
+            std::string order;
+            for (unsigned n = 0; n < primary_fields[table]; ++n) { if (n) order += ','; order += std::to_string(n+1); }
+            auto result = db_.Exec("SELECT * FROM " + std::string(names[table]) + " ORDER BY " + order);
+            std::vector<r::Row> rows;
+            for (int n = 0; n < PQntuples(result.get()); ++n) rows.push_back(Decode(table, result.get(), n));
+            return rows;
+        }
+    private:
+        r::Row Decode(Table table, PGresult* result, int n) {
+            const auto schema = Schemas()[table]; r::Row row;
+            Require(PQnfields(result) == int(schema.columns.size()), "PostgreSQL row shape differs from Axiom");
+            for (size_t c = 0; c < schema.columns.size(); ++c) {
+                Require(!PQgetisnull(result,n,c), "unexpected PostgreSQL NULL"); const char* value = PQgetvalue(result,n,c);
+                if (schema.columns[c].type == r::Type::kInt64) row.emplace_back(int64_t(std::stoll(value)));
+                else if (schema.columns[c].type == r::Type::kUint64) row.emplace_back(uint64_t(std::stoull(value)));
+                else {
+                    size_t size = 0; unsigned char* bytes = PQunescapeBytea(reinterpret_cast<const unsigned char*>(value), &size);
+                    Require(bytes != nullptr, "invalid PostgreSQL bytea"); row.emplace_back(std::string(reinterpret_cast<char*>(bytes), size)); PQfreemem(bytes);
+                }
+            }
+            return row;
+        }
+        PostgresEngine& engine_;
+        PgConnection db_;
+    };
+    std::unique_ptr<Session> Connect() override { return std::make_unique<Connection>(*this); }
+    void Load(size_t callers) override {
+        const auto W=shape_.warehouses,D=shape_.districts,C=shape_.customers,I=shape_.items,O=shape_.initial_orders,L=shape_.lines;
+        const std::array<uint64_t,10> counts{0,W,W*D,W*D*C,I,W*I,W*D*O,W*D*O*L,W*D*O,0};
+        std::array<std::unique_ptr<LoadWorkQueue>,10> queues;
+        const auto memory=control_.Exec("SELECT pg_size_bytes(current_setting('work_mem'))");
+        const auto statement_bytes=uint64_t(std::stoull(PQgetvalue(memory.get(),0,0)));
+        Json chunks=Json::object();
+        for (size_t t=1;t<9;++t) {
+            const auto bytes=primary_fields[t]*sizeof(uint64_t)+(t==NewOrder?0:shape_.value_bytes)+
+                (t==Order?4*sizeof(uint64_t):0);
+            queues[t]=std::make_unique<LoadWorkQueue>(counts[t],callers,std::max<uint64_t>(1,statement_bytes/bytes));
+            chunks[names[t]]=queues[t]->chunk();
+        }
+        Emit({{"event","load-scheduling"},{"policy","shared-chunks-v2"},{"chunk_rows",chunks},
+              {"transaction_scope","one transaction per loader"},{"statement_byte_reference",statement_bytes}});
+        std::atomic<uint64_t> completed{0}; std::atomic<bool> cancel{false};
+        std::vector<std::future<uint64_t>> jobs; const auto begin = Ns();
+        for (size_t c = 0; c < callers; ++c) jobs.push_back(std::async(std::launch::async, [&] {
+            try {
+                PgConnection db(connection_); db.Exec("BEGIN"); uint64_t count=0;
+                for (const auto t:{Item,Warehouse,Stock,District,Customer,Order,NewOrder,OrderLine}) {
+                    uint64_t first,end;
+                    while (!cancel.load(std::memory_order_relaxed) && queues[t]->Claim(first,end)) {
+                        auto result=db.Exec("SELECT bench_load_chunk("+std::to_string(t)+","+
+                            std::to_string(first)+","+std::to_string(end)+")");
+                        const auto n=uint64_t(std::stoull(PQgetvalue(result.get(),0,0)));
+                        Require(n==(end-first)*(t==Order?2:1),"PostgreSQL load chunk count mismatch");
+                        count+=n; completed.fetch_add(n,std::memory_order_relaxed);
+                    }
+                }
+                if (cancel.load(std::memory_order_relaxed)) { db.Exec("ROLLBACK"); return uint64_t{0}; }
+                db.Exec("COMMIT"); return count;
+            } catch (...) { cancel.store(true,std::memory_order_relaxed); throw; }
+        }));
+        uint64_t count = 0; std::exception_ptr error;
+        for (auto& job : jobs) {
+            while (job.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+                Emit({{"event","progress"},{"phase","load"},{"completed",completed.load()},
+                    {"seconds",(Ns()-begin)/1e9},{"progress_unit","entries executed; worker commits may be pending"}});
+            try { count += job.get(); } catch (...) { if (!error) error = std::current_exception(); }
+        }
+        if (error) std::rethrow_exception(error);
+        Require(count == shape_.records, "PostgreSQL initial entry count mismatch"); const auto seconds = (Ns()-begin)/1e9;
+        Emit({{"event","phase"},{"phase","load"},{"seconds",seconds},{"records",count},{"entries_s",count/seconds},{"callers",callers},
+            {"load_scheduling","shared-chunks-v2"},
+            {"load_method","native INSERT SELECT, shared disjoint chunks, automatic indexes"}});
+    }
+    void Flush() override { control_.Exec("CHECKPOINT"); control_.Exec("ANALYZE"); }
+    Json Resources() override {
+        auto result = control_.Exec("SELECT pg_database_size(current_database()),version(),current_setting('shared_buffers'),"
+            "current_setting('fsync'),current_setting('full_page_writes'),current_setting('synchronous_commit'),"
+            "current_setting('default_transaction_isolation')");
+        return {{"database_bytes",std::stoull(PQgetvalue(result.get(),0,0))},{"version",PQgetvalue(result.get(),0,1)},
+            {"shared_buffers",PQgetvalue(result.get(),0,2)},{"fsync",PQgetvalue(result.get(),0,3)},
+            {"full_page_writes",PQgetvalue(result.get(),0,4)},{"synchronous_commit",PQgetvalue(result.get(),0,5)},
+            {"default_transaction_isolation",PQgetvalue(result.get(),0,6)}};
+    }
+    void Close() override {} // connection destruction; controller owns server shutdown/restart
+private:
+    std::string connection_;
+    Shape shape_;
+    PgConnection control_;
+};
+} // namespace relational_comparison

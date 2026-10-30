@@ -1,0 +1,55 @@
+{
+  "returncode": 0,
+  "only_changed_fields": {
+    "seal": {
+      "before": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/seal.json",
+      "after": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/seal.json"
+    },
+    "mixed_profile": {
+      "before": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/profiles/relational_mixed_profile.json",
+      "after": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/profiles/relational_mixed_profile.json"
+    },
+    "engine_profile": {
+      "before": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/profiles/snapshot_production_profile.json",
+      "after": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/profiles/snapshot_production_profile.json"
+    },
+    "axiom_path": {
+      "before": "/mnt/nvme1/axiom-snapshot-throughput.20261006.ide_rx2y/axiom/representative/db/axiom-relational-tx-storage.20261030",
+      "after": "/mnt/nvme1/axiom-snapshot-throughput.20261006.ide_rx2y/axiom/representative/db/axiom-relational-wal-catalog-overlap.20261030"
+    },
+    "postgres_schema": {
+      "before": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/source/bench/relational/postgres_order.sql",
+      "after": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/source/bench/relational/postgres_order.sql"
+    },
+    "retained_catalog": {
+      "before": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/profiles/catalog-before.json",
+      "after": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/profiles/catalog-before.json"
+    },
+    "unit": {
+      "before": "axiom-ycsb-eval-relational-tx-storage-r1-20261030.service",
+      "after": "axiom-ycsb-eval-relational-wal-catalog-overlap-r1-20261030.service"
+    },
+    "binary": {
+      "before": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/bin/order_comparison",
+      "after": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/bin/order_comparison"
+    },
+    "scratch": {
+      "before": "/mnt/nvme1/axiom-relational-tx-storage.20261030/representative-axiom-r1",
+      "after": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1"
+    },
+    "packet": {
+      "before": "/mnt/nvme1/axiom-relational-tx-storage.20261030/representative-axiom-r1",
+      "after": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1"
+    },
+    "qualification": {
+      "before": [
+        "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/qualification-gates.json",
+        "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/compiler-profile-check.json"
+      ],
+      "after": [
+        "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/qualification-gates.json",
+        "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/compiler-profile-check.json"
+      ]
+    }
+  }
+}

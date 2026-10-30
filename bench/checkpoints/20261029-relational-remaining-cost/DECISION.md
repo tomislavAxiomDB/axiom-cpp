@@ -1,0 +1,13 @@
+# Remaining relational cost after compact format
+
+Investigation completed 2026-10-29T04:22:14.540578+00:00; implementation remedies remain open. User asked why compact relational still trails hand-managed, then proposed a Bloom/quotient/TRLMap negative check for duplicate rejection.
+
+Evidence: full compact representative PASS: 51,318.01 versus 62,494.75 commits/s; CPU471.09 versus343.23us/commit; read/write bytes per commit only1.67%/1.13% higher. NewOrder and Payment account for69.96%/18.73% of nominal-mix weighted mean-latency gap. These weights do not attribute CPU cycles.
+
+Same-native-core boundary fixture PASS: unit axiom-api-cost-compact-20261029-r1.service, invocation54681f2f789f4544a0bc5bb52e658bb7, runner332562/ticks365720362, start2026-10-29T04:06:41.827716+00:00, finish2026-10-29T04:07:24.075308+00:00. Fresh 846-entry fixture, unchanged archived settings, 1,000 equal paired outcomes and initial/final nine-table equality. Re-link reproduced measured representative binary. All23 recorded input hashes verified. Source/counter tooling preserved in /mnt/ebs-archive/axiom-relational-remaining-cost.20261029.
+
+Counts: 17,037 versus8,929 point-read keys; equal native writes/deletes/iterator counts. Allocation ratio1.708x (previous format2.189x); requested bytes1.854x. Representative model remains32.82 versus20.23keys/operation, including6.72 repeated update reads,5.83 strict insertion checks and0.04 selected-queue checks. Native commit deduplicates dependencies; it does not cache prior row images. Projection still constructs full rows. Load performs941,901,142 strict primary absence checks plus transaction bookkeeping absent from direct-Put loader.
+
+AMQ finding: current TRLMap already supplies definitive persisted-key negatives. Load plus initial validation issued6,837,815 single-Get device requests, under0.73 per100 primary absence checks. Useful next design: fuse/batch strict insertion around existing memtable/TRLMap checks, eliminating repeated encoding/bookkeeping; preserve exact hit confirmation, private writes, snapshot visibility and commit conflict validation. A new global filter is not assumed to be cheaper. Repeated present-row reads require transaction-owned reuse instead.
+
+Next implementation priorities: checked-row/presence reuse with minimal index/FK before-images and savepoint/own-write correctness; fused/batched strict inserts; projection decoding and bounded temporary reuse. No native or relational production changes in this follow-up, no settings changes, no active or queued benchmark, no commit/push. Broader performance/product objective and deferred FK work remain open. Full report: docs/relational_remaining_costs.md.

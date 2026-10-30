@@ -1,0 +1,34 @@
+{
+  "state": "RETAINED_BY_USER_OPTIMIZATION_STOPPED",
+  "updated_utc": "2026-10-30T08:22:21.367305+00:00",
+  "active_run": null,
+  "queued_attempt": null,
+  "implementation_kept": true,
+  "parent_production_objective_complete": false,
+  "run_status": {
+    "state": "PASS",
+    "unit": "axiom-ycsb-eval-relational-wal-catalog-overlap-r1-20261030.service",
+    "engine": "axiom",
+    "started_utc": "2026-10-30T06:58:30Z",
+    "controller_pid": 1497710,
+    "controller_start_ticks": 375391231,
+    "native_pid": 1497724,
+    "native_start_ticks": 375391665,
+    "command": [
+      "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/bin/order_comparison",
+      "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/plan-executable.json",
+      "axiom"
+    ],
+    "phase": "run",
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-30T07:49:19Z"
+  },
+  "result": "/home/ubuntu/axiom-relational-layer/bench/checkpoints/20261030-wal-catalog-overlap/RESULT.md",
+  "remaining_costs": [
+    "load elapsed +0.7915%",
+    "peak RSS +5.0029%",
+    "write IO per commit +4.7132%",
+    "final namespace allocation +27.19%, unequal endpoint state; attribution unresolved"
+  ],
+  "next_action": "Resume existing foreign-key and secondary-index product qualification; positive-membership acceleration remains deferred. No further transaction-underfeeding optimization attempt."
+}

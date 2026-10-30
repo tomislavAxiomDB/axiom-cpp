@@ -90,13 +90,14 @@ int main(int argc, char** argv) {
         SemanticEngine::CheckStorage(settings, true);
         std::unique_ptr<SemanticEngine> db;
         Timed("open", [&] { db = std::make_unique<SemanticEngine>(options.path, settings, true); });
-        const auto load = ConcurrentReadPhase("load", options.writers, shape.records, 0, [&](size_t) {
+        const auto load = ConcurrentLoadPhase("load", options.writers, shape.records, [&](size_t) {
             return [&](uint64_t ordinal, Latency& latency) {
                 const auto [key, value] = shape.Initial(ordinal);
                 const auto begin = Ns(); const auto status = db->Put(key, value); latency.Add(Ns() - begin); Check(status);
                 return uint64_t{1};
             };
-        });
+        }, NoLoadFinish{}, LoadClaimLimit(actual, options.writers,
+            shape.value_bytes + shape.Initial(shape.records - 1).first.size()));
         Json load_row{{"event", "phase"}, {"phase", "load"}, {"records", load.keys}, {"seconds", load.seconds},
             {"calls", load.latency.count}, {"calls_s", load.latency.count / load.seconds}, {"latency", load.latency.Report()},
             {"callers", options.writers}, {"caller_calls", load.caller_calls}, {"measurement", "aggregate-closed-loop"}};

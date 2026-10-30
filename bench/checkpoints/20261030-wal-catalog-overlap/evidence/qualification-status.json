@@ -1,0 +1,251 @@
+{
+  "state": "PASS",
+  "pid": 1439050,
+  "start_ticks": 375343952,
+  "invocation_id": "01ea5b7e8021494f9cf7707b8c4ff595",
+  "steps": [
+    {
+      "name": "release-configure",
+      "argv": [
+        "cmake",
+        "-S",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/source",
+        "-B",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-release",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DAXIOM_RELATIONAL_POSTGRES_INCLUDE_DIR=/mnt/nvme1/axiom-relational-layer.20261027/dependencies/sysroot/usr/include/postgresql",
+        "-DAXIOM_RELATIONAL_POSTGRES_LIBRARY=/mnt/nvme1/axiom-relational-layer.20261027/dependencies/sysroot/usr/lib/x86_64-linux-gnu/libpq.so",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src",
+        "-DBUILD_TESTING=ON",
+        "-DAXIOM_BUILD_RELATIONAL_COMPARISON=ON",
+        "-DCMAKE_CXX_FLAGS=-DAXIOM_INSTRUMENT=0",
+        "-DCMAKE_EXE_LINKER_FLAGS="
+      ],
+      "pid": 1439053,
+      "returncode": 0
+    },
+    {
+      "name": "focused-compile",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-release",
+        "-j8",
+        "--target",
+        "test_storage_append_sync",
+        "test_storage_pool",
+        "test_wal_durability"
+      ],
+      "pid": 1439055,
+      "returncode": 0
+    },
+    {
+      "name": "focused-test",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-release",
+        "--output-on-failure",
+        "--stop-on-failure",
+        "-R",
+        "^(storage_append_sync|storage_pool|wal_durability)$"
+      ],
+      "pid": 1439863,
+      "returncode": 0
+    },
+    {
+      "name": "release-compile",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-release",
+        "-j8",
+        "--target",
+        "test_storage_append_sync",
+        "test_storage_pool",
+        "test_database_pool",
+        "test_wal_serialization",
+        "test_wal_write_pipeline",
+        "test_wal_async_sync",
+        "test_wal_pipeline_handoff",
+        "test_wal_durability",
+        "test_wal_flush_coverage",
+        "test_wal_tail_recovery",
+        "test_wal_replay_order",
+        "test_database_io_close",
+        "test_transactions",
+        "test_transaction_multiget",
+        "test_relational_layer",
+        "test_database_merge",
+        "test_ttl",
+        "test_shared_pipeline_cache",
+        "test_owned_batch_publication"
+      ],
+      "pid": 1440970,
+      "returncode": 0
+    },
+    {
+      "name": "release-test",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-release",
+        "--output-on-failure",
+        "--stop-on-failure",
+        "-R",
+        "^(storage_append_sync|storage_pool|database_pool.*|rolling_bottom_pool|wal_serialization.*|wal_write_pipeline|wal_async_sync.*|wal_pipeline_handoff|wal_durability|wal_flush_coverage|wal_tail_recovery|wal_replay_order|database_io_close.*|database_close_compaction.*|transactions.*|transaction_multiget.*|database_merge.*|ttl.*|relational_layer.*|shared_pipeline_cache.*|owned_batch_publication)$"
+      ],
+      "pid": 1445982,
+      "returncode": 0
+    },
+    {
+      "name": "sanitizer-configure",
+      "argv": [
+        "cmake",
+        "-S",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/source",
+        "-B",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-sanitizer",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DAXIOM_RELATIONAL_POSTGRES_INCLUDE_DIR=/mnt/nvme1/axiom-relational-layer.20261027/dependencies/sysroot/usr/include/postgresql",
+        "-DAXIOM_RELATIONAL_POSTGRES_LIBRARY=/mnt/nvme1/axiom-relational-layer.20261027/dependencies/sysroot/usr/lib/x86_64-linux-gnu/libpq.so",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src",
+        "-DBUILD_TESTING=ON",
+        "-DAXIOM_BUILD_RELATIONAL_COMPARISON=ON",
+        "-DCMAKE_CXX_FLAGS=-DAXIOM_INSTRUMENT=0 -fsanitize=address,undefined -fno-sanitize-recover=all",
+        "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined",
+        "-DCMAKE_BUILD_TYPE=Debug"
+      ],
+      "pid": 1475390,
+      "returncode": 0
+    },
+    {
+      "name": "sanitizer-compile",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-sanitizer",
+        "-j4",
+        "--target",
+        "test_storage_append_sync",
+        "test_transaction_write_set",
+        "test_transaction_lock_manager",
+        "test_transaction_multiget",
+        "test_database_merge",
+        "test_ttl",
+        "test_storage_pool",
+        "test_database_pool",
+        "test_wal_write_pipeline",
+        "test_wal_durability",
+        "test_wal_serialization",
+        "test_wal_async_sync",
+        "test_transactions",
+        "test_relational_layer"
+      ],
+      "pid": 1475391,
+      "returncode": 0
+    },
+    {
+      "name": "sanitizer-test",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-sanitizer",
+        "--output-on-failure",
+        "--stop-on-failure",
+        "-R",
+        "^(storage_append_sync|transaction_write_set|transaction_lock_manager|transaction_multiget|database_merge|ttl|storage_pool|database_pool|wal_write_pipeline|wal_durability|wal_serialization_pool|wal_async_sync_pool|transactions_wal|relational_layer)$"
+      ],
+      "pid": 1478625,
+      "returncode": 0
+    },
+    {
+      "name": "performance-configure",
+      "argv": [
+        "cmake",
+        "-S",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/source/bench/relational",
+        "-B",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-performance",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=10",
+        "-DAXIOM_TRLMAP_MALLOC_ENTRIES=OFF",
+        "-DAXIOM_USE_JEMALLOC=OFF",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DAXIOM_RELATIONAL_POSTGRES_INCLUDE_DIR=/mnt/nvme1/axiom-relational-layer.20261027/dependencies/sysroot/usr/include/postgresql",
+        "-DAXIOM_RELATIONAL_POSTGRES_LIBRARY=/mnt/nvme1/axiom-relational-layer.20261027/dependencies/sysroot/usr/lib/x86_64-linux-gnu/libpq.so",
+        "-DFETCHCONTENT_SOURCE_DIR_ABSEIL=/home/ubuntu/axiom-cpp/build/_deps/abseil-src",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src",
+        "-DFETCHCONTENT_SOURCE_DIR_XXHASH=/home/ubuntu/axiom-cpp/build/_deps/xxhash-src",
+        "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/home/ubuntu/axiom-cpp/build/_deps/zstd-src",
+        "-DCMAKE_EXE_LINKER_FLAGS="
+      ],
+      "pid": 1484927,
+      "returncode": 0
+    },
+    {
+      "name": "performance-compile",
+      "argv": [
+        "cmake",
+        "--build",
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-performance",
+        "-j8",
+        "--target",
+        "order_comparison",
+        "test_relational_layer"
+      ],
+      "pid": 1484928,
+      "returncode": 0
+    },
+    {
+      "name": "performance-test-wal",
+      "argv": [
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-performance/test_relational_layer"
+      ],
+      "pid": 1485457,
+      "returncode": 0
+    },
+    {
+      "name": "performance-test-nowal",
+      "argv": [
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-performance/test_relational_layer",
+        "--wal-off"
+      ],
+      "pid": 1488642,
+      "returncode": 0
+    },
+    {
+      "name": "performance-test-streaming-wal",
+      "argv": [
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-performance/test_relational_layer"
+      ],
+      "pid": 1491348,
+      "returncode": 0
+    },
+    {
+      "name": "performance-test-streaming-nowal",
+      "argv": [
+        "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/build-performance/test_relational_layer",
+        "--wal-off"
+      ],
+      "pid": 1494534,
+      "returncode": 0
+    }
+  ],
+  "phase": "performance-test-streaming-nowal",
+  "utc": "2026-10-30T06:58:15.654332+00:00"
+}

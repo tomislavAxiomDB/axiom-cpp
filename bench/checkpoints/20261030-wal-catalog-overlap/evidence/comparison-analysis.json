@@ -1,0 +1,4780 @@
+{
+  "analysis_script_sha256": "f03d691f24c26c6ada10d16d9346a5512513581dd222c41aa6da1ad8ff9cb68b",
+  "arms": {
+    "compact": {
+      "completion": {
+        "deliveries": 4914520,
+        "event": "complete",
+        "orders": 55405163,
+        "payment_cents": 13208194070337,
+        "payments": 52834623,
+        "peak_client_rss_kib": 4997116,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 77419412,
+          "get_device_ns": 23225063179965,
+          "get_device_ops": 122378983,
+          "gets": 2455194469,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 705929951,
+          "physical_route_entries": 1874462803,
+          "probes": 870976958,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 9.148095638150682,
+          "routing_bytes_without_fences": 2143470624,
+          "runs_per_tier": [
+            6,
+            0,
+            1,
+            0,
+            3,
+            4,
+            2
+          ],
+          "scan_calls": 29647695,
+          "scan_device_ns": 38927981943483,
+          "scan_device_ops": 184277579,
+          "scan_memtable_index_builds": 306309824,
+          "scan_memtable_tail_records": 1165852460,
+          "scan_pages_decoded": 220144997,
+          "scan_pages_read": 277241946,
+          "scan_runs_consulted": 169343798,
+          "scan_waves": 258177105,
+          "shared_pool_allocated_bytes": 1357718224896,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 44318696,
+          "get_device_ns": 1576773593616,
+          "get_device_ops": 6837815,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 6856009,
+          "physical_route_entries": 999561143,
+          "probes": 44330962,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.061381267598955,
+          "routing_bytes_without_fences": 1257120720,
+          "runs_per_tier": [
+            7,
+            4,
+            0,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 205618580,
+          "scan_device_ops": 2283,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 15877,
+          "scan_pages_read": 15877,
+          "scan_runs_consulted": 15862,
+          "scan_waves": 2402,
+          "shared_pool_allocated_bytes": 1211374764032,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 123038526,
+        "deltas": {
+          "false_probes": 33100716,
+          "get_device_ns": 21648289586349,
+          "get_device_ops": 115541168,
+          "gets": 1513281059,
+          "page_reads": 699073942,
+          "probes": 826645996,
+          "scan_calls": 29646562,
+          "scan_device_ns": 38927776324903,
+          "scan_device_ops": 184275296,
+          "scan_memtable_index_builds": 306309824,
+          "scan_memtable_tail_records": 1165852460,
+          "scan_pages_decoded": 220129120,
+          "scan_pages_read": 277226069,
+          "scan_runs_consulted": 169327936,
+          "scan_waves": 258174703
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.26902724761185776,
+          "get_device_ns": 175947.24425054475,
+          "get_device_ops": 0.939064955963468,
+          "gets": 12.299245676919114,
+          "page_reads": 5.681748349293456,
+          "probes": 6.7185947594983375,
+          "scan_calls": 0.24095348801561553,
+          "scan_device_ns": 316386.8878346527,
+          "scan_device_ops": 1.4977040280862923,
+          "scan_memtable_index_builds": 2.4895439986008934,
+          "scan_memtable_tail_records": 9.475507370756375,
+          "scan_pages_decoded": 1.7891072589735024,
+          "scan_pages_read": 2.2531647445126253,
+          "scan_runs_consulted": 1.3762188275890106,
+          "scan_waves": 2.0983240891556196
+        }
+      },
+      "load": {
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1546606.9750164193,
+        "event": "phase",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 646.292922602
+      },
+      "measurement": {
+        "attempts": 92706845,
+        "begin_monotonic_ns": 3654561933405226,
+        "by_type": {
+          "delivery": {
+            "attempts": 3706194,
+            "committed": 3688105,
+            "committed_s": 2048.9410602175267,
+            "conflicts": 18089,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3706194,
+              "max_us": 171520.067,
+              "mean_us": 2838.612726108779,
+              "p50_upper_us": 2359.295,
+              "p95_upper_us": 6553.599,
+              "p999_upper_us": 20447.231,
+              "p99_upper_us": 13107.199
+            },
+            "latency_committed": {
+              "count": 3688105,
+              "max_us": 78428.07,
+              "mean_us": 2842.2773939543476,
+              "p50_upper_us": 2359.295,
+              "p95_upper_us": 6553.599,
+              "p999_upper_us": 20447.231,
+              "p99_upper_us": 13107.199
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 41715039,
+            "committed": 41596560,
+            "committed_s": 23109.13050138268,
+            "conflicts": 118479,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 41715039,
+              "max_us": 82303.538,
+              "mean_us": 2009.348467232501,
+              "p50_upper_us": 1671.167,
+              "p95_upper_us": 4587.519,
+              "p999_upper_us": 14155.775,
+              "p99_upper_us": 8650.751
+            },
+            "latency_committed": {
+              "count": 41596560,
+              "max_us": 82303.538,
+              "mean_us": 2011.7223762664269,
+              "p50_upper_us": 1671.167,
+              "p95_upper_us": 4587.519,
+              "p999_upper_us": 14155.775,
+              "p99_upper_us": 8650.751
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3710468,
+            "committed": 3710468,
+            "committed_s": 2061.364911742807,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3710468,
+              "max_us": 121550.377,
+              "mean_us": 2362.471146709795,
+              "p50_upper_us": 1998.847,
+              "p95_upper_us": 4980.735,
+              "p999_upper_us": 16515.071,
+              "p99_upper_us": 10223.615
+            },
+            "latency_committed": {
+              "count": 3710468,
+              "max_us": 121550.377,
+              "mean_us": 2362.471146709795,
+              "p50_upper_us": 1998.847,
+              "p95_upper_us": 4980.735,
+              "p999_upper_us": 16515.071,
+              "p99_upper_us": 10223.615
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 39866352,
+            "committed": 39668769,
+            "committed_s": 22038.138722293468,
+            "conflicts": 197583,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 39866352,
+              "max_us": 78239.106,
+              "mean_us": 1247.543256557485,
+              "p50_upper_us": 966.655,
+              "p95_upper_us": 3080.191,
+              "p999_upper_us": 11272.191,
+              "p99_upper_us": 6946.815
+            },
+            "latency_committed": {
+              "count": 39668769,
+              "max_us": 78239.106,
+              "mean_us": 1251.2274906797838,
+              "p50_upper_us": 983.039,
+              "p95_upper_us": 3080.191,
+              "p999_upper_us": 11272.191,
+              "p99_upper_us": 6946.815
+            },
+            "payment_cents": 9917369307327
+          },
+          "stock-level": {
+            "attempts": 3708792,
+            "committed": 3708792,
+            "committed_s": 2060.43380343192,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3708792,
+              "max_us": 200127.69,
+              "mean_us": 5372.5524254946085,
+              "p50_upper_us": 4718.591,
+              "p95_upper_us": 10747.903,
+              "p999_upper_us": 30932.991,
+              "p99_upper_us": 19922.943
+            },
+            "latency_committed": {
+              "count": 3708792,
+              "max_us": 200127.69,
+              "mean_us": 5372.5524254946085,
+              "p50_upper_us": 4718.591,
+              "p95_upper_us": 10747.903,
+              "p999_upper_us": 30932.991,
+              "p99_upper_us": 19922.943
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 92372694,
+        "committed_s": 51318.0089990684,
+        "conflicts": 334151,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3656361938818563,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 92706845,
+          "max_us": 200127.69,
+          "mean_us": 1863.5846228637595,
+          "p50_upper_us": 1441.791,
+          "p95_upper_us": 5111.807,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8912.895
+        },
+        "latency_committed": {
+          "count": 92372694,
+          "max_us": 200127.69,
+          "mean_us": 1867.3219093946745,
+          "p50_upper_us": 1441.791,
+          "p95_upper_us": 5111.807,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8912.895
+        },
+        "payment_cents": 9917369307327,
+        "phase": "mixed-measurement",
+        "seconds": 1800.005413337
+      },
+      "packet": "/mnt/ebs-archive/axiom-relational-compact.20261029/representative-axiom-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1798.999958052,
+        "first_sample_monotonic_ns": 3654562338368202,
+        "first_sample_offset_seconds": 0.404962976,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 2871814942720,
+          "read_ios": 383671614,
+          "write_bytes": 1510254354432,
+          "write_ios": 26601924
+        },
+        "host_device_per_committed": {
+          "read_bytes": 31106.811617361698,
+          "read_ios": 4.155839027818147,
+          "write_bytes": 16358.713438937932,
+          "write_ios": 0.2881456692134963
+        },
+        "last_sample_gap_seconds": 0.600492309,
+        "last_sample_monotonic_ns": 3656361338326254,
+        "maximum_sample_gap_seconds": 1.004754502,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 92321096.0366362,
+        "process_average_cores": 24.175514738251525,
+        "process_cpu_seconds": 43491.75,
+        "process_cpu_us_per_committed": 471.09221908220167,
+        "process_identity": {
+          "pid": 310321,
+          "start_ticks": 365331333
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-relational-compact.20261029/representative-axiom-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "hand_managed": {
+      "completion": {
+        "delivered_orders": 5972771,
+        "event": "complete",
+        "new_orders": 67437057,
+        "payment_cents": 16065942455253,
+        "payments": 64264487,
+        "peak_rss_kib": 5436068,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 1245094,
+          "get_device_ns": 20635040141604,
+          "get_device_ops": 110106182,
+          "gets": 168453395,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 833588356,
+          "physical_route_entries": 2080419099,
+          "probes": 169735765,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 9.327555299471898,
+          "routing_bytes_without_fences": 2425653024,
+          "runs_per_tier": [
+            6,
+            0,
+            1,
+            0,
+            7,
+            4,
+            2
+          ],
+          "scan_calls": 36050867,
+          "scan_device_ns": 47465891887287,
+          "scan_device_ops": 228246845,
+          "scan_memtable_index_builds": 397719953,
+          "scan_memtable_tail_records": 1606605304,
+          "scan_pages_decoded": 281812645,
+          "scan_pages_read": 353828659,
+          "scan_runs_consulted": 219638442,
+          "scan_waves": 314705626,
+          "shared_pool_allocated_bytes": 545916977152,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "shared_pool_peak_allocated_bytes": 750181679104,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 203,
+          "get_device_ns": 781932530,
+          "get_device_ops": 10195,
+          "gets": 10000,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 10195,
+          "physical_route_entries": 999561142,
+          "probes": 10203,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.812511044972174,
+          "routing_bytes_without_fences": 1350970736,
+          "runs_per_tier": [
+            4,
+            4,
+            5,
+            2,
+            1
+          ],
+          "scan_calls": 0,
+          "scan_device_ns": 0,
+          "scan_device_ops": 0,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 0,
+          "scan_pages_read": 0,
+          "scan_runs_consulted": 0,
+          "scan_waves": 0,
+          "shared_pool_allocated_bytes": 358214533120,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "shared_pool_peak_allocated_bytes": 381463560192,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 149693321,
+        "deltas": {
+          "false_probes": 1244891,
+          "get_device_ns": 20634258209074,
+          "get_device_ops": 110095987,
+          "gets": 168443395,
+          "page_reads": 833578161,
+          "probes": 169725562,
+          "scan_calls": 36050867,
+          "scan_device_ns": 47465891887287,
+          "scan_device_ops": 228246845,
+          "scan_memtable_index_builds": 397719953,
+          "scan_memtable_tail_records": 1606605304,
+          "scan_pages_decoded": 281812645,
+          "scan_pages_read": 353828659,
+          "scan_runs_consulted": 219638442,
+          "scan_waves": 314705626
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.008316276181754295,
+          "get_device_ns": 137843.54619986017,
+          "get_device_ops": 0.7354769489014142,
+          "gets": 1.1252565837590043,
+          "page_reads": 5.568572835657778,
+          "probes": 1.1338218757268401,
+          "scan_calls": 0.24083149975675935,
+          "scan_device_ns": 317087.57324775367,
+          "scan_device_ops": 1.524763052053605,
+          "scan_memtable_index_builds": 2.656898453071263,
+          "scan_memtable_tail_records": 10.732645205994194,
+          "scan_pages_decoded": 1.88259999255411,
+          "scan_pages_read": 2.363690354628447,
+          "scan_runs_consulted": 1.4672561242729059,
+          "scan_waves": 2.1023357882480274
+        }
+      },
+      "load": {
+        "caller_calls": [
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472572,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571,
+          62472571
+        ],
+        "callers": 16,
+        "calls": 999561142,
+        "calls_s": 3574927.882296782,
+        "entries_s": 3574927.882296782,
+        "event": "phase",
+        "latency": {
+          "count": 999561142,
+          "max_us": 72638.207,
+          "mean_us": 4.042722607569113,
+          "p50_upper_us": 1.439,
+          "p95_upper_us": 3.583,
+          "p999_upper_us": 475.135,
+          "p99_upper_us": 11.775
+        },
+        "measurement": "aggregate-closed-loop",
+        "phase": "load",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1041023307776,
+        "process_write_bytes": 908739411968,
+        "records": 999561142,
+        "seconds": 279.603162612
+      },
+      "measurement": {
+        "attempts": 112863368,
+        "attempts_s": 62701.66263132245,
+        "begin_monotonic_ns": 3537945350773512,
+        "by_type": {
+          "delivery": {
+            "attempts": 4511533,
+            "attempts_s": 2506.3988885754147,
+            "committed": 4486502,
+            "committed_s": 2492.492823701251,
+            "conflicts": 25031,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 4511533,
+              "max_us": 134825.48,
+              "mean_us": 2595.4048762449484,
+              "p50_upper_us": 2064.383,
+              "p95_upper_us": 6553.599,
+              "p999_upper_us": 20971.519,
+              "p99_upper_us": 13631.487
+            },
+            "latency_committed": {
+              "count": 4486502,
+              "max_us": 134825.48,
+              "mean_us": 2598.972334318808,
+              "p50_upper_us": 2064.383,
+              "p95_upper_us": 6684.671,
+              "p999_upper_us": 20971.519,
+              "p99_upper_us": 13631.487
+            },
+            "payment_cents": 0,
+            "record_reads": 58649929,
+            "record_writes_attempted": 58649929,
+            "records_scanned": 4511533
+          },
+          "new-order": {
+            "attempts": 50790662,
+            "attempts_s": 28216.94062457474,
+            "committed": 50679272,
+            "committed_s": 28155.05749699961,
+            "conflicts": 111390,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 50790662,
+              "max_us": 58928.126,
+              "mean_us": 1491.802648046387,
+              "p50_upper_us": 1179.647,
+              "p95_upper_us": 3735.551,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 7995.391
+            },
+            "latency_committed": {
+              "count": 50679272,
+              "max_us": 58928.126,
+              "mean_us": 1493.4940674533564,
+              "p50_upper_us": 1179.647,
+              "p95_upper_us": 3735.551,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 7995.391
+            },
+            "payment_cents": 0,
+            "record_reads": 1117394564,
+            "record_writes_attempted": 1218975888,
+            "records_scanned": 0
+          },
+          "order-status": {
+            "attempts": 4515557,
+            "attempts_s": 2508.6344366978883,
+            "committed": 4515557,
+            "committed_s": 2508.6344366978883,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 4515557,
+              "max_us": 91292.587,
+              "mean_us": 2137.907647453016,
+              "p50_upper_us": 1769.471,
+              "p95_upper_us": 4718.591,
+              "p999_upper_us": 17301.503,
+              "p99_upper_us": 10223.615
+            },
+            "latency_committed": {
+              "count": 4515557,
+              "max_us": 91292.587,
+              "mean_us": 2137.907647453016,
+              "p50_upper_us": 1769.471,
+              "p95_upper_us": 4718.591,
+              "p999_upper_us": 17301.503,
+              "p99_upper_us": 10223.615
+            },
+            "payment_cents": 0,
+            "record_reads": 54186684,
+            "record_writes_attempted": 0,
+            "records_scanned": 4515557
+          },
+          "payment": {
+            "attempts": 48531269,
+            "attempts_s": 26961.726464763637,
+            "committed": 48295251,
+            "committed_s": 26830.605789621997,
+            "conflicts": 236018,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 48531269,
+              "max_us": 46783.643,
+              "mean_us": 1102.660272867458,
+              "p50_upper_us": 819.199,
+              "p95_upper_us": 2883.583,
+              "p999_upper_us": 12058.623,
+              "p99_upper_us": 7077.887
+            },
+            "latency_committed": {
+              "count": 48295251,
+              "max_us": 46783.643,
+              "mean_us": 1106.0329849163845,
+              "p50_upper_us": 819.199,
+              "p95_upper_us": 2883.583,
+              "p999_upper_us": 12058.623,
+              "p99_upper_us": 7077.887
+            },
+            "payment_cents": 12074299963473,
+            "record_reads": 145593807,
+            "record_writes_attempted": 194125076,
+            "records_scanned": 0
+          },
+          "stock-level": {
+            "attempts": 4514347,
+            "attempts_s": 2507.9622167107627,
+            "committed": 4514347,
+            "committed_s": 2507.9622167107627,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 4514347,
+              "max_us": 150441.412,
+              "mean_us": 4898.450791829915,
+              "p50_upper_us": 4194.303,
+              "p95_upper_us": 11010.047,
+              "p999_upper_us": 28311.551,
+              "p99_upper_us": 20447.231
+            },
+            "latency_committed": {
+              "count": 4514347,
+              "max_us": 150441.412,
+              "mean_us": 4898.450791829915,
+              "p50_upper_us": 4194.303,
+              "p95_upper_us": 11010.047,
+              "p999_upper_us": 28311.551,
+              "p99_upper_us": 20447.231
+            },
+            "payment_cents": 0,
+            "record_reads": 907383747,
+            "record_writes_attempted": 0,
+            "records_scanned": 902869400
+          }
+        },
+        "caller_attempts": [
+          1164089,
+          1188981,
+          1163677,
+          1187876,
+          1182525,
+          1177248,
+          1189919,
+          1173209,
+          1168949,
+          1169070,
+          1163924,
+          1166028,
+          1171329,
+          1176777,
+          1178441,
+          1178353,
+          1178420,
+          1165262,
+          1173184,
+          1164013,
+          1169133,
+          1176182,
+          1181146,
+          1168001,
+          1188895,
+          1165450,
+          1173983,
+          1175322,
+          1182191,
+          1189215,
+          1174230,
+          1170945,
+          1175770,
+          1178957,
+          1188755,
+          1173656,
+          1163336,
+          1165030,
+          1175770,
+          1163070,
+          1186879,
+          1178303,
+          1169808,
+          1165710,
+          1170000,
+          1174549,
+          1175944,
+          1170114,
+          1166098,
+          1177410,
+          1172260,
+          1166387,
+          1182028,
+          1179082,
+          1178916,
+          1188234,
+          1165479,
+          1164691,
+          1165725,
+          1177853,
+          1188201,
+          1183675,
+          1182440,
+          1187923,
+          1181364,
+          1168293,
+          1165582,
+          1165478,
+          1181782,
+          1165304,
+          1173338,
+          1163678,
+          1182251,
+          1176514,
+          1165253,
+          1165903,
+          1177538,
+          1169673,
+          1181984,
+          1177829,
+          1187594,
+          1187541,
+          1181864,
+          1188507,
+          1181303,
+          1188038,
+          1187761,
+          1178357,
+          1176738,
+          1166925,
+          1189045,
+          1169284,
+          1187507,
+          1187395,
+          1170959,
+          1174766
+        ],
+        "callers": 96,
+        "committed": 112490929,
+        "committed_s": 62494.75276373151,
+        "conflicts": 372439,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3539745356758419,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 112863368,
+          "max_us": 150441.412,
+          "mean_us": 1530.6964046374019,
+          "p50_upper_us": 1081.343,
+          "p95_upper_us": 4587.519,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8650.751
+        },
+        "latency_committed": {
+          "count": 112490929,
+          "max_us": 150441.412,
+          "mean_us": 1533.7483589551653,
+          "p50_upper_us": 1081.343,
+          "p95_upper_us": 4587.519,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8650.751
+        },
+        "measurement": "aggregate-closed-loop",
+        "payment_cents": 12074299963473,
+        "phase": "mixed-measurement",
+        "record_reads": 2283208731,
+        "record_writes_attempted": 1471750893,
+        "records_scanned": 911896490,
+        "seconds": 1800.005984907
+      },
+      "packet": "/mnt/ebs-archive/axiom-page-checksums.20261027/tx",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1799.000043624,
+        "first_sample_monotonic_ns": 3537945453742650,
+        "first_sample_offset_seconds": 0.102969138,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 3439831830528,
+          "read_ios": 456656954,
+          "write_bytes": 1818656202752,
+          "write_ios": 30593711
+        },
+        "host_device_per_committed": {
+          "read_bytes": 30595.84716061619,
+          "read_ios": 4.061770184640661,
+          "write_bytes": 16176.176615170683,
+          "write_ios": 0.2721181011015832
+        },
+        "last_sample_gap_seconds": 0.902972145,
+        "last_sample_monotonic_ns": 3539744453786274,
+        "maximum_sample_gap_seconds": 1.002108367,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 112428062.94822408,
+        "process_average_cores": 21.4503774676202,
+        "process_cpu_seconds": 38589.23,
+        "process_cpu_us_per_committed": 343.2348560320861,
+        "process_identity": {
+          "pid": 4073664,
+          "start_ticks": 353706445
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-page-checksums.20261027/tx/resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "read_cache": {
+      "completion": {
+        "deliveries": 5134021,
+        "event": "complete",
+        "orders": 57906006,
+        "payment_cents": 13803740761629,
+        "payments": 55216046,
+        "peak_client_rss_kib": 5077840,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 77245901,
+          "get_device_ns": 24287804526172,
+          "get_device_ops": 129489769,
+          "gets": 1844590967,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 743720719,
+          "physical_route_entries": 1896734130,
+          "probes": 227756963,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 8.96604092846687,
+          "routing_bytes_without_fences": 2125774480,
+          "runs_per_tier": [
+            6,
+            1,
+            0,
+            0,
+            1,
+            4,
+            2
+          ],
+          "scan_calls": 30977478,
+          "scan_device_ns": 40933784866783,
+          "scan_device_ops": 193260797,
+          "scan_memtable_index_builds": 334917222,
+          "scan_memtable_tail_records": 1605269073,
+          "scan_pages_decoded": 234224880,
+          "scan_pages_read": 294245836,
+          "scan_runs_consulted": 180419585,
+          "scan_waves": 271086677,
+          "shared_pool_allocated_bytes": 1671417561088,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 44159848,
+          "get_device_ns": 1978086726338,
+          "get_device_ops": 8884192,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 8896698,
+          "physical_route_entries": 999561143,
+          "probes": 44172114,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.046497423719881,
+          "routing_bytes_without_fences": 1255261056,
+          "runs_per_tier": [
+            0,
+            5,
+            0,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 289745577,
+          "scan_device_ops": 2315,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 10574,
+          "scan_pages_read": 9952,
+          "scan_runs_consulted": 9905,
+          "scan_waves": 2431,
+          "shared_pool_allocated_bytes": 1522455805952,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 128583717,
+        "deltas": {
+          "false_probes": 33086053,
+          "get_device_ns": 22309717799834,
+          "get_device_ops": 120605577,
+          "gets": 902677557,
+          "page_reads": 734824021,
+          "probes": 183584849,
+          "scan_calls": 30976345,
+          "scan_device_ns": 40933495121206,
+          "scan_device_ops": 193258482,
+          "scan_memtable_index_builds": 334917222,
+          "scan_memtable_tail_records": 1605269073,
+          "scan_pages_decoded": 234214306,
+          "scan_pages_read": 294235884,
+          "scan_runs_consulted": 180409680,
+          "scan_waves": 271084246
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.2573113748142776,
+          "get_device_ns": 173503.4444511664,
+          "get_device_ops": 0.9379537301756489,
+          "gets": 7.020154480368615,
+          "page_reads": 5.7147517441885745,
+          "probes": 1.4277456997140625,
+          "scan_calls": 0.2409041029666299,
+          "scan_device_ns": 318341.20272947155,
+          "scan_device_ops": 1.5029778770511044,
+          "scan_memtable_index_builds": 2.604662781680203,
+          "scan_memtable_tail_records": 12.484232921964761,
+          "scan_pages_decoded": 1.8214927322407393,
+          "scan_pages_read": 2.288282613575403,
+          "scan_runs_consulted": 1.4030523009379174,
+          "scan_waves": 2.1082315267025606
+        }
+      },
+      "load": {
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1503129.6129875507,
+        "event": "phase",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 664.98666074
+      },
+      "measurement": {
+        "attempts": 97526055,
+        "begin_monotonic_ns": 3696921251727693,
+        "by_type": {
+          "delivery": {
+            "attempts": 3898510,
+            "committed": 3878730,
+            "committed_s": 2154.842500142506,
+            "conflicts": 19780,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3898510,
+              "max_us": 168921.926,
+              "mean_us": 2767.3305010799,
+              "p50_upper_us": 2293.759,
+              "p95_upper_us": 6684.671,
+              "p999_upper_us": 20447.231,
+              "p99_upper_us": 13107.199
+            },
+            "latency_committed": {
+              "count": 3878730,
+              "max_us": 168921.926,
+              "mean_us": 2770.9122683378323,
+              "p50_upper_us": 2293.759,
+              "p95_upper_us": 6684.671,
+              "p999_upper_us": 20447.231,
+              "p99_upper_us": 13107.199
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 43882928,
+            "committed": 43767093,
+            "committed_s": 24314.967039234383,
+            "conflicts": 115835,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 43882928,
+              "max_us": 109802.736,
+              "mean_us": 1853.6240116157244,
+              "p50_upper_us": 1507.327,
+              "p95_upper_us": 4456.447,
+              "p999_upper_us": 13893.631,
+              "p99_upper_us": 8388.607
+            },
+            "latency_committed": {
+              "count": 43767093,
+              "max_us": 109802.736,
+              "mean_us": 1855.7858302390566,
+              "p50_upper_us": 1507.327,
+              "p95_upper_us": 4456.447,
+              "p999_upper_us": 13893.631,
+              "p99_upper_us": 8388.607
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3903223,
+            "committed": 3903223,
+            "committed_s": 2168.44967500541,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3903223,
+              "max_us": 117626.278,
+              "mean_us": 2360.435488974368,
+              "p50_upper_us": 1998.847,
+              "p95_upper_us": 5111.807,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 9961.471
+            },
+            "latency_committed": {
+              "count": 3903223,
+              "max_us": 117626.278,
+              "mean_us": 2360.435488974368,
+              "p50_upper_us": 1998.847,
+              "p95_upper_us": 5111.807,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 9961.471
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 41939830,
+            "committed": 41737407,
+            "committed_s": 23187.367630473207,
+            "conflicts": 202423,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 41939830,
+              "max_us": 107610.14,
+              "mean_us": 1192.954293909322,
+              "p50_upper_us": 917.503,
+              "p95_upper_us": 3014.655,
+              "p999_upper_us": 11010.047,
+              "p99_upper_us": 6815.743
+            },
+            "latency_committed": {
+              "count": 41737407,
+              "max_us": 107610.14,
+              "mean_us": 1196.429044933601,
+              "p50_upper_us": 917.503,
+              "p95_upper_us": 3014.655,
+              "p999_upper_us": 11010.047,
+              "p99_upper_us": 6815.743
+            },
+            "payment_cents": 10434763891071
+          },
+          "stock-level": {
+            "attempts": 3901564,
+            "committed": 3901564,
+            "committed_s": 2167.528011546562,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3901564,
+              "max_us": 227619.075,
+              "mean_us": 5481.2492945526465,
+              "p50_upper_us": 4849.663,
+              "p95_upper_us": 11534.335,
+              "p999_upper_us": 34603.007,
+              "p99_upper_us": 19922.943
+            },
+            "latency_committed": {
+              "count": 3901564,
+              "max_us": 227619.075,
+              "mean_us": 5481.2492945526465,
+              "p50_upper_us": 4849.663,
+              "p95_upper_us": 11534.335,
+              "p999_upper_us": 34603.007,
+              "p99_upper_us": 19922.943
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 97188017,
+        "committed_s": 53993.15485640207,
+        "conflicts": 338038,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3698721257992533,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 97526055,
+          "max_us": 227619.075,
+          "mean_us": 1771.4442152933286,
+          "p50_upper_us": 1343.487,
+          "p95_upper_us": 5111.807,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8650.751
+        },
+        "latency_committed": {
+          "count": 97188017,
+          "max_us": 227619.075,
+          "mean_us": 1774.9571798648078,
+          "p50_upper_us": 1343.487,
+          "p95_upper_us": 5111.807,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8650.751
+        },
+        "payment_cents": 10434763891071,
+        "phase": "mixed-measurement",
+        "seconds": 1800.00626484
+      },
+      "packet": "/mnt/ebs-archive/axiom-relational-read-cache.20261029/representative-axiom-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1799.000144012,
+        "first_sample_monotonic_ns": 3696921648373768,
+        "first_sample_offset_seconds": 0.396646075,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 3048962179072,
+          "read_ios": 408232332,
+          "write_bytes": 1593911492608,
+          "write_ios": 27684677
+        },
+        "host_device_per_committed": {
+          "read_bytes": 31389.3364241666,
+          "read_ios": 4.202788114698838,
+          "write_bytes": 16409.460378103482,
+          "write_ios": 0.285016208502751
+        },
+        "last_sample_gap_seconds": 0.609474753,
+        "last_sample_monotonic_ns": 3698720648517780,
+        "maximum_sample_gap_seconds": 1.003728918,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 97133693.36232954,
+        "process_average_cores": 23.419058714493893,
+        "process_cpu_seconds": 42130.89,
+        "process_cpu_us_per_committed": 433.7412543641549,
+        "process_identity": {
+          "pid": 534495,
+          "start_ticks": 369565364
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-relational-read-cache.20261029/representative-axiom-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "read_reuse": {
+      "completion": {
+        "deliveries": 5269609,
+        "event": "complete",
+        "orders": 59435421,
+        "payment_cents": 14170007669715,
+        "payments": 56681341,
+        "peak_client_rss_kib": 5160044,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 78543742,
+          "get_device_ns": 24440836112726,
+          "get_device_ops": 132394926,
+          "gets": 1868765682,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 763337087,
+          "physical_route_entries": 1941925564,
+          "probes": 233342584,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 9.219845907543755,
+          "routing_bytes_without_fences": 2238031808,
+          "runs_per_tier": [
+            3,
+            0,
+            0,
+            1,
+            2,
+            4,
+            2
+          ],
+          "scan_calls": 31794959,
+          "scan_device_ns": 41022254584344,
+          "scan_device_ops": 198250033,
+          "scan_memtable_index_builds": 335429435,
+          "scan_memtable_tail_records": 1275773093,
+          "scan_pages_decoded": 240824712,
+          "scan_pages_read": 302643229,
+          "scan_runs_consulted": 185966552,
+          "scan_waves": 277750335,
+          "shared_pool_allocated_bytes": 1679195897856,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 44219711,
+          "get_device_ns": 1864260936003,
+          "get_device_ops": 8501886,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 8513973,
+          "physical_route_entries": 999561143,
+          "probes": 44231977,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.03781982349428,
+          "routing_bytes_without_fences": 1254176832,
+          "runs_per_tier": [
+            0,
+            5,
+            0,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 265930217,
+          "scan_device_ops": 2292,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 10114,
+          "scan_pages_read": 9694,
+          "scan_runs_consulted": 9674,
+          "scan_waves": 2406,
+          "shared_pool_allocated_bytes": 1522283839488,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 131986598,
+        "deltas": {
+          "false_probes": 34324031,
+          "get_device_ns": 22576575176723,
+          "get_device_ops": 123893040,
+          "gets": 926852272,
+          "page_reads": 754823114,
+          "probes": 189110607,
+          "scan_calls": 31793826,
+          "scan_device_ns": 41021988654127,
+          "scan_device_ops": 198247741,
+          "scan_memtable_index_builds": 335429435,
+          "scan_memtable_tail_records": 1275773093,
+          "scan_pages_decoded": 240814598,
+          "scan_pages_read": 302633535,
+          "scan_runs_consulted": 185956878,
+          "scan_waves": 277747929
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.26005694153886744,
+          "get_device_ns": 171052.02739389494,
+          "get_device_ops": 0.9386789407209359,
+          "gets": 7.022321099601339,
+          "page_reads": 5.718937569706888,
+          "probes": 1.4328015864156147,
+          "scan_calls": 0.2408867754891296,
+          "scan_device_ns": 310804.19736348535,
+          "scan_device_ops": 1.5020293272503318,
+          "scan_memtable_index_builds": 2.541390111441466,
+          "scan_memtable_tail_records": 9.66592905894885,
+          "scan_pages_decoded": 1.8245382610740524,
+          "scan_pages_read": 2.2929110954128844,
+          "scan_runs_consulted": 1.4089072740552038,
+          "scan_waves": 2.104364634051709
+        }
+      },
+      "load": {
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1528132.2512686362,
+        "event": "phase",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 654.106436907
+      },
+      "measurement": {
+        "attempts": 99196469,
+        "begin_monotonic_ns": 3662557722677272,
+        "by_type": {
+          "delivery": {
+            "attempts": 3965357,
+            "committed": 3945516,
+            "committed_s": 2191.9448035640103,
+            "conflicts": 19841,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3965357,
+              "max_us": 162661.731,
+              "mean_us": 2686.1201402009956,
+              "p50_upper_us": 2228.223,
+              "p95_upper_us": 6422.527,
+              "p999_upper_us": 20447.231,
+              "p99_upper_us": 12845.055
+            },
+            "latency_committed": {
+              "count": 3945516,
+              "max_us": 162661.731,
+              "mean_us": 2689.7036996775582,
+              "p50_upper_us": 2228.223,
+              "p95_upper_us": 6422.527,
+              "p999_upper_us": 20447.231,
+              "p99_upper_us": 12845.055
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 44635486,
+            "committed": 44516244,
+            "committed_s": 24731.15042746945,
+            "conflicts": 119242,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 44635486,
+              "max_us": 90161.733,
+              "mean_us": 1832.1819272206872,
+              "p50_upper_us": 1507.327,
+              "p95_upper_us": 4325.375,
+              "p999_upper_us": 14155.775,
+              "p99_upper_us": 8388.607
+            },
+            "latency_committed": {
+              "count": 44516244,
+              "max_us": 90161.733,
+              "mean_us": 1834.3618139417154,
+              "p50_upper_us": 1507.327,
+              "p95_upper_us": 4325.375,
+              "p999_upper_us": 14155.775,
+              "p99_upper_us": 8388.607
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3970062,
+            "committed": 3970062,
+            "committed_s": 2205.581417164939,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3970062,
+              "max_us": 89786.922,
+              "mean_us": 2308.5498953734223,
+              "p50_upper_us": 1933.311,
+              "p95_upper_us": 4980.735,
+              "p999_upper_us": 16515.071,
+              "p99_upper_us": 9961.471
+            },
+            "latency_committed": {
+              "count": 3970062,
+              "max_us": 89786.922,
+              "mean_us": 2308.5498953734223,
+              "p50_upper_us": 1933.311,
+              "p95_upper_us": 4980.735,
+              "p999_upper_us": 16515.071,
+              "p99_upper_us": 9961.471
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 42657142,
+            "committed": 42456091,
+            "committed_s": 23586.625436847993,
+            "conflicts": 201051,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 42657142,
+              "max_us": 89788.447,
+              "mean_us": 1167.8641973894312,
+              "p50_upper_us": 901.119,
+              "p95_upper_us": 2883.583,
+              "p999_upper_us": 11534.335,
+              "p99_upper_us": 6815.743
+            },
+            "latency_committed": {
+              "count": 42456091,
+              "max_us": 89788.447,
+              "mean_us": 1171.2532475445043,
+              "p50_upper_us": 901.119,
+              "p95_upper_us": 2883.583,
+              "p999_upper_us": 11534.335,
+              "p99_upper_us": 6815.743
+            },
+            "payment_cents": 10614348266314
+          },
+          "stock-level": {
+            "attempts": 3968422,
+            "committed": 3968422,
+            "committed_s": 2204.6703095993266,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3968422,
+              "max_us": 199373.562,
+              "mean_us": 5379.811155542681,
+              "p50_upper_us": 4718.591,
+              "p95_upper_us": 11010.047,
+              "p999_upper_us": 34603.007,
+              "p99_upper_us": 19922.943
+            },
+            "latency_committed": {
+              "count": 3968422,
+              "max_us": 199373.562,
+              "mean_us": 5379.811155542681,
+              "p50_upper_us": 4718.591,
+              "p95_upper_us": 11010.047,
+              "p999_upper_us": 34603.007,
+              "p99_upper_us": 19922.943
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 98856335,
+        "committed_s": 54919.972394645716,
+        "conflicts": 340134,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3664357729681821,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 99196469,
+          "max_us": 199373.562,
+          "mean_us": 1741.6340911054303,
+          "p50_upper_us": 1310.719,
+          "p95_upper_us": 4980.735,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8650.751
+        },
+        "latency_committed": {
+          "count": 98856335,
+          "max_us": 199373.562,
+          "mean_us": 1745.0823834210626,
+          "p50_upper_us": 1310.719,
+          "p95_upper_us": 4980.735,
+          "p999_upper_us": 18350.079,
+          "p99_upper_us": 8650.751
+        },
+        "payment_cents": 10614348266314,
+        "phase": "mixed-measurement",
+        "seconds": 1800.007004549
+      },
+      "packet": "/mnt/ebs-archive/axiom-relational-read-reuse.20261029/representative-axiom-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1799.000002937,
+        "first_sample_monotonic_ns": 3662558060938615,
+        "first_sample_offset_seconds": 0.338261343,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 3072676777984,
+          "read_ios": 415004987,
+          "write_bytes": 1594318000128,
+          "write_ios": 27785796
+        },
+        "host_device_per_committed": {
+          "read_bytes": 31099.643014419544,
+          "read_ios": 4.20041152306682,
+          "write_bytes": 16136.653555853532,
+          "write_ios": 0.2812298197659585
+        },
+        "last_sample_gap_seconds": 0.668740269,
+        "last_sample_monotonic_ns": 3664357060941552,
+        "maximum_sample_gap_seconds": 1.003170769,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 98801030.49926761,
+        "process_average_cores": 23.48202330796737,
+        "process_cpu_seconds": 42244.16,
+        "process_cpu_us_per_committed": 427.56801003521065,
+        "process_identity": {
+          "pid": 459325,
+          "start_ticks": 366130106
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-relational-read-reuse.20261029/representative-axiom-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "readable_memory": {
+      "completion": {
+        "deliveries": 4940176,
+        "event": "complete",
+        "orders": 55705843,
+        "payment_cents": 13277461947842,
+        "payments": 53111881,
+        "peak_client_rss_kib": 4987148,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 77574248,
+          "get_device_ns": 21999189558917,
+          "get_device_ops": 116144382,
+          "gets": 1809924395,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 702637047,
+          "physical_route_entries": 1876431146,
+          "probes": 222017256,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 9.11066980125686,
+          "routing_bytes_without_fences": 2136943072,
+          "runs_per_tier": [
+            7,
+            0,
+            0,
+            1,
+            2,
+            4,
+            2
+          ],
+          "scan_calls": 29800925,
+          "scan_device_ns": 40096115157815,
+          "scan_device_ops": 185153953,
+          "scan_memtable_index_builds": 333465589,
+          "scan_memtable_tail_records": 1291567018,
+          "scan_pages_decoded": 222319840,
+          "scan_pages_read": 279560754,
+          "scan_runs_consulted": 171127535,
+          "scan_waves": 260212011,
+          "shared_pool_allocated_bytes": 1532682567680,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 45867516,
+          "get_device_ns": 448275158118,
+          "get_device_ops": 1382499,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 1397789,
+          "physical_route_entries": 999561143,
+          "probes": 45879783,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.116016700741238,
+          "routing_bytes_without_fences": 1263947152,
+          "runs_per_tier": [
+            1,
+            7,
+            0,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 261495338,
+          "scan_device_ops": 2279,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 14324,
+          "scan_pages_read": 13460,
+          "scan_runs_consulted": 13446,
+          "scan_waves": 2402,
+          "shared_pool_allocated_bytes": 1387144413184,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 123693242,
+        "deltas": {
+          "false_probes": 31706732,
+          "get_device_ns": 21550914400799,
+          "get_device_ops": 114761883,
+          "gets": 868010985,
+          "page_reads": 701239258,
+          "probes": 176137473,
+          "scan_calls": 29799792,
+          "scan_device_ns": 40095853662477,
+          "scan_device_ops": 185151674,
+          "scan_memtable_index_builds": 333465589,
+          "scan_memtable_tail_records": 1291567018,
+          "scan_pages_decoded": 222305516,
+          "scan_pages_read": 279547294,
+          "scan_runs_consulted": 171114089,
+          "scan_waves": 260209609
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.25633358368923664,
+          "get_device_ns": 174228.71332614112,
+          "get_device_ops": 0.927794284832473,
+          "gets": 7.017448738226135,
+          "page_reads": 5.669180034912498,
+          "probes": 1.4239862271537842,
+          "scan_calls": 0.24091689665632662,
+          "scan_device_ns": 324155.5723996385,
+          "scan_device_ops": 1.4968616797997742,
+          "scan_memtable_index_builds": 2.6959079057851842,
+          "scan_memtable_tail_records": 10.44169428431668,
+          "scan_pages_decoded": 1.7972325117001946,
+          "scan_pages_read": 2.2600045845673606,
+          "scan_runs_consulted": 1.3833745985896304,
+          "scan_waves": 2.1036687598502755
+        }
+      },
+      "load": {
+        "caller_calls": [
+          63063864,
+          62103616,
+          62834230,
+          62929536,
+          63295632,
+          62918632,
+          62303600,
+          62746488,
+          61598320,
+          62130064,
+          62698232,
+          61864424,
+          62424240,
+          61902704,
+          61860248,
+          62887312
+        ],
+        "caller_seconds": [
+          525.658921785,
+          525.659277381,
+          525.65832171,
+          525.660605723,
+          525.65804834,
+          525.658300969,
+          525.657891877,
+          525.658457947,
+          525.659825869,
+          525.659418776,
+          525.65925346,
+          525.658854392,
+          525.659153896,
+          525.659487178,
+          525.657986467,
+          525.659014709
+        ],
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1901533.2918569986,
+        "event": "phase",
+        "load_scheduling": "shared-chunks-v2",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 525.660605723
+      },
+      "measurement": {
+        "attempts": 92387702,
+        "begin_monotonic_ns": 3724256663272204,
+        "by_type": {
+          "delivery": {
+            "attempts": 3693743,
+            "committed": 3675630,
+            "committed_s": 2042.006926505769,
+            "conflicts": 18113,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3693743,
+              "max_us": 286914.19,
+              "mean_us": 2871.775166137438,
+              "p50_upper_us": 2359.295,
+              "p95_upper_us": 6815.743,
+              "p999_upper_us": 19922.943,
+              "p99_upper_us": 12320.767
+            },
+            "latency_committed": {
+              "count": 3675630,
+              "max_us": 248123.262,
+              "mean_us": 2875.3476855121435,
+              "p50_upper_us": 2359.295,
+              "p95_upper_us": 6815.743,
+              "p999_upper_us": 19922.943,
+              "p99_upper_us": 12320.767
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 41571653,
+            "committed": 41462446,
+            "committed_s": 23034.582349657452,
+            "conflicts": 109207,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 41571653,
+              "max_us": 107108.579,
+              "mean_us": 1956.9860283487644,
+              "p50_upper_us": 1605.631,
+              "p95_upper_us": 4587.519,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 8126.463
+            },
+            "latency_committed": {
+              "count": 41462446,
+              "max_us": 107108.579,
+              "mean_us": 1959.2025065434152,
+              "p50_upper_us": 1605.631,
+              "p95_upper_us": 4587.519,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 8126.463
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3697823,
+            "committed": 3697823,
+            "committed_s": 2054.336312140325,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3697823,
+              "max_us": 131830.271,
+              "mean_us": 2530.5204576901056,
+              "p50_upper_us": 2162.687,
+              "p95_upper_us": 5505.023,
+              "p999_upper_us": 15728.639,
+              "p99_upper_us": 9699.327
+            },
+            "latency_committed": {
+              "count": 3697823,
+              "max_us": 131830.271,
+              "mean_us": 2530.5204576901056,
+              "p50_upper_us": 2162.687,
+              "p95_upper_us": 5505.023,
+              "p999_upper_us": 15728.639,
+              "p99_upper_us": 9699.327
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 39728512,
+            "committed": 39533745,
+            "committed_s": 21963.08690502385,
+            "conflicts": 194767,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 39728512,
+              "max_us": 104205.172,
+              "mean_us": 1260.1358228673653,
+              "p50_upper_us": 966.655,
+              "p95_upper_us": 3211.263,
+              "p999_upper_us": 10747.903,
+              "p99_upper_us": 6553.599
+            },
+            "latency_committed": {
+              "count": 39533745,
+              "max_us": 104205.172,
+              "mean_us": 1263.827498873102,
+              "p50_upper_us": 966.655,
+              "p95_upper_us": 3211.263,
+              "p999_upper_us": 10747.903,
+              "p99_upper_us": 6553.599
+            },
+            "payment_cents": 9883662237298
+          },
+          "stock-level": {
+            "attempts": 3695971,
+            "committed": 3695971,
+            "committed_s": 2053.3074281591057,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3695971,
+              "max_us": 299975.378,
+              "mean_us": 5783.549859100626,
+              "p50_upper_us": 5111.807,
+              "p95_upper_us": 11796.479,
+              "p999_upper_us": 37748.735,
+              "p99_upper_us": 19398.655
+            },
+            "latency_committed": {
+              "count": 3695971,
+              "max_us": 299975.378,
+              "mean_us": 5783.549859100626,
+              "p50_upper_us": 5111.807,
+              "p95_upper_us": 11796.479,
+              "p999_upper_us": 37748.735,
+              "p99_upper_us": 19398.655
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 92065615,
+        "committed_s": 51147.3199214865,
+        "conflicts": 322087,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3726056671858017,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 92387702,
+          "max_us": 299975.378,
+          "mean_us": 1869.93842514862,
+          "p50_upper_us": 1409.023,
+          "p95_upper_us": 5242.879,
+          "p999_upper_us": 17825.791,
+          "p99_upper_us": 8650.751
+        },
+        "latency_committed": {
+          "count": 92065615,
+          "max_us": 299975.378,
+          "mean_us": 1873.65419451186,
+          "p50_upper_us": 1409.023,
+          "p95_upper_us": 5242.879,
+          "p999_upper_us": 17825.791,
+          "p99_upper_us": 8650.751
+        },
+        "payment_cents": 9883662237298,
+        "phase": "mixed-measurement",
+        "seconds": 1800.008585813
+      },
+      "packet": "/mnt/ebs-archive/axiom-relational-readable-memory.20261029/representative-axiom-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1799.000001576,
+        "first_sample_monotonic_ns": 3724256679074923,
+        "first_sample_offset_seconds": 0.015802719,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 2874571022336,
+          "read_ios": 382131126,
+          "write_bytes": 1519511400448,
+          "write_ios": 26347373
+        },
+        "host_device_per_committed": {
+          "read_bytes": 31240.573480673662,
+          "read_ios": 4.1529659306710185,
+          "write_bytes": 16513.910142265537,
+          "write_ios": 0.28634082645149783
+        },
+        "last_sample_gap_seconds": 0.992781518,
+        "last_sample_monotonic_ns": 3726055679076499,
+        "maximum_sample_gap_seconds": 1.005035831,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 92014028.61936238,
+        "process_average_cores": 23.976259011791782,
+        "process_cpu_seconds": 43133.29,
+        "process_cpu_us_per_committed": 468.768628514582,
+        "process_identity": {
+          "pid": 964246,
+          "start_ticks": 372312867
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-relational-readable-memory.20261029/representative-axiom-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "relational": {
+      "completion": {
+        "deliveries": 4538845,
+        "event": "complete",
+        "orders": 51184469,
+        "payment_cents": 12203165096389,
+        "payments": 48814921,
+        "peak_client_rss_kib": 5395188,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 77472435,
+          "get_device_ns": 24202881705086,
+          "get_device_ops": 120280861,
+          "gets": 2351633664,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 701998835,
+          "physical_route_entries": 1785306857,
+          "probes": 822312626,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 8.911947882581845,
+          "routing_bytes_without_fences": 1988820208,
+          "runs_per_tier": [
+            1,
+            1,
+            0,
+            0,
+            0,
+            4,
+            2
+          ],
+          "scan_calls": 27387427,
+          "scan_device_ns": 41376928192032,
+          "scan_device_ops": 186724081,
+          "scan_memtable_index_builds": 286696034,
+          "scan_memtable_tail_records": 1290275526,
+          "scan_pages_decoded": 220703955,
+          "scan_pages_read": 280751907,
+          "scan_runs_consulted": 160088300,
+          "scan_waves": 252476318,
+          "shared_pool_allocated_bytes": 561100357632,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 47649420,
+          "get_device_ns": 2624698579195,
+          "get_device_ops": 11758143,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 11785711,
+          "physical_route_entries": 999561143,
+          "probes": 47661686,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.843380645499941,
+          "routing_bytes_without_fences": 1354827744,
+          "runs_per_tier": [
+            7,
+            7,
+            4,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 195604458,
+          "scan_device_ops": 2290,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 23816,
+          "scan_pages_read": 23816,
+          "scan_runs_consulted": 23793,
+          "scan_waves": 2467,
+          "shared_pool_allocated_bytes": 395778719744,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 113668971,
+        "deltas": {
+          "false_probes": 29823015,
+          "get_device_ns": 21578183125891,
+          "get_device_ops": 108522718,
+          "gets": 1409720254,
+          "page_reads": 690213124,
+          "probes": 774650940,
+          "scan_calls": 27386294,
+          "scan_device_ns": 41376732587574,
+          "scan_device_ops": 186721791,
+          "scan_memtable_index_builds": 286696034,
+          "scan_memtable_tail_records": 1290275526,
+          "scan_pages_decoded": 220680139,
+          "scan_pages_read": 280728091,
+          "scan_runs_consulted": 160064507,
+          "scan_waves": 252473851
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.26236724708275927,
+          "get_device_ns": 189833.53976074085,
+          "get_device_ops": 0.9547259647489903,
+          "gets": 12.401979551657945,
+          "page_reads": 6.07213312417511,
+          "probes": 6.814972751006957,
+          "scan_calls": 0.24093025351659073,
+          "scan_device_ns": 364010.7957656624,
+          "scan_device_ops": 1.6426804022005266,
+          "scan_memtable_index_builds": 2.5222013666332916,
+          "scan_memtable_tail_records": 11.351167470320462,
+          "scan_pages_decoded": 1.9414281404905125,
+          "scan_pages_read": 2.4696985336482022,
+          "scan_runs_consulted": 1.40816359637847,
+          "scan_waves": 2.2211325463657094
+        }
+      },
+      "load": {
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1305870.4881032426,
+        "event": "phase",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 765.436657851
+      },
+      "measurement": {
+        "attempts": 86144627,
+        "begin_monotonic_ns": 3556549382910289,
+        "by_type": {
+          "delivery": {
+            "attempts": 3444538,
+            "committed": 3425889,
+            "committed_s": 1903.2639884947648,
+            "conflicts": 18649,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3444538,
+              "max_us": 134662.508,
+              "mean_us": 3260.8011648586835,
+              "p50_upper_us": 2621.439,
+              "p95_upper_us": 8912.895,
+              "p999_upper_us": 24117.247,
+              "p99_upper_us": 17301.503
+            },
+            "latency_committed": {
+              "count": 3425889,
+              "max_us": 134662.508,
+              "mean_us": 3265.00772781605,
+              "p50_upper_us": 2621.439,
+              "p95_upper_us": 8912.895,
+              "p999_upper_us": 24117.247,
+              "p99_upper_us": 17301.503
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 38760713,
+            "committed": 38650651,
+            "committed_s": 21472.497264266054,
+            "conflicts": 110062,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 38760713,
+              "max_us": 68947.149,
+              "mean_us": 2125.3468669728804,
+              "p50_upper_us": 1736.703,
+              "p95_upper_us": 5767.167,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 10223.615
+            },
+            "latency_committed": {
+              "count": 38650651,
+              "max_us": 68947.149,
+              "mean_us": 2127.9800811201344,
+              "p50_upper_us": 1736.703,
+              "p95_upper_us": 5767.167,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 10223.615
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3448731,
+            "committed": 3448731,
+            "committed_s": 1915.9539373008113,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3448731,
+              "max_us": 140536.033,
+              "mean_us": 2334.4125147099035,
+              "p50_upper_us": 1900.543,
+              "p95_upper_us": 5898.239,
+              "p999_upper_us": 18350.079,
+              "p99_upper_us": 11534.335
+            },
+            "latency_committed": {
+              "count": 3448731,
+              "max_us": 140536.033,
+              "mean_us": 2334.4125147099035,
+              "p50_upper_us": 1900.543,
+              "p95_upper_us": 5898.239,
+              "p999_upper_us": 18350.079,
+              "p99_upper_us": 11534.335
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 37045233,
+            "committed": 36864321,
+            "committed_s": 20480.09571226952,
+            "conflicts": 180912,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 37045233,
+              "max_us": 65777.828,
+              "mean_us": 1334.4149176251908,
+              "p50_upper_us": 983.039,
+              "p95_upper_us": 4128.767,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 8388.607
+            },
+            "latency_committed": {
+              "count": 36864321,
+              "max_us": 65777.828,
+              "mean_us": 1338.3260395226864,
+              "p50_upper_us": 983.039,
+              "p95_upper_us": 4194.303,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 8388.607
+            },
+            "payment_cents": 9216277228807
+          },
+          "stock-level": {
+            "attempts": 3445412,
+            "committed": 3445412,
+            "committed_s": 1914.1100558505325,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3445412,
+              "max_us": 140607.208,
+              "mean_us": 6290.205225752102,
+              "p50_upper_us": 5373.951,
+              "p95_upper_us": 14942.207,
+              "p999_upper_us": 33554.431,
+              "p99_upper_us": 25165.823
+            },
+            "latency_committed": {
+              "count": 3445412,
+              "max_us": 140607.208,
+              "mean_us": 6290.205225752102,
+              "p50_upper_us": 5373.951,
+              "p95_upper_us": 14942.207,
+              "p999_upper_us": 33554.431,
+              "p99_upper_us": 25165.823
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 85835004,
+        "committed_s": 47685.92095818168,
+        "conflicts": 309623,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3558349390171872,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 86144627,
+          "max_us": 140607.208,
+          "mean_us": 2005.565992811403,
+          "p50_upper_us": 1474.559,
+          "p95_upper_us": 6029.311,
+          "p999_upper_us": 22544.383,
+          "p99_upper_us": 10747.903
+        },
+        "latency_committed": {
+          "count": 85835004,
+          "max_us": 140607.208,
+          "mean_us": 2009.5875991003159,
+          "p50_upper_us": 1474.559,
+          "p95_upper_us": 6029.311,
+          "p999_upper_us": 22544.383,
+          "p99_upper_us": 10747.903
+        },
+        "payment_cents": 9216277228807,
+        "phase": "mixed-measurement",
+        "seconds": 1800.007261583
+      },
+      "packet": "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1798.999986138,
+        "first_sample_monotonic_ns": 3556550145924043,
+        "first_sample_offset_seconds": 0.763013754,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 3197417111552,
+          "read_ios": 386464895,
+          "write_bytes": 1851114426368,
+          "write_ios": 28964460
+        },
+        "host_device_per_committed": {
+          "read_bytes": 37271.59344781629,
+          "read_ios": 4.504936936833165,
+          "write_bytes": 21578.036870981356,
+          "write_ios": 0.3376323888601233
+        },
+        "last_sample_gap_seconds": 0.244261691,
+        "last_sample_monotonic_ns": 3558349145910181,
+        "maximum_sample_gap_seconds": 1.00413394,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 85786971.14274661,
+        "process_average_cores": 23.33055604414017,
+        "process_cpu_seconds": 41971.67,
+        "process_cpu_us_per_committed": 489.2545970665005,
+        "process_identity": {
+          "pid": 15023,
+          "start_ticks": 355518214
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "relational_repeat": {
+      "completion": {
+        "deliveries": 4531564,
+        "event": "complete",
+        "orders": 51094757,
+        "payment_cents": 12181966794285,
+        "payments": 48730659,
+        "peak_client_rss_kib": 5365512,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 72212825,
+          "get_device_ns": 23917407594825,
+          "get_device_ops": 117374079,
+          "gets": 2349084339,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 697784314,
+          "physical_route_entries": 1780481923,
+          "probes": 815664614,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 8.895748983125172,
+          "routing_bytes_without_fences": 1979840032,
+          "runs_per_tier": [
+            4,
+            0,
+            1,
+            0,
+            0,
+            3,
+            2
+          ],
+          "scan_calls": 27339842,
+          "scan_device_ns": 41496329322296,
+          "scan_device_ops": 186509561,
+          "scan_memtable_index_builds": 286631636,
+          "scan_memtable_tail_records": 1134928812,
+          "scan_pages_decoded": 220567845,
+          "scan_pages_read": 280476968,
+          "scan_runs_consulted": 159942397,
+          "scan_waves": 251874294,
+          "shared_pool_allocated_bytes": 1005213188096,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 42429412,
+          "get_device_ns": 2336048929200,
+          "get_device_ops": 9166963,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 9186000,
+          "physical_route_entries": 999561143,
+          "probes": 42441678,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.694486502262924,
+          "routing_bytes_without_fences": 1336224144,
+          "runs_per_tier": [
+            6,
+            0,
+            5,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 223561557,
+          "scan_device_ops": 2289,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 15883,
+          "scan_pages_read": 15883,
+          "scan_runs_consulted": 15862,
+          "scan_waves": 2483,
+          "shared_pool_allocated_bytes": 840571027456,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 113471719,
+        "deltas": {
+          "false_probes": 29783413,
+          "get_device_ns": 21581358665625,
+          "get_device_ops": 108207116,
+          "gets": 1407170929,
+          "page_reads": 688598314,
+          "probes": 773222936,
+          "scan_calls": 27338709,
+          "scan_device_ns": 41496105760739,
+          "scan_device_ops": 186507272,
+          "scan_memtable_index_builds": 286631636,
+          "scan_memtable_tail_records": 1134928812,
+          "scan_pages_decoded": 220551962,
+          "scan_pages_read": 280461085,
+          "scan_runs_consulted": 159926535,
+          "scan_waves": 251871811
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.2624743263120919,
+          "get_device_ns": 190191.5195770058,
+          "get_device_ops": 0.9536042720917977,
+          "gets": 12.40107175075051,
+          "page_reads": 6.0684575863347945,
+          "probes": 6.814234796249099,
+          "scan_calls": 0.24092971571180657,
+          "scan_device_ns": 365695.57706919906,
+          "scan_device_ops": 1.643645426751665,
+          "scan_memtable_index_builds": 2.5260182759723593,
+          "scan_memtable_tail_records": 10.001864975712582,
+          "scan_pages_decoded": 1.9436734011229706,
+          "scan_pages_read": 2.4716386379940185,
+          "scan_runs_consulted": 1.4093955428665006,
+          "scan_waves": 2.2196879823421023
+        }
+      },
+      "load": {
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1341956.8718477134,
+        "event": "phase",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 744.853402497
+      },
+      "measurement": {
+        "attempts": 85867171,
+        "begin_monotonic_ns": 3568291088137401,
+        "by_type": {
+          "delivery": {
+            "attempts": 3433872,
+            "committed": 3415266,
+            "committed_s": 1897.361849967555,
+            "conflicts": 18606,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3433872,
+              "max_us": 97321.115,
+              "mean_us": 3281.4751348975733,
+              "p50_upper_us": 2621.439,
+              "p95_upper_us": 8912.895,
+              "p999_upper_us": 24641.535,
+              "p99_upper_us": 17301.503
+            },
+            "latency_committed": {
+              "count": 3415266,
+              "max_us": 97321.115,
+              "mean_us": 3286.0441404057547,
+              "p50_upper_us": 2621.439,
+              "p95_upper_us": 9175.039,
+              "p999_upper_us": 24641.535,
+              "p99_upper_us": 17301.503
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 38635123,
+            "committed": 38525127,
+            "committed_s": 21402.756398756348,
+            "conflicts": 109996,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 38635123,
+              "max_us": 113153.862,
+              "mean_us": 2131.7666325493774,
+              "p50_upper_us": 1736.703,
+              "p95_upper_us": 5636.095,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 10223.615
+            },
+            "latency_committed": {
+              "count": 38525127,
+              "max_us": 113153.862,
+              "mean_us": 2134.4267492504828,
+              "p50_upper_us": 1736.703,
+              "p95_upper_us": 5636.095,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 10223.615
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3437485,
+            "committed": 3437485,
+            "committed_s": 1909.7056858340522,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3437485,
+              "max_us": 79441.997,
+              "mean_us": 2343.3159039553625,
+              "p50_upper_us": 1900.543,
+              "p95_upper_us": 5898.239,
+              "p999_upper_us": 18350.079,
+              "p99_upper_us": 11534.335
+            },
+            "latency_committed": {
+              "count": 3437485,
+              "max_us": 79441.997,
+              "mean_us": 2343.3159039553625,
+              "p50_upper_us": 1900.543,
+              "p95_upper_us": 5898.239,
+              "p999_upper_us": 18350.079,
+              "p99_upper_us": 11534.335
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 36926477,
+            "committed": 36745777,
+            "committed_s": 20414.232867136918,
+            "conflicts": 180700,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 36926477,
+              "max_us": 95073.783,
+              "mean_us": 1341.5762119952576,
+              "p50_upper_us": 983.039,
+              "p95_upper_us": 4128.767,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 8388.607
+            },
+            "latency_committed": {
+              "count": 36745777,
+              "max_us": 95073.783,
+              "mean_us": 1345.539739594539,
+              "p50_upper_us": 999.423,
+              "p95_upper_us": 4128.767,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 8388.607
+            },
+            "payment_cents": 9186521744529
+          },
+          "stock-level": {
+            "attempts": 3434214,
+            "committed": 3434214,
+            "committed_s": 1907.8884714175929,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3434214,
+              "max_us": 109828.391,
+              "mean_us": 6273.716102121766,
+              "p50_upper_us": 5373.951,
+              "p95_upper_us": 15204.351,
+              "p999_upper_us": 36700.159,
+              "p99_upper_us": 25165.823
+            },
+            "latency_committed": {
+              "count": 3434214,
+              "max_us": 109828.391,
+              "mean_us": 6273.716102121766,
+              "p50_upper_us": 5373.951,
+              "p95_upper_us": 15204.351,
+              "p999_upper_us": 36700.159,
+              "p99_upper_us": 25165.823
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 85557869,
+        "committed_s": 47531.94527311246,
+        "conflicts": 309302,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3570091095869220,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 85867171,
+          "max_us": 113153.862,
+          "mean_us": 2012.0531479521085,
+          "p50_upper_us": 1474.559,
+          "p95_upper_us": 6029.311,
+          "p999_upper_us": 23068.671,
+          "p99_upper_us": 10747.903
+        },
+        "latency_committed": {
+          "count": 85557869,
+          "max_us": 113153.862,
+          "mean_us": 2016.1217031962074,
+          "p50_upper_us": 1474.559,
+          "p95_upper_us": 6029.311,
+          "p999_upper_us": 23068.671,
+          "p99_upper_us": 10747.903
+        },
+        "payment_cents": 9186521744529,
+        "phase": "mixed-measurement",
+        "seconds": 1800.007731819
+      },
+      "packet": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-axiom",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1799.000181164,
+        "first_sample_monotonic_ns": 3568292040264565,
+        "first_sample_offset_seconds": 0.952127164,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 3191512608768,
+          "read_ios": 385389943,
+          "write_bytes": 1848952823808,
+          "write_ios": 28846447
+        },
+        "host_device_per_committed": {
+          "read_bytes": 37323.27709045917,
+          "read_ios": 4.506958735161581,
+          "write_bytes": 21622.655784152466,
+          "write_ios": 0.3373459755410006
+        },
+        "last_sample_gap_seconds": 0.055423491,
+        "last_sample_monotonic_ns": 3570091040445729,
+        "maximum_sample_gap_seconds": 1.003827645,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 85509978.15740666,
+        "process_average_cores": 23.250536847048217,
+        "process_cpu_seconds": 41827.72,
+        "process_cpu_us_per_committed": 489.15601314975885,
+        "process_identity": {
+          "pid": 49467,
+          "start_ticks": 356694403
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-axiom/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "shared_load_v2": {
+      "completion": {
+        "deliveries": 4797993,
+        "event": "complete",
+        "orders": 54094503,
+        "payment_cents": 12894343128134,
+        "payments": 51578322,
+        "peak_client_rss_kib": 4824220,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 76835474,
+          "get_device_ns": 21127435283116,
+          "get_device_ops": 111631115,
+          "gets": 1784830220,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 689343964,
+          "physical_route_entries": 1823834466,
+          "probes": 217088384,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 8.856908565516713,
+          "routing_bytes_without_fences": 2019191888,
+          "runs_per_tier": [
+            1,
+            0,
+            1,
+            0,
+            1,
+            1,
+            2
+          ],
+          "scan_calls": 28940849,
+          "scan_device_ns": 39624143041182,
+          "scan_device_ops": 180352788,
+          "scan_memtable_index_builds": 323599950,
+          "scan_memtable_tail_records": 1242845511,
+          "scan_pages_decoded": 223060436,
+          "scan_pages_read": 279595458,
+          "scan_runs_consulted": 172658860,
+          "scan_waves": 253564913,
+          "shared_pool_allocated_bytes": 1659045412864,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 46184534,
+          "get_device_ns": 49863077470,
+          "get_device_ops": 177318,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 192036,
+          "physical_route_entries": 999561143,
+          "probes": 46196800,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.054533974616499,
+          "routing_bytes_without_fences": 1256265184,
+          "runs_per_tier": [
+            3,
+            5,
+            0,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 285354781,
+          "scan_device_ops": 2312,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 13253,
+          "scan_pages_read": 12884,
+          "scan_runs_consulted": 12847,
+          "scan_waves": 2422,
+          "shared_pool_allocated_bytes": 1522475728896,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 120119165,
+        "deltas": {
+          "false_probes": 30650940,
+          "get_device_ns": 21077572205646,
+          "get_device_ops": 111453797,
+          "gets": 842916810,
+          "page_reads": 689151928,
+          "probes": 170891584,
+          "scan_calls": 28939716,
+          "scan_device_ns": 39623857686401,
+          "scan_device_ops": 180350476,
+          "scan_memtable_index_builds": 323599950,
+          "scan_memtable_tail_records": 1242845511,
+          "scan_pages_decoded": 223047183,
+          "scan_pages_read": 279582574,
+          "scan_runs_consulted": 172646013,
+          "scan_waves": 253562491
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.2551711044611407,
+          "get_device_ns": 175472.18385713888,
+          "get_device_ops": 0.9278602377896983,
+          "gets": 7.017338240737854,
+          "page_reads": 5.7372354195102835,
+          "probes": 1.4226837490919955,
+          "scan_calls": 0.24092505138543047,
+          "scan_device_ns": 329871.23816920473,
+          "scan_device_ops": 1.5014296511301923,
+          "scan_memtable_index_builds": 2.693991004682725,
+          "scan_memtable_tail_records": 10.346771150132454,
+          "scan_pages_decoded": 1.8568825632445913,
+          "scan_pages_read": 2.327543435720686,
+          "scan_runs_consulted": 1.437289486652692,
+          "scan_waves": 2.1109245223274735
+        }
+      },
+      "load": {
+        "caller_calls": [
+          61953744,
+          62443728,
+          61893656,
+          62172288,
+          62710806,
+          61870456,
+          62290608,
+          62970368,
+          62113360,
+          63186128,
+          62020328,
+          63044376,
+          62728392,
+          62893112,
+          63227424,
+          62042368
+        ],
+        "caller_seconds": [
+          554.703461405,
+          554.702374466,
+          554.703229511,
+          554.702986158,
+          554.702402317,
+          554.702766641,
+          554.702176771,
+          554.702648424,
+          554.703425812,
+          554.703908415,
+          554.701914145,
+          554.703661778,
+          554.702443158,
+          554.703164836,
+          554.702211198,
+          554.703576545
+        ],
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1801972.4159797726,
+        "event": "phase",
+        "load_scheduling": "shared-chunks-v2",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 554.703908415
+      },
+      "measurement": {
+        "attempts": 89824576,
+        "begin_monotonic_ns": 3703829701055251,
+        "by_type": {
+          "delivery": {
+            "attempts": 3591625,
+            "committed": 3573855,
+            "committed_s": 1985.4681533722871,
+            "conflicts": 17770,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3591625,
+              "max_us": 122126.218,
+              "mean_us": 2974.2280380092575,
+              "p50_upper_us": 2424.831,
+              "p95_upper_us": 7077.887,
+              "p999_upper_us": 20447.231,
+              "p99_upper_us": 12320.767
+            },
+            "latency_committed": {
+              "count": 3573855,
+              "max_us": 122126.218,
+              "mean_us": 2977.9858467288122,
+              "p50_upper_us": 2424.831,
+              "p95_upper_us": 7077.887,
+              "p999_upper_us": 19922.943,
+              "p99_upper_us": 12320.767
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 40417461,
+            "committed": 40309101,
+            "committed_s": 22393.867777670614,
+            "conflicts": 108360,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 40417461,
+              "max_us": 122586.962,
+              "mean_us": 2015.9565435346867,
+              "p50_upper_us": 1671.167,
+              "p95_upper_us": 4849.663,
+              "p999_upper_us": 13369.343,
+              "p99_upper_us": 8126.463
+            },
+            "latency_committed": {
+              "count": 40309101,
+              "max_us": 122586.962,
+              "mean_us": 2018.2778995535277,
+              "p50_upper_us": 1671.167,
+              "p95_upper_us": 4849.663,
+              "p999_upper_us": 13631.487,
+              "p99_upper_us": 8126.463
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3595073,
+            "committed": 3595073,
+            "committed_s": 1997.2558905015924,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3595073,
+              "max_us": 118067.085,
+              "mean_us": 2596.3845721664065,
+              "p50_upper_us": 2228.223,
+              "p95_upper_us": 5636.095,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 9699.327
+            },
+            "latency_committed": {
+              "count": 3595073,
+              "max_us": 118067.085,
+              "mean_us": 2596.3845721664065,
+              "p50_upper_us": 2228.223,
+              "p95_upper_us": 5636.095,
+              "p999_upper_us": 16252.927,
+              "p99_upper_us": 9699.327
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 38627252,
+            "committed": 38436427,
+            "committed_s": 21353.496920809244,
+            "conflicts": 190825,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 38627252,
+              "max_us": 121101.576,
+              "mean_us": 1290.6119411978361,
+              "p50_upper_us": 983.039,
+              "p95_upper_us": 3407.871,
+              "p999_upper_us": 11010.047,
+              "p99_upper_us": 6553.599
+            },
+            "latency_committed": {
+              "count": 38436427,
+              "max_us": 121101.576,
+              "mean_us": 1294.369026013344,
+              "p50_upper_us": 983.039,
+              "p95_upper_us": 3407.871,
+              "p999_upper_us": 11010.047,
+              "p99_upper_us": 6553.599
+            },
+            "payment_cents": 9609474812935
+          },
+          "stock-level": {
+            "attempts": 3593165,
+            "committed": 3593165,
+            "committed_s": 1996.1958941568514,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3593165,
+              "max_us": 132340.734,
+              "mean_us": 5958.840042319515,
+              "p50_upper_us": 5242.879,
+              "p95_upper_us": 12058.623,
+              "p999_upper_us": 33030.143,
+              "p99_upper_us": 18874.367
+            },
+            "latency_committed": {
+              "count": 3593165,
+              "max_us": 132340.734,
+              "mean_us": 5958.840042319515,
+              "p50_upper_us": 5242.879,
+              "p95_upper_us": 12058.623,
+              "p999_upper_us": 33030.143,
+              "p99_upper_us": 18874.367
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 89507621,
+        "committed_s": 49726.28463651059,
+        "conflicts": 316955,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3705629707262316,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 89824576,
+          "max_us": 132340.734,
+          "mean_us": 1923.3070133674107,
+          "p50_upper_us": 1441.791,
+          "p95_upper_us": 5373.951,
+          "p999_upper_us": 17825.791,
+          "p99_upper_us": 8650.751
+        },
+        "latency_committed": {
+          "count": 89507621,
+          "max_us": 132340.734,
+          "mean_us": 1927.143895831261,
+          "p50_upper_us": 1441.791,
+          "p95_upper_us": 5373.951,
+          "p999_upper_us": 17825.791,
+          "p99_upper_us": 8650.751
+        },
+        "payment_cents": 9609474812935,
+        "phase": "mixed-measurement",
+        "seconds": 1800.006207065
+      },
+      "packet": "/mnt/ebs-archive/axiom-relational-shared-load-v2.20261029/control-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1799.000050981,
+        "first_sample_monotonic_ns": 3703830595793470,
+        "first_sample_offset_seconds": 0.894738219,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 2870126968832,
+          "read_ios": 378416085,
+          "write_bytes": 1523103498240,
+          "write_ios": 26201918
+        },
+        "host_device_per_committed": {
+          "read_bytes": 32083.661250786445,
+          "read_ios": 4.23011720904096,
+          "write_bytes": 17025.984292014204,
+          "write_ios": 0.2928976558744327
+        },
+        "last_sample_gap_seconds": 0.111417865,
+        "last_sample_monotonic_ns": 3705629595844451,
+        "maximum_sample_gap_seconds": 1.005299667,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 89457588.59617826,
+        "process_average_cores": 23.993167746972937,
+        "process_cpu_seconds": 43163.71,
+        "process_cpu_us_per_committed": 482.50473411312146,
+        "process_identity": {
+          "pid": 600739,
+          "start_ticks": 370267259
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-relational-shared-load-v2.20261029/control-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "tx_storage": {
+      "completion": {
+        "deliveries": 5110091,
+        "event": "complete",
+        "orders": 57634020,
+        "payment_cents": 13736235775676,
+        "payments": 54945857,
+        "peak_client_rss_kib": 5043520,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 78768058,
+          "get_device_ns": 22886963752060,
+          "get_device_ops": 121040198,
+          "gets": 1839925540,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 728849648,
+          "physical_route_entries": 1916494179,
+          "probes": 228206278,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 9.220763638959115,
+          "routing_bytes_without_fences": 2208942480,
+          "runs_per_tier": [
+            5,
+            0,
+            1,
+            0,
+            5,
+            4,
+            2
+          ],
+          "scan_calls": 30829909,
+          "scan_device_ns": 41007748738823,
+          "scan_device_ops": 191839344,
+          "scan_memtable_index_builds": 343458375,
+          "scan_memtable_tail_records": 1351474252,
+          "scan_pages_decoded": 231477215,
+          "scan_pages_read": 290845594,
+          "scan_runs_consulted": 178385369,
+          "scan_waves": 269300717,
+          "shared_pool_allocated_bytes": 1539417571328,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 45740729,
+          "get_device_ns": 686756539539,
+          "get_device_ops": 2176285,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 2194077,
+          "physical_route_entries": 999561143,
+          "probes": 45752995,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.134109632951189,
+          "routing_bytes_without_fences": 1266207776,
+          "runs_per_tier": [
+            1,
+            0,
+            1,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 527911083,
+          "scan_device_ops": 2287,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 24556,
+          "scan_pages_read": 15972,
+          "scan_runs_consulted": 15852,
+          "scan_waves": 2507,
+          "shared_pool_allocated_bytes": 1393974837248,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 127968427,
+        "deltas": {
+          "false_probes": 33027329,
+          "get_device_ns": 22200207212521,
+          "get_device_ops": 118863913,
+          "gets": 898012130,
+          "page_reads": 726655571,
+          "probes": 182453283,
+          "scan_calls": 30828776,
+          "scan_device_ns": 41007220827740,
+          "scan_device_ops": 191837057,
+          "scan_memtable_index_builds": 343458375,
+          "scan_memtable_tail_records": 1351474252,
+          "scan_pages_decoded": 231452659,
+          "scan_pages_read": 290829622,
+          "scan_runs_consulted": 178369517,
+          "scan_waves": 269298210
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.25808966925880866,
+          "get_device_ns": 173481.91060065932,
+          "get_device_ops": 0.9288534350742625,
+          "gets": 7.017450718527625,
+          "page_reads": 5.6783973049852365,
+          "probes": 1.4257679591544874,
+          "scan_calls": 0.24090923615088275,
+          "scan_device_ns": 320447.9557112943,
+          "scan_device_ops": 1.4990967811146103,
+          "scan_memtable_index_builds": 2.683930583908795,
+          "scan_memtable_tail_records": 10.560997612325108,
+          "scan_pages_decoded": 1.808670032335398,
+          "scan_pages_read": 2.2726670071516937,
+          "scan_runs_consulted": 1.3938556656635313,
+          "scan_waves": 2.104411348277337
+        }
+      },
+      "load": {
+        "caller_calls": [
+          63513016,
+          61544960,
+          63088920,
+          61295792,
+          63393536,
+          61974856,
+          61485336,
+          61647504,
+          63764736,
+          63010040,
+          62087840,
+          62087840,
+          62848104,
+          63428104,
+          61234590,
+          63155968
+        ],
+        "caller_seconds": [
+          509.55006697,
+          509.549643251,
+          509.549713367,
+          509.550113349,
+          509.550114789,
+          509.55116095,
+          509.550073128,
+          509.550048799,
+          509.550835998,
+          509.549944926,
+          509.55037671,
+          509.550623148,
+          509.549509898,
+          509.549642845,
+          509.549955792,
+          509.550122575
+        ],
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1961650.2102290029,
+        "event": "phase",
+        "load_scheduling": "shared-chunks-v2",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 509.55116095
+      },
+      "measurement": {
+        "attempts": 96243088,
+        "begin_monotonic_ns": 3747996593663154,
+        "by_type": {
+          "delivery": {
+            "attempts": 3847166,
+            "committed": 3828242,
+            "committed_s": 2126.7927835358123,
+            "conflicts": 18924,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3847166,
+              "max_us": 109945.795,
+              "mean_us": 2787.8277859777822,
+              "p50_upper_us": 2293.759,
+              "p95_upper_us": 6684.671,
+              "p999_upper_us": 19922.943,
+              "p99_upper_us": 12320.767
+            },
+            "latency_committed": {
+              "count": 3828242,
+              "max_us": 109945.795,
+              "mean_us": 2791.3273990024663,
+              "p50_upper_us": 2293.759,
+              "p95_upper_us": 6684.671,
+              "p999_upper_us": 19398.655,
+              "p99_upper_us": 12320.767
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 43305371,
+            "committed": 43193917,
+            "committed_s": 23996.52659582253,
+            "conflicts": 111454,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 43305371,
+              "max_us": 117703.742,
+              "mean_us": 1857.9030396563742,
+              "p50_upper_us": 1507.327,
+              "p95_upper_us": 4456.447,
+              "p999_upper_us": 13107.199,
+              "p99_upper_us": 8126.463
+            },
+            "latency_committed": {
+              "count": 43193917,
+              "max_us": 117703.742,
+              "mean_us": 1860.0895898158992,
+              "p50_upper_us": 1507.327,
+              "p95_upper_us": 4456.447,
+              "p999_upper_us": 13107.199,
+              "p99_upper_us": 8126.463
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3851797,
+            "committed": 3851797,
+            "committed_s": 2139.8788434077287,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3851797,
+              "max_us": 108022.795,
+              "mean_us": 2454.799332848798,
+              "p50_upper_us": 2064.383,
+              "p95_upper_us": 5373.951,
+              "p999_upper_us": 15990.783,
+              "p99_upper_us": 9699.327
+            },
+            "latency_committed": {
+              "count": 3851797,
+              "max_us": 108022.795,
+              "mean_us": 2454.799332848798,
+              "p50_upper_us": 2064.383,
+              "p95_upper_us": 5373.951,
+              "p999_upper_us": 15990.783,
+              "p99_upper_us": 9699.327
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 41388509,
+            "committed": 41183085,
+            "committed_s": 22879.40208109674,
+            "conflicts": 205424,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 41388509,
+              "max_us": 110595.377,
+              "mean_us": 1230.785246848008,
+              "p50_upper_us": 933.887,
+              "p95_upper_us": 3145.727,
+              "p999_upper_us": 10747.903,
+              "p99_upper_us": 6684.671
+            },
+            "latency_committed": {
+              "count": 41183085,
+              "max_us": 110595.377,
+              "mean_us": 1234.428634293327,
+              "p50_upper_us": 933.887,
+              "p95_upper_us": 3145.727,
+              "p999_upper_us": 10747.903,
+              "p99_upper_us": 6684.671
+            },
+            "payment_cents": 10296186847020
+          },
+          "stock-level": {
+            "attempts": 3850245,
+            "committed": 3850245,
+            "committed_s": 2139.0166245615724,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3850245,
+              "max_us": 206944.32,
+              "mean_us": 5501.365861064166,
+              "p50_upper_us": 4849.663,
+              "p95_upper_us": 11534.335,
+              "p999_upper_us": 32505.855,
+              "p99_upper_us": 19398.655
+            },
+            "latency_committed": {
+              "count": 3850245,
+              "max_us": 206944.32,
+              "mean_us": 5501.365861064166,
+              "p50_upper_us": 4849.663,
+              "p95_upper_us": 11534.335,
+              "p999_upper_us": 32505.855,
+              "p99_upper_us": 19398.655
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 95907286,
+        "committed_s": 53281.61692842438,
+        "conflicts": 335802,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3749796600711154,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 96243088,
+          "max_us": 206944.32,
+          "mean_us": 1795.0356918956506,
+          "p50_upper_us": 1343.487,
+          "p95_upper_us": 5111.807,
+          "p999_upper_us": 17825.791,
+          "p99_upper_us": 8650.751
+        },
+        "latency_committed": {
+          "count": 95907286,
+          "max_us": 206944.32,
+          "mean_us": 1798.6642497403377,
+          "p50_upper_us": 1343.487,
+          "p95_upper_us": 5111.807,
+          "p999_upper_us": 17825.791,
+          "p99_upper_us": 8650.751
+        },
+        "payment_cents": 10296186847020,
+        "phase": "mixed-measurement",
+        "seconds": 1800.007048
+      },
+      "packet": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/representative-axiom-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1798.999965773,
+        "first_sample_monotonic_ns": 3747996952522745,
+        "first_sample_offset_seconds": 0.358859591,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 2977923362816,
+          "read_ios": 399305675,
+          "write_bytes": 1561430368256,
+          "write_ios": 27038183
+        },
+        "host_device_per_committed": {
+          "read_bytes": 31067.404072945592,
+          "read_ios": 4.165785764921242,
+          "write_bytes": 16289.736931478817,
+          "write_ios": 0.28207782884812627
+        },
+        "last_sample_gap_seconds": 0.648222636,
+        "last_sample_monotonic_ns": 3749795952488518,
+        "maximum_sample_gap_seconds": 1.003825946,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 95853627.03056556,
+        "process_average_cores": 23.274052694052806,
+        "process_cpu_seconds": 41870.02,
+        "process_cpu_us_per_committed": 436.8120570612168,
+        "process_identity": {
+          "pid": 1350362,
+          "start_ticks": 374688295
+        },
+        "sample_count": 1800,
+        "source": "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/representative-axiom-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    },
+    "wal_catalog_overlap": {
+      "completion": {
+        "deliveries": 5223957,
+        "event": "complete",
+        "orders": 58933371,
+        "payment_cents": 14043164704596,
+        "payments": 56174660,
+        "peak_client_rss_kib": 5295844,
+        "status": "PASS"
+      },
+      "engine_counters": {
+        "after": {
+          "duplicate_route_entries": 0,
+          "false_probes": 79634050,
+          "get_device_ns": 24860331767550,
+          "get_device_ops": 123617186,
+          "gets": 1860172900,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 748843166,
+          "physical_route_entries": 1941639742,
+          "probes": 232328359,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 9.239830584390665,
+          "routing_bytes_without_fences": 2242552784,
+          "runs_per_tier": [
+            5,
+            0,
+            0,
+            0,
+            7,
+            4,
+            2
+          ],
+          "scan_calls": 31527928,
+          "scan_device_ns": 44401940390847,
+          "scan_device_ops": 196248436,
+          "scan_memtable_index_builds": 356232868,
+          "scan_memtable_tail_records": 1457147434,
+          "scan_pages_decoded": 240039169,
+          "scan_pages_read": 300563634,
+          "scan_runs_consulted": 185637291,
+          "scan_waves": 275881865,
+          "shared_pool_allocated_bytes": 1556510408704,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "before": {
+          "duplicate_route_entries": 0,
+          "false_probes": 45658058,
+          "get_device_ns": 629876755347,
+          "get_device_ops": 1946132,
+          "gets": 941913410,
+          "migration_flips_during_walk": 0,
+          "obsolete_file_bytes": 0,
+          "page_reads": 1966086,
+          "physical_route_entries": 999561143,
+          "probes": 45670324,
+          "reclamation_errors": 0,
+          "routing_bpe_without_fences": 10.146984018965611,
+          "routing_bytes_without_fences": 1267816368,
+          "runs_per_tier": [
+            6,
+            7,
+            0,
+            2,
+            1
+          ],
+          "scan_calls": 1133,
+          "scan_device_ns": 216795266,
+          "scan_device_ops": 2279,
+          "scan_memtable_index_builds": 0,
+          "scan_memtable_tail_records": 0,
+          "scan_pages_decoded": 18142,
+          "scan_pages_read": 18142,
+          "scan_runs_consulted": 18128,
+          "scan_waves": 2402,
+          "shared_pool_allocated_bytes": 1397478129664,
+          "shared_pool_capacity_bytes": 2199023255552,
+          "snapshots": 0,
+          "stale_probes": 0
+        },
+        "committed": 130843366,
+        "deltas": {
+          "false_probes": 33975992,
+          "get_device_ns": 24230455012203,
+          "get_device_ops": 121671054,
+          "gets": 918259490,
+          "page_reads": 746877080,
+          "probes": 186658035,
+          "scan_calls": 31526795,
+          "scan_device_ns": 44401723595581,
+          "scan_device_ops": 196246157,
+          "scan_memtable_index_builds": 356232868,
+          "scan_memtable_tail_records": 1457147434,
+          "scan_pages_decoded": 240021027,
+          "scan_pages_read": 300545492,
+          "scan_runs_consulted": 185619163,
+          "scan_waves": 275879463
+        },
+        "interval": "warmup plus measurement; excludes loading",
+        "per_committed": {
+          "false_probes": 0.2596691986661364,
+          "get_device_ns": 185186.72939217262,
+          "get_device_ops": 0.9298985322649067,
+          "gets": 7.018005712265152,
+          "page_reads": 5.7081769052012925,
+          "probes": 1.4265762239714928,
+          "scan_calls": 0.24095065698630835,
+          "scan_device_ns": 339350.20897873415,
+          "scan_device_ops": 1.499855613619723,
+          "scan_memtable_index_builds": 2.7225902152349093,
+          "scan_memtable_tail_records": 11.136578632500175,
+          "scan_pages_decoded": 1.8344149523025874,
+          "scan_pages_read": 2.29698685678875,
+          "scan_runs_consulted": 1.418636409888752,
+          "scan_waves": 2.108471154739324
+        }
+      },
+      "load": {
+        "caller_calls": [
+          61259600,
+          61554936,
+          60501888,
+          63556400,
+          63018624,
+          63761024,
+          62533976,
+          63236240,
+          62433752,
+          63167336,
+          63577790,
+          63072680,
+          61428264,
+          61368408,
+          63570552,
+          61519672
+        ],
+        "caller_seconds": [
+          513.584169606,
+          513.584327464,
+          513.582914061,
+          513.583072165,
+          513.583540838,
+          513.583649049,
+          513.583141824,
+          513.583592062,
+          513.584003527,
+          513.583200317,
+          513.582864482,
+          513.583774164,
+          513.582608254,
+          513.583423281,
+          513.583513353,
+          513.583940873
+        ],
+        "callers": 16,
+        "encoded_transaction_envelope_bytes": 65536,
+        "entries_s": 1946245.41394337,
+        "event": "phase",
+        "load_scheduling": "shared-chunks-v2",
+        "phase": "load",
+        "records": 999561142,
+        "seconds": 513.584327464
+      },
+      "measurement": {
+        "attempts": 98728548,
+        "begin_monotonic_ns": 3755032283600799,
+        "by_type": {
+          "delivery": {
+            "attempts": 3946511,
+            "committed": 3925502,
+            "committed_s": 2180.822515029068,
+            "conflicts": 21009,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3946511,
+              "max_us": 108195.76,
+              "mean_us": 2802.7056708284863,
+              "p50_upper_us": 2293.759,
+              "p95_upper_us": 6946.815,
+              "p999_upper_us": 19398.655,
+              "p99_upper_us": 12058.623
+            },
+            "latency_committed": {
+              "count": 3925502,
+              "max_us": 108195.76,
+              "mean_us": 2805.8954065571743,
+              "p50_upper_us": 2293.759,
+              "p95_upper_us": 6946.815,
+              "p999_upper_us": 19398.655,
+              "p99_upper_us": 12058.623
+            },
+            "payment_cents": 0
+          },
+          "new-order": {
+            "attempts": 44424874,
+            "committed": 44303139,
+            "committed_s": 24612.72036485076,
+            "conflicts": 121735,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 44424874,
+              "max_us": 107583.906,
+              "mean_us": 1824.3092669396203,
+              "p50_upper_us": 1474.559,
+              "p95_upper_us": 4456.447,
+              "p999_upper_us": 12320.767,
+              "p99_upper_us": 7602.175
+            },
+            "latency_committed": {
+              "count": 44303139,
+              "max_us": 107583.906,
+              "mean_us": 1826.4053809671138,
+              "p50_upper_us": 1474.559,
+              "p95_upper_us": 4456.447,
+              "p999_upper_us": 12320.767,
+              "p99_upper_us": 7602.175
+            },
+            "payment_cents": 0
+          },
+          "order-status": {
+            "attempts": 3951469,
+            "committed": 3951469,
+            "committed_s": 2195.2485472276912,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3951469,
+              "max_us": 104320.26,
+              "mean_us": 2441.0516713465295,
+              "p50_upper_us": 2031.615,
+              "p95_upper_us": 5373.951,
+              "p999_upper_us": 15204.351,
+              "p99_upper_us": 9175.039
+            },
+            "latency_committed": {
+              "count": 3951469,
+              "max_us": 104320.26,
+              "mean_us": 2441.0516713465295,
+              "p50_upper_us": 2031.615,
+              "p95_upper_us": 5373.951,
+              "p999_upper_us": 15204.351,
+              "p99_upper_us": 9175.039
+            },
+            "payment_cents": 0
+          },
+          "payment": {
+            "attempts": 42456208,
+            "committed": 42233531,
+            "committed_s": 23462.94443206961,
+            "conflicts": 222677,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 42456208,
+              "max_us": 106269.536,
+              "mean_us": 1150.51259718216,
+              "p50_upper_us": 884.735,
+              "p95_upper_us": 3014.655,
+              "p999_upper_us": 9437.183,
+              "p99_upper_us": 5898.239
+            },
+            "latency_committed": {
+              "count": 42233531,
+              "max_us": 106269.536,
+              "mean_us": 1153.7816503195293,
+              "p50_upper_us": 884.735,
+              "p95_upper_us": 3014.655,
+              "p999_upper_us": 9437.183,
+              "p99_upper_us": 5898.239
+            },
+            "payment_cents": 10558430883023
+          },
+          "stock-level": {
+            "attempts": 3949486,
+            "committed": 3949486,
+            "committed_s": 2194.146886587268,
+            "conflicts": 0,
+            "empty_deliveries": 0,
+            "latency_attempts": {
+              "count": 3949486,
+              "max_us": 171720.184,
+              "mean_us": 5611.384567095566,
+              "p50_upper_us": 4849.663,
+              "p95_upper_us": 12058.623,
+              "p999_upper_us": 39845.887,
+              "p99_upper_us": 18874.367
+            },
+            "latency_committed": {
+              "count": 3949486,
+              "max_us": 171720.184,
+              "mean_us": 5611.384567095566,
+              "p50_upper_us": 4849.663,
+              "p95_upper_us": 12058.623,
+              "p999_upper_us": 39845.887,
+              "p99_upper_us": 18874.367
+            },
+            "payment_cents": 0
+          }
+        },
+        "committed": 98363127,
+        "committed_s": 54645.8827457644,
+        "conflicts": 365421,
+        "empty_deliveries": 0,
+        "end_monotonic_ns": 3756832293447060,
+        "event": "phase",
+        "latency_attempts": {
+          "count": 98728548,
+          "max_us": 171720.184,
+          "mean_us": 1749.8469136625204,
+          "p50_upper_us": 1310.719,
+          "p95_upper_us": 4980.735,
+          "p999_upper_us": 17301.503,
+          "p99_upper_us": 7995.391
+        },
+        "latency_committed": {
+          "count": 98363127,
+          "max_us": 171720.184,
+          "mean_us": 1753.3616777418026,
+          "p50_upper_us": 1310.719,
+          "p95_upper_us": 4980.735,
+          "p999_upper_us": 17301.503,
+          "p99_upper_us": 7995.391
+        },
+        "payment_cents": 10558430883023,
+        "phase": "mixed-measurement",
+        "seconds": 1800.009846261
+      },
+      "packet": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1",
+      "sampled_measurement_cost": {
+        "covered_seconds": 1799.000015714,
+        "first_sample_monotonic_ns": 3755032654366979,
+        "first_sample_offset_seconds": 0.37076618,
+        "host_device": "/dev/nvme2n1",
+        "host_device_counters": {
+          "read_bytes": 3052625063936,
+          "read_ios": 412363725,
+          "write_bytes": 1593291808768,
+          "write_ios": 29037472
+        },
+        "host_device_per_committed": {
+          "read_bytes": 31051.662177695594,
+          "read_ios": 4.194612444977495,
+          "write_bytes": 16207.15219200951,
+          "write_ios": 0.2953725898704731
+        },
+        "last_sample_gap_seconds": 0.639064367,
+        "last_sample_monotonic_ns": 3756831654382693,
+        "maximum_sample_gap_seconds": 1.006329355,
+        "normalization": "counter_delta / covered_seconds / full_phase_committed_s",
+        "normalizing_commits_at_full_phase_rate": 98307943.91833556,
+        "process_average_cores": 23.556936981559918,
+        "process_cpu_seconds": 42378.93,
+        "process_cpu_us_per_committed": 431.0834741412575,
+        "process_identity": {
+          "pid": 1497724,
+          "start_ticks": 375391665
+        },
+        "sample_count": 1800,
+        "source": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/run-resources.jsonl",
+        "ticks_per_second": 100
+      }
+    }
+  },
+  "final_namespace_storage": {
+    "compact": {
+      "allocated_bytes": 310099574784,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 307119604787,
+      "namespace": "axiom-relational-compact.20261029",
+      "nodes": 8998,
+      "retained_nodes_verified_unchanged": 31270,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "hand_managed": {
+      "allocated_bytes": 402247385088,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 397722107629,
+      "namespace": "axiom-durable-tx-page-checksums.20261027",
+      "nodes": 11979,
+      "retained_nodes_verified_unchanged": 5905,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "read_cache": {
+      "allocated_bytes": 383347851264,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 379524913286,
+      "namespace": "axiom-relational-read-cache.20261029",
+      "nodes": 11361,
+      "retained_nodes_verified_unchanged": 40268,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "read_reuse": {
+      "allocated_bytes": 403582222336,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 399422227673,
+      "namespace": "axiom-relational-read-reuse.20261029",
+      "nodes": 12012,
+      "retained_nodes_verified_unchanged": 40268,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "readable_memory": {
+      "allocated_bytes": 385546715136,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 381685614595,
+      "namespace": "axiom-relational-readable-memory.20261029",
+      "nodes": 11367,
+      "retained_nodes_verified_unchanged": 36193,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "relational": {
+      "allocated_bytes": 444818522112,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 442543185045,
+      "namespace": "axiom-relational-api.20261027",
+      "nodes": 13151,
+      "retained_nodes_verified_unchanged": 5905,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "relational_repeat": {
+      "allocated_bytes": 413564665856,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 411506626460,
+      "namespace": "axiom-relational-rum.20261028",
+      "nodes": 12214,
+      "retained_nodes_verified_unchanged": 19056,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "shared_load_v2": {
+      "allocated_bytes": 363032739840,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 359417659597,
+      "namespace": "axiom-relational-shared-load-v2-control.20261029",
+      "nodes": 10762,
+      "retained_nodes_verified_unchanged": 40268,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "tx_storage": {
+      "allocated_bytes": 316061777920,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 313003436761,
+      "namespace": "axiom-relational-tx-storage.20261030",
+      "nodes": 9174,
+      "retained_nodes_verified_unchanged": 36193,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    },
+    "wal_catalog_overlap": {
+      "allocated_bytes": 402010406912,
+      "comparison_limit": "Fixed-time workloads complete different write counts and finish at different compaction states; not a same-state compression ratio.",
+      "logical_file_bytes": 397911672029,
+      "namespace": "axiom-relational-wal-catalog-overlap.20261030",
+      "nodes": 11937,
+      "retained_nodes_verified_unchanged": 36430,
+      "scope": "Whole new raw namespace after final close, including data, routing, metadata and retained WAL; global-pool retained databases excluded."
+    }
+  },
+  "input_sha256": {
+    "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-axiom/catalog-after.json": "520a37450ea29db3e37274f18562d75b3cce07cdc7af772b524508da403fd367",
+    "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-axiom/catalog-before.json": "30c8f933c23774b364d0362cac1b9885afdaaaa31e5c3d47ee4f9e82c32e58ca",
+    "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-axiom/run-result.json": "0368459bcee87649b4e53abee44d5cfb396552d441140b173332b73732a96eea",
+    "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-axiom/run.jsonl": "80675daeb1bf7d6fee0fdb634eb8eff28601ce794bc54bccf478d3589ed8f69e",
+    "/mnt/ebs-archive/axiom-page-checksums.20261027/tx/catalog-after.json": "d90b73aa047c12d65e96e192bdb1fae38cb616aae52982957467645816058efa",
+    "/mnt/ebs-archive/axiom-page-checksums.20261027/tx/catalog-before.json": "b8adb57fb00910ab3f5eb5cc70a89f5eda392a8596e24cf22285d5dbd1330717",
+    "/mnt/ebs-archive/axiom-page-checksums.20261027/tx/diagnostic.jsonl": "eb6211bb9c5a70ca5e78eb8c4d308cb9a2e65eda09f4a74c9fbd7784f27fe2ea",
+    "/mnt/ebs-archive/axiom-relational-compact.20261029/representative-axiom-r1/catalog-after.json": "fbe9295c1c6104106e28b39cc5e222a4b4e3709de612437787b259c429283fcc",
+    "/mnt/ebs-archive/axiom-relational-compact.20261029/representative-axiom-r1/catalog-before.json": "520a37450ea29db3e37274f18562d75b3cce07cdc7af772b524508da403fd367",
+    "/mnt/ebs-archive/axiom-relational-compact.20261029/representative-axiom-r1/run-result.json": "ebcbc165c5e9e35b6729fe5676cccfbe73a6bcdd0c97075f3fff5738a7111d35",
+    "/mnt/ebs-archive/axiom-relational-compact.20261029/representative-axiom-r1/run.jsonl": "ecae691010d9cd9c63a3cbc5d0b88e17e587dfaece6d3509b31a8c6ea4266bac",
+    "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom-r1/catalog-after.json": "30c8f933c23774b364d0362cac1b9885afdaaaa31e5c3d47ee4f9e82c32e58ca",
+    "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom-r1/catalog-before.json": "344a18618041e8036db41da1cccd59fa8131d1b0536197af1e6620e3d37ba4fe",
+    "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom-r1/run-result.json": "58258306acd26cd80115f2c34f4f4b18a53bff92d79e9eac27ab3ef7b85e96a2",
+    "/mnt/ebs-archive/axiom-relational-layer.20261027/representative-axiom-r1/run.jsonl": "6059cfa36d50979dbd0255d4983ac36bf9ff1903b2c659335aecf9591c6da0b7",
+    "/mnt/ebs-archive/axiom-relational-read-cache.20261029/representative-axiom-r1/catalog-after.json": "337ef658b460930ced040200e454a42570920b114706adf0916ffbd33b67009c",
+    "/mnt/ebs-archive/axiom-relational-read-cache.20261029/representative-axiom-r1/catalog-before.json": "1d8e368c2e403d5d72ae5de257a4fd826428cbb30505f02954c9704f2ca32117",
+    "/mnt/ebs-archive/axiom-relational-read-cache.20261029/representative-axiom-r1/run-result.json": "ec87defce6aed61600eebd73c16387d84f68e0feefb420e9d2fdd5794764970f",
+    "/mnt/ebs-archive/axiom-relational-read-cache.20261029/representative-axiom-r1/run.jsonl": "bb942a4020a368317f1d7c1fdb0a2c3bdbb37d08d57e6bc880764473d91b04e7",
+    "/mnt/ebs-archive/axiom-relational-read-reuse.20261029/representative-axiom-r1/catalog-after.json": "53689d94ecc2a6bab15357f45dee09bd647d2952447c596df827b089fc7618db",
+    "/mnt/ebs-archive/axiom-relational-read-reuse.20261029/representative-axiom-r1/catalog-before.json": "fbe9295c1c6104106e28b39cc5e222a4b4e3709de612437787b259c429283fcc",
+    "/mnt/ebs-archive/axiom-relational-read-reuse.20261029/representative-axiom-r1/run-result.json": "71c2efbbc570f07dc429f1fc9ac66c7302a0bed6d19da847f0e44f0250c9e110",
+    "/mnt/ebs-archive/axiom-relational-read-reuse.20261029/representative-axiom-r1/run.jsonl": "05c60733b2ddbf40891ea30dbd77fff9642dabc32b91e581c398e3fa37003092",
+    "/mnt/ebs-archive/axiom-relational-readable-memory.20261029/representative-axiom-r1/run-result.json": "4225b117e25c99814fab81401a5914778b84acacc6fc913c2ceb20834cc85ecd",
+    "/mnt/ebs-archive/axiom-relational-readable-memory.20261029/representative-axiom-r1/run.jsonl": "eae87a0c0655c6fd746a4af4f09491f336257ff147c97088b226c2c3b30e7ebe",
+    "/mnt/ebs-archive/axiom-relational-shared-load-v2.20261029/control-r1/catalog-after.json": "c859f0ccd6e93ad6326944796bec66e87a5fbaa1a629ba0b1ea012293db1b240",
+    "/mnt/ebs-archive/axiom-relational-shared-load-v2.20261029/control-r1/catalog-before.json": "cc57b60d27cbea20343678bc6534ed2b4c6c29898b566691a732c8e853790fce",
+    "/mnt/ebs-archive/axiom-relational-shared-load-v2.20261029/control-r1/run-result.json": "ff96913532a8862f32c4e843a32ae905f3b8f5d2371b361b5a3cae106e9359e1",
+    "/mnt/ebs-archive/axiom-relational-shared-load-v2.20261029/control-r1/run.jsonl": "4f3256eaf55b2c504e492df143b14a19d57460a0451f72a81bde4dab45a44e0b",
+    "/mnt/ebs-archive/axiom-relational-tx-storage.20261030/comparison-analysis.json": "4894f2638c1a88cdef58437b756e44ab8474a88923ba51b2fe0a22aa9f6524b8",
+    "/mnt/nvme1/axiom-relational-readable-memory.20261029/catalog-relocation-20261029T2338/representative-axiom-r1/catalog-after.json": "c1b1ee59ea300b8d88c7b314e793e7ca9a12f88b487035f4f087f0d86d038607",
+    "/mnt/nvme1/axiom-relational-readable-memory.20261029/catalog-relocation-20261029T2338/representative-axiom-r1/catalog-before.json": "f591e68ecbf30d77f2234dd58ee29cbadb37442aed1ffcfc11f901944c2105ee",
+    "/mnt/nvme1/axiom-relational-tx-storage.20261030/representative-axiom-r1/catalog-after.json": "61b2dff946319b4176417b746f1c8ab2d3cc53267f3f3b4329a3f2edeedea31c",
+    "/mnt/nvme1/axiom-relational-tx-storage.20261030/representative-axiom-r1/catalog-before.json": "c6462c697cc05dd1afbf5f7d25b9c73035e59c9559512555aa5292148917f8f4",
+    "/mnt/nvme1/axiom-relational-tx-storage.20261030/representative-axiom-r1/run-result.json": "3d985376732f3ef5b48ef8eecb8bc6253a0cb2d63c237aa03335d41c87b3cf11",
+    "/mnt/nvme1/axiom-relational-tx-storage.20261030/representative-axiom-r1/run.jsonl": "c80f6a357d06882c87c1769d6f2acaabe5f9051e98094545d7bc0f87a24b6fab",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/catalog-after.json": "3ac4553a991986d5eb58ce49ea762b0cec62fbc96c4003b9a19bab2389f3752a",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/catalog-before.json": "3977a6a7a5899ebc487828398b561c8cc26d4400dfae60e147f21cd20c32f150",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/run-resources.jsonl": "0c53b27f898c06ff3638dd7a9418f036819b2fadaf2ea031dff1471e5fb4ef55",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/run-result.json": "4c4f7fab857675d4f2c85238070bbe25f5b406b5d102b93dd4bb681c1da2600a",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/run-status.json": "e3cab2c03ad5380d7744988952ddf39f46f9ccc320f91cc00a866abf7b11150d",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/run.jsonl": "b00b4c243950abbcadd9e7df674d157d3454d48cbf7099b9e055718e01353880",
+    "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1/summary.json": "151c59dd90bbcb4e3a4eb9bf647c98f866a2726a90bad84ae04319195dfc7893"
+  },
+  "limitations": [
+    "Candidate is the full representative lifecycle with no planned external profiling; use launch/monitor receipts to verify.",
+    "Same workload, engine settings and compiler flags; independent runs do not isolate machine variation.",
+    "The wal_catalog_overlap candidate differs from the completed tx_storage baseline in preparing the private pool catalog body concurrently with the captured WAL data prefix; acknowledgement retains completion checks and both durability barriers. The accepted compact transaction storage is preserved. The harness, workload, resource profile, TRLMap and compiler flags are unchanged. Older controls remain historical context.",
+    "CPU and device costs use approximately 1799 seconds of samples normalized by full-phase throughput; see each sampled interval.",
+    "Engine counter deltas include warmup and measurement. scan_device_ops also includes MultiGet physical waves.",
+    "Routing bits per entry exclude fences. False candidates per commit are not a measured absent-query FPR.",
+    "Fixed-duration runs complete different numbers of writes; final sizes and routing populations are not equal datasets.",
+    "Shared-pool allocations include retained databases and are not this namespace physical storage size.",
+    "Foreign-key constraints are absent from the representative workload; focused correctness tests cover primary-parent reuse but do not establish FK throughput."
+  ],
+  "maintenance_and_validation": {
+    "compact": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.605154829
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.174768333
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 55405163,
+        "payment_cents": 13208194070337,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.774109162
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 64.276127138
+      },
+      {
+        "event": "validation",
+        "orders": 55405163,
+        "payment_cents": 13208194070337,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 9.008550268
+      }
+    ],
+    "hand_managed": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 36057088,
+        "process_write_bytes": 3969024,
+        "seconds": 0.04690803
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 1041023307776,
+        "process_write_bytes": 908841877504,
+        "seconds": 0.231507891
+      },
+      {
+        "event": "validation",
+        "mode": "sampled",
+        "point_checks": 10000,
+        "scanned_records": 0,
+        "seconds": 0.869934626,
+        "stage": "loaded",
+        "status": "PASS"
+      },
+      {
+        "allocated_orders": 67437057,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16065942455253,
+        "relation_samples": 10000,
+        "seconds": 30.195687322,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 7690393309184,
+        "process_write_bytes": 3554224332800,
+        "seconds": 0.852814329
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 7720200810496,
+        "process_write_bytes": 3554231410688,
+        "seconds": 70.255660107
+      },
+      {
+        "allocated_orders": 67437057,
+        "event": "validation",
+        "mode": "exact-counters-and-sampled-relations",
+        "payment_cents": 16065942455253,
+        "relation_samples": 10000,
+        "seconds": 22.548412317,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "process_cancelled_write_bytes": 0,
+        "process_read_bytes": 7853973962752,
+        "process_write_bytes": 3622214209536,
+        "seconds": 0.79119006
+      }
+    ],
+    "read_cache": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.385541021
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.282287855
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 57906006,
+        "payment_cents": 13803740761629,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.800399059
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 66.201342622
+      },
+      {
+        "event": "validation",
+        "orders": 57906006,
+        "payment_cents": 13803740761629,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 0.754876967
+      }
+    ],
+    "read_reuse": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.681571036
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.040256608
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 59435421,
+        "payment_cents": 14170007669715,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.746759381
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 67.516278741
+      },
+      {
+        "event": "validation",
+        "orders": 59435421,
+        "payment_cents": 14170007669715,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 0.656332784
+      }
+    ],
+    "readable_memory": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.349476329
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.088799057
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 55705843,
+        "payment_cents": 13277461947842,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.90707193
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 69.821434827
+      },
+      {
+        "event": "validation",
+        "orders": 55705843,
+        "payment_cents": 13277461947842,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 0.758910301
+      }
+    ],
+    "relational": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.148486177
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.176028265
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 51184469,
+        "payment_cents": 12203165096389,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.669815016
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 66.489062232
+      },
+      {
+        "event": "validation",
+        "orders": 51184469,
+        "payment_cents": 12203165096389,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 0.649610093
+      }
+    ],
+    "relational_repeat": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.51001293
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.107794785
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 51094757,
+        "payment_cents": 12181966794285,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.624785342
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 64.420045163
+      },
+      {
+        "event": "validation",
+        "orders": 51094757,
+        "payment_cents": 12181966794285,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 0.677325557
+      }
+    ],
+    "shared_load_v2": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.430365316
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.057641313
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 54094503,
+        "payment_cents": 12894343128134,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.760818848
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 69.662021624
+      },
+      {
+        "event": "validation",
+        "orders": 54094503,
+        "payment_cents": 12894343128134,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 0.793520379
+      }
+    ],
+    "tx_storage": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.364513511
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.107770365
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 57634020,
+        "payment_cents": 13736235775676,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.825526889
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 68.425447751
+      },
+      {
+        "event": "validation",
+        "orders": 57634020,
+        "payment_cents": 13736235775676,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 9.553309625
+      }
+    ],
+    "wal_catalog_overlap": [
+      {
+        "event": "maintenance",
+        "phase": "open",
+        "seconds": 0.332182326
+      },
+      {
+        "event": "maintenance",
+        "phase": "load-flush",
+        "seconds": 0.057334161
+      },
+      {
+        "checks": 10000,
+        "event": "validation",
+        "stage": "initial",
+        "status": "PASS"
+      },
+      {
+        "event": "validation",
+        "orders": 58933371,
+        "payment_cents": 14043164704596,
+        "stage": "updated",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "close",
+        "seconds": 0.684119701
+      },
+      {
+        "event": "maintenance",
+        "phase": "reopen",
+        "seconds": 64.96294204
+      },
+      {
+        "event": "validation",
+        "orders": 58933371,
+        "payment_cents": 14043164704596,
+        "stage": "reopened",
+        "status": "PASS"
+      },
+      {
+        "event": "maintenance",
+        "phase": "final-close",
+        "seconds": 0.662449204
+      }
+    ]
+  },
+  "metrics": {
+    "compact": {
+      "average_process_cores": 24.175514738251525,
+      "committed": 92372694,
+      "committed_latency_max_us": 200127.69,
+      "committed_latency_mean_us": 1867.3219093946745,
+      "committed_latency_p50_upper_us": 1441.791,
+      "committed_latency_p95_upper_us": 5111.807,
+      "committed_latency_p999_upper_us": 18350.079,
+      "committed_latency_p99_upper_us": 8912.895,
+      "committed_s": 51318.0089990684,
+      "device_read_bytes_per_commit": 31106.811617361698,
+      "device_read_ios_per_commit": 4.155839027818147,
+      "device_write_bytes_per_commit": 16358.713438937932,
+      "device_write_ios_per_commit": 0.2881456692134963,
+      "false_candidates_per_commit_warmup_and_measurement": 0.26902724761185776,
+      "load_entries_s": 1546606.9750164193,
+      "load_seconds": 646.292922602,
+      "mixed_end_physical_route_entries": 1874462803,
+      "mixed_end_routing_bits_per_entry_without_fences": 9.148095638150682,
+      "mixed_end_routing_bytes_without_fences": 2143470624,
+      "peak_rss_kib": 4997116,
+      "process_cpu_us_per_commit": 471.09221908220167,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.4977040280862923,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.939064955963468
+    },
+    "hand_managed": {
+      "average_process_cores": 21.4503774676202,
+      "committed": 112490929,
+      "committed_latency_max_us": 150441.412,
+      "committed_latency_mean_us": 1533.7483589551653,
+      "committed_latency_p50_upper_us": 1081.343,
+      "committed_latency_p95_upper_us": 4587.519,
+      "committed_latency_p999_upper_us": 18350.079,
+      "committed_latency_p99_upper_us": 8650.751,
+      "committed_s": 62494.75276373151,
+      "device_read_bytes_per_commit": 30595.84716061619,
+      "device_read_ios_per_commit": 4.061770184640661,
+      "device_write_bytes_per_commit": 16176.176615170683,
+      "device_write_ios_per_commit": 0.2721181011015832,
+      "false_candidates_per_commit_warmup_and_measurement": 0.008316276181754295,
+      "load_entries_s": 3574927.882296782,
+      "load_seconds": 279.603162612,
+      "mixed_end_physical_route_entries": 2080419099,
+      "mixed_end_routing_bits_per_entry_without_fences": 9.327555299471898,
+      "mixed_end_routing_bytes_without_fences": 2425653024,
+      "peak_rss_kib": 5436068,
+      "process_cpu_us_per_commit": 343.2348560320861,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.524763052053605,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.7354769489014142
+    },
+    "read_cache": {
+      "average_process_cores": 23.419058714493893,
+      "committed": 97188017,
+      "committed_latency_max_us": 227619.075,
+      "committed_latency_mean_us": 1774.9571798648078,
+      "committed_latency_p50_upper_us": 1343.487,
+      "committed_latency_p95_upper_us": 5111.807,
+      "committed_latency_p999_upper_us": 18350.079,
+      "committed_latency_p99_upper_us": 8650.751,
+      "committed_s": 53993.15485640207,
+      "device_read_bytes_per_commit": 31389.3364241666,
+      "device_read_ios_per_commit": 4.202788114698838,
+      "device_write_bytes_per_commit": 16409.460378103482,
+      "device_write_ios_per_commit": 0.285016208502751,
+      "false_candidates_per_commit_warmup_and_measurement": 0.2573113748142776,
+      "load_entries_s": 1503129.6129875507,
+      "load_seconds": 664.98666074,
+      "mixed_end_physical_route_entries": 1896734130,
+      "mixed_end_routing_bits_per_entry_without_fences": 8.96604092846687,
+      "mixed_end_routing_bytes_without_fences": 2125774480,
+      "peak_rss_kib": 5077840,
+      "process_cpu_us_per_commit": 433.7412543641549,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.5029778770511044,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.9379537301756489
+    },
+    "read_reuse": {
+      "average_process_cores": 23.48202330796737,
+      "committed": 98856335,
+      "committed_latency_max_us": 199373.562,
+      "committed_latency_mean_us": 1745.0823834210626,
+      "committed_latency_p50_upper_us": 1310.719,
+      "committed_latency_p95_upper_us": 4980.735,
+      "committed_latency_p999_upper_us": 18350.079,
+      "committed_latency_p99_upper_us": 8650.751,
+      "committed_s": 54919.972394645716,
+      "device_read_bytes_per_commit": 31099.643014419544,
+      "device_read_ios_per_commit": 4.20041152306682,
+      "device_write_bytes_per_commit": 16136.653555853532,
+      "device_write_ios_per_commit": 0.2812298197659585,
+      "false_candidates_per_commit_warmup_and_measurement": 0.26005694153886744,
+      "load_entries_s": 1528132.2512686362,
+      "load_seconds": 654.106436907,
+      "mixed_end_physical_route_entries": 1941925564,
+      "mixed_end_routing_bits_per_entry_without_fences": 9.219845907543755,
+      "mixed_end_routing_bytes_without_fences": 2238031808,
+      "peak_rss_kib": 5160044,
+      "process_cpu_us_per_commit": 427.56801003521065,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.5020293272503318,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.9386789407209359
+    },
+    "readable_memory": {
+      "average_process_cores": 23.976259011791782,
+      "committed": 92065615,
+      "committed_latency_max_us": 299975.378,
+      "committed_latency_mean_us": 1873.65419451186,
+      "committed_latency_p50_upper_us": 1409.023,
+      "committed_latency_p95_upper_us": 5242.879,
+      "committed_latency_p999_upper_us": 17825.791,
+      "committed_latency_p99_upper_us": 8650.751,
+      "committed_s": 51147.3199214865,
+      "device_read_bytes_per_commit": 31240.573480673662,
+      "device_read_ios_per_commit": 4.1529659306710185,
+      "device_write_bytes_per_commit": 16513.910142265537,
+      "device_write_ios_per_commit": 0.28634082645149783,
+      "false_candidates_per_commit_warmup_and_measurement": 0.25633358368923664,
+      "load_entries_s": 1901533.2918569986,
+      "load_seconds": 525.660605723,
+      "mixed_end_physical_route_entries": 1876431146,
+      "mixed_end_routing_bits_per_entry_without_fences": 9.11066980125686,
+      "mixed_end_routing_bytes_without_fences": 2136943072,
+      "peak_rss_kib": 4987148,
+      "process_cpu_us_per_commit": 468.768628514582,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.4968616797997742,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.927794284832473
+    },
+    "relational": {
+      "average_process_cores": 23.33055604414017,
+      "committed": 85835004,
+      "committed_latency_max_us": 140607.208,
+      "committed_latency_mean_us": 2009.5875991003159,
+      "committed_latency_p50_upper_us": 1474.559,
+      "committed_latency_p95_upper_us": 6029.311,
+      "committed_latency_p999_upper_us": 22544.383,
+      "committed_latency_p99_upper_us": 10747.903,
+      "committed_s": 47685.92095818168,
+      "device_read_bytes_per_commit": 37271.59344781629,
+      "device_read_ios_per_commit": 4.504936936833165,
+      "device_write_bytes_per_commit": 21578.036870981356,
+      "device_write_ios_per_commit": 0.3376323888601233,
+      "false_candidates_per_commit_warmup_and_measurement": 0.26236724708275927,
+      "load_entries_s": 1305870.4881032426,
+      "load_seconds": 765.436657851,
+      "mixed_end_physical_route_entries": 1785306857,
+      "mixed_end_routing_bits_per_entry_without_fences": 8.911947882581845,
+      "mixed_end_routing_bytes_without_fences": 1988820208,
+      "peak_rss_kib": 5395188,
+      "process_cpu_us_per_commit": 489.2545970665005,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.6426804022005266,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.9547259647489903
+    },
+    "relational_repeat": {
+      "average_process_cores": 23.250536847048217,
+      "committed": 85557869,
+      "committed_latency_max_us": 113153.862,
+      "committed_latency_mean_us": 2016.1217031962074,
+      "committed_latency_p50_upper_us": 1474.559,
+      "committed_latency_p95_upper_us": 6029.311,
+      "committed_latency_p999_upper_us": 23068.671,
+      "committed_latency_p99_upper_us": 10747.903,
+      "committed_s": 47531.94527311246,
+      "device_read_bytes_per_commit": 37323.27709045917,
+      "device_read_ios_per_commit": 4.506958735161581,
+      "device_write_bytes_per_commit": 21622.655784152466,
+      "device_write_ios_per_commit": 0.3373459755410006,
+      "false_candidates_per_commit_warmup_and_measurement": 0.2624743263120919,
+      "load_entries_s": 1341956.8718477134,
+      "load_seconds": 744.853402497,
+      "mixed_end_physical_route_entries": 1780481923,
+      "mixed_end_routing_bits_per_entry_without_fences": 8.895748983125172,
+      "mixed_end_routing_bytes_without_fences": 1979840032,
+      "peak_rss_kib": 5365512,
+      "process_cpu_us_per_commit": 489.15601314975885,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.643645426751665,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.9536042720917977
+    },
+    "shared_load_v2": {
+      "average_process_cores": 23.993167746972937,
+      "committed": 89507621,
+      "committed_latency_max_us": 132340.734,
+      "committed_latency_mean_us": 1927.143895831261,
+      "committed_latency_p50_upper_us": 1441.791,
+      "committed_latency_p95_upper_us": 5373.951,
+      "committed_latency_p999_upper_us": 17825.791,
+      "committed_latency_p99_upper_us": 8650.751,
+      "committed_s": 49726.28463651059,
+      "device_read_bytes_per_commit": 32083.661250786445,
+      "device_read_ios_per_commit": 4.23011720904096,
+      "device_write_bytes_per_commit": 17025.984292014204,
+      "device_write_ios_per_commit": 0.2928976558744327,
+      "false_candidates_per_commit_warmup_and_measurement": 0.2551711044611407,
+      "load_entries_s": 1801972.4159797726,
+      "load_seconds": 554.703908415,
+      "mixed_end_physical_route_entries": 1823834466,
+      "mixed_end_routing_bits_per_entry_without_fences": 8.856908565516713,
+      "mixed_end_routing_bytes_without_fences": 2019191888,
+      "peak_rss_kib": 4824220,
+      "process_cpu_us_per_commit": 482.50473411312146,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.5014296511301923,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.9278602377896983
+    },
+    "tx_storage": {
+      "average_process_cores": 23.274052694052806,
+      "committed": 95907286,
+      "committed_latency_max_us": 206944.32,
+      "committed_latency_mean_us": 1798.6642497403377,
+      "committed_latency_p50_upper_us": 1343.487,
+      "committed_latency_p95_upper_us": 5111.807,
+      "committed_latency_p999_upper_us": 17825.791,
+      "committed_latency_p99_upper_us": 8650.751,
+      "committed_s": 53281.61692842438,
+      "device_read_bytes_per_commit": 31067.404072945592,
+      "device_read_ios_per_commit": 4.165785764921242,
+      "device_write_bytes_per_commit": 16289.736931478817,
+      "device_write_ios_per_commit": 0.28207782884812627,
+      "false_candidates_per_commit_warmup_and_measurement": 0.25808966925880866,
+      "load_entries_s": 1961650.2102290029,
+      "load_seconds": 509.55116095,
+      "mixed_end_physical_route_entries": 1916494179,
+      "mixed_end_routing_bits_per_entry_without_fences": 9.220763638959115,
+      "mixed_end_routing_bytes_without_fences": 2208942480,
+      "peak_rss_kib": 5043520,
+      "process_cpu_us_per_commit": 436.8120570612168,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.4990967811146103,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.9288534350742625
+    },
+    "wal_catalog_overlap": {
+      "average_process_cores": 23.556936981559918,
+      "committed": 98363127,
+      "committed_latency_max_us": 171720.184,
+      "committed_latency_mean_us": 1753.3616777418026,
+      "committed_latency_p50_upper_us": 1310.719,
+      "committed_latency_p95_upper_us": 4980.735,
+      "committed_latency_p999_upper_us": 17301.503,
+      "committed_latency_p99_upper_us": 7995.391,
+      "committed_s": 54645.8827457644,
+      "device_read_bytes_per_commit": 31051.662177695594,
+      "device_read_ios_per_commit": 4.194612444977495,
+      "device_write_bytes_per_commit": 16207.15219200951,
+      "device_write_ios_per_commit": 0.2953725898704731,
+      "false_candidates_per_commit_warmup_and_measurement": 0.2596691986661364,
+      "load_entries_s": 1946245.41394337,
+      "load_seconds": 513.584327464,
+      "mixed_end_physical_route_entries": 1941639742,
+      "mixed_end_routing_bits_per_entry_without_fences": 9.239830584390665,
+      "mixed_end_routing_bytes_without_fences": 2242552784,
+      "peak_rss_kib": 5295844,
+      "process_cpu_us_per_commit": 431.0834741412575,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 1.499855613619723,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.9298985322649067
+    }
+  },
+  "native_lifecycle": {
+    "compact": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 4997116,
+      "returncode": 0,
+      "seconds": 3170.0010753958486,
+      "system_seconds": 7576.0941,
+      "user_seconds": 61011.130182
+    },
+    "read_cache": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 5077840,
+      "returncode": 0,
+      "seconds": 3184.001074539963,
+      "system_seconds": 7887.938026,
+      "user_seconds": 58591.821682
+    },
+    "read_reuse": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 5160044,
+      "returncode": 0,
+      "seconds": 3181.0010294821113,
+      "system_seconds": 8062.919795,
+      "user_seconds": 58739.898882
+    },
+    "readable_memory": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 4987148,
+      "returncode": 0,
+      "seconds": 3047.0011619902216,
+      "system_seconds": 7572.998713,
+      "user_seconds": 60591.741542
+    },
+    "relational": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 5395188,
+      "returncode": 0,
+      "seconds": 3280.0009264671244,
+      "system_seconds": 7829.505974,
+      "user_seconds": 58628.975247
+    },
+    "relational_repeat": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 5365512,
+      "returncode": 0,
+      "seconds": 3258.001101116184,
+      "system_seconds": 7983.125603,
+      "user_seconds": 58878.92263
+    },
+    "shared_load_v2": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 4824220,
+      "returncode": 0,
+      "seconds": 3069.0012094732374,
+      "system_seconds": 8123.415015,
+      "user_seconds": 60830.723656
+    },
+    "tx_storage": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 5043520,
+      "returncode": 0,
+      "seconds": 3042.001215583179,
+      "system_seconds": 7141.701503,
+      "user_seconds": 59100.608791
+    },
+    "wal_catalog_overlap": {
+      "collector": "wait4",
+      "peak_client_rss_kib": 5295844,
+      "returncode": 0,
+      "seconds": 3039.001131748315,
+      "system_seconds": 7236.971376,
+      "user_seconds": 59881.703876
+    }
+  },
+  "reused_analysis_module_sha256": "dcce7759162286bde5a9f7fc1c7c3ed75daeb7cea4fb7b6e1c7450e460bf7aa3",
+  "state": "PASS",
+  "wal_catalog_overlap_change_percent_against": {
+    "compact": {
+      "average_process_cores": -2.5586952889688264,
+      "committed": 6.485069061642834,
+      "committed_latency_max_us": -14.194690399914167,
+      "committed_latency_mean_us": -6.102870162853391,
+      "committed_latency_p50_upper_us": -9.090915396198195,
+      "committed_latency_p95_upper_us": -2.5641030657065134,
+      "committed_latency_p999_upper_us": -5.714286025689597,
+      "committed_latency_p99_upper_us": -10.294118802027851,
+      "committed_s": 6.484806818511624,
+      "device_read_bytes_per_commit": -0.17729055727242482,
+      "device_read_ios_per_commit": 0.9329865016380223,
+      "device_write_bytes_per_commit": -0.9264863492728481,
+      "device_write_ios_per_commit": 2.5080788743772953,
+      "false_candidates_per_commit_warmup_and_measurement": -3.478476261714125,
+      "load_entries_s": 25.839689422240465,
+      "load_seconds": -20.533815317628743,
+      "mixed_end_physical_route_entries": 3.583796855957133,
+      "mixed_end_routing_bits_per_entry_without_fences": 1.0027764232964254,
+      "mixed_end_routing_bytes_without_fences": 4.622510749183939,
+      "peak_rss_kib": 5.97800811508078,
+      "process_cpu_us_per_commit": -8.492762843523627,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 0.14365892680276993,
+      "single_get_device_ops_per_commit_warmup_and_measurement": -0.9761224333152296
+    },
+    "hand_managed": {
+      "average_process_cores": 9.820617455891467,
+      "committed": -12.559058873093665,
+      "committed_latency_max_us": 14.144225128650078,
+      "committed_latency_mean_us": 14.318732111716459,
+      "committed_latency_p50_upper_us": 21.21214082858076,
+      "committed_latency_p95_upper_us": 8.571430439852112,
+      "committed_latency_p999_upper_us": -5.714286025689597,
+      "committed_latency_p99_upper_us": -7.5757584514916765,
+      "committed_s": -12.559246450083016,
+      "device_read_bytes_per_commit": 1.4897937445123022,
+      "device_read_ios_per_commit": 3.2705508755559,
+      "device_write_bytes_per_commit": 0.19148886399877885,
+      "device_write_ios_per_commit": 8.54573388346882,
+      "false_candidates_per_commit_warmup_and_measurement": 3022.4215380898995,
+      "load_entries_s": -45.55847060352538,
+      "load_seconds": 83.68330410364177,
+      "mixed_end_physical_route_entries": -6.670740384315232,
+      "mixed_end_routing_bits_per_entry_without_fences": -0.9404898954198604,
+      "mixed_end_routing_bytes_without_fences": -7.548492640470905,
+      "peak_rss_kib": -2.5795115145726633,
+      "process_cpu_us_per_commit": 25.5943172918776,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": -1.6335284620345392,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 26.434762320410044
+    },
+    "read_cache": {
+      "average_process_cores": 0.5887438463984651,
+      "committed": 1.2091099667153493,
+      "committed_latency_max_us": -24.558087234121306,
+      "committed_latency_mean_us": -1.2166773580785772,
+      "committed_latency_p50_upper_us": -2.439026205687145,
+      "committed_latency_p95_upper_us": -2.5641030657065134,
+      "committed_latency_p999_upper_us": -5.714286025689597,
+      "committed_latency_p99_upper_us": -7.5757584514916765,
+      "committed_s": 1.2089085942436517,
+      "device_read_bytes_per_commit": -1.075761022494981,
+      "device_read_ios_per_commit": -0.19452966693108698,
+      "device_write_bytes_per_commit": -1.2328753135839254,
+      "device_write_ios_per_commit": 3.6336113732360342,
+      "false_candidates_per_commit_warmup_and_measurement": 0.916330983642144,
+      "load_entries_s": 29.479547014917973,
+      "load_seconds": -22.76772486045342,
+      "mixed_end_physical_route_entries": 2.367522748167139,
+      "mixed_end_routing_bits_per_entry_without_fences": 3.053629334375696,
+      "mixed_end_routing_bytes_without_fences": 5.493447451678879,
+      "peak_rss_kib": 4.2932427961495545,
+      "process_cpu_us_per_commit": -0.6127570749048461,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": -0.20773848231934178,
+      "single_get_device_ops_per_commit_warmup_and_measurement": -0.8588054667935108
+    },
+    "read_reuse": {
+      "average_process_cores": 0.3190256333964525,
+      "committed": -0.4989139036967183,
+      "committed_latency_max_us": -13.870132891541553,
+      "committed_latency_mean_us": 0.4744357286163847,
+      "committed_latency_p50_upper_us": 0.0,
+      "committed_latency_p95_upper_us": 0.0,
+      "committed_latency_p999_upper_us": -5.714286025689597,
+      "committed_latency_p99_upper_us": -7.5757584514916765,
+      "committed_s": -0.49907098807653316,
+      "device_read_bytes_per_commit": -0.15428098869720852,
+      "device_read_ios_per_commit": -0.1380597605134426,
+      "device_write_bytes_per_commit": 0.43688510701405114,
+      "device_write_ios_per_commit": 5.028901315047007,
+      "false_candidates_per_commit_warmup_and_measurement": -0.14909922051554725,
+      "load_entries_s": 27.361058725618914,
+      "load_seconds": -21.483064760449565,
+      "mixed_end_physical_route_entries": -0.014718483823406014,
+      "mixed_end_routing_bits_per_entry_without_fences": 0.21675716760687358,
+      "mixed_end_routing_bytes_without_fences": 0.20200678041479847,
+      "peak_rss_kib": 2.631760504367797,
+      "process_cpu_us_per_commit": 0.8221999830523741,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": -0.1447184546381708,
+      "single_get_device_ops_per_commit_warmup_and_measurement": -0.9354006013265415
+    },
+    "readable_memory": {
+      "average_process_cores": -1.7489051566620062,
+      "committed": 6.84024323304635,
+      "committed_latency_max_us": -42.7552403984303,
+      "committed_latency_mean_us": -6.420209082466089,
+      "committed_latency_p50_upper_us": -6.976749137522942,
+      "committed_latency_p95_upper_us": -5.000000953674499,
+      "committed_latency_p999_upper_us": -2.9411766355838087,
+      "committed_latency_p99_upper_us": -7.5757584514916765,
+      "committed_s": 6.840168418693993,
+      "device_read_bytes_per_commit": -0.6046985760198464,
+      "device_read_ios_per_commit": 1.0028137721743269,
+      "device_write_bytes_per_commit": -1.857573086042863,
+      "device_write_ios_per_commit": 3.1542003740445024,
+      "false_candidates_per_commit_warmup_and_measurement": 1.3012789541239522,
+      "load_entries_s": 2.3513720363373958,
+      "load_seconds": -2.2973527267446947,
+      "mixed_end_physical_route_entries": 3.475139289763196,
+      "mixed_end_routing_bits_per_entry_without_fences": 1.4176870191913604,
+      "mixed_end_routing_bytes_without_fences": 4.942092907564355,
+      "peak_rss_kib": 6.1898303399057,
+      "process_cpu_us_per_commit": -8.039180115943322,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 0.2000140601066791,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.2268010772251916
+    },
+    "relational": {
+      "average_process_cores": 0.9703195114229013,
+      "committed": 14.595587366664532,
+      "committed_latency_max_us": 22.127582534744583,
+      "committed_latency_mean_us": -12.750174288158656,
+      "committed_latency_p50_upper_us": -11.111118646320694,
+      "committed_latency_p95_upper_us": -17.391307232285747,
+      "committed_latency_p999_upper_us": -23.255814985045276,
+      "committed_latency_p99_upper_us": -25.609758480328683,
+      "committed_s": 14.595422816068249,
+      "device_read_bytes_per_commit": -16.688128128541592,
+      "device_read_ios_per_commit": -6.888542419282306,
+      "device_write_bytes_per_commit": -24.89051581052184,
+      "device_write_ios_per_commit": -12.516512154631554,
+      "false_candidates_per_commit_warmup_and_measurement": -1.0283480299550507,
+      "load_entries_s": 49.03816509172074,
+      "load_seconds": -32.903092346542095,
+      "mixed_end_physical_route_entries": 8.756639475563265,
+      "mixed_end_routing_bits_per_entry_without_fences": 3.679136212742651,
+      "mixed_end_routing_bytes_without_fences": 12.757944382270669,
+      "peak_rss_kib": -1.8413445462882816,
+      "process_cpu_us_per_commit": -11.889744781965994,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": -8.694618161236733,
+      "single_get_device_ops_per_commit_warmup_and_measurement": -2.6004773516986157
+    },
+    "relational_repeat": {
+      "average_process_cores": 1.3178196121979013,
+      "committed": 14.966779969706812,
+      "committed_latency_max_us": 51.75812912156725,
+      "committed_latency_mean_us": -13.032944640090172,
+      "committed_latency_p50_upper_us": -11.111118646320694,
+      "committed_latency_p95_upper_us": -17.391307232285747,
+      "committed_latency_p999_upper_us": -25.000001083720857,
+      "committed_latency_p99_upper_us": -25.609758480328683,
+      "committed_s": 14.96664492011881,
+      "device_read_bytes_per_commit": -16.80349476698756,
+      "device_read_ios_per_commit": -6.930311736543738,
+      "device_write_bytes_per_commit": -25.045506186673204,
+      "device_write_ios_per_commit": -12.442236965541065,
+      "false_candidates_per_commit_warmup_and_measurement": -1.0687245817025404,
+      "load_entries_s": 45.030399618105754,
+      "load_seconds": -31.048938523702518,
+      "mixed_end_physical_route_entries": 9.05135946162594,
+      "mixed_end_routing_bits_per_entry_without_fences": 3.8679328960181003,
+      "mixed_end_routing_bytes_without_fences": 13.269392867797114,
+      "peak_rss_kib": -1.2984408570887562,
+      "process_cpu_us_per_commit": -11.871987146710595,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": -8.748225790772501,
+      "single_get_device_ops_per_commit_warmup_and_measurement": -2.48590956654281
+    },
+    "shared_load_v2": {
+      "average_process_cores": -1.818145773886215,
+      "committed": 9.893577665302944,
+      "committed_latency_max_us": 29.75610668745423,
+      "committed_latency_mean_us": -9.017604677335134,
+      "committed_latency_p50_upper_us": -9.090915396198195,
+      "committed_latency_p95_upper_us": -7.3170745323133835,
+      "committed_latency_p999_upper_us": -2.9411766355838087,
+      "committed_latency_p99_upper_us": -7.5757584514916765,
+      "committed_s": 9.893355486369249,
+      "device_read_bytes_per_commit": -3.216587611445232,
+      "device_read_ios_per_commit": -0.8393328673631295,
+      "device_write_bytes_per_commit": -4.809308442676974,
+      "device_write_ios_per_commit": 0.8449825208233896,
+      "false_candidates_per_commit_warmup_and_measurement": 1.7627756929980753,
+      "load_entries_s": 8.006393254646627,
+      "load_seconds": -7.4128882683546005,
+      "mixed_end_physical_route_entries": 6.459208782163683,
+      "mixed_end_routing_bits_per_entry_without_fences": 4.323427480834696,
+      "mixed_end_routing_bytes_without_fences": 11.061895470530935,
+      "peak_rss_kib": 9.776171070141903,
+      "process_cpu_us_per_commit": -10.657151388655272,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": -0.10483591484186094,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.21967688582753553
+    },
+    "tx_storage": {
+      "average_process_cores": 1.2154492009867957,
+      "committed": 2.5606407004364673,
+      "committed_latency_max_us": -17.021069242200028,
+      "committed_latency_mean_us": -2.5186786252673454,
+      "committed_latency_p50_upper_us": -2.439026205687145,
+      "committed_latency_p95_upper_us": -2.5641030657065134,
+      "committed_latency_p999_upper_us": -2.9411766355838087,
+      "committed_latency_p99_upper_us": -7.5757584514916765,
+      "committed_s": 2.560481261619185,
+      "device_read_bytes_per_commit": -0.05067013392247022,
+      "device_read_ios_per_commit": 0.6919866186829049,
+      "device_write_bytes_per_commit": -0.5069740525380673,
+      "device_write_ios_per_commit": 4.7131534855597845,
+      "false_candidates_per_commit_warmup_and_measurement": 0.6120079939130774,
+      "load_entries_s": -0.7852978173837788,
+      "load_seconds": 0.7915135560638609,
+      "mixed_end_physical_route_entries": 1.3120604943929859,
+      "mixed_end_routing_bits_per_entry_without_fences": 0.20678271538150383,
+      "mixed_end_routing_bytes_without_fences": 1.5215563240922325,
+      "peak_rss_kib": 5.00293445847344,
+      "process_cpu_us_per_commit": -1.3114525634892127,
+      "scan_and_multiget_device_ops_per_commit_warmup_and_measurement": 0.05061931388770091,
+      "single_get_device_ops_per_commit_warmup_and_measurement": 0.1125147575689045
+    }
+  }
+}

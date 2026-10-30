@@ -170,7 +170,7 @@ public:
     // blocks are in flight the stage fills to a full block within microseconds
     // and rides the next submission, so the drainer never issues device I/O
     // behind a loaded pipeline.
-    std::error_code PublishForBarrier(uint64_t* mark);
+    std::error_code PublishForBarrier(uint64_t* mark, uint64_t* append_end = nullptr);
     int DuplicateFileDescriptorNoDrain() const;
     WalWritePipeline* Pipeline() const { return write_pipeline_.get(); }
 

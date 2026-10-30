@@ -248,12 +248,17 @@ public:
     // unit_count, name_bytes, allocation...}...]. Empty name is a tombstone.
     // A dense/prefix allocation uses 8 bytes (physical id + valid-page count).
     // Sparse allocations carry an additional 32-byte validity bitmap.
-    void EncodeNode(std::vector<char>& out, const Inode& node) {
-        Put64(out, node.id); Put64(out, node.revision); Put64(out, node.size);
+    void EncodeNode(std::vector<char>& out, const Inode& node, uint64_t append_end = 0) {
+        Put64(out, node.id); Put64(out, node.revision); Put64(out, std::max(node.size, append_end));
         Put64(out, node.directory); Put64(out, node.name.size());
         Put64(out, node.name.empty() ? 0 : node.units.size());
         out.insert(out.end(), node.name.begin(), node.name.end());
-        if (!node.name.empty()) for (const auto& unit : node.units) {
+        uint64_t offset = 0;
+        if (!node.name.empty()) for (const auto& original : node.units) {
+            auto unit = original;
+            if (offset < append_end)
+                unit.Set(0, std::min<uint64_t>(kUnit, append_end - offset) / kPage, true);
+            offset += kUnit;
             const unsigned prefix = unit.RunEnd(0, true);
             const bool dense = unit.RunEnd(prefix, false) == 256;
             Put64(out, unit.physical | (uint64_t(dense ? prefix : UINT32_MAX) << 32));
@@ -402,7 +407,20 @@ public:
             } else ++it;
         }
     }
-    void Sync(bool force_checkpoint = false) {
+    // Caller pins the mapping with data_mutex or the catalog mutex. A clean
+    // complete prefix is already represented by the durable catalog: do not
+    // force another metadata record when another sync won the race.
+    static bool HasPrefix(const Inode& node, uint64_t end) {
+        if (node.size < end) return false;
+        for (uint64_t at = 0; at < end; at += kUnit) {
+            const auto pages = std::min<uint64_t>(kUnit, end - at) / kPage;
+            if (node.units.at(at / kUnit).RunEnd(0, true) < pages) return false;
+        }
+        return true;
+    }
+    void Sync(bool force_checkpoint = false, Inode* append_node = nullptr,
+              uint64_t append_end = 0, int (*complete)(void*) noexcept = nullptr,
+              void* context = nullptr) {
         std::lock_guard<std::mutex> commit(commit_mutex);
         std::vector<char> payload;
         std::vector<std::pair<std::shared_ptr<Inode>, uint64_t>> captured;
@@ -411,11 +429,18 @@ public:
             std::lock_guard<std::mutex> lock(mutex);
             auto capture = [&](bool all) {
                 payload.clear(); captured.clear();
-                Put64(payload, all ? nodes.size() : dirty.size());
+                const bool extra = append_node && !dirty.count(append_node->id) &&
+                                   !HasPrefix(*append_node, append_end);
+                Put64(payload, all ? nodes.size() : dirty.size() + extra);
+                const auto add = [&](const std::shared_ptr<Inode>& n) {
+                    EncodeNode(payload, *n, n.get() == append_node ? append_end : 0);
+                    captured.emplace_back(n, n->revision);
+                };
                 if (all) {
-                    for (const auto& item : nodes) { EncodeNode(payload, *item.second); captured.emplace_back(item.second, item.second->revision); }
+                    for (const auto& item : nodes) add(item.second);
                 } else {
-                    for (auto id : dirty) { auto n = nodes.at(id); EncodeNode(payload, *n); captured.emplace_back(n, n->revision); }
+                    for (auto id : dirty) add(nodes.at(id));
+                    if (extra) add(nodes.at(append_node->id));
                 }
             };
             capture(full);
@@ -424,9 +449,15 @@ public:
         }
         // Data precedes catalog publication. No catalog/allocator/data-file
         // mutex is held across either barrier or the catalog write.
-        Durable(fd.fd);
-        if (captured.empty() && !full) return;
-        CrashPoint("after-data-sync");
+        if (!append_node) Durable(fd.fd);
+        if (captured.empty() && !full) {
+            if (append_node) {
+                if (const int error = complete(context)) Fail(error, "pool append completion");
+                Durable(fd.fd);
+            }
+            return;
+        }
+        if (!append_node) CrashPoint("after-data-sync");
         const uint64_t next_epoch = full ? epoch + 1 : epoch;
         const uint64_t next_bank = full ? 1 - active_bank : active_bank;
         const uint64_t next_position = full ? 0 : position;
@@ -438,6 +469,19 @@ public:
         const uint64_t base = kPage + next_bank * bank_bytes + next_position;
         ExactIO(fd.fd, body.data, body.size, base + kPage, true);
         CrashPoint("after-catalog-body");
+        if (append_node) {
+            // The private body can overlap aligned data writes. No publishing
+            // header is issued until every promised byte is actually present.
+            // Neither inode mapping nor allocator locks span this wait or I/O.
+            if (const int error = complete(context)) Fail(error, "pool append completion");
+            {
+                std::shared_lock<std::shared_mutex> lock(append_node->data_mutex);
+                if (!HasPrefix(*append_node, append_end))
+                    Fail(EIO, "incomplete pool append prefix");
+            }
+            Durable(fd.fd); // both completed data and the private body
+            CrashPoint("after-data-sync");
+        }
         std::vector<char> fields;
         Put64(fields, kFrameMagic); Put64(fields, next_epoch); Put64(fields, next_sequence);
         Put64(fields, payload.size()); Put64(fields, full); Put64(fields, Checksum(payload.data(), payload.size()));
@@ -989,6 +1033,44 @@ off_t lseek(int fd, off_t offset, int whence) {
 int fsync(int fd) {
     if (!IsPoolFd(fd)) return ::fsync(fd);
     return Posix([&]() { Lookup(fd)->description->volume->Sync(); return 0; });
+}
+int fsync_after_append(int fd, uint64_t end, int (*complete)(void*) noexcept,
+                       void* context) {
+    if (!complete) { errno = EINVAL; return -1; }
+    struct Completion {
+        int (*function)(void*) noexcept;
+        void* context;
+        bool called = false;
+        int error = 0;
+        int Wait() noexcept {
+            if (!called) { called = true; error = function(context); }
+            return error;
+        }
+        ~Completion() { Wait(); }
+    } completion{complete, context};
+    const int result = Posix([&]() -> int {
+        if (!IsPoolFd(fd)) {
+            if (const int error = completion.Wait()) Fail(error, "append completion");
+            return ::fsync(fd);
+        }
+        if (!end || end > INT64_MAX || end % kPage) Fail(EINVAL, "pool append boundary");
+        auto& d = *Lookup(fd)->description;
+        if (d.node->directory || (d.flags & O_ACCMODE) == O_RDONLY)
+            Fail(EBADF, "pool append descriptor");
+        // Aligned writers share this gate; truncate/partial RMW cannot invalidate
+        // the promised prefix. Reserve BEFORE commit_mutex: required data jobs
+        // must not depend on a space-reclamation Sync behind our own commit.
+        std::shared_lock<std::shared_mutex> writer(d.node->write_mutex);
+        EnsureUnits(d, Round(end, kUnit) / kUnit);
+        d.volume->Sync(false, d.node.get(), end, +[](void* p) noexcept {
+            return static_cast<Completion*>(p)->Wait();
+        }, &completion);
+        return 0;
+    });
+    const int error = errno;
+    completion.Wait(); // settle even when preparation failed before the callback
+    errno = error;
+    return result;
 }
 int fdatasync(int fd) {
     if (!IsPoolFd(fd)) return ::fdatasync(fd);

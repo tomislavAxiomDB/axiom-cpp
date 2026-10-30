@@ -1,0 +1,63 @@
+{
+  "load": {
+    "caller_calls": [
+      61259600,
+      61554936,
+      60501888,
+      63556400,
+      63018624,
+      63761024,
+      62533976,
+      63236240,
+      62433752,
+      63167336,
+      63577790,
+      63072680,
+      61428264,
+      61368408,
+      63570552,
+      61519672
+    ],
+    "caller_seconds": [
+      513.584169606,
+      513.584327464,
+      513.582914061,
+      513.583072165,
+      513.583540838,
+      513.583649049,
+      513.583141824,
+      513.583592062,
+      513.584003527,
+      513.583200317,
+      513.582864482,
+      513.583774164,
+      513.582608254,
+      513.583423281,
+      513.583513353,
+      513.583940873
+    ],
+    "callers": 16,
+    "encoded_transaction_envelope_bytes": 65536,
+    "entries_s": 1946245.41394337,
+    "event": "phase",
+    "load_scheduling": "shared-chunks-v2",
+    "phase": "load",
+    "records": 999561142,
+    "seconds": 513.584327464
+  },
+  "elapsed_change_percent_vs_tx_storage": 0.7915135560638609,
+  "finish_spread_s": 0.0017192100000329447,
+  "validation": {
+    "checks": 10000,
+    "event": "validation",
+    "stage": "initial",
+    "status": "PASS"
+  },
+  "mixed_begin": {
+    "begin_monotonic_ns": 3754432283600799,
+    "callers": 96,
+    "event": "mixed-begin",
+    "measurement_end_monotonic_ns": 3756832283600799,
+    "warmup_end_monotonic_ns": 3755032283600799
+  }
+}

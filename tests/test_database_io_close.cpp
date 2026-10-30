@@ -3,8 +3,7 @@
 #include "compaction_executor.h"
 #include "compaction_route_pipeline.h"
 #include "column_family_registry.h"
-#include "record_format.h"
-#include "varint.h"
+#include "wal_frame.h"
 
 #include <atomic>
 #include <chrono>
@@ -188,35 +187,33 @@ WalImage ReadWals(const std::filesystem::path& directory) {
     }
     return image;
 }
-std::map<std::string, std::string> WalRecords(const WalImage& image) {
+std::map<std::string, std::string> WalRecords(const std::filesystem::path& directory,
+                                           const WalImage& image, size_t maximum_payload) {
     std::map<std::string, std::string> records;
-    const auto prefix = axiom::ColumnFamilyRegistry::Prefix(0);
-    for (const auto& [path, bytes] : image) {
-        (void)path;
-        if (bytes.empty()) continue;
-        Require(bytes.size() >= 24, "closed WAL lacks header/footer");
-        const size_t end = bytes.size() - 16;
-        size_t position = 8;
-        auto field = [&] {
-            const auto [length, used] = axiom::DecodeVarint(bytes.data() + position, end - position);
-            Require(used != 0 && used <= end - position && length <= end - position - used,
-                    "retained WAL has a truncated field");
-            position += used;
-            std::string value(reinterpret_cast<const char*>(bytes.data() + position), length);
-            position += length;
-            return value;
-        };
-        while (position < end) {
-            Require(end - position >= 8, "retained WAL lost a sequence");
-            uint64_t packed = 0;
-            for (size_t i = 0; i < 8; ++i) packed |= uint64_t{bytes[position++]} << (8 * i);
-            Require(axiom::RecordKind(packed) == axiom::RecordType::kPut, "unexpected fixture WAL kind");
-            auto key = field();
-            auto value = field();
-            Require(key.compare(0, prefix.size(), prefix) == 0, "WAL lost family prefix");
-            records[key.substr(prefix.size())] = std::move(value);
+    class Collect final : public axiom::WriteBatch::Handler {
+    public:
+        explicit Collect(std::map<std::string, std::string>& output) : output_(output) {}
+        axiom::Status Record(axiom::WriteBatch::Type type, uint32_t family,
+                             axiom::Slice key, axiom::Slice value) override {
+            Require(type == axiom::WriteBatch::Type::kPut && family == 0,
+                    "unexpected fixture WAL operation");
+            const auto prefix = axiom::ColumnFamilyRegistry::Prefix(0);
+            const auto encoded = key.ToString();
+            Require(encoded.compare(0, prefix.size(), prefix) == 0, "WAL lost family prefix");
+            output_[encoded.substr(prefix.size())] = value.ToString();
+            return {};
         }
+    private:
+        std::map<std::string, std::string>& output_;
+    } collect(records);
+    for (const auto& [path, bytes] : image) {
+        if (bytes.empty()) continue;
+        const auto result = axiom::wal_frame::Read((directory / path).string(), maximum_payload,
+            [&](uint64_t, const axiom::WriteBatch& batch) { Ok(batch.Iterate(collect)); });
+        Require(!result.incomplete_tail && result.valid_bytes == bytes.size(),
+                "closed WAL has an incomplete frame");
     }
+    Require(ReadWals(directory) == image, "WAL inspection changed retained bytes");
     return records;
 }
 
@@ -293,7 +290,7 @@ void CheckFlushFailure(const std::filesystem::path& root) {
     failing.reset();
     fault.enabled.store(false, std::memory_order_release);
     const auto before = ReadWals(root / "failing");
-    const auto records = WalRecords(before);
+    const auto records = WalRecords(root / "failing", before, options.memory_budget_bytes);
     size_t unpublished = 0;
     for (const auto& [key, expected] : accepted) {
         if (key.compare(0, 8, "pending/") != 0) continue;
@@ -303,24 +300,27 @@ void CheckFlushFailure(const std::filesystem::path& root) {
         ++unpublished;
     }
     Require(unpublished != 0, "fixture never accepted an unpublished write");
-    // Entry replay belongs to deferred M0-M2, and does not exist today.
-    // Until it does, reopening a retained log must refuse before any recovery
-    // cleanup can silently drop its accepted writes. WAL-off cannot bypass it.
+    // Each open starts from an independent copy of the failed-close image.
+    // WAL-off affects future writes, not recovery of already accepted records.
     for (bool disable_wal : {false, true}) {
         auto reopen_options = options;
         reopen_options.disable_wal = disable_wal;
-        std::unique_ptr<axiom::DB> reopened;
-        const auto status = axiom::DB::Open(reopen_options, (root / "failing").string(), &reopened);
-        Require(status.IsNotSupported() && status.message().find("WAL record replay") != std::string::npos &&
-                    !reopened, "reopen silently ignored retained WAL records");
-        Require(ReadWals(root / "failing") == before, "refused reopen changed retained WAL bytes");
+        const auto recovered = root / (disable_wal ? "recovery-nowal" : "recovery-wal");
+        std::filesystem::copy(root / "failing", recovered, std::filesystem::copy_options::recursive);
+        for (unsigned open = 0; open != 2; ++open) {
+            std::unique_ptr<axiom::DB> reopened;
+            Ok(axiom::DB::Open(reopen_options, recovered.string(), &reopened));
+            CheckAll(*reopened, accepted);
+            Ok(reopened->Close());
+        }
+        Require(ReadWals(root / "failing") == before, "recovery changed the original WAL image");
     }
     std::unique_ptr<axiom::DB> reopened;
     Ok(axiom::DB::Open(options, (root / "independent").string(), &reopened));
     CheckAll(*reopened, {{"independent", "after-close"}});
     Ok(reopened->Close());
     std::cout << "terminal flush error: " << unpublished
-              << " accepted unpublished records retained, safe reopen refusal, close=" << seconds << "s PASS\n";
+              << " accepted unpublished records retained and recovered, close=" << seconds << "s PASS\n";
 }
 
 void CheckForegroundFlush(const std::filesystem::path& root) {

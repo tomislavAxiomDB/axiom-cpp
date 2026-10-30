@@ -1,0 +1,71 @@
+{
+  "utc": "2026-10-28T06:36:50.714003+00:00",
+  "user_request": "do it: InnoDB comparison in same MariaDB version and workload with explicit budgets/native parallelism",
+  "scope": "Qualify shared SQL adapter, full 999561142-entry load, 600s warmup/1800s measurement, final state validation and actual server restart, RUM report. No Axiom optimization or competitor reruns ahead of it.",
+  "controls": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/comparison.json",
+  "scratch": "/mnt/nvme1/axiom-innodb-relational.20261028",
+  "state": "COMPARISON_COMPLETE",
+  "no_stop_request": true,
+  "no_commit_push": true,
+  "packet": "/mnt/ebs-archive/axiom-innodb-relational.20261028",
+  "next_action": "Requested InnoDB comparison complete. No successor run is queued. Broader saturation, memory-frontier, repetitions, relational acceptance and production qualification remain open.",
+  "active_run": null,
+  "objective_complete": true,
+  "profile": "/mnt/ebs-archive/axiom-innodb-relational.20261028/innodb-profile.json",
+  "seal": "/mnt/ebs-archive/axiom-innodb-relational.20261028/seal.json",
+  "qualification": "release and ASan/UBSan parity/concurrency/rollback/unique/restart PASS; MyRocks regression PASS; nine Python tests and five native preflight cases PASS",
+  "retired_scratch": "/mnt/ebs-archive/axiom-innodb-relational.20261028/retire-reviewed-postgresql6.json",
+  "load": {
+    "callers": 16,
+    "entries_s": 979797.4264985364,
+    "event": "phase",
+    "load_method": "native INSERT SELECT, disjoint bounded transactions, automatic indexes, synchronous WAL",
+    "phase": "load",
+    "records": 999561142,
+    "seconds": 1020.171226181
+  },
+  "mixed_boundaries": {
+    "begin_monotonic_ns": 3581543203169658,
+    "callers": 96,
+    "event": "mixed-begin",
+    "measurement_end_monotonic_ns": 3583943203169658,
+    "warmup_end_monotonic_ns": 3582143203169658
+  },
+  "warmup_commits": 5504452,
+  "broader_evaluation_complete": false,
+  "completed_utc": "2026-10-28T07:52:36.442461+00:00",
+  "last_completed_run": {
+    "state": "PASS",
+    "engine": "innodb",
+    "unit": "axiom-ycsb-eval-relational-rum-innodb-20261028.service",
+    "started_utc": "2026-10-28T06:48:31Z",
+    "controller_pid": 88983,
+    "controller_start_ticks": 358051268,
+    "native_pid": 141707,
+    "native_start_ticks": 358399768,
+    "command": [
+      "/mnt/ebs-archive/axiom-innodb-relational.20261028/bin/order_comparison",
+      "/mnt/ebs-archive/axiom-innodb-relational.20261028/representative-innodb/plan.json",
+      "innodb",
+      "--verify",
+      "/mnt/ebs-archive/axiom-innodb-relational.20261028/representative-innodb/totals.json"
+    ],
+    "phase": "server-restart",
+    "finished_utc": "2026-10-28T07:47:03Z"
+  },
+  "result": {
+    "commits_s": 10050.687402861966,
+    "committed": 18091441,
+    "mean_group_memory_gib": 1.5410645866394044,
+    "lifecycle_peak_group_gib": 2.1268157958984375,
+    "whole_lifecycle": "PASS",
+    "oom": 0
+  },
+  "comparison": "/mnt/ebs-archive/axiom-innodb-relational.20261028/comparison.json",
+  "report": "/home/ubuntu/axiom-relational-layer/docs/relational_innodb_comparison.md",
+  "limits": [
+    "Single InnoDB resource point; no saturation or universal dominance claim.",
+    "InnoDB uses less observed memory and wins StockLevel p99; Axiom leads aggregate throughput.",
+    "Buffer-pool wait counters support a future causal investigation, not a proven bottleneck or automatic configuration change."
+  ]
+}

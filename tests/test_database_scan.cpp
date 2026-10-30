@@ -2,6 +2,7 @@
 // restart, checked against an exact in-memory model. Deliberately tiny so the
 // disk path is exercised (several flushes and merges) in well under a second.
 #include "database.h"
+#include "record_page.h"
 
 #include <algorithm>
 #include <array>
@@ -71,7 +72,7 @@ struct ScanCoverageTestPeer {
                         uint16_t output, const BucketMetadataRanges& ranges,
                         bool enabled, bool bottom = false) {
         std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         BucketMetadata snapshot = *db.bucket_metadata_.at(output);
         snapshot.published_key_ranges = ranges;
         db.PublishBucketMetadataLocked(output, std::move(snapshot));
@@ -113,7 +114,7 @@ struct ScanCoverageTestPeer {
             max_seq = std::max(max_seq, seq->second);
         }
         std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         BucketMetadata snapshot = *db.bucket_metadata_.at(output);
         snapshot.published_key_ranges = ranges;
         snapshot.pending_compaction_max_seq = max_seq;
@@ -137,7 +138,7 @@ struct ScanCoverageTestPeer {
     static bool CheckMovedBottomSeal(Database& db, uint16_t output,
                                     const BucketMetadataRanges& ranges) {
         std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         BucketMetadata snapshot = *db.bucket_metadata_.at(output);
         snapshot.published_key_ranges = ranges;
         auto prior_transition = std::move(db.bottom_transition_);
@@ -166,7 +167,7 @@ struct ScanCoverageTestPeer {
     }
 
     static void SetScanRedirect(Database& db, uint16_t source, uint16_t output) {
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         db.bucket_scan_range_redirects_[source] = output;
     }
 
@@ -180,7 +181,7 @@ struct ScanCoverageTestPeer {
                            bool continuation) {
         const auto seq = db.bucket_id_allocator_->GetRunSeqRange(source);
         if (!seq) return false;
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         BucketMetadata snapshot = *db.bucket_metadata_.at(output);
         if (continuation) {
             // Real unaligned 9000-byte values put key 0 on pages 0..2 and
@@ -255,7 +256,7 @@ struct ScanCoverageTestPeer {
 
     static std::shared_ptr<const BucketMetadata> HideOutput(Database& db, uint16_t output) {
         std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         auto snapshot = db.bucket_metadata_.at(output);
         db.RetireBucketMetadataLocked(output);
         return snapshot;
@@ -263,14 +264,14 @@ struct ScanCoverageTestPeer {
 
     static void RestoreOutput(Database& db, const BucketMetadata& snapshot) {
         std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         db.PublishBucketMetadataLocked(static_cast<uint16_t>(snapshot.bucket_number), snapshot);
     }
 
     static void SetRedirect(Database& db, uint16_t source, uint16_t output,
                             const BucketMetadataRanges& ranges) {
         std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         db.bucket_route_range_redirects_[source] =
             Database::BucketRangeRedirect{output, ranges};
     }
@@ -284,7 +285,9 @@ struct ScanCoverageTestPeer {
             if (enable) db.pending_merge_outputs_[output] = {source};
             else db.pending_merge_outputs_.erase(output);
         }
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
+        if (enable) db.read_pending_merge_.insert(output);
+        else db.read_pending_merge_.erase(output);
         BucketMetadata snapshot = *db.bucket_metadata_.at(output);
         snapshot.pending_compaction_max_seq = enable
             ? std::optional<uint64_t>(range->second) : std::nullopt;
@@ -439,6 +442,65 @@ bool CheckCachedScanDescriptor() {
     const bool passed = axiom::ScanCoverageTestPeer::CachedPageAvoidsDescriptorWait(db);
     db.Shutdown();
     return passed;
+}
+
+bool CheckCompactedDeletionCoverage() {
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("axiom-scan-deleted-coverage-" + std::to_string(::getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } cleanup{dir};
+    axiom::Database db(Config(dir.string(), true));
+    Model model;
+    for (uint64_t key = 0; key < 32; ++key)
+        if (!Put(db, model, key, 1, 120)) return false;
+    db.ForceFlush();
+    const auto sources = axiom::ScanCoverageTestPeer::Buckets(db);
+    if (sources.size() != 1) return false;
+    // Two durable merged intervals, including deletions whose tombstones
+    // were collected. The gap and suffix still belong to the source run.
+    for (uint64_t key = 0; key < 28; ++key) {
+        if ((key >= 16 && key < 24) || key == 8 || key == 24) continue;
+        if (!Put(db, model, key, 2, 120)) return false;
+    }
+    model.erase(EncodeKey(8)); model.erase(EncodeKey(24));
+    db.ForceFlush();
+    auto all = axiom::ScanCoverageTestPeer::Buckets(db);
+    std::vector<uint16_t> added;
+    std::set_difference(all.begin(), all.end(), sources.begin(), sources.end(), std::back_inserter(added));
+    if (added.size() != 1) return false;
+    axiom::BucketMetadataRanges ranges{{EncodeKey(0), EncodeKey(15)}, {EncodeKey(24), EncodeKey(27)}};
+    for (int publication = 0; publication < 3; ++publication) {
+        if (publication == 2)
+            axiom::ScanCoverageTestPeer::PublishSeal(db, sources, added[0], ranges, true);
+        else axiom::ScanCoverageTestPeer::Publish(db, sources, added[0], ranges, true, publication == 1);
+        for (uint64_t start : {0, 8, 15, 16, 23, 24, 27, 28})
+            if (!CheckScan(db, model, EncodeKey(start), 40, "compacted deletion coverage")) return false;
+        // An unbounded start cannot use the initial covered-source deferral.
+        if (!CheckScan(db, model, {}, 40, "unbounded compacted deletion coverage")) return false;
+        for (bool reverse : {false, true}) {
+            auto cursor = db.NewIterator();
+            if (reverse) cursor->SeekToLast(); else cursor->SeekToFirst();
+            std::vector<std::pair<Key, std::vector<uint8_t>>> expected(model.begin(), model.end());
+            if (reverse) std::reverse(expected.begin(), expected.end());
+            for (const auto& item : expected) {
+                if (!cursor->Valid() || cursor->key().compare({item.first.data(), item.first.size()}) ||
+                    cursor->value().compare({item.second.data(), item.second.size()})) {
+                    std::cerr << "iterator resurrected a compacted deletion\n"; return false;
+                }
+                if (reverse) cursor->Prev(); else cursor->Next();
+            }
+            if (cursor->Valid() || !cursor->status().ok()) return false;
+        }
+    }
+    // A partial redirect must not borrow authority from another output range.
+    axiom::ScanCoverageTestPeer::Publish(db, sources, added[0], ranges, true);
+    axiom::BucketMetadataRanges narrow{{EncodeKey(0), EncodeKey(15)}};
+    axiom::ScanCoverageTestPeer::SetRedirect(db, sources[0], added[0], narrow);
+    model[EncodeKey(24)] = MakeValue(24, 1, 120);
+    if (!CheckScan(db, model, {}, 40, "narrow compaction coverage")) return false;
+    db.Shutdown(); return true;
 }
 
 bool CheckCoveredSources(bool streaming_seal = false) {
@@ -677,7 +739,7 @@ bool CheckUnpublishedScanPages(bool continuation) {
                      // Keep one complete typed record per page in the gap
                      // fixture, including the sequence tag's variable width.
                      continuation ? 9000 :
-                         4083 - axiom::RecordVarint64Size((key << 3) | 1)))
+                         axiom::kChecksummedPagePayload - 11 - axiom::RecordVarint64Size((key << 3) | 1)))
                 return UINT16_MAX;
         db.ForceFlush();
         auto now = axiom::ScanCoverageTestPeer::Buckets(db);
@@ -794,12 +856,12 @@ bool CheckScanStopsAtLimit() {
 
     axiom::Database db(Config(dir.string(), true));
     Model model;
-    // One record fills the 4094-byte page payload exactly: key varint (1),
-    // key (8), sequence/type tag (1), value varint (2), value (4082).
+    // One record fills the checksummed page payload exactly: key varint (1),
+    // key (8), sequence/type tag (1), value varint (2), then the value.
     // Advancing past any emitted
     // record therefore decodes a new page. No cache or concurrent writers.
     for (uint64_t key = 0; key < 16; ++key) {
-        if (!Put(db, model, key, 1, 4082)) return false;
+        if (!Put(db, model, key, 1, axiom::kChecksummedPagePayload - 12)) return false;
     }
     db.ForceFlush();
 
@@ -871,7 +933,7 @@ bool CheckScanStopsAtLimit() {
         return false;
     }
     forward->Next();
-    if (forward->Valid() || forward->status().ok()) {
+    if (forward->Valid() || !forward->status().IsCorruption()) {
         std::cerr << "iterator hid the deferred forward error\n";
         return false;
     }
@@ -885,7 +947,7 @@ bool CheckScanStopsAtLimit() {
     reverse->Prev();
     if (!at(*reverse, third)) return false;
     reverse->Prev();
-    if (reverse->Valid() || reverse->status().ok()) {
+    if (reverse->Valid() || !reverse->status().IsCorruption()) {
         std::cerr << "iterator hid the deferred reverse error\n";
         return false;
     }
@@ -894,7 +956,7 @@ bool CheckScanStopsAtLimit() {
     std::vector<axiom::Database::ScanRecord> got;
     const Key start = EncodeKey(0);
     if (db.Scan(start.data(), start.size(), 2, got, ec) ||
-        ec != std::errc::io_error) {
+        ec != std::errc::illegal_byte_sequence) {
         std::cerr << "scan failed to report corruption inside its limit\n";
         return false;
     }
@@ -1050,6 +1112,8 @@ int main(int argc, char** argv) {
         ::setenv("AXIOM_IO_SCHED_MODE", "off", 1);
         return CheckCoveredSources() ? 0 : 1;
     }
+    if (argc == 2 && std::string(argv[1]) == "--check-compacted-deletion-coverage")
+        return CheckCompactedDeletionCoverage() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-seal-scan-coverage") {
         ::setenv("AXIOM_IO_SCHED_MODE", "off", 1);
         return CheckCoveredSources(true) ? 0 : 1;

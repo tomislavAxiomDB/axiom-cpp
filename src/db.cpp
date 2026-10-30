@@ -2,6 +2,7 @@
 #include "column_family_registry.h"
 #include "database.h"
 #include "transaction_lock_manager.h"
+#include "transaction_write_set.h"
 #include "merge_operator_registry.h"
 #include "merge_accumulator.h"
 #include "compaction_filter_registry.h"
@@ -23,7 +24,7 @@
 namespace axiom {
 namespace {
 struct PendingWrite { RecordType type = RecordType::kPut; std::string bytes; };
-using TransactionWrites = std::map<std::string, PendingWrite, std::less<>>;
+using IteratorWrites = std::map<std::string, PendingWrite, std::less<>>;
 struct LockRequests final : WriteBatch::Handler {
     std::vector<TransactionLockManager::Request> requests;
     Status Record(WriteBatch::Type type, uint32_t, Slice key, Slice value) override {
@@ -799,16 +800,19 @@ struct Transaction::Impl {
     uint64_t epoch = 0;
     bool registered = false, done = false, read_range = false;
     TransactionLockManager::OwnerId pessimistic_owner = 0;
-    TransactionWrites writes;
+    TransactionWriteSet writes;
     std::set<std::string, std::less<>> reads, for_update;
-    std::vector<TransactionWrites> savepoints;
+    struct EmptyRange { std::string first, end; };
+    std::vector<EmptyRange> empty_ranges;
+    struct SavePoint { TransactionWriteSet writes; size_t empty_ranges; };
+    std::vector<SavePoint> savepoints;
     ~Impl() { Finish(); }
     Status Ready() const {
         return done ? Status::Aborted("transaction has ended") : db->Ready();
     }
     void Finish() {
         done = true;
-        writes.clear(); reads.clear(); for_update.clear(); savepoints.clear(); snapshot = {};
+        writes.Clear(); reads.clear(); for_update.clear(); empty_ranges.clear(); savepoints.clear(); snapshot = {};
         if (pessimistic_owner) { db->transaction_locks.Release(pessimistic_owner); pessimistic_owner = 0; }
         if (registered) {
             db->transactions.fetch_sub(1, std::memory_order_release);
@@ -823,7 +827,7 @@ struct Transaction::Impl {
         return family && family->state == ColumnFamilyRegistry::State::kLive ? Status::OK() :
             Status::InvalidArgument("transaction refers to a dropped column family");
     }
-    Status ReadValue(Slice encoded, const PendingWrite& pending, std::vector<uint8_t>* value) const {
+    Status ReadValue(Slice encoded, const TransactionWriteSet::Value& pending, std::vector<uint8_t>* value) const {
         if (IsDeletion(pending.type)) return Status::NotFound();
         if (pending.type == RecordType::kPut) {
             value->assign(pending.bytes.begin(), pending.bytes.end()); return {};
@@ -947,8 +951,27 @@ Status Transaction::Buffer(const ColumnFamilyHandle& family, Slice key, Slice va
             status = impl_->db->Family(family, family.owner_);
             if (!status.ok()) return status;
         }
-        PendingWrite pending;
-        pending.type = kind == WriteKind::kDelete ? RecordType::kDelete :
+        if (kind == WriteKind::kInsert) {
+            // Use the existing snapshot-aware memory/TRLMap lookup. Encode the
+            // key and acquire ownership once, then stage the same key below.
+            // The writes set itself protects successful absence decisions at
+            // Commit, including races with inserts after this snapshot.
+            std::vector<uint8_t> previous;
+            const auto found = impl_->writes.Find(encoded);
+            status = found ? impl_->ReadValue(encoded, *found, &previous) :
+                impl_->db->engine->Get(ReadOptions{impl_->snapshot}, encoded, &previous);
+            if (status.ok()) status = impl_->db->Unwrap(family.id(), impl_->snapshot, &previous);
+            if (status.ok()) {
+                impl_->for_update.insert(encoded);
+                return Status::InvalidArgument("primary-key constraint");
+            }
+            if (!status.IsNotFound()) return status;
+            // RollbackToSavePoint may remove the write that normally validates
+            // this absence decision. Keep GetForUpdate's retained dependency
+            // whenever an enclosing savepoint can discard the insertion.
+            if (!impl_->savepoints.empty()) impl_->for_update.insert(encoded);
+        }
+        auto pending_type = kind == WriteKind::kDelete ? RecordType::kDelete :
             kind == WriteKind::kMerge ? RecordType::kMerge : RecordType::kPut;
         std::vector<uint8_t> ttl_value;
         if (kind != WriteKind::kDelete && impl_->db->Ttl(family.id())) {
@@ -960,41 +983,48 @@ Status Transaction::Buffer(const ColumnFamilyHandle& family, Slice key, Slice va
             if (!status.ok()) return status;
             value = {ttl_value.data(), ttl_value.size()};
         }
-        if (kind != WriteKind::kDelete) pending.bytes = value.ToString();
+        std::string merged;
+        if (kind == WriteKind::kDelete) value = {};
         if (kind == WriteKind::kMerge) {
-            const auto existing = impl_->writes.find(encoded);
-            if (existing != impl_->writes.end()) {
+            const auto existing = impl_->writes.Find(encoded);
+            if (existing) {
                 MergeAccumulator operands(*operation, key);
                 status = operands.AddOlder(value);
                 if (!status.ok()) return status;
-                if (existing->second.type == RecordType::kMerge) {
-                    status = operands.AddOlder(existing->second.bytes);
+                if (existing->type == RecordType::kMerge) {
+                    status = operands.AddOlder(existing->bytes);
                     if (!status.ok()) return status;
-                    pending.bytes = operands.operand().ToString();
+                    merged = operands.operand().ToString();
+                    value = merged;
                 } else {
-                    const Slice base(existing->second.bytes);
+                    const Slice base(existing->bytes);
                     std::vector<uint8_t> resolved;
-                    status = operands.Resolve(IsDeletion(existing->second.type) ? nullptr : &base, &resolved);
+                    status = operands.Resolve(IsDeletion(existing->type) ? nullptr : &base, &resolved);
                     if (!status.ok()) return status;
-                    pending.type = RecordType::kPut;
-                    pending.bytes.assign(resolved.begin(), resolved.end());
+                    pending_type = RecordType::kPut;
+                    merged.assign(resolved.begin(), resolved.end());
+                    value = merged;
                 }
             }
         }
-        impl_->writes.insert_or_assign(std::move(encoded), std::move(pending));
+        impl_->writes.Set(encoded, pending_type, value.view());
         return Status::OK();
     } catch (const std::bad_alloc&) { return Status::Busy("transaction write allocation failed"); }
+    catch (const std::system_error& error) { return Status::FromError(error.code()); }
 }
 Status Transaction::Put(Slice key, Slice value) { return Put(impl_->default_family, key, value); }
 Status Transaction::Put(const ColumnFamilyHandle& family, Slice key, Slice value) { return Buffer(family, key, value, WriteKind::kPut); }
+Status Transaction::Insert(Slice key, Slice value) { return Insert(impl_->default_family, key, value); }
+Status Transaction::Insert(const ColumnFamilyHandle& family, Slice key, Slice value) { return Buffer(family, key, value, WriteKind::kInsert); }
 Status Transaction::Merge(Slice key, Slice operand) { return Merge(impl_->default_family, key, operand); }
 Status Transaction::Merge(const ColumnFamilyHandle& family, Slice key, Slice operand) { return Buffer(family, key, operand, WriteKind::kMerge); }
 Status Transaction::Delete(Slice key) { return Delete(impl_->default_family, key); }
 Status Transaction::Delete(const ColumnFamilyHandle& family, Slice key) { return Buffer(family, key, {}, WriteKind::kDelete); }
 
-Status Transaction::Read(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value, bool for_update) {
-    if (!value) return Status::InvalidArgument("null transaction value output");
-    value->clear();
+Status Transaction::Read(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value, bool for_update,
+                         bool track_only) {
+    if (!value && !track_only) return Status::InvalidArgument("null transaction value output");
+    if (value) value->clear();
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
     auto status = impl_->Ready();
     if (status.ok()) status = impl_->db->Family(family, family.owner_);
@@ -1015,8 +1045,9 @@ Status Transaction::Read(const ColumnFamilyHandle& family, Slice key, std::vecto
         }
         if (for_update) impl_->for_update.insert(encoded);
         if (impl_->options.serializable) impl_->reads.insert(encoded);
-        const auto found = impl_->writes.find(encoded);
-        status = found != impl_->writes.end() ? impl_->ReadValue(encoded, found->second, value) :
+        if (track_only) return Status::OK();
+        const auto found = impl_->writes.Find(encoded);
+        status = found ? impl_->ReadValue(encoded, *found, value) :
             impl_->db->engine->Get(ReadOptions{impl_->snapshot}, encoded, value);
         if (status.ok()) status = impl_->db->Unwrap(family.id(), impl_->snapshot, value);
         return status;
@@ -1027,6 +1058,7 @@ Status Transaction::Get(Slice key, std::vector<uint8_t>* value) { return Get(imp
 Status Transaction::Get(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value) { return Read(family, key, value, false); }
 Status Transaction::GetForUpdate(Slice key, std::vector<uint8_t>* value) { return GetForUpdate(impl_->default_family, key, value); }
 Status Transaction::GetForUpdate(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value) { return Read(family, key, value, true); }
+Status Transaction::TrackForUpdate(const ColumnFamilyHandle& family, Slice key) { return Read(family, key, nullptr, true, true); }
 
 Status Transaction::MultiGet(const Slice* keys, size_t count,
                              std::vector<uint8_t>* values, Status* statuses) {
@@ -1072,7 +1104,7 @@ Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
             struct EncodedWindow {
                 std::array<std::string, window> encoded;
                 std::array<Status, window> validation;
-                std::array<const PendingWrite*, window> pending{};
+                std::array<std::optional<TransactionWriteSet::Value>, window> pending{};
             } first;
             std::unique_ptr<EncodedWindow> next;
             if (count > window) next = std::make_unique<EncodedWindow>();
@@ -1085,12 +1117,11 @@ Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
                     valid = family ? impl_->db->Family(*family, family->owner_) :
                         Status::InvalidArgument("null column family");
                     if (valid.ok()) valid = EncodeKey(family->id(), keys[begin + i], &batch.encoded[i]);
-                    batch.pending[i] = nullptr;
+                    batch.pending[i].reset();
                     if (valid.ok()) {
                         if (for_update) impl_->for_update.insert(batch.encoded[i]);
                         if (impl_->options.serializable) impl_->reads.insert(batch.encoded[i]);
-                        const auto found = impl_->writes.find(batch.encoded[i]);
-                        if (found != impl_->writes.end()) batch.pending[i] = &found->second;
+                        batch.pending[i] = impl_->writes.Find(batch.encoded[i]);
                     }
                     internal[i] = valid.ok() && !batch.pending[i] ?
                         Slice(batch.encoded[i]) : Slice(nullptr, 1);
@@ -1126,7 +1157,7 @@ Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
             std::array<std::string, window> encoded;
             std::array<Slice, window> internal;
             std::array<Status, window> validation;
-            std::array<const PendingWrite*, window> pending{};
+            std::array<std::optional<TransactionWriteSet::Value>, window> pending{};
             for (size_t i = 0; i < n; ++i) {
                 const auto* family = families ? families[begin + i] : &impl_->default_family;
                 validation[i] = family ? impl_->db->Family(*family, family->owner_) :
@@ -1159,8 +1190,7 @@ Status Transaction::ReadMany(const ColumnFamilyHandle* const* families,
                 if (validation[i].ok()) {
                     if (for_update) impl_->for_update.insert(encoded[i]);
                     if (impl_->options.serializable) impl_->reads.insert(encoded[i]);
-                    const auto found = impl_->writes.find(encoded[i]);
-                    if (found != impl_->writes.end()) pending[i] = &found->second;
+                    pending[i] = impl_->writes.Find(encoded[i]);
                 }
                 // Invalid and private keys consume no device I/O. Overlay the
                 // private result after the kernel has initialized its outputs.
@@ -1194,7 +1224,7 @@ Status Transaction::SetSavePoint() {
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
     const auto status = impl_->Ready();
     if (!status.ok()) return status;
-    try { impl_->savepoints.push_back(impl_->writes); return Status::OK(); }
+    try { impl_->savepoints.push_back({impl_->writes, impl_->empty_ranges.size()}); return Status::OK(); }
     catch (const std::bad_alloc&) { return Status::Busy("savepoint allocation failed"); }
 }
 Status Transaction::RollbackToSavePoint() {
@@ -1202,10 +1232,28 @@ Status Transaction::RollbackToSavePoint() {
     const auto status = impl_->Ready();
     if (!status.ok()) return status;
     if (impl_->savepoints.empty()) return Status::NotFound("no transaction savepoint");
-    impl_->writes = std::move(impl_->savepoints.back()); impl_->savepoints.pop_back();
+    impl_->writes = std::move(impl_->savepoints.back().writes);
+    impl_->empty_ranges.resize(impl_->savepoints.back().empty_ranges); impl_->savepoints.pop_back();
     return Status::OK();
 }
 Status Transaction::Rollback() { impl_->Finish(); return Status::OK(); }
+
+Status Transaction::RequireEmptyRange(const ColumnFamilyHandle& family, Slice lower, Slice upper) {
+    std::shared_lock<std::shared_mutex> lock(impl_->db->families);
+    auto status = impl_->Ready();
+    if (status.ok()) status = impl_->db->Family(family, family.owner_);
+    if (!status.ok()) return status;
+    if (!lower.valid() || !upper.valid() || lower.compare(upper) >= 0)
+        return Status::InvalidArgument("invalid empty-range predicate");
+    if (impl_->db->Ttl(family.id())) return Status::NotSupported("empty-range predicates on TTL families");
+    try {
+        Impl::EmptyRange range;
+        status = EncodeKey(family.id(), lower, &range.first);
+        if (status.ok()) status = EncodeKey(family.id(), upper, &range.end);
+        if (status.ok()) impl_->empty_ranges.push_back(std::move(range));
+        return status;
+    } catch (const std::bad_alloc&) { return Status::Busy("empty-range allocation failed"); }
+}
 
 Status Transaction::Commit() {
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
@@ -1216,12 +1264,16 @@ Status Transaction::Commit() {
         // The key is the conflict identity. No hash collision grants ownership
         // of an unrelated key. Descriptors borrow this transaction's stable
         // private state; the manager retains only active owners' key/range locks.
-        for (const auto& [key, value] : impl_->writes) { (void)value; requests.push_back({key, {}, false}); }
+        const auto& ordered = impl_->writes.Ordered();
+        requests.reserve(impl_->writes.Size() + impl_->for_update.size() + impl_->reads.size() +
+                         impl_->empty_ranges.size() + (impl_->read_range ? 1 : 0));
+        for (const auto id : ordered) requests.push_back({impl_->writes.At(id).first, {}, false});
         for (const auto& key : impl_->for_update)
-            if (!impl_->writes.count(key)) requests.push_back({key, {}, false});
+            if (!impl_->writes.Contains(key)) requests.push_back({key, {}, false});
         for (const auto& key : impl_->reads)
-            if (!impl_->writes.count(key) && !impl_->for_update.count(key)) requests.push_back({key, {}, false});
+            if (!impl_->writes.Contains(key) && !impl_->for_update.count(key)) requests.push_back({key, {}, false});
         if (impl_->read_range) requests.push_back({Slice("", 0), Slice("\2", 1), true});
+        for (const auto& range : impl_->empty_ranges) requests.push_back({range.first, range.end, true});
         DB::Impl::KeyAccessGuard guard(*impl_->db, requests.data(), requests.size(),
             impl_->options.lock_timeout_ms, impl_->write_options.no_slowdown, lock, impl_->pessimistic_owner);
         if (!guard.status.ok()) {
@@ -1242,10 +1294,33 @@ Status Transaction::Commit() {
             validation_keys.size(), impl_->snapshot, &changed);
         if (!status.ok()) return status;
         if (changed) return Status::Busy("transaction key changed after its snapshot");
+        for (const auto& range : impl_->empty_ranges) {
+            status = impl_->CheckFamily(range.first); if (!status.ok()) return status;
+            // Only our private tombstones may hide current committed keys.
+            // No snapshot-old absence is accepted, and no full-range copy is
+            // needed. The acquired range blocks mutation until publication.
+            const auto first = std::lower_bound(ordered.begin(), ordered.end(), range.first,
+                [&](size_t id, std::string_view key) { return impl_->writes.At(id).first < key; });
+            for (auto it = first; it != ordered.end(); ++it) {
+                const auto entry = impl_->writes.At(*it);
+                if (entry.first >= range.end) break;
+                if (!IsDeletion(entry.second.type)) return Status::Busy("required range contains a pending key");
+            }
+            ReadOptions read;
+            read.iterate_lower_bound = range.first; read.iterate_upper_bound = range.end;
+            auto iterator = impl_->db->engine->NewIterator(read); iterator->SeekToFirst();
+            while (iterator->Valid()) {
+                const auto pending = impl_->writes.Find(iterator->key().view());
+                if (!pending || !IsDeletion(pending->type)) return Status::Busy("required range is no longer empty");
+                iterator->Next();
+            }
+            status = iterator->status(); if (!status.ok()) return status;
+        }
         WriteBatch batch;
         const uint64_t commit_time = impl_->db->compaction_filters->HasTtl() ?
             impl_->db->compaction_filters->NowMicros() : 0;
-        for (const auto& [key, value] : impl_->writes) {
+        for (const auto id : ordered) {
+            const auto [key, value] = impl_->writes.At(id);
             Slice bytes(value.bytes); std::vector<uint8_t> ttl_value;
             if (!IsDeletion(value.type) && impl_->db->compaction_filters->HasTtl()) {
                 uint32_t family; size_t prefix;
@@ -1284,7 +1359,7 @@ namespace {
 class TransactionIterator final : public Iterator {
 public:
     TransactionIterator(std::shared_ptr<const void> owner, std::unique_ptr<Iterator> base,
-                        TransactionWrites writes, const ReadOptions& options)
+                        IteratorWrites writes, const ReadOptions& options)
         : owner_(std::move(owner)), base_(std::move(base)), writes_(std::move(writes)),
           prefix_mode_(options.prefix_same_as_start) {
         if (options.iterate_lower_bound) lower_ = options.iterate_lower_bound->ToString();
@@ -1361,8 +1436,8 @@ private:
     }
     std::shared_ptr<const void> owner_; // Outlives the native iterator.
     std::unique_ptr<Iterator> base_;
-    TransactionWrites writes_;
-    TransactionWrites::const_iterator at_;
+    IteratorWrites writes_;
+    IteratorWrites::const_iterator at_;
     std::optional<std::string> lower_, upper_, prefix_;
     bool prefix_mode_, reverse_ = false, pending_ = false, equal_ = false;
     int source_ = 0;
@@ -1387,14 +1462,17 @@ std::unique_ptr<Iterator> Transaction::NewIterator(const ReadOptions& options, c
     try {
         ReadOptions read{impl_->snapshot};
         read.iterate_lower_bound = lower; read.iterate_upper_bound = upper;
-        TransactionWrites pending;
-        for (auto it = impl_->writes.lower_bound(prefix); it != impl_->writes.end() &&
-             it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
-            if (it->first < lower || it->first >= upper) continue;
-            auto entry = it->second;
+        IteratorWrites pending;
+        const auto& ordered = impl_->writes.Ordered();
+        const auto first = std::lower_bound(ordered.begin(), ordered.end(), lower,
+            [&](size_t id, std::string_view key) { return impl_->writes.At(id).first < key; });
+        for (auto it = first; it != ordered.end(); ++it) {
+            const auto view = impl_->writes.At(*it);
+            if (view.first >= upper) break;
+            PendingWrite entry{view.second.type, std::string(view.second.bytes)};
             if (entry.type == RecordType::kMerge) {
                 std::vector<uint8_t> value;
-                status = impl_->ReadValue(it->first, entry, &value);
+                status = impl_->ReadValue(view.first, view.second, &value);
                 if (!status.ok()) return failed(status);
                 entry.type = RecordType::kPut; entry.bytes.assign(value.begin(), value.end());
             }
@@ -1404,7 +1482,7 @@ std::unique_ptr<Iterator> Transaction::NewIterator(const ReadOptions& options, c
                 if (!status.ok()) return failed(status);
                 entry.bytes = payload.ToString();
             }
-            pending.emplace(it->first.substr(prefix.size()), std::move(entry));
+            pending.emplace(std::string(view.first.substr(prefix.size())), std::move(entry));
         }
         auto base = std::make_unique<FamilyIterator>(impl_->db->engine->NewIterator(read), prefix,
             Status{}, impl_->db->Ttl(family.id()) != 0, impl_->snapshot.read_time_micros());

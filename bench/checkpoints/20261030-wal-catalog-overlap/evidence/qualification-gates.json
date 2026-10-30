@@ -1,0 +1,7 @@
+{
+  "returncode": 0,
+  "receipts": {
+    "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/qualification-status.json": "e1a43a7528fd17e285ad6ee071af16f56f6ec3fd44b3abb7b22b61f84c6c8e0d",
+    "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/qualification-orders-status.json": "49b370355538f2fa86132ee151217e733c69d05dab41e5c9153c227df2d1dd5d"
+  }
+}

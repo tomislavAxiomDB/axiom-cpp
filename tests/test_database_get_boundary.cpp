@@ -1,10 +1,14 @@
 // Exercise the production point-read scanner over real flushed SST bytes.
 // A chunk's continuation extent can finish a record, not start another one.
 #include "database.h"
+#include "record_page.h"
+#include "trl_map.h"
 #include <algorithm>
 #include <atomic>
 #include <csignal>
+#include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -16,6 +20,13 @@
 
 namespace axiom {
 struct GetBoundaryTestPeer {
+    static std::unique_lock<std::shared_mutex> HoldMetadata(Database& db) {
+        return std::unique_lock<std::shared_mutex>(db.bucket_metadata_mutex_);
+    }
+    static bool NoPointRoute(Database& db, Slice key) {
+        return db.trlmap_authoritative_ && db.trl_map_->Get(
+            reinterpret_cast<const uint8_t*>(key.data()), key.size()).empty();
+    }
     static uint16_t Newest(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         uint16_t result = UINT16_MAX;
@@ -32,7 +43,7 @@ struct GetBoundaryTestPeer {
     static void Extent(Database& db, uint16_t bucket, uint64_t readable,
                        bool persist) {
         std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
-        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        Database::MetadataWriteGuard lock(db);
         BucketMetadata image = *db.bucket_metadata_.at(bucket);
         if (image.num_pages() != 3 || image.chunks.size() != 3 ||
             image.chunks[0].start_page_index != 0 || image.chunks[0].end_page_index != 1 ||
@@ -106,15 +117,14 @@ void Put(axiom::Database& db, Model& model, const Bytes& key, const Bytes& value
     model[key] = value;
 }
 uint16_t Seed(axiom::Database& db, Model& model) {
-    // Page 0: first record ends at4094. A65-byte key starts there, so
-    // its key/value finish on page1 at83. Forty-eight further83-byte
-    // records end at4067, where a47-byte key starts and crosses page2.
+    // The first large value crosses the checksummed page boundary. The
+    // following records populate the next two pages; Extent and CheckCandidate
+    // verify the fence geometry instead of relying on pre-checksum offsets.
     Put(db, model, Key(47, 0x10, 0), Bytes(4042, 0xa1));
     for (unsigned i = 0; i < 49; ++i)
         Put(db, model, Key(65, 0x20, static_cast<uint8_t>(i)), Bytes(16, static_cast<uint8_t>(i + 1)));
     Put(db, model, Key(47, 0x30, 0), Bytes(16, 0xe3));
-    // Give page2 a genuine record start after the preceding record's tail.
-    // This keeps the triggering offsets unchanged and creates three chunks.
+    // Give the final page another genuine record start and retain three chunks.
     Put(db, model, Key(47, 0x40, 0), Bytes(16, 0xf4));
     db.ForceFlush();
     return axiom::GetBoundaryTestPeer::Newest(db);
@@ -171,8 +181,8 @@ void RunCase(const std::string& path, bool routed, bool fallback) {
         bucket = Seed(db, model);
         axiom::GetBoundaryTestPeer::Extent(db, bucket, 2, true);
         ProbeFalseCandidate(db, bucket, routed, fallback ? &older_value : nullptr);
-        // In particular, the final eligible page must stay searchable, and
-        // the65-byte key beginning at4094 must finish on its continuation.
+        // The final eligible page must stay searchable, and the first large
+        // value must finish on its continuation page.
         for (const auto& entry : model) Check(db, entry.first, &entry.second);
         std::atomic<bool> failed{false};
         std::vector<std::thread> readers;
@@ -213,17 +223,114 @@ void CheckIncompleteRecord(const std::string& path) {
         try {
             axiom::Database db(Config(path, false)); Model model;
             const auto bucket = Seed(db, model);
+            // The checksum trailer reduced page payload. The old 65-byte
+            // target now starts on page 1 and does not need chunk 0's
+            // continuation. Use the first large value, which crosses the
+            // checksummed page boundary even with the shortest typed header.
+            const auto key = Key(47, 0x10, 0);
+            axiom::EncodedRecordHeader header;
+            Require(header.Encode(axiom::kTypedRecordFormat, 0, key.size(), model.at(key).size(),
+                                  0, axiom::RecordType::kPut), "encode boundary fixture");
+            Require(2 + header.key_length_bytes + key.size() + header.metadata_bytes +
+                        model.at(key).size() > axiom::kChecksummedPageEnd,
+                    "fixture record no longer crosses the checksummed page");
+            axiom::GetBoundaryTestPeer::CheckCandidate(db, bucket, key);
             axiom::GetBoundaryTestPeer::Extent(db, bucket, 1, false);
-            const auto key = Key(65, 0x20, 0);
             Check(db, key, &model.at(key));
+        } catch (const std::exception& error) {
+            std::cerr << "incomplete-record child: " << error.what() << '\n';
+            ::_exit(2);
         } catch (...) { ::_exit(2); }
         ::_exit(0);
     }
     int status = 0;
     Require(::waitpid(child, &status, 0) == child, "waitpid failed");
+    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT)
+        std::cerr << "incomplete-record child wait status=" << status << '\n';
     Require(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT,
             "incomplete matching record did not retain fatal handling");
     std::cout << "incomplete matching-record check passed\n";
+}
+void CheckNegativeMetadataIndependence(const std::string& path) {
+    const auto config = Config(path, true);
+    std::string missing;
+    uint64_t deletion = axiom::Database::kNoRecordSequence;
+    {
+        axiom::Database db(config);
+        Model model;
+        Seed(db, model);
+        for (unsigned n = 0; n < 10000; ++n) {
+            auto candidate = std::string("absent/") + std::to_string(n);
+            if (axiom::GetBoundaryTestPeer::NoPointRoute(db, candidate)) {
+                missing = std::move(candidate); break;
+            }
+        }
+        Require(!missing.empty(), "no negative route in fixture");
+        // The snapshot is captured before holding metadata. Prove that an
+        // unrelated publisher cannot stall a negative point read on this lock.
+        const auto snapshot = db.GetSnapshot();
+        auto held = axiom::GetBoundaryTestPeer::HoldMetadata(db);
+        auto read = std::async(std::launch::async, [&] {
+            Bytes value; uint64_t sequence;
+            const auto status = db.GetWithSeq({snapshot}, missing, &value, &sequence);
+            return status.IsNotFound() && value.empty() && sequence == axiom::Database::kNoRecordSequence;
+        });
+        const bool independent = read.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        held.unlock(); // Also drain the deliberately blocked negative control.
+        Require(read.get(), "negative route returned a record");
+        Require(independent, "negative route waited for unrelated metadata ownership");
+
+        // Exercise actual disk Get, MultiGet and scan setup, not only the
+        // resolver helper. Holding a publisher must leave the complete old
+        // immutable view usable while each reader acquires physical leases.
+        held = axiom::GetBoundaryTestPeer::HoldMetadata(db);
+        auto disk_reads = std::async(std::launch::async, [&] {
+            const auto& first = *model.begin();
+            const axiom::Slice key(first.first.data(), first.first.size());
+            Bytes value; uint64_t sequence;
+            Require(db.GetWithSeq({snapshot}, key, &value, &sequence).ok() && value == first.second,
+                    "held publisher changed disk point read");
+            const axiom::Slice keys[] = {key, missing, key};
+            Bytes values[3]; axiom::Status statuses[3];
+            Require(db.MultiGet({snapshot}, keys, 3, values, statuses).ok(), "held publisher batch failed");
+            Require(statuses[0].ok() && statuses[1].IsNotFound() && statuses[2].ok() &&
+                    values[0] == first.second && values[1].empty() && values[2] == first.second,
+                    "held publisher batch changed results or order");
+            axiom::Database::ScanBuffer rows;
+            Require(db.Scan({snapshot}, {}, model.size() + 1, &rows).ok(), "held publisher scan failed");
+            Require(rows.entries.size() == model.size(), "held publisher scan count changed");
+            size_t n = 0;
+            for (const auto& expected : model) {
+                Require(rows.entries[n].key_len == expected.first.size() &&
+                        rows.entries[n].value_len == expected.second.size() &&
+                        std::memcmp(rows.Key(n), expected.first.data(), expected.first.size()) == 0 &&
+                        std::memcmp(rows.Value(n), expected.second.data(), expected.second.size()) == 0,
+                        "held publisher scan bytes changed");
+                ++n;
+            }
+        });
+        const bool disk_independent = disk_reads.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        held.unlock(); disk_reads.get();
+        Require(disk_independent, "disk point/batch/scan waited for unrelated metadata ownership");
+
+        const auto limit = missing + char(0xff);
+        Require(db.DeleteRange({}, missing, limit).ok(), "delete missing-key range");
+        db.ForceFlush();
+        Require(axiom::GetBoundaryTestPeer::NoPointRoute(db, missing), "range created a point route");
+        Bytes value;
+        Require(db.GetWithSeq({}, missing, &value, &deletion).IsNotFound() &&
+                    deletion != axiom::Database::kNoRecordSequence, "negative route skipped a disk range tombstone");
+        uint64_t old_sequence;
+        Require(db.GetWithSeq({snapshot}, missing, &value, &old_sequence).IsNotFound() &&
+                    old_sequence == axiom::Database::kNoRecordSequence, "range leaked across snapshot boundary");
+    }
+    {
+        axiom::Database reopened(config);
+        Bytes value; uint64_t sequence;
+        Require(reopened.GetWithSeq({}, missing, &value, &sequence).IsNotFound() &&
+                    sequence == deletion, "recovery lost negative-route range visibility");
+    }
+    std::cout << "negative point route avoids unrelated metadata ownership\n";
 }
 }
 int main(int argc, char** argv) {
@@ -243,6 +350,7 @@ int main(int argc, char** argv) {
             missing_key = FindFalseCandidate((directory / "collision").string());
             for (bool routed : {false, true}) for (bool fallback : {false, true})
                 RunCase((directory / (std::to_string(routed) + std::to_string(fallback))).string(), routed, fallback);
+            CheckNegativeMetadataIndependence((directory / "negative").string());
         }
         std::cout << "database Get record-start boundary tests passed\n"; return 0;
     } catch (const std::exception& error) {

@@ -27,6 +27,11 @@ public:
     Transaction& operator=(const Transaction&) = delete;
     Status Put(Slice key, Slice value);
     Status Put(const ColumnFamilyHandle& family, Slice key, Slice value);
+    // Strict snapshot insertion, including private writes. An existing live
+    // key returns InvalidArgument. Successful inserts retain ordinary Put's
+    // commit conflict validation; no separate read dependency is needed.
+    Status Insert(Slice key, Slice value);
+    Status Insert(const ColumnFamilyHandle& family, Slice key, Slice value);
     Status Merge(Slice key, Slice operand);
     Status Merge(const ColumnFamilyHandle& family, Slice key, Slice operand);
     Status Delete(Slice key);
@@ -41,6 +46,10 @@ public:
                     std::vector<uint8_t>* values, Status* statuses);
     Status GetForUpdate(Slice key, std::vector<uint8_t>* value);
     Status GetForUpdate(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value);
+    // Register the same dependency/ownership as GetForUpdate without fetching
+    // a value. This does not assert existence; callers may reuse a result from
+    // this transaction's snapshot and private-write view.
+    Status TrackForUpdate(const ColumnFamilyHandle& family, Slice key);
     // As GetForUpdate, each valid key (including absence) is tracked for
     // commit validation. Pessimistic transactions retain the acquired locks.
     Status MultiGetForUpdate(const Slice* keys, size_t count,
@@ -50,6 +59,11 @@ public:
                              std::vector<uint8_t>* values, Status* statuses);
     std::unique_ptr<Iterator> NewIterator(const ReadOptions& options = {});
     std::unique_ptr<Iterator> NewIterator(const ReadOptions& options, const ColumnFamilyHandle& family);
+    // Require [lower, upper) to be empty in the current committed view plus
+    // this transaction's writes at Commit. Exact range ownership spans the
+    // check and publication, preventing concurrent inserts (phantoms). A
+    // violated predicate returns Busy. TTL families are not supported.
+    Status RequireEmptyRange(const ColumnFamilyHandle& family, Slice lower, Slice upper);
     Status SetSavePoint();
     Status RollbackToSavePoint();
     Status Rollback();
@@ -58,10 +72,11 @@ private:
     friend class DB;
     struct Impl;
     explicit Transaction(std::unique_ptr<Impl> implementation);
-    Status Read(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value, bool for_update);
+    Status Read(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value, bool for_update,
+                bool track_only = false);
     Status ReadMany(const ColumnFamilyHandle* const* families, const Slice* keys, size_t count,
                     std::vector<uint8_t>* values, Status* statuses, bool for_update);
-    enum class WriteKind { kPut, kDelete, kMerge };
+    enum class WriteKind { kPut, kDelete, kMerge, kInsert };
     Status Buffer(const ColumnFamilyHandle& family, Slice key, Slice value, WriteKind kind);
     std::unique_ptr<Impl> impl_;
 };

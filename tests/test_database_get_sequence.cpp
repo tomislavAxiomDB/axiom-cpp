@@ -19,25 +19,26 @@ struct DatabaseSequenceReadTestPeer {
         constexpr uint16_t logical = UINT16_MAX; // Private resolver fixture only.
         uint16_t physical;
         {
-            std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            Database::MetadataWriteGuard lock(db);
             if (db.bucket_metadata_.size() != 1) return false;
             physical = db.bucket_metadata_.begin()->first;
             if (db.run_generation_bindings_.contains(logical)) return false;
             db.run_generation_bindings_[logical] = physical;
         }
-        const auto check = [&](std::mutex& mutex, const char* name) {
-            std::unique_lock<std::mutex> held(mutex);
+        const auto check = [&](auto& mutex, const char* name) {
+            std::unique_lock held(mutex);
             std::promise<void> entered;
             auto started = entered.get_future();
             auto query = std::async(std::launch::async, [&] {
-                std::shared_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
+                Database::ReadMetadataDomain::Lease lease;
+                Database::ReadMetadataDomain::Guard view(db.read_metadata_, lease);
                 std::vector<uint16_t> candidates{logical};
-                absl::InlinedVector<uint16_t, 8> order;
+                absl::InlinedVector<std::shared_ptr<const BucketMetadata>, 8> leases;
                 bool unresolved = false;
                 entered.set_value();
-                db.ResolveReadCandidates(reinterpret_cast<const uint8_t*>("a"), 1,
-                                         candidates, order, unresolved);
-                return !unresolved && order.size() == 1 && order.front() == physical;
+                db.ResolveReadLeases(*view, reinterpret_cast<const uint8_t*>("a"), 1,
+                                    candidates, leases, unresolved);
+                return !unresolved && leases.size() == 1 && leases.front()->bucket_number == physical;
             });
             started.wait();
             const bool independent = query.wait_for(std::chrono::seconds(1)) ==
@@ -49,11 +50,13 @@ struct DatabaseSequenceReadTestPeer {
         };
         const bool compaction = check(db.compacting_mutex_, "compaction-state mutex");
         const bool allocator = check(db.bucket_id_allocator_->mutex_, "bucket allocator mutex");
+        const bool metadata = check(db.bucket_metadata_mutex_, "metadata publication mutex");
+        const bool lifetime = check(db.routed_resolver_lifetime_mutex_, "resolver lifetime mutex");
         {
-            std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            Database::MetadataWriteGuard lock(db);
             db.run_generation_bindings_.erase(logical);
         }
-        return compaction && allocator;
+        return compaction && allocator && metadata && lifetime;
     }
 };
 } // namespace axiom

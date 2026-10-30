@@ -1,0 +1,29 @@
+{
+  "accepted_source_manifest_sha256": "16e93e2d74c04b32c61945491237f94395f111d1694abe67844fc15b0007dbea",
+  "source_snapshot": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/source",
+  "benchmark_state": "PASS",
+  "configuration_changes": [],
+  "post_acceptance_fk_changes_included": false,
+  "raw_packet": "/mnt/ebs-archive/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1",
+  "artifact_sha256": {
+    "source-manifest.json": "16e93e2d74c04b32c61945491237f94395f111d1694abe67844fc15b0007dbea",
+    "qualification-status.json": "e1a43a7528fd17e285ad6ee071af16f56f6ec3fd44b3abb7b22b61f84c6c8e0d",
+    "qualification-orders-status.json": "49b370355538f2fa86132ee151217e733c69d05dab41e5c9153c227df2d1dd5d",
+    "qualification-gates.json": "8b9fbd01eacf75ca07052e78662ac22e97f801458e58ebbe6b520470435e27b5",
+    "compiler-profile-check.json": "8873813cfaa3acd30fb3f6bb54888257d598f0598d84dab2ffefa39ab214ad74",
+    "profile-diff.json": "4fedaad381fddebaf1f1b2861e4cfbe6e0fd2b4c113eeff8eacc1c7000f61339",
+    "representative-launch.json": "40f3adc09315ba535076224e92a075f65941bece75231d7128604dd885f1ba0d",
+    "load-result.json": "a248a7882bcfe650bc12bb7e23e7f7f170e6a60df9731b56524347e798e2dfd8",
+    "comparison-analysis.json": "e82b2e6e271f195f9f71f1c791bc38fc0dbc44370dd1114c33b641dac3f430ac",
+    "quiet-comparison.json": "562df083a7e50d411a67ff292515d1c141a2d2d079c6a328594180d9bc1dffb4",
+    "analyze-candidate.py": "f03d691f24c26c6ada10d16d9346a5512513581dd222c41aa6da1ad8ff9cb68b",
+    "analyze-quiet.py": "5bbe2ec465be7e1cb171056ffdb1c1090b59c9c265d0261e9ddd66d75e73f6e9",
+    "qualify.py": "3ebfa944fced84d705a8a2e3f5d0d363b799fba5c5a964a16c6dd6a8245e49ae",
+    "qualify-orders.py": "53f40c8f65ba47955fd1029e0c87cf52ee451f4b409cc7b10781b58cf8f01010",
+    "prepare-representative.py": "2aac9870fee523f9db79b215fc18ae7da3b249f4b6ee5f983a35af1400b986a6",
+    "representative-axiom-r1/plan-executable.json": "8af4c67cba98e447d172fd10d342be32cfea59c695927a60ebecd1faef61e361",
+    "representative-axiom-r1/run-status.json": "e3cab2c03ad5380d7744988952ddf39f46f9ccc320f91cc00a866abf7b11150d",
+    "representative-axiom-r1/run-result.json": "4c4f7fab857675d4f2c85238070bbe25f5b406b5d102b93dd4bb681c1da2600a"
+  },
+  "note": "Scripts retain exact campaign paths and recorded commands. Raw logs/catalogs/binaries remain in the retained packet; no benchmark is launched by this commit."
+}

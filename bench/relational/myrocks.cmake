@@ -1,0 +1,8 @@
+option(AXIOM_RELATIONAL_MYROCKS "Include optional MariaDB/MyRocks comparison adapter" OFF)
+if(AXIOM_RELATIONAL_MYROCKS)
+    find_path(AXIOM_RELATIONAL_MYROCKS_INCLUDE_DIR mysql.h PATH_SUFFIXES mariadb REQUIRED)
+    find_library(AXIOM_RELATIONAL_MYROCKS_LIBRARY mariadb REQUIRED)
+    target_compile_definitions(order_comparison PRIVATE AXIOM_RELATIONAL_MYROCKS=1)
+    target_include_directories(order_comparison PRIVATE ${AXIOM_RELATIONAL_MYROCKS_INCLUDE_DIR})
+    target_link_libraries(order_comparison PRIVATE ${AXIOM_RELATIONAL_MYROCKS_LIBRARY})
+endif()

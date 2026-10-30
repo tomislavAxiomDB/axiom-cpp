@@ -242,7 +242,11 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
             trl_map_->DrainInsertDelta(); trl_map_->ResetLevelSlot(level);
         }
         for (const auto& path : owned_files) { std::error_code ignored; storage::fs::remove(path, ignored); }
-        if (pending) { std::lock_guard<std::mutex> claim(compacting_mutex_); pending_flush_buckets_.erase(bucket); }
+        if (pending) {
+            std::lock_guard<std::mutex> claim(compacting_mutex_);
+            pending_flush_buckets_.erase(bucket);
+            MetadataWriteGuard metadata(*this); read_pending_flush_.erase(bucket);
+        }
         std::error_code ignored; bucket_id_allocator_->RemoveRun(bucket, ignored);
         tier_ids_cv_.notify_all(); flush_backlog_cv_.notify_all();
     };
@@ -268,7 +272,9 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
                     std::string wal_path;
                     { std::lock_guard<std::mutex> wal(wal_mutex_); if (wal_) wal_path = current_wal_file_path_; }
                     std::lock_guard<std::mutex> queue(flush_queue_mutex_);
+                    auto readable = PrepareReadableMemoryLocked(previous);
                     flush_queue_.emplace_back(previous, std::move(wal_path));
+                    readable.Commit();
                     AccountImmutableMemtableSet();
                     flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                 } catch (...) { previous->ReopenAfterFailedSeal(); throw; }
@@ -309,6 +315,7 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
         {
             std::lock_guard<std::mutex> claim(compacting_mutex_);
             pending_flush_buckets_.insert(static_cast<uint16_t>(bucket)); pending = true;
+            MetadataWriteGuard metadata(*this); read_pending_flush_.insert(bucket);
         }
         trl_map_->SetValueReadSuppressed(bucket, true);
         auto& md = prepared.metadata;
@@ -386,12 +393,13 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
             std::lock_guard<std::mutex> handoff(range_publication_mutex_);
             auto epoch = range_write_epoch_.Begin();
             {
-                std::unique_lock<std::shared_mutex> metadata(bucket_metadata_mutex_);
+                MetadataWriteGuard metadata(*this);
                 PublishBucketMetadataLocked(bucket, std::move(md));
             }
             trl_map_->SetValueReadSuppressed(bucket, false);
             std::lock_guard<std::mutex> claim(compacting_mutex_);
             pending_flush_buckets_.erase(bucket); pending = false;
+            MetadataWriteGuard metadata(*this); read_pending_flush_.erase(bucket);
         }
         reservation.Complete();
         NoteWriteActivity(); ObserveL0LogicalRuns();

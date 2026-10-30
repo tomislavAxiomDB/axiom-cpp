@@ -1,0 +1,192 @@
+{
+  "state": "RANDOM_KEY_DEEP_RESEARCH_COMPLETE_DESIGN_UNIMPLEMENTED",
+  "parent_objective": "Qualify secondary indexes, implement foreign keys, then reduce and validate relational API overhead without configuration drift",
+  "accepted_scope": [
+    "existing secondary/index-heavy and online-index qualification",
+    "foreign-key correctness including concurrency, rollback and recovery",
+    "measure relational API cost then implement evidence-backed optimization and representative validation"
+  ],
+  "configuration": "Preserve current Axiom and comparator profiles; no allocator/worker/cache/memory/storage changes",
+  "active_run": null,
+  "decision": {
+    "question": "How to prevent child-insert/parent-delete write skew without database-sized resident metadata or parent-row rewrites?",
+    "implementation": "Use indexed child lookup plus an exact empty-range predicate rechecked under native commit range ownership; child parent-existence checks retain native point conflict tracking. MATCH SIMPLE, immediate RESTRICT, PK/unique targets.",
+    "positive_filter": "User explicitly rejects full-key positive caches. Search compact exact-positive mechanisms, including finite-domain Ribbon/Clubcard, certified domains plus Bloom filters of exceptions, and succinct exact encodings. No probabilistic FK acceptance or new benchmark settings.",
+    "acceptance": "Foreign-key and secondary-index model/race/recovery gates, cross-engine semantics, unchanged-profile representative throughput/latency/memory/lifecycle evidence. Parent task remains open after individual tests."
+  },
+  "next_action": "Research deliverable complete; no benchmark/native change underway. Recommended implementation: transaction-local positive existence proof attached to already retained exact conflict keys, with full snapshot/private-write/rollback/commit validation. Cross-operationParentRef extension requires explicit provenance semantics and complete deletion/generation accounting. GeneralbarekeyzeroIOrecognizer unverified; productparentremainsopen.",
+  "updated_utc": "2026-10-28T22:02:54.290023+00:00",
+  "implementation_status": "Partial FK/native empty-range edits exist, are unbuilt/unqualified, and must not be benchmarked or committed. A conditional predicate for restored parent keys and tests remain to implement.",
+  "research_evidence": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research",
+  "research_finding": "Practical candidate validated in standalone exhaustive fixture: compact exact domain plus Bloom filter of holes gives zero-false-positive positives; source/density-dependent. Clubcard/Ribbon is another finite-domain exact approach.",
+  "latest_sota_research": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/sota-membership-20261028.json",
+  "latest_sota_finding": "No verified ready-made filter found satisfying the full contract at Bloom-like space. C2-MARISA is the strongest recent research candidate found for a compact exact string dictionary; its measured design is static. Clubcard is the closest compact exact filter when universe coverage is independently known. Neither is a verified mutable FK accelerator for Axiom.",
+  "latest_secondary_index_research": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/sota-secondary-indexes-20261028.json",
+  "latest_secondary_index_finding": "NEXT/ARCADE storage-attached indexes are the strongest relevant research direction found; Cassandra SAI demonstrates trie plus postings in production, and Salesforce 2026 confirms composite secondary-to-primary indexes remain contemporary. No universal winner or Axiom performance gain established.",
+  "latest_learned_positive_research": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-positive-membership-20261028.json",
+  "latest_learned_positive_finding": "LA-vector/LeCo-style learned lossless models plus exact residuals can encode certified positive subsets without full-width keys. Partial coverage permits fixed-budget fallback; transactional invalidation, arbitrary strings and end-to-end I/O savings remain unqualified. LICO 2026 is a relevant integer/postings follow-up.",
+  "latest_positive_overlay_research": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/certified-domains-and-deletion-overlays-20261028.json",
+  "latest_positive_overlay_finding": "Candidate: exact certified finite domains/local IDs plus enumerable deletion overlays and coordinated generation merges. Exact local-position holes may be smaller than approximate fingerprints. Native existence-only dependencies can theoretically avoid initial and commit parent reads; no code or performance qualification yet.",
+  "latest_positive_membership_benchmark": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/positive-membership-bench",
+  "latest_positive_membership_benchmark_report": "docs/positive_membership_benchmarks.md",
+  "latest_positive_membership_benchmark_finding": "58/58 PASS; 10M99% with10k merges:0.07405B/live steady,0.13601peak,12.82Mops/s vs bitmap0.12627B/live and452.39Mops/s. Current exact overlay/base prototype is CPU/space tradeoff, not native acceleration.",
+  "latest_arbitrary_membership_benchmark": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/arbitrary-positive-membership-bench",
+  "latest_arbitrary_membership_report": "docs/arbitrary_membership_benchmarks.md",
+  "latest_arbitrary_membership_finding": "24/24PASS arbitrarybytes0..4096 andsparseuint64. Sharedprefix545.5rawB/key ->51.14initial/64.89residentpeak/723.53update-mergepeakB/live;375914mixedops/s vsplain430676. Random content andsparseuint64 no compressionwin. PrototypeRAMonly, samecompressedoverlaybothcontrols; no nativeintegration.",
+  "latest_positive_acceleration_redesign": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/positive-acceleration-redesign-20261028.json",
+  "latest_learned_function_space_correction": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-space-correction-20261028.json",
+  "latest_learned_function_decision": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/decision.json",
+  "latest_learned_function_scope": "Actual fitted degree0/1/3 models on supplied sorted bytes; exact lossless residual and model-only inverse+validity certificates, nonlinear/PSL real-string/length-clustered random controls, actual insertions/deletions and periodic rebuild.39main cases,3seeds; plain controls and all model/route/residual/peak/coverage costs retained.",
+  "latest_learned_function_execution": "All 51 measured cases and seven smoke cases passed correctness checks. Original learned matrix: 39/39; retained generations: 9/9; sustained turnover: 3/3. Release and ASan+UBSan self-tests passed. No benchmark is active or queued.",
+  "arbitrary_dictionary_result_disposition": "Earlier dictionary measurements remain evidence, but the user rejected them as a solution. They do not satisfy the requested learned function-space exploration or complete compact arbitrary-key positive acceleration.",
+  "last_completed_learned_run": {
+    "unit": "axiom-learned-membership-full-20261028-v1.service",
+    "invocation_id": "dd449d9be6464360870cd657ee956972",
+    "main_process": {
+      "pid": 155650,
+      "start_ticks": 362730169
+    },
+    "runner": {
+      "pid": 155651,
+      "start_ticks": 362730172
+    },
+    "started_utc": "2026-10-28T19:48:20.009269+00:00",
+    "status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/full-v1/status.json",
+    "tracked_status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/full-v1/tracked-service.status",
+    "packet": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/full-v1",
+    "total_cases": 39,
+    "completed_cases_at_checkpoint": 14
+  },
+  "latest_retained_learned_decision": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/decision-retained.json",
+  "latest_retained_learned_execution": "Original 39/39, retained 9/9, and sustained 3/3 research cases passed correctness. Sustained-v1 unused-PSL preflight refusal remains retained evidence; sustained-v2 completed. New disk-hit simulation is a separate authorized follow-up, pending qualification.",
+  "last_completed_sustained_run": {
+    "unit": "axiom-sustained-learned-membership-20261028-v2.service",
+    "invocation_id": "8cbb8f5b87ef4407915a69251bdbeb03",
+    "main_process": {
+      "pid": 156529,
+      "start_ticks": 362804250
+    },
+    "runner": {
+      "pid": 156530,
+      "start_ticks": 362804251
+    },
+    "started_utc": "2026-10-28T20:00:40.785436+00:00",
+    "status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/sustained-v2/status.json",
+    "tracked_status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/sustained-v2/tracked-service.status",
+    "packet": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/sustained-v2",
+    "total_cases": 3,
+    "completed_cases_at_checkpoint": 1
+  },
+  "latest_sustained_learned_analysis": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-function-membership-bench/analysis-sustained.json",
+  "latest_sustained_learned_finding": "After 16,000 actual mutations and 64 rebuilds, median nonlinear positive coverage fell from97.6% to48.0625%, resident memory grew from34.764125 to826.1125bytes per live entry, and the structure retained40layers. This candidate does not satisfy compact sustained arbitrary-string acceleration.",
+  "latest_learned_function_report": "docs/learned_membership_benchmarks.md",
+  "learned_test_completion": {
+    "measured_cases_passed": 51,
+    "measured_groups": {
+      "original": 39,
+      "retained": 9,
+      "sustained": 3
+    },
+    "smoke_cases_passed": 7,
+    "release_self_tests": "PASS",
+    "asan_ubsan_self_tests": "PASS",
+    "report": "docs/learned_membership_benchmarks.md",
+    "native_integration": false,
+    "production_eligible": false,
+    "parent_objective_complete": false,
+    "limitations": [
+      "The tested polynomial certificates provide near-zero positive coverage on the real PSL and random-byte controls.",
+      "Retained generations preserve short-term nonlinear coverage, but sustained turnover reduces median coverage to48.0625% and raises resident memory to826.1125bytes per live entry with40layers.",
+      "These are serial CPU/memory experiments, without native foreign-key, disk-I/O, concurrency or durability qualification."
+    ]
+  },
+  "latest_learned_disk_simulation": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation",
+  "latest_learned_disk_simulation_scope": "Twelve actual retained-model traces: three datasets by three seeds at 1,000 mutations, plus three nonlinear seeds at 16,000 mutations. Each trace has uniform-live and recent-hot profiles with nine FK probes per update. Four explicit layout/read-amplification models by four strategies compare direct lookup, full-scan rebuild, exact generator reconstruction plus captured delta, and private spooled delta.",
+  "latest_learned_disk_simulation_limits": "Analytical cold pages, not native database or physical-I/O measurements. The zero-cache assumption does not change engine cache settings. Initial training and rebuild reads are charged; modeled single-version layout, shared writes/WAL, native commit validation and concurrency remain distinct.",
+  "latest_learned_disk_simulation_execution": "All 12 main traces and three smoke traces passed, with release and ASan+UBSan exporter self-tests plus simulator self-test and eight independent Python tests. Independent provenance/configuration/count/arithmetic analysis PASS: 384 scenarios, 57,000 actual mutations, 228 rebuilds and 1,026,000 exported FK probes.",
+  "last_completed_disk_simulation_run": {
+    "unit": "axiom-learned-disk-simulation-20261028-v1.service",
+    "invocation_id": "bbf6811f55244738b71766c27f9fde16",
+    "main_process": {
+      "pid": 158390,
+      "start_ticks": 363055541
+    },
+    "runner": {
+      "pid": 158391,
+      "start_ticks": 363055542
+    },
+    "packet": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/full-v1",
+    "status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/full-v1/status.json",
+    "tracked_status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/full-v1/tracked-service.status",
+    "finished_utc": "2026-10-28T20:44:26.880559+00:00",
+    "completed_cases": 12,
+    "total_cases": 12
+  },
+  "latest_learned_disk_simulation_analysis": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/analysis.json",
+  "latest_learned_disk_simulation_finding": "Inline-128-byte modeled layout: nonlinear uniform-live short-trace full-scan maintenance increases read pages 12.06%; oracle-selective reconstruction reduces them 69.68%. Recent-hot short traces increase pages even under selective reconstruction (5.31%). Sustained uniform selective savings fall to 19.66%, while sustained recent-hot selective pages increase 31.14%. PSL/random remain unsuccessful. These are analytical cold-page model results, not native disk measurements or a qualified compact general-purpose accelerator.",
+  "latest_learned_disk_simulation_report": "docs/learned_membership_disk_simulation.md",
+  "latest_learned_disk_capture_replay": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/capture-replay-v1",
+  "latest_learned_disk_capture_replay_scope": "Replay all 12 frozen traces through an extended simulator. Add exact membership answers from the already charged pending full-key buffer to full-scan and selective reconstruction arms, plus a buffer-only attribution control with no learned model. Preserve original 32 scenarios exactly; expanded matrix is 56 scenarios per trace. No C++ exporter, fixture regeneration or model training rerun.",
+  "last_completed_disk_capture_replay_run": {
+    "unit": "axiom-learned-disk-capture-replay-20261028-v1.service",
+    "invocation_id": "5a796bb24a124ebd987f7ddf9771768f",
+    "main_process": {
+      "pid": 159033,
+      "start_ticks": null,
+      "identity_source": "parent launch report; wrapper exited before observation"
+    },
+    "runner": {
+      "pid": 159034,
+      "start_ticks": 363117603
+    },
+    "packet": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/capture-replay-v1",
+    "status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/capture-replay-v1/status.json",
+    "tracked_status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/capture-replay-v1/tracked-service.status",
+    "finished_utc": "2026-10-28T20:53:04.915703+00:00",
+    "completed_cases": 12,
+    "original_scenarios_exactly_preserved": 384,
+    "added_scenarios": 288,
+    "total_scenarios": 672
+  },
+  "latest_learned_disk_capture_replay_execution": "All 12 frozen-trace replays passed. Independent provenance, cost and aggregate verification PASS: 384 original scenario rows preserved exactly, 288 added rows, 672 total rows. Simulator self-test and 12 independent hand-accounted tests passed. No C++ exporter or model training rerun.",
+  "latest_learned_disk_capture_replay_analysis": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/learned-disk-simulation/analysis-capture-replay.json",
+  "latest_learned_disk_capture_replay_finding": "Inline128 recent-hot nonlinear short traces: selective reconstruction plus exact captured full keys saves 44.20% read pages, versus 49.86% for the pending full-key buffer alone. Sustained hot: 9.77% versus buffer-only 40.88%. Uniform traces retain learned-specific modeled savings: short70.39% and sustained20.41% with capture plus selective reconstruction, versus buffer-only below0.8%. Selective locator is unimplemented; recent writes are forced cold, so native memtables may remove buffer gains. This does not qualify compact arbitrary-key positive acceleration.",
+  "latest_stable_generator_decision": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/stable-generator-cost/decision.json",
+  "last_completed_stable_generator_run": {
+    "unit": "axiom-stable-generator-cost-20261028-v1.service",
+    "invocation_id": "80594db489fb4711af439a34d3d80000",
+    "main_process": {
+      "pid": 161006,
+      "start_ticks": 363394074
+    },
+    "runner": {
+      "pid": 161007,
+      "start_ticks": 363394076
+    },
+    "started_utc": "2026-10-28T21:38:59.037082+00:00",
+    "packet": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/stable-generator-cost/full-v1",
+    "status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/stable-generator-cost/full-v1/status.json",
+    "tracked_status_path": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/stable-generator-cost/full-v1/tracked-service.status",
+    "total_cases": 24,
+    "status": "PASS",
+    "finished_utc": "2026-10-28T21:42:50.250036+00:00",
+    "completed_cases": 24,
+    "active_state": "inactive",
+    "exec_main_status": 0,
+    "owned_scratch_directory_removed": true
+  },
+  "latest_stable_generator_analysis": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/stable-generator-cost/full-v1/analysis.json",
+  "latest_stable_generator_report": "docs/stable_generator_membership_cost.md",
+  "latest_stable_generator_finding": "24 paired cases PASS; structured nonlinear keys use1.427 requestedB/live,100% coverage after16k mutations,73.0%/73.2% median total elapsed reduction incl initial scan/training and shared synchronous parent mutations. PSL/random0coverage and56\u201360% median overhead. Source-training peak9.26MiB for8kentries; oneextent/key direct-I/O fixture, not native performance or general arbitrary-string qualification.",
+  "latest_random_key_research": "/mnt/ebs-archive/axiom-relational-constraints.20261028/research/random-key-fk-deep-research-20261028.json",
+  "latest_random_key_research_report": "docs/random_key_fk_research_20261028.md",
+  "latest_random_key_research_finding": {
+    "newest_static_router": "PHastR2026-10-16v3,1.94bits/key; notmembership",
+    "dynamic_exact_dictionary": "TPHT2026-07-30,64-bit keys/values andinformation-preserving quotienting; longkeyidentitynotfree",
+    "finite_universe_classifier": "STEM2July2026 exactonlyforpromiseduniverse",
+    "dynamic_retrieval": "June2026ResizableRetrieval explicitlyqueriesknownmembers",
+    "recommended_architecture": "Reuse existing transaction exact-positive evidence, thenexplicitlypropagate validatedparentreferences withdeletion/snapshot/provenance protection. PreserveTRLMap baselineforfreshrawkeys.",
+    "required_boundary": "Fresh arbitrarybyteswithoutprovenance stillrequireexactidentityverification; nofullymatchingBloom-sizedzeroIOrecognizerverified.",
+    "current_postgresql_correction": "FKbatchingremovedfrommaster2026-10-03; perrowdirectindexfastpathremains."
+  }
+}

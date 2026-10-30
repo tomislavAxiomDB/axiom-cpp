@@ -7,6 +7,7 @@
 
 namespace {
 thread_local size_t fail_allocation = SIZE_MAX;
+thread_local size_t allocation_count = 0;
 struct Pause {
     std::promise<void>& reached;
     std::shared_future<void> release;
@@ -17,6 +18,7 @@ thread_local Pause* pause_reclamation = nullptr;
 thread_local void* reclamation_target = nullptr;
 }
 void* operator new(std::size_t size) {
+    ++allocation_count;
     if (pause_allocation) {
         auto* pause = pause_allocation; pause_allocation = nullptr;
         pause->Wait();
@@ -50,7 +52,7 @@ struct TransactionLockManagerTestPeer {
         return locks.indexed_keys_.load() + 1 > locks.chain_count_;
     }
     static void* OwnedBytes(const TransactionLockManager& locks, Slice key) {
-        const auto probe = TransactionLockManager::Key::Copy(key);
+        const auto probe = TransactionLockManager::Key::View(key);
         auto& chain = locks.chains_[locks.Index(probe.hash)];
         return const_cast<char*>(TransactionLockManager::Find(chain, probe)->key.bytes.data());
     }
@@ -357,6 +359,30 @@ void AtomicRequestsAndEndedOwner() {
     Require(locks.GetStats().owners == 0 && locks.GetStats().keys == 0,
             "ended acquisition retained owner state");
 }
+void BatchedTemporaryOwnership() {
+    Manager locks;
+    std::vector<std::string> keys;
+    for (size_t i = 0; i < 4096; ++i) keys.push_back("long-exact-owned-lock-key-" + std::to_string(i));
+    std::vector<Request> requests;
+    for (const auto& key : keys) requests.push_back({key, {}, false});
+    Manager::OwnerId owner = 0;
+    const auto before = allocation_count;
+    Ok(locks.RegisterAndAcquire(&owner, requests.data(), requests.size(), 0ms));
+    const auto allocated = allocation_count - before;
+    Require(allocated < keys.size() / 16, "temporary ownership still allocates per key");
+    for (auto& key : keys) key.assign("caller bytes were released");
+    // An owner created in bulk still supports incremental/reentrant Acquire.
+    const Request old{"long-exact-owned-lock-key-17", {}, false}, added{"later-key", {}, false};
+    Ok(locks.Acquire(owner, &old, 1, 0ms)); Ok(locks.Acquire(owner, &added, 1, 0ms));
+    const auto other = locks.Register();
+    Require(locks.Acquire(other, &old, 1, 0ms, true).IsBusy() &&
+            locks.Acquire(other, &added, 1, 0ms, true).IsBusy(), "batch or incremental owned bytes escaped");
+    axiom::TransactionLockManagerTestPeer::Rehash(locks);
+    Require(locks.GetStats().keys == requests.size() + 1, "reentrant batched ownership grew");
+    locks.Release(owner); locks.Release(other);
+    Require(locks.GetStats().keys == 0 && locks.GetStats().owners == 0, "batched owner leaked");
+    std::cout << "4096 locks: " << allocated << " preparation allocations\n";
+}
 void ConcurrentGrowthAndRelease() {
     Manager locks;
     const std::vector<std::string> names{"a", "b", "c", "d", "e", "f", "g", "h"};
@@ -399,7 +425,7 @@ int main() {
         KeysAndRanges(); DeadlockAndWake(); Shutdown(); TemporaryOwners();
         IndexGrowthAndCollisions(); PreparationFailure(); AllocationAndReclamationOverlap();
         IndependentIndexChains(); AtomicRequestsAndEndedOwner();
-        ConcurrentGrowthAndRelease();
+        BatchedTemporaryOwnership(); ConcurrentGrowthAndRelease();
         std::cout << "PASS point/range locks, timeouts, deadlock graph, shutdown and reclamation\n";
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }

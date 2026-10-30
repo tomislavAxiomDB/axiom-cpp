@@ -1420,6 +1420,7 @@ private:
 // Lifecycle: Creation → Loading (data insertion) → Locking → Flushing → Destruction
 // The database manages active MemtableSet and queue of flushing ones
 class MemtableSet {
+    friend struct DatabaseSnapshotTestPeer;
 public:
     // Initialize with num_memtables memtables, each with max_size limit
     MemtableSet(size_t num_memtables, size_t max_size = 64 * 1024 * 1024,

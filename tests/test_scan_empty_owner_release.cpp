@@ -83,10 +83,21 @@ struct DatabaseSnapshotTestPeer {
     static bool NoMemoryReaders(Database& db) {
         std::shared_lock<std::shared_mutex> active(db.active_set_mutex_);
         std::lock_guard<std::mutex> queue(db.flush_queue_mutex_);
+        // Current publication owns one reference per immutable set even with
+        // no readers. Extra set references and retired images still count as
+        // readers. The held-I/O test below independently requires withdrawal,
+        // physical retirement and exact memory-credit release to finish.
+        if (db.readable_memory_.RetiredCount() != 0) return false;
+        const auto* published = db.readable_memory_.PublishedForWriter();
+        const auto has_reader = [&](const MemtableSet* owner) {
+            const int publication = published &&
+                std::find(published->sets.begin(), published->sets.end(), owner) != published->sets.end();
+            return owner->readers_.load(std::memory_order_acquire) != publication;
+        };
         const auto* set = db.active_memtable_set_.load(std::memory_order_acquire);
-        if (set && set->HasReaders()) return false;
-        for (const auto& item : db.flush_queue_) if (item.first->HasReaders()) return false;
-        for (const auto* flushing : db.flushing_sets_) if (flushing->HasReaders()) return false;
+        if (set && has_reader(set)) return false;
+        for (const auto& item : db.flush_queue_) if (has_reader(item.first)) return false;
+        for (const auto* flushing : db.flushing_sets_) if (has_reader(flushing)) return false;
         return true;
     }
     static size_t CompleteL0(Database& db) {

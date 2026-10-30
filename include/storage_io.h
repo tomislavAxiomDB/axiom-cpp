@@ -86,6 +86,14 @@ ssize_t pread(int fd, void* data, size_t bytes, off_t offset);
 ssize_t pwrite(int fd, const void* data, size_t bytes, off_t offset);
 off_t lseek(int fd, off_t offset, int whence);
 int fsync(int fd);
+// Internal append-only durability boundary. The caller owns a stable descriptor
+// and promises that complete(context) settles every write in [0, end), returning
+// an errno value on failure. Pool mode may prepare/write a PRIVATE catalog body
+// before completion; its publishing header and both durability obligations still
+// follow completed data. end must be page aligned. No logical EOF/validity is
+// advanced by preparation. Completion runs exactly once, including error paths.
+int fsync_after_append(int fd, uint64_t end, int (*complete)(void*) noexcept,
+                       void* context);
 int fdatasync(int fd);
 int fstat(int fd, struct stat* result);
 int stat(const char* path, struct stat* result);

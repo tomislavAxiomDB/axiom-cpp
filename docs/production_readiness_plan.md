@@ -29,6 +29,23 @@ in scope: the database never fits in RAM. Section 8 defines the evaluation progr
 makes it worth using: about one data-file probe per Get, about 10.5 routing bits per physical entry,
 and its load and point-read throughput.
 
+<!-- Current scope override; historical requirements below remain open. -->
+**2026-10-30 progress:** The author accepted the compact transaction-storage and
+WAL/catalog-overlap progress point and ended the performance optimization
+campaign. The complete [result](../bench/checkpoints/20261030-wal-catalog-overlap/RESULT.md)
+records 54,645.88 commits/s (+2.56% over accepted transaction storage), the
+compaction-free interval comparison and the observed load, memory, I/O and
+final-allocation costs. It is not an all-axis no-regression claim. No further
+optimization attempt was queued.
+
+**2026-10-28 investigation:** The author deferred positive-membership acceleration
+research and requested analysis of the relational API cost. The completed
+[investigation](relational_api_cost_investigation.md) identifies repeated reads,
+strict insertion checks, row materialization and larger encoded records, with
+archived production evidence and a paired instrumented correctness fixture.
+Performance remediation and native FK qualification remain open; no production
+settings changed or recovered throughput is claimed.
+
 The document has seven parts:
 1. Rules the executing agent must follow
 2. Current state, with file references
@@ -496,6 +513,29 @@ SQL parsing, planning and optimisation are not part of it; a SQL front end may s
   writes continue (backfill plus a consistent cutover).
 - **REL-5 Transactions.** REL-1 to REL-4 inside TX-1/TX-2 with snapshot and serializable isolation,
   and durable commit through TX-4.
+
+Implementation update, 2026-10-28: the optional `axiom_relational` library on
+`feat/relational-layer-20261027` implements REL-1 through REL-5. See the
+[design](relational_layer.md) and [qualification/results](relational_layer_results.md)
+for the selected release/sanitizer gates, PostgreSQL/SQLite semantic checks and
+full-scale order-workload comparison. The new API's measured throughput is
+23.70% below the previous hand-maintained Axiom workload. Large online-index
+build rates, the separate index-heavy performance matrix and final performance
+acceptance remain open; this does not mark the full M9 release gate complete.
+
+The subsequent [MyRocks and bounded PostgreSQL comparison](relational_myrocks_comparison.md)
+completed on 2026-10-28 with the validated Axiom configuration preserved.
+Axiom/MyRocks/PostgreSQL at a 6 GiB total cap measured 47,532/15,448/20,732
+commits/s; their whole-service lifecycle peaks were 5.48/18.25/6.00 GiB.
+The report preserves per-operation latency losses, Axiom's throughput dips and
+64-second reopen, and the user-interrupted 9 GiB PostgreSQL point. These are
+fixed-profile observations, not completion of saturation or release acceptance.
+
+The [same-version MariaDB/InnoDB extension](relational_innodb_comparison.md)
+also passed its complete lifecycle: 10,050.69 commits/s, 1.541 GiB mean measured
+service memory and 2.127 GiB lifecycle peak. It wins observed memory and
+StockLevel p99 among the four resource points; Axiom leads aggregate throughput.
+This comparison does not establish universal dominance or saturation.
 
 ### 3.14 Graph layer (GR)
 Axiom provides an embedded graph storage layer with a traversal API. A graph query language (Cypher

@@ -39,7 +39,7 @@ struct DatabaseSequenceReadTestPeer {
             throw std::system_error(error);
         const auto id = static_cast<uint32_t>(metadata.bucket_number);
         {
-            std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            Database::MetadataWriteGuard lock(db);
             db.PublishBucketMetadataLocked(static_cast<uint16_t>(id), std::move(metadata));
         }
         db.bucket_id_allocator_->NotifyL0Complete(id);

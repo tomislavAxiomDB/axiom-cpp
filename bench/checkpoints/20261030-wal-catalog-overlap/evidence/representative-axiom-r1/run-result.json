@@ -1,0 +1,8 @@
+{
+  "returncode": 0,
+  "seconds": 3039.001131748315,
+  "user_seconds": 59881.703876,
+  "system_seconds": 7236.971376,
+  "peak_client_rss_kib": 5295844,
+  "collector": "wait4"
+}

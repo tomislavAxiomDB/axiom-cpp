@@ -1,0 +1,21 @@
+# Transaction allocation serialization
+
+Parent remains active: remove measured transactional/relational duplicate work and serialization with verified representative improvement. TRLMap is excluded. No new controls; every established resource/workload setting is preserved.
+
+The WAL-events candidate failed load acceptance: 584.143845 s versus readable-memory 525.660606 s (+11.1257%). Recorded compaction production time did not increase; conservative load windows show about 915 additional CPU-seconds, with only 18.1 in explicit flush-production accounting. Mixed +2.18% does not excuse this. The candidate-only load diagnostic completed all validation/reopen gates and restored raw-device permissions at 04:32:52 UTC. Its instrumented timing is not an acceptance measurement.
+
+Two 15-second captures at 250M/750M have 99.50%/99.65% native-frame cycle coverage, no recorded sample loss and no missing wake attribution. The late capture has 13,813 foreground allocator futex samples (1/128 switch sampling), versus 28 in the retained older control; allocator user-cycle share is 10.12% versus 5.32%. This older control predates readable-memory, so the comparison does not isolate the 11.1257% regression to WAL. Sampled summed-thread waits are not elapsed critical-path time. Full evidence, paths, hashes and caveats: /mnt/ebs-archive/axiom-relational-tx-storage.20261030/allocation-evidence.json.
+
+The selected dependency is each loader repeatedly entering shared malloc arenas for staged map nodes, key/value copies and temporary exact-lock nodes, then freeing these individually at commit. The allocator is a shared serialization point even when the DB's own lock is not held. The replacement groups ownership into ordinary contiguous vectors; allocator configuration is unchanged.
+
+Implementation:
+- Private writes use exact-key hash lookup over offset descriptors and contiguous key/value bytes. Ordered numeric traversal is built once when needed, preserving commit/iterator key order. No per-key write node/value allocation; no cache of newly inserted rows is added.
+- Repeated overwrite storage is reclaimed when dead bytes exceed live bytes. Savepoints own independent copies; failed allocation leaves logical writes unchanged. No fixed batch capacity or new tuning knob.
+- Newly registered optimistic commit owners copy deduplicated exact keys into one byte buffer and one descriptor array. Intrusive links use the existing independently guarded chains. Persistent/reentrant acquisitions retain their individual ownership and avoid accumulating duplicate batches. No new mutex, shared queue, or shared allocator pool.
+- All WAL-events-only files were restored to the readable-memory baseline, with hashes and rejected source preserved in restored-baseline.json. WAL behavior, on-disk formats, conflict validation, snapshots, range predicates, TTL and durability order are preserved.
+
+Before publication, all buffers and owner capacity are prepared. Existing key-chain locks cover conflict check and installation; node/byte buffers remain stable through index growth. Release removes visibility under those guards and frees whole buffers outside them. A paused allocator or an unrelated chain still cannot block independent lock bookkeeping. Actual malloc-arena blocking can occur only on buffer growth/batch allocation, rather than for every stored entry.
+
+Focused tests cover randomized binary-key models, overwrite-space bounds, savepoint copies, aliasing, allocation-failure atomicity, allocation count scaling, conflict/range/deadlock/close/rehash semantics, and deterministic independent allocation/reclamation/chain progress. Full transaction, MultiGet, merge, TTL, relational, WAL/recovery, storage and shutdown gates plus sanitizers and exact-performance-binary fixtures follow. A passing mechanism test is not a performance win.
+
+Acceptance: compare one full unchanged 999,561,142-entry, 16-loader / 96-caller / 600 s warmup / 1800 s measured run with existing readable-memory and retained historical results. Include load, mixed throughput/latency, CPU, RSS, routing/I/O, close/reopen and final cleanup. No configuration changes, new timing controls, remote URL inspection, commit/push or database_nowal_rotation.
