@@ -166,7 +166,8 @@ not evidence of a memory optimization: end-of-run populations differ.
 One representative run per engine establishes these observations, not a
 confidence interval. The new API's overhead, load path and interval variation
 are concrete targets for subsequent profiling. Online index backfill currently
-uses one durable transaction per row; its large-index speed remains unqualified.
+used one durable transaction per row (1,226 rows/s in a later 50M-row diagnostic);
+it now batches up to the WAL envelope (234,356 rows/s in the same diagnostic).
 Performance acceptance is separate from the passing correctness gates.
 
 ## Evidence and reproduction

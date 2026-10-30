@@ -156,27 +156,45 @@ void Concurrency(const std::string& path) {
     Check(tx->Commit().IsBusy(), "serializable index predicate missed concurrent insert"); Ok(tx->Rollback());
     Check(before.size() == 1, "serializable snapshot changed"); Ok(db->Close());
 }
+// Backfill commits batches of index writes up to the engine's WAL envelope.
+// Every index entry here encodes more than 8 bytes, so this many rows spans
+// at least three batches and a hold/crash at the first progress report is
+// mid-build.
+uint64_t BackfillRows(r::Database& db) {
+    uint64_t envelope = 0;
+    Check(db.GetIntProperty("axiom.wal-max-bytes", &envelope) && envelope > 0, "WAL envelope property missing");
+    return 3 * envelope / 8 + 3;
+}
+void InsertAccounts(r::Database& db, r::TableId table, uint64_t first, uint64_t last) {
+    for (uint64_t n = first; n <= last;) {
+        auto tx = Begin(db);
+        for (const auto end = std::min(last, n + 255); n <= end; ++n) Ok(tx->Insert(table, Account(n, n % 3, n * 10)));
+        Ok(tx->Commit());
+    }
+}
 void Online(const std::string& path) {
     auto db = Open(path); r::TableId table; Ok(db->CreateTable(Accounts(), &table));
-    auto tx = Begin(*db); for (uint64_t n = 1; n <= 24; ++n) Ok(tx->Insert(table, Account(n, n % 3, n * 10))); Ok(tx->Commit());
+    const uint64_t rows = BackfillRows(*db); InsertAccounts(*db, table, 1, rows);
     Ok(db->BeginIndex(table, {"online", {3}, {1}}));
-    std::promise<void> reached, release; auto resume = release.get_future().share();
-    auto build = std::async(std::launch::async, [&] { return db->ResumeIndex(table, "online", [&](uint64_t count) { if (count == 2) { reached.set_value(); resume.wait(); } }); });
+    std::promise<void> reached, release; auto resume = release.get_future().share(); uint64_t held = 0;
+    auto build = std::async(std::launch::async, [&] { return db->ResumeIndex(table, "online", [&](uint64_t count) { if (!held) { held = count; reached.set_value(); resume.wait(); } }); });
     Check(reached.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready, "index build did not reach hold point");
+    Check(held < rows - 1, "index build hold point was not mid-build");
+    // Race rows the held backfill has not copied yet, plus an insert before its cursor.
     auto writes = std::async(std::launch::async, [&] {
-        auto update = Begin(*db); Ok(update->Update(table, {uint64_t{10}}, Account(10, 2, 777)));
-        Ok(update->Delete(table, {uint64_t{11}})); Ok(update->Insert(table, Account(0, 2, 555))); return update->Commit();
+        auto update = Begin(*db); Ok(update->Update(table, {rows}, Account(rows, 2, 777)));
+        Ok(update->Delete(table, {rows - 1})); Ok(update->Insert(table, Account(0, 2, 555))); return update->Commit();
     });
     const bool progressed = writes.wait_for(std::chrono::seconds(20)) == std::future_status::ready;
     release.set_value(); auto write_status = writes.get(), build_status = build.get();
     Check(progressed, "held index backfill blocked foreground writes"); Ok(write_status); Ok(build_status);
-    tx = Begin(*db); auto base = Scan(*tx, table), indexed = Scan(*tx, table, "online");
-    std::sort(base.begin(), base.end()); std::sort(indexed.begin(), indexed.end()); Check(base == indexed && base.size() == 24, "online build missed raced update/delete/earlier insert");
+    auto tx = Begin(*db); auto base = Scan(*tx, table), indexed = Scan(*tx, table, "online");
+    std::sort(base.begin(), base.end()); std::sort(indexed.begin(), indexed.end()); Check(base == indexed && base.size() == rows, "online build missed raced update/delete/earlier insert");
     std::unique_ptr<r::Cursor> old_cursor; Ok(tx->ScanIndex(table, "online", {}, &old_cursor));
     Ok(db->DropIndex(table, "online")); size_t old_count = 0; while (old_cursor->Valid()) { ++old_count; old_cursor->Next(); }
-    Ok(old_cursor->status()); Check(old_count == 24, "drop broke existing index snapshot"); Ok(tx->Rollback());
+    Ok(old_cursor->status()); Check(old_count == rows, "drop broke existing index snapshot"); Ok(tx->Rollback());
     Ok(db->CreateIndex(table, {"online", {1}, {3}}));
-    tx = Begin(*db); Check(Scan(*tx, table, "online").size() == 24, "recreated index inherited deleted generation"); Ok(tx->Rollback());
+    tx = Begin(*db); Check(Scan(*tx, table, "online").size() == rows, "recreated index inherited deleted generation"); Ok(tx->Rollback());
     Ok(db->BeginIndex(table, {"invalid_unique", {1}, {}, true}));
     Check(db->ResumeIndex(table, "invalid_unique").IsInvalidArgument(), "unique build accepted existing duplicates");
     tx = Begin(*db); std::unique_ptr<r::Cursor> cursor; Check(tx->ScanIndex(table, "invalid_unique", {}, &cursor).code() == axiom::Status::Code::kIncomplete, "failed unique build became ready"); Ok(tx->Rollback());
@@ -273,10 +291,10 @@ void InvalidCatalog(const std::string& root) {
 }
 void CrashChild(const std::string& path, int stage) {
     wal = true; auto db = Open(path); r::TableId table; Ok(db->CreateTable(Accounts(), &table));
-    auto tx = Begin(*db); for (uint64_t n = 0; n < 12; ++n) Ok(tx->Insert(table, Account(n, n % 3, n * 10))); Ok(tx->Commit());
+    const uint64_t rows = BackfillRows(*db); InsertAccounts(*db, table, 1, rows);
     Ok(db->BeginIndex(table, {"recover", {3}, {1}}));
     if (stage == 0) _exit(0);
-    Ok(db->ResumeIndex(table, "recover", [&](uint64_t count) { if (stage == 1 && count == 2) _exit(0); }));
+    Ok(db->ResumeIndex(table, "recover", [&](uint64_t count) { if (stage == 1) _exit(count < rows ? 0 : 123); }));
     _exit(0);
 }
 void Recovery(const std::string& root, const char* executable) {
@@ -289,8 +307,8 @@ void Recovery(const std::string& root, const char* executable) {
         auto db = Open(path); r::TableId table; Ok(db->FindTable("accounts", &table));
         r::Schema schema; Ok(db->DescribeTable(table, &schema));
         Check(schema.indexes.back().state == (stage == 2 ? r::IndexState::kReady : r::IndexState::kBuilding), "crash lost index publication state");
-        Ok(db->ResumeIndex(table, "recover")); auto tx = Begin(*db);
-        Check(Scan(*tx, table).size() == 12 && Scan(*tx, table, "recover").size() == 12, "crash/resume lost durable rows or indexes");
+        Ok(db->ResumeIndex(table, "recover")); auto tx = Begin(*db); const uint64_t rows = BackfillRows(*db);
+        Check(Scan(*tx, table).size() == rows && Scan(*tx, table, "recover").size() == rows, "crash/resume lost durable rows or indexes");
         Ok(tx->Rollback()); Ok(db->Close());
     }
 }

@@ -265,8 +265,16 @@ columns and codec metadata. Physical bytes therefore need measurement; a
 999,561,142 count refers to initial table/queue rows plus secondary entries,
 excluding the small schema catalog and engine metadata.
 
-V1 backfill advances one row per durable transaction. This gives bounded
-workspace and fine-grained recovery, but its large-index build rate has not
-been qualified. Batching that path is a subsequent measured improvement.
+Backfill commits one durable transaction per batch. A batch copies source rows
+in key order until its index writes reach the engine's WAL flush envelope
+(`axiom.wal-max-bytes`, 64 KiB in the recorded profile; at least one row), then
+writes the cursor and commits. Rows come from the transaction snapshot and are
+tracked for update exactly as `GetForUpdate` would, so a racing row commit
+conflicts the batch, which restarts from the durable cursor. Workspace stays
+bounded by that existing envelope. V1 committed one row per transaction: on a
+50M-row order_lines-shaped table it built 1,226 rows/s; batching built the whole
+index at 234,356 rows/s (diagnostic, filesystem directory, no foreground writes;
+`/mnt/nvme1/axiom-index-build.20261030/v1-v2-summary.json`). The full-scale
+online rate against other engines is measured separately.
 SQL parsing/optimization, foreign keys and general schema migration remain
 outside the recorded REL-1 through REL-5 scope.

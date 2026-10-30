@@ -17,6 +17,10 @@ target_link_libraries(order_comparison PRIVATE axiom_relational ${AXIOM_RELATION
 include(myrocks.cmake)
 include(sqlite.cmake)
 
+add_executable(index_build_bench index_build_bench.cpp)
+target_compile_features(index_build_bench PRIVATE cxx_std_17)
+target_link_libraries(index_build_bench PRIVATE axiom_relational)
+
 add_executable(test_relational_layer ../../tests/test_relational_layer.cpp)
 target_compile_features(test_relational_layer PRIVATE cxx_std_17)
 target_link_libraries(test_relational_layer PRIVATE axiom_relational)

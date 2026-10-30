@@ -683,7 +683,9 @@ Status Database::BeginTransaction(const WriteOptions& writes, const TransactionO
 Status Database::CreateIndex(TableId id, const Index& definition) { auto status = BeginIndex(id, definition); return status.ok() ? ResumeIndex(id, definition.name) : status; }
 Status Database::ResumeIndex(TableId id, const std::string& name, const std::function<void(uint64_t)>& progress) {
     return Guard([&]() -> Status {
-        uint64_t completed = 0;
+        uint64_t completed = 0, envelope = 0;
+        if (!impl_->db->GetIntProperty("axiom.wal-max-bytes", &envelope) || envelope == 0)
+            return Status::NotSupported("engine WAL envelope unavailable for index backfill");
         for (;;) {
             std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(impl_->administration, {}, &transaction); if (!status.ok()) return status;
             std::shared_ptr<const TableLayout> table; status = transaction->impl_->Table(id, &table); if (!status.ok()) return status;
@@ -719,16 +721,29 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
                 ++ready->generation; ready->Compile(); auto next = std::make_shared<Catalog>(*impl_->catalog); next->tables[id] = ready;
                 return impl_->Publish(next);
             }
-            const auto key = iterator->key().ToString(); std::vector<uint8_t> bytes;
-            status = native.GetForUpdate(*impl_->family, key, &bytes); if (!status.ok()) return status;
-            Row primary, row; status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
-            status = StoredRow(*table, primary, {bytes.data(), bytes.size()}, &row); if (!status.ok()) return status;
-            status = transaction->impl_->PutIndex(id, *table, *found, row); if (!status.ok()) return status;
-            status = native.Put(*impl_->family, progress_key, key); if (!status.ok()) return status;
+            // Copy source rows in key order until the encoded index writes fill
+            // the engine's WAL flush envelope (at least one row). Each row comes
+            // from this transaction's snapshot and is tracked for update exactly
+            // as GetForUpdate would, so a racing row commit conflicts the batch,
+            // which restarts from the durable cursor. The cursor advances only
+            // with the committed batch.
+            uint64_t bytes = 0, rows = 0; std::string last;
+            do {
+                const auto key = iterator->key();
+                status = native.TrackForUpdate(*impl_->family, key); if (!status.ok()) return status;
+                Row primary, row; status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
+                status = StoredRow(*table, primary, iterator->value(), &row); if (!status.ok()) return status;
+                IndexImage image; status = Image(id, *table, *found, row, &image); if (!status.ok()) return status;
+                status = transaction->impl_->PutIndexImage(*found, image); if (!status.ok()) return status;
+                bytes += image.key.size() + image.value.size(); ++rows; last = key.ToString();
+                iterator->Next();
+            } while (iterator->Valid() && bytes + progress_key.size() + last.size() < envelope);
+            if (!iterator->status().ok()) return iterator->status();
+            status = native.Put(*impl_->family, progress_key, last); if (!status.ok()) return status;
             iterator.reset(); status = transaction->Commit();
             if (status.IsBusy() || status.code() == Status::Code::kAborted) continue;
             if (!status.ok()) return status;
-            ++completed;
+            completed += rows;
             if (progress) { try { progress(completed); } catch (const std::exception& e) { return Status::Aborted(std::string("index progress callback: ") + e.what()); } }
         }
     });

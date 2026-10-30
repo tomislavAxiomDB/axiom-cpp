@@ -2749,6 +2749,9 @@ bool Database::GetIntProperty(Slice name, uint64_t* value) const {
     else if (property == "axiom.no-slowdown-rejections")
         *value = no_slowdown_rejections_.load(std::memory_order_relaxed);
     else if (property == "axiom.stall-timers-enabled") *value = AXIOM_INSTRUMENT != 0;
+    // The configured WAL flush envelope: callers that batch their own writes
+    // (relational index backfill) size each transaction from it.
+    else if (property == "axiom.wal-max-bytes") *value = config_.wal_max_bytes_threshold;
     else return false;
     return true;
 }
