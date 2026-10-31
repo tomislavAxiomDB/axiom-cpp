@@ -109,9 +109,10 @@ void Add(Totals* total,const c::Request& request,const c::Outcome& outcome) {
 // failed attempts as relational_mixed.cpp. Every committed operation counts.
 // at_measurement (optional) starts concurrent maintenance once measurement
 // begins, or at the start when there is no warmup; it runs at most once.
-// index_rows (optional) is reported in each one-second sample.
+// index_rows and index_running (optional) are reported in each one-second sample.
 Totals Mixed(c::Engine& db,const Profile& profile,uint64_t ordinal_base=0,
-             const std::function<void()>& at_measurement={},const std::atomic<uint64_t>* index_rows=nullptr) {
+             const std::function<void()>& at_measurement={},const std::atomic<uint64_t>* index_rows=nullptr,
+             const std::atomic<bool>* index_running=nullptr) {
     struct alignas(64) Caller {
         std::array<std::array<Count,5>,2> counts;
         std::array<std::array<std::atomic<uint64_t>,5>,2> committed{},attempts{};
@@ -163,6 +164,7 @@ Totals Mixed(c::Engine& db,const Profile& profile,uint64_t ordinal_base=0,
         }
         Json row{{"event","mixed-sample"},{"monotonic_ns",Ns()},{"stages",stages},{"process_io",ProcessIO()}};
         if (index_rows) row["index_build_rows"]=index_rows->load(std::memory_order_relaxed);
+        if (index_running) row["index_build_running"]=index_running->load(std::memory_order_relaxed);
         Emit(row);
     };
     bool launched=false;
@@ -329,15 +331,21 @@ void BuildIndexIdle(c::Engine& db,const Profile& profile,const std::vector<uint6
 }
 // Online build concurrent with the mixed workload; the build thread never emits.
 struct OnlineBuild {
-    std::future<void> job; std::atomic<uint64_t> rows{0}; uint64_t begin=0,end=0; bool concurrent=false;
+    std::future<void> job; std::atomic<uint64_t> rows{0}; std::atomic<bool> running{false}; uint64_t begin=0,end=0; bool concurrent=false;
     void Launch(c::Engine& db,const c::IndexBuild& spec,bool during_mixed) {
-        concurrent=during_mixed;
+        concurrent=during_mixed; running.store(true);
         job=std::async(std::launch::async,[this,&db,&spec] {
+            struct Done {std::atomic<bool>& running;~Done(){running.store(false);}} done{running};
             begin=Ns(); db.BuildIndex(spec,[this](uint64_t n){rows.store(n,std::memory_order_relaxed);}); end=Ns();
         });
     }
+    // A build that outlasts the workload reports progress every 5 s, so the
+    // external stall watchdog can judge it.
     void Finish(c::Engine& db,const c::IndexBuild& spec) {
         if(!job.valid())Launch(db,spec,false);
+        const auto waited=Ns();
+        while(job.wait_for(std::chrono::seconds(5))!=std::future_status::ready)
+            Emit({{"event","progress"},{"phase","index-build-online"},{"rows",rows.load()},{"seconds",(Ns()-waited)/1e9}});
         job.get();
         Emit({{"event","phase"},{"phase","index-build-online"},{"index",spec.name},{"columns",spec.columns},{"method",db.IndexBuildMethod()},
             {"concurrent_with_mixed",concurrent},{"begin_monotonic_ns",begin},{"end_monotonic_ns",end},
@@ -449,7 +457,7 @@ int main(int argc,char** argv) {
             session.reset();Emit({{"event","fixture-outcomes"},{"operations",outcomes}});
             Emit({{"event","fixture-state"},{"stage","updated"},{"tables",Snapshot(*db)}});
         } else if(profile.index_build) {
-            totals=Mixed(*db,profile,0,launch_online,&online.rows);
+            totals=Mixed(*db,profile,0,launch_online,&online.rows,&online.running);
             online.Finish(*db,*profile.index_build); ValidateIndex(*db,profile,item_lines,"online",false);
         } else totals=Mixed(*db,profile);
         Validate(*db,profile,totals,"updated");Timed("close",[&]{db->Close();db.reset();});
@@ -457,7 +465,7 @@ int main(int argc,char** argv) {
         if(profile.index_build && profile.production)ValidateIndex(*db,profile,item_lines,"reopened",false);
         if(!profile.production)Emit({{"event","fixture-state"},{"stage","reopened"},{"tables",Snapshot(*db)}});
         if(!profile.production) {
-            const auto concurrent=profile.index_build?Mixed(*db,profile,profile.queries,launch_online,&online.rows):Mixed(*db,profile,profile.queries);
+            const auto concurrent=profile.index_build?Mixed(*db,profile,profile.queries,launch_online,&online.rows,&online.running):Mixed(*db,profile,profile.queries);
             if(profile.index_build){online.Finish(*db,*profile.index_build);ValidateIndex(*db,profile,item_lines,"online",false);}
             totals.orders+=concurrent.orders;totals.payments+=concurrent.payments;totals.cents+=concurrent.cents;totals.deliveries+=concurrent.deliveries;
             Validate(*db,profile,totals,"concurrent");Timed("concurrent-close",[&]{db->Close();db.reset();});
