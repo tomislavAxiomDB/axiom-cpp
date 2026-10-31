@@ -7,6 +7,9 @@
 #include "order_fk_load.h"
 #include "order_fk_schema.h"
 #include <libpq-fe.h>
+#include <optional>
+#include <future>
+#include <atomic>
 
 namespace relational_comparison {
 // One secondary index built online on an existing order_lines table.
@@ -219,16 +222,42 @@ public:
     }
     void DropIndex(const IndexBuild& spec) override { Check(db_->DropIndex(tables_[OrderLine], spec.name)); }
     std::string IndexBuildMethod() const override { return "BeginIndex+ResumeIndex: durable batches up to the WAL envelope; writes continue"; }
+    // One cursor reads its run one page group at a time, so a full count walks
+    // 64 disjoint item ranges of the index and 64 warehouse ranges of the table
+    // on parallel read transactions. No writer runs during validation.
     std::pair<uint64_t, uint64_t> CountIndexAndTable(const IndexBuild& spec) override {
-        std::unique_ptr<r::Transaction> tx; Check(db_->BeginTransaction({}, {}, &tx));
-        r::ScanOptions options; options.projection = {0};
-        uint64_t entries = 0, rows = 0; std::unique_ptr<r::Cursor> cursor;
-        Check(tx->ScanIndex(tables_[OrderLine], spec.name, options, &cursor));
-        for (; cursor->Valid(); cursor->Next()) ++entries;
-        Check(cursor->status());
-        Check(tx->Scan(tables_[OrderLine], options, &cursor));
-        for (; cursor->Valid(); cursor->Next()) ++rows;
-        Check(cursor->status()); Check(tx->Rollback()); return {entries, rows};
+        constexpr uint64_t kRanges = 64;
+        struct Range { bool index; std::optional<uint64_t> lower, upper; };
+        std::vector<Range> ranges;
+        for (const bool index : {true, false}) {
+            const uint64_t span = index ? shape_.items : shape_.warehouses;
+            for (uint64_t n = 0; n < kRanges; ++n) {
+                Range range{index, std::nullopt, std::nullopt};
+                if (n) range.lower = 1 + span * n / kRanges;
+                if (n + 1 < kRanges) range.upper = 1 + span * (n + 1) / kRanges;
+                if (range.lower && range.upper && *range.lower >= *range.upper) continue; // empty
+                ranges.push_back(range);
+            }
+        }
+        std::atomic<size_t> next{0}; std::atomic<uint64_t> entries{0}, rows{0};
+        std::vector<std::future<void>> jobs;
+        for (size_t t = 0; t < 16; ++t) jobs.push_back(std::async(std::launch::async, [&] {
+            for (size_t n; (n = next.fetch_add(1)) < ranges.size();) {
+                const auto& range = ranges[n];
+                std::unique_ptr<r::Transaction> tx; Check(db_->BeginTransaction({}, {}, &tx));
+                r::ScanOptions options; options.projection = {0};
+                if (range.lower) options.lower = r::Row{*range.lower};
+                if (range.upper) options.upper = r::Row{*range.upper};
+                std::unique_ptr<r::Cursor> cursor; uint64_t count = 0;
+                Check(range.index ? tx->ScanIndex(tables_[OrderLine], spec.name, options, &cursor)
+                                  : tx->Scan(tables_[OrderLine], options, &cursor));
+                for (; cursor->Valid(); cursor->Next()) ++count;
+                Check(cursor->status()); Check(tx->Rollback());
+                (range.index ? entries : rows) += count;
+            }
+        }));
+        for (auto& job : jobs) job.get();
+        return {entries.load(), rows.load()};
     }
     void Load(size_t callers) override {
         // Derive the encoded-byte transaction envelope from the established

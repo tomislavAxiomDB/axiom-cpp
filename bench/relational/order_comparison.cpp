@@ -25,7 +25,7 @@ struct Profile {
     size_t loaders, callers;
     uint64_t threshold, queries, validation_keys, warmup_ns, measure_ns, seed;
     std::array<uint64_t,5> weights{};
-    std::optional<c::IndexBuild> index_build; uint64_t index_samples=0;
+    std::optional<c::IndexBuild> index_build; uint64_t index_samples=0; bool index_full_count=true;
     explicit Profile(const std::string& path) : plan(ReadJson(path)) {
         const auto& s = plan.at("shape");
         shape = {s.at("warehouses"),s.at("districts"),s.at("customers"),s.at("items"),
@@ -55,6 +55,7 @@ struct Profile {
                 "index build validation derives per-item order_lines counts");
             index_build = c::IndexBuild{spec.at("name"), spec.at("columns").get<std::vector<std::string>>()};
             index_samples = spec.at("samples");
+            index_full_count = spec.value("full_count", true);
             Require(!index_build->name.empty() && index_samples, "invalid index build plan");
         }
         const auto profile = ReadJson(plan.at("engine_profile"));
@@ -298,7 +299,8 @@ std::vector<uint64_t> InitialItemLines(const c::Shape& shape) {
     return count;
 }
 // Sampled items must match the generated initial lines exactly (and in total
-// when no orders were added); the whole index must match the table row count.
+// when no orders were added); the whole index must match the table row count
+// unless the plan limits the check to sampled items (full_count false).
 void ValidateIndex(c::Engine& engine,const Profile& profile,const std::vector<uint64_t>& initial,const std::string& stage,bool settled) {
     const auto& spec=*profile.index_build; const auto begin=Ns(); uint64_t sampled=0;
     {
@@ -311,12 +313,15 @@ void ValidateIndex(c::Engine& engine,const Profile& profile,const std::vector<ui
             sampled+=probe.entries;
         }
     }
-    const auto counted=Ns(); const auto [entries,rows]=engine.CountIndexAndTable(spec);
-    Require(entries==rows,"index entry count differs from order_lines rows");
-    if(settled)Require(rows==std::accumulate(initial.begin(),initial.end(),uint64_t{0}),"order_lines rows differ from generated rows");
-    Emit({{"event","validation"},{"stage","index-"+stage},{"status","PASS"},{"samples",profile.index_samples},
-        {"sampled_entries",sampled},{"index_entries",entries},{"table_rows",rows},
-        {"probe_seconds",(counted-begin)/1e9},{"count_seconds",(Ns()-counted)/1e9}});
+    const auto counted=Ns(); Json result{{"event","validation"},{"stage","index-"+stage},{"status","PASS"},
+        {"samples",profile.index_samples},{"sampled_entries",sampled},{"full_count",profile.index_full_count}};
+    if(profile.index_full_count) {
+        const auto [entries,rows]=engine.CountIndexAndTable(spec);
+        Require(entries==rows,"index entry count differs from order_lines rows");
+        if(settled)Require(rows==std::accumulate(initial.begin(),initial.end(),uint64_t{0}),"order_lines rows differ from generated rows");
+        result["index_entries"]=entries; result["table_rows"]=rows;
+    }
+    result["probe_seconds"]=(counted-begin)/1e9; result["count_seconds"]=(Ns()-counted)/1e9; Emit(result);
 }
 // Idle build after load: progress callbacks run on this thread.
 void BuildIndexIdle(c::Engine& db,const Profile& profile,const std::vector<uint64_t>& initial) {
