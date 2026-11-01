@@ -265,16 +265,35 @@ columns and codec metadata. Physical bytes therefore need measurement; a
 999,561,142 count refers to initial table/queue rows plus secondary entries,
 excluding the small schema catalog and engine metadata.
 
-Backfill commits one durable transaction per batch. A batch copies source rows
-in key order until its index writes reach the engine's WAL flush envelope
-(`axiom.wal-max-bytes`, 64 KiB in the recorded profile; at least one row), then
-writes the cursor and commits. Rows come from the transaction snapshot and are
-tracked for update exactly as `GetForUpdate` would, so a racing row commit
-conflicts the batch, which restarts from the durable cursor. Workspace stays
-bounded by that existing envelope. V1 committed one row per transaction: on a
-50M-row order_lines-shaped table it built 1,226 rows/s; batching built the whole
-index at 234,356 rows/s (diagnostic, filesystem directory, no foreground writes;
-`/mnt/nvme1/axiom-index-build.20261030/v1-v2-summary.json`). The full-scale
-online rate against other engines is measured separately.
+Backfill runs on parallel builders over disjoint primary-key ranges (one
+builder per hardware thread by default; `ResumeIndex` takes a `builders`
+argument). The first resume reads the first and last row key in one snapshot,
+splits that span into 16 ranges per builder over the eight key bytes after their
+common prefix, and stores the plan durably beside the progress key. The ranges
+partition the work only: together they always cover every row key, so split
+quality changes balance, never which rows are indexed. Each range keeps its own
+durable cursor ('C' plus the last copied key, or 'D' when done). A builder takes
+the next unfinished range and commits one durable transaction per batch: it
+copies rows in key order until the range's index writes reach the engine's WAL
+flush envelope (`axiom.wal-max-bytes`, 64 KiB in the recorded profile; at least
+one row), then writes the range cursor and commits. Rows come from the batch
+snapshot and are tracked for update exactly as `GetForUpdate` would, so a racing
+row commit conflicts the batch, which restarts from that range's cursor. Unique
+entries are read with `GetForUpdate`, so duplicates in different ranges still
+conflict or fail the build. READY is published only after every range is
+durably done, at an unchanged table generation. Progress reports are serialized
+and monotonic. Dropping the index point-deletes the progress key, plan and
+range cursors (a `DeleteRange` over that small prefix made compaction throw
+`route transfer has no involved entries` in the sanitizer build; that engine
+behaviour is unchanged and recorded separately).
+
+Measured on the 50M-row order_lines-shaped table (filesystem directory, no
+foreground writes): one row per transaction built 1,226 rows/s; one batched
+builder 234,356 rows/s; parallel builders 2,875,785 rows/s (17.4 s). At full
+scale (576.6M order_lines rows, raw device, production profile) the idle build
+took 220 s (2,615.5k rows/s) against 2,235 s for one builder; under the 96-client
+mixed workload the online rebuild took 512.5 s while clients ran 54.8% below the
+no-build baseline. See
+`bench/checkpoints/20261031-index-build/RESULT.md` for the engine comparison.
 SQL parsing/optimization, foreign keys and general schema migration remain
 outside the recorded REL-1 through REL-5 scope.

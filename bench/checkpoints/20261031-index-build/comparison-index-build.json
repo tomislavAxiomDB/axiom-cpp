@@ -1,0 +1,220 @@
+{
+  "axiom-r2 (parallel, e62a355)": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-axiom-r2",
+    "baseline": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1",
+    "load_seconds": 472.417525516,
+    "idle_build_seconds": 220.453867258,
+    "idle_build_rows_s": 2615513.2008875017,
+    "index_build_method": "BeginIndex+ResumeIndex: durable batches up to the WAL envelope; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 576600000,
+        "table_rows": 576600000,
+        "sampled_entries": 5612240,
+        "probe_seconds": 7.440101708,
+        "count_seconds": 135.228454119
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 1079785710,
+        "table_rows": 1079785710,
+        "sampled_entries": 10962842,
+        "probe_seconds": 10.210903524,
+        "count_seconds": 252.017655986
+      },
+      "index-reopened": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 1079785710,
+        "table_rows": 1079785710,
+        "sampled_entries": 10962842,
+        "probe_seconds": 10.690495223,
+        "count_seconds": 242.82323252
+      }
+    },
+    "measurement_commits_s": 42459.73263959901,
+    "baseline_commits_s": 54645.8827457644,
+    "measurement_vs_baseline": -0.2230021640031049,
+    "p99_ms": 11.272191000000001,
+    "baseline_p99_ms": 7.995391,
+    "online_build_seconds": 512.546063416,
+    "online_progress_rows": 764082160,
+    "online_finished_within_measurement": true,
+    "during_build_commits_s": 24984.98623589601,
+    "during_build_baseline": 55288.25310776572,
+    "during_build_vs_baseline": -0.5480959366323939,
+    "after_build_commits_s": 49410.319403530906,
+    "after_build_baseline": 54387.56369729215,
+    "after_build_vs_baseline": -0.09151438224854791,
+    "run_state": "PASS"
+  },
+  "axiom-r1 (single builder, 883ba8f)": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-axiom-r1",
+    "baseline": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1",
+    "load_seconds": 465.608632799,
+    "idle_build_seconds": 2235.06359238,
+    "idle_build_rows_s": 257979.23690663738,
+    "index_build_method": "BeginIndex+ResumeIndex: durable batches up to the WAL envelope; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": null,
+        "index_entries": 576600000,
+        "table_rows": 576600000,
+        "sampled_entries": 5612240,
+        "probe_seconds": 6.221410945,
+        "count_seconds": 1451.337721197
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": null,
+        "index_entries": 1124903740,
+        "table_rows": 1124903740,
+        "sampled_entries": 11393043,
+        "probe_seconds": 15.062766413,
+        "count_seconds": 3164.867368346
+      }
+    },
+    "measurement_commits_s": 47977.651769772434,
+    "baseline_commits_s": 54645.8827457644,
+    "measurement_vs_baseline": -0.12202622852695744,
+    "p99_ms": 8.912895,
+    "baseline_p99_ms": 7.995391,
+    "online_build_seconds": 5625.79883276,
+    "online_progress_rows": 1089754250,
+    "online_finished_within_measurement": false,
+    "during_build_commits_s": 47975.97261726984,
+    "during_build_baseline": 54643.88403333663,
+    "during_build_vs_baseline": -0.12202484384160706,
+    "run_state": "STOPPED-BY-DECISION (after online-index check)"
+  },
+  "postgresql": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-postgresql-r1",
+    "baseline": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory6g",
+    "load_seconds": 1964.864876616,
+    "idle_build_seconds": 477.756465383,
+    "idle_build_rows_s": 1206891.045499009,
+    "index_build_method": "CREATE INDEX CONCURRENTLY; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 5612240,
+        "probe_seconds": 534.721771324,
+        "count_seconds": 9.803e-06
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 7572925,
+        "probe_seconds": 720.723063813,
+        "count_seconds": 9.378e-06
+      },
+      "index-reopened": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 7572925,
+        "probe_seconds": 710.017785315,
+        "count_seconds": 9.222e-06
+      }
+    },
+    "measurement_commits_s": 15591.531950022361,
+    "baseline_commits_s": 20731.912150580214,
+    "measurement_vs_baseline": -0.24794530110016844,
+    "p99_ms": 52.428799,
+    "baseline_p99_ms": 34.603007,
+    "online_build_seconds": 745.519503103,
+    "online_progress_rows": 0,
+    "online_finished_within_measurement": true,
+    "during_build_commits_s": 10431.017651078564,
+    "during_build_baseline": 21112.42992183583,
+    "during_build_vs_baseline": -0.5059300284383591,
+    "after_build_commits_s": 19235.851124440018,
+    "after_build_baseline": 20462.171412023472,
+    "after_build_vs_baseline": -0.05993109249700035,
+    "run_state": "PASS"
+  },
+  "innodb": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-innodb-r1",
+    "baseline": "/mnt/ebs-archive/axiom-innodb-relational.20261028/representative-innodb",
+    "load_seconds": 940.951888344,
+    "idle_build_seconds": 1308.64522492,
+    "idle_build_rows_s": 440608.3398464612,
+    "index_build_method": "ALTER TABLE ADD INDEX, ALGORITHM=INPLACE, LOCK=NONE; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 5612240,
+        "probe_seconds": 2.820289675,
+        "count_seconds": 7.926e-06
+      }
+    },
+    "measurement_commits_s": 10134.176432443664,
+    "baseline_commits_s": 10050.687402861966,
+    "measurement_vs_baseline": 0.008306797956717293,
+    "p99_ms": 31.981567,
+    "baseline_p99_ms": 36.700159,
+    "run_state": "FAILED"
+  },
+  "myrocks": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-myrocks-r1",
+    "baseline": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-myrocks",
+    "load_seconds": 577.757569923,
+    "idle_build_seconds": 2206.546680651,
+    "idle_build_rows_s": 261313.302390632,
+    "index_build_method": "ALTER TABLE ADD INDEX, ALGORITHM=INPLACE, LOCK=SHARED; writes block (LOCK=NONE unsupported)",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 5612240,
+        "probe_seconds": 5.40766983,
+        "count_seconds": 7.07e-06
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 6213641,
+        "probe_seconds": 6.029602307,
+        "count_seconds": 7.829e-06
+      },
+      "index-reopened": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 6213641,
+        "probe_seconds": 6.068401435,
+        "count_seconds": 7.777e-06
+      }
+    },
+    "measurement_commits_s": 4.215689585383436,
+    "baseline_commits_s": 15447.745772123166,
+    "measurement_vs_baseline": -0.9997271000152662,
+    "p99_ms": 41.943039,
+    "baseline_p99_ms": 42.991614999999996,
+    "online_build_seconds": 2350.647273385,
+    "online_progress_rows": 0,
+    "online_finished_within_measurement": false,
+    "during_build_commits_s": 0.09109502994155508,
+    "during_build_baseline": 15448.035389473898,
+    "during_build_vs_baseline": -0.9999941031317158,
+    "run_state": "PASS"
+  }
+}
