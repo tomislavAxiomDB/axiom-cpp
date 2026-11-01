@@ -127,9 +127,11 @@ public:
     Status DropTable(TableId table);
     // BeginIndex durably registers BUILDING. Writes maintain it immediately;
     // queries refuse it until ResumeIndex has completed its backfill.
+    // ResumeIndex backfills disjoint key ranges on `builders` threads (0: one per
+    // hardware thread); progress reports the rows copied so far, serialized.
     Status BeginIndex(TableId table, const Index& definition);
     Status ResumeIndex(TableId table, const std::string& index,
-                       const std::function<void(uint64_t)>& progress = {});
+                       const std::function<void(uint64_t)>& progress = {}, size_t builders = 0);
     Status CreateIndex(TableId table, const Index& definition);
     Status DropIndex(TableId table, const std::string& index);
     Status BeginTransaction(const WriteOptions& writes, const TransactionOptions& options,

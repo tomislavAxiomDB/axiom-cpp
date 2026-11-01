@@ -200,6 +200,26 @@ void Online(const std::string& path) {
     tx = Begin(*db); std::unique_ptr<r::Cursor> cursor; Check(tx->ScanIndex(table, "invalid_unique", {}, &cursor).code() == axiom::Status::Code::kIncomplete, "failed unique build became ready"); Ok(tx->Rollback());
     Ok(db->DropIndex(table, "invalid_unique")); Ok(db->Close());
 }
+// Parallel builders split the table into key ranges: the result must equal a
+// single-builder build, progress must count every copied row in order, and a
+// duplicate whose rows sit in different ranges must still fail a unique build.
+void ParallelBackfill(const std::string& path) {
+    auto db = Open(path); r::TableId table; Ok(db->CreateTable(Accounts(), &table));
+    // At least three envelope batches over 4 builders x 16 ranges; sized to the sanitizer suite timeout.
+    const uint64_t rows = BackfillRows(*db); InsertAccounts(*db, table, 1, rows);
+    Ok(db->BeginIndex(table, {"serial", {3}, {1}})); Ok(db->ResumeIndex(table, "serial", {}, 1));
+    uint64_t reported = 0;
+    Ok(db->BeginIndex(table, {"parallel", {3}, {1}}));
+    Ok(db->ResumeIndex(table, "parallel", [&](uint64_t count) { Check(count > reported, "parallel progress went backwards"); reported = count; }, 4));
+    Check(reported == rows, "parallel progress missed copied rows");
+    auto tx = Begin(*db); auto base = Scan(*tx, table), serial = Scan(*tx, table, "serial"), parallel = Scan(*tx, table, "parallel");
+    std::sort(base.begin(), base.end()); std::sort(serial.begin(), serial.end()); std::sort(parallel.begin(), parallel.end());
+    Check(base.size() == rows && serial == base && parallel == base, "parallel build differs from base rows"); Ok(tx->Rollback());
+    auto update = Begin(*db); Ok(update->Update(table, {rows}, Account(rows, 0, 10))); Ok(update->Commit());
+    Ok(db->BeginIndex(table, {"unique_balance", {3}, {}, true}));
+    Check(db->ResumeIndex(table, "unique_balance", {}, 4).IsInvalidArgument(), "parallel unique build accepted a cross-range duplicate");
+    Ok(db->DropIndex(table, "unique_balance")); Ok(db->Close());
+}
 void Model(const std::string& path, bool legacy = false) {
     auto db = Open(path); r::TableId table; Ok(db->CreateTable(Accounts(), &table)); std::map<uint64_t, r::Row> model;
     if (legacy) {
@@ -348,6 +368,7 @@ int main(int argc, char** argv) {
         test_context = "Crud"; Crud(root + "/crud");
         test_context = "Concurrency"; Concurrency(root + "/concurrency");
         test_context = "Online"; Online(root + "/online");
+        test_context = "ParallelBackfill"; ParallelBackfill(root + "/parallel-backfill");
         test_context = "Model"; Model(root + "/model");
         test_context = "AtomicTables"; AtomicTables(root + "/atomic");
         test_context = "ReadReuse"; ReadReuse(root + "/read-reuse");

@@ -9,9 +9,36 @@
 #include <nlohmann/json.hpp>
 #include <set>
 #include <shared_mutex>
+#include <string_view>
+#include <thread>
 
 namespace axiom::relational {
 namespace {
+// Parallel backfill records, beside the index's progress key: one durable range
+// plan, then one cursor per range ('C' + last copied row key, or 'D' when done).
+std::string BackfillPlanKey(const std::string& progress) { return progress + 'p'; }
+std::string BackfillRangeKey(const std::string& progress, uint32_t range) {
+    auto key = progress + 'r';
+    for (int shift = 24; shift >= 0; shift -= 8) key.push_back(static_cast<char>(range >> shift));
+    return key;
+}
+void AppendLength(std::string* out, size_t size) {
+    for (int shift = 24; shift >= 0; shift -= 8) out->push_back(static_cast<char>(size >> shift));
+}
+bool ReadLength(std::string_view* in, size_t* size) {
+    if (in->size() < 4) return false;
+    *size = 0; for (int n = 0; n < 4; ++n) *size = *size << 8 | static_cast<uint8_t>((*in)[n]);
+    in->remove_prefix(4); return true;
+}
+bool ParsePlan(const std::vector<uint8_t>& value, std::vector<std::string>* bounds) {
+    std::string_view in(reinterpret_cast<const char*>(value.data()), value.size()); size_t count = 0;
+    if (!ReadLength(&in, &count)) return false;
+    for (size_t n = 0; n < count; ++n) {
+        size_t size = 0; if (!ReadLength(&in, &size) || in.size() < size) return false;
+        bounds->emplace_back(in.substr(0, size)); in.remove_prefix(size);
+    }
+    return in.empty();
+}
 using namespace detail;
 using Json = nlohmann::json;
 constexpr const char* kFamily = "axiom.relational.v1";
@@ -325,8 +352,17 @@ struct Database::Impl {
                 if (!status.ok()) return status;
             }
             if (garbage.index) {
-                const auto status = db->Delete(administration, *family, ProgressKey(garbage.table, garbage.index, garbage.storage_format));
-                if (!status.ok()) return status;
+                // Point deletes of the progress key and the parallel backfill's plan and
+                // range cursors beside it, as for the progress key alone before.
+                const auto key = ProgressKey(garbage.table, garbage.index, garbage.storage_format);
+                std::vector<uint8_t> plan; std::vector<std::string> bounds;
+                auto status = db->Get(ReadOptions{}, *family, BackfillPlanKey(key), &plan);
+                if (status.ok()) { if (!ParsePlan(plan, &bounds)) return Status::Corruption("malformed index build plan"); }
+                else if (!status.IsNotFound()) return status;
+                for (uint32_t range = 0; range < bounds.size(); ++range) {
+                    status = db->Delete(administration, *family, BackfillRangeKey(key, range)); if (!status.ok()) return status;
+                }
+                for (const auto& done : {BackfillPlanKey(key), key}) { status = db->Delete(administration, *family, done); if (!status.ok()) return status; }
             }
             std::unique_lock<std::shared_mutex> gate(schema_gate); auto status = Ready(); if (!status.ok()) return status;
             auto next = std::make_shared<Catalog>(*catalog);
@@ -681,70 +717,174 @@ Status Database::BeginTransaction(const WriteOptions& writes, const TransactionO
     });
 }
 Status Database::CreateIndex(TableId id, const Index& definition) { auto status = BeginIndex(id, definition); return status.ok() ? ResumeIndex(id, definition.name) : status; }
-Status Database::ResumeIndex(TableId id, const std::string& name, const std::function<void(uint64_t)>& progress) {
+namespace {
+// Boundaries split [first, last] evenly over the 8 key bytes after their common
+// prefix. Ranges only partition the work: together they always cover every row
+// key, so boundary quality changes balance, never which rows are indexed.
+std::vector<std::string> SplitKeys(const std::string& first, const std::string& last, uint32_t ranges) {
+    size_t common = 0; while (common < first.size() && common < last.size() && first[common] == last[common]) ++common;
+    auto word = [&](const std::string& key) {
+        uint64_t value = 0;
+        for (size_t n = 0; n < 8; ++n) value = value << 8 | (common + n < key.size() ? static_cast<uint8_t>(key[common + n]) : 0);
+        return value;
+    };
+    const uint64_t low = word(first), high = word(last); std::vector<std::string> bounds;
+    if (high <= low) return bounds;
+    for (uint32_t n = 1; n < ranges; ++n) {
+        const uint64_t value = low + static_cast<uint64_t>((static_cast<unsigned __int128>(high - low) * n) / ranges);
+        std::string bound = first.substr(0, common);
+        for (int shift = 56; shift >= 0; shift -= 8) bound.push_back(static_cast<char>(value >> shift));
+        if (bound > first && (bounds.empty() || bound > bounds.back())) bounds.push_back(std::move(bound));
+    }
+    return bounds;
+}
+} // namespace
+
+Status Database::ResumeIndex(TableId id, const std::string& name, const std::function<void(uint64_t)>& progress, size_t builders) {
     return Guard([&]() -> Status {
-        uint64_t completed = 0, envelope = 0;
+        uint64_t envelope = 0;
         if (!impl_->db->GetIntProperty("axiom.wal-max-bytes", &envelope) || envelope == 0)
             return Status::NotSupported("engine WAL envelope unavailable for index backfill");
+        if (builders == 0) builders = std::max(1u, std::thread::hardware_concurrency());
+        // Every batch re-reads the catalog: the index may have been dropped or published meanwhile.
+        auto building = [&](Transaction& transaction, std::shared_ptr<const TableLayout>* table, const IndexLayout** found) -> Status {
+            auto status = transaction.impl_->Table(id, table); if (!status.ok()) return status;
+            const auto item = std::find_if((*table)->indexes.begin(), (*table)->indexes.end(), [&](const auto& x) { return x.definition.name == name; });
+            if (item == (*table)->indexes.end()) return Status::NotFound("relational index");
+            *found = &*item; return {};
+        };
+        // 1. The range plan: written once, from the first and last row key in one
+        // snapshot, then reused by every resume. A cursor left by the earlier
+        // single-builder format becomes the plan's exclusive start.
+        std::string prefix, limit, progress_key; std::vector<std::string> bounds;
         for (;;) {
             std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(impl_->administration, {}, &transaction); if (!status.ok()) return status;
-            std::shared_ptr<const TableLayout> table; status = transaction->impl_->Table(id, &table); if (!status.ok()) return status;
-            const auto found = std::find_if(table->indexes.begin(), table->indexes.end(), [&](const auto& x) { return x.definition.name == name; });
-            if (found == table->indexes.end()) return Status::NotFound("relational index");
+            std::shared_ptr<const TableLayout> table; const IndexLayout* found = nullptr;
+            status = building(*transaction, &table, &found); if (!status.ok()) return status;
             if (found->definition.state == IndexState::kReady) return {};
-            const auto progress_key = ProgressKey(id, found->definition.id, table->storage_format); std::vector<uint8_t> previous;
-            auto& native = *transaction->impl_->transaction;
-            status = native.GetForUpdate(*impl_->family, progress_key, &previous);
+            progress_key = ProgressKey(id, found->definition.id, table->storage_format);
+            prefix = RowPrefix(id, table->storage_format); limit = *encoding::PrefixSuccessor(prefix);
+            auto& native = *transaction->impl_->transaction; std::vector<uint8_t> value;
+            status = native.GetForUpdate(*impl_->family, progress_key, &value);
             if (!status.ok()) return status.IsNotFound() ? Status::Corruption("building index has no progress record") : status;
-            const auto prefix = RowPrefix(id, table->storage_format), limit = *encoding::PrefixSuccessor(prefix);
-            ReadOptions options; options.iterate_lower_bound = prefix; options.iterate_upper_bound = limit;
-            auto iterator = native.NewIterator(options, *impl_->family);
-            if (previous.empty()) iterator->SeekToFirst();
-            else {
-                const Slice cursor(previous.data(), previous.size());
+            std::string start = prefix;
+            if (!value.empty()) {
+                const Slice cursor(value.data(), value.size());
                 if (cursor.size() < prefix.size() || cursor.view().substr(0, prefix.size()) != prefix) return Status::Corruption("invalid index build cursor");
                 size_t at = prefix.size(); Row primary;
                 status = DecodeTuple(table->schema, table->schema.primary_key, cursor, &at, &primary);
                 if (!status.ok() || at != cursor.size()) return Status::Corruption("malformed index build cursor tuple");
-                iterator->Seek(cursor); if (iterator->Valid() && iterator->key().compare(cursor) == 0) iterator->Next();
+                start = cursor.ToString() + '\0';
             }
-            if (!iterator->status().ok()) return iterator->status();
-            if (!iterator->Valid()) {
-                (void)transaction->Rollback();
-                std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); status = impl_->Ready(); if (!status.ok()) return status;
-                const auto current = impl_->catalog->tables.find(id);
-                if (current == impl_->catalog->tables.end()) return Status::NotFound("relational table");
-                if (current->second->generation != table->generation) continue;
-                auto ready = std::make_shared<TableLayout>(*table);
-                for (auto& index : ready->schema.indexes) if (index.id == found->definition.id) index.state = IndexState::kReady;
-                if (ready->generation == UINT64_MAX) return Status::NotSupported("relational generation exhausted");
-                ++ready->generation; ready->Compile(); auto next = std::make_shared<Catalog>(*impl_->catalog); next->tables[id] = ready;
-                return impl_->Publish(next);
+            status = native.GetForUpdate(*impl_->family, BackfillPlanKey(progress_key), &value);
+            if (status.ok()) {
+                if (!ParsePlan(value, &bounds)) return Status::Corruption("malformed index build plan");
+                (void)transaction->Rollback(); break;
             }
-            // Copy source rows in key order until the encoded index writes fill
-            // the engine's WAL flush envelope (at least one row). Each row comes
-            // from this transaction's snapshot and is tracked for update exactly
-            // as GetForUpdate would, so a racing row commit conflicts the batch,
-            // which restarts from the durable cursor. The cursor advances only
-            // with the committed batch.
-            uint64_t bytes = 0, rows = 0; std::string last;
-            do {
-                const auto key = iterator->key();
-                status = native.TrackForUpdate(*impl_->family, key); if (!status.ok()) return status;
-                Row primary, row; status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
-                status = StoredRow(*table, primary, iterator->value(), &row); if (!status.ok()) return status;
-                IndexImage image; status = Image(id, *table, *found, row, &image); if (!status.ok()) return status;
-                status = transaction->impl_->PutIndexImage(*found, image); if (!status.ok()) return status;
-                bytes += image.key.size() + image.value.size(); ++rows; last = key.ToString();
-                iterator->Next();
-            } while (iterator->Valid() && bytes + progress_key.size() + last.size() < envelope);
+            if (!status.IsNotFound()) return status;
+            ReadOptions options; options.iterate_lower_bound = start; options.iterate_upper_bound = limit;
+            auto iterator = native.NewIterator(options, *impl_->family);
+            iterator->SeekToFirst(); std::string first = iterator->Valid() ? iterator->key().ToString() : std::string();
+            if (iterator->Valid()) iterator->SeekToLast();
             if (!iterator->status().ok()) return iterator->status();
-            status = native.Put(*impl_->family, progress_key, last); if (!status.ok()) return status;
-            iterator.reset(); status = transaction->Commit();
-            if (status.IsBusy() || status.code() == Status::Code::kAborted) continue;
+            bounds.clear(); bounds.push_back(start);
+            if (!first.empty()) {
+                // Several ranges per builder, so builders that finish early take the remainder of a skewed table.
+                auto split = SplitKeys(first, iterator->key().ToString(), static_cast<uint32_t>(std::min<size_t>(builders * 16, 1u << 20)));
+                bounds.insert(bounds.end(), split.begin(), split.end());
+            }
+            iterator.reset(); std::string plan; AppendLength(&plan, bounds.size());
+            for (const auto& bound : bounds) { AppendLength(&plan, bound.size()); plan += bound; }
+            status = native.Put(*impl_->family, BackfillPlanKey(progress_key), plan); if (!status.ok()) return status;
+            status = transaction->Commit();
+            if (status.IsBusy() || status.code() == Status::Code::kAborted) { bounds.clear(); continue; }
             if (!status.ok()) return status;
-            completed += rows;
-            if (progress) { try { progress(completed); } catch (const std::exception& e) { return Status::Aborted(std::string("index progress callback: ") + e.what()); } }
+            break;
+        }
+        // 2. Builders take ranges in order. Within a range, rows are copied in key
+        // order until the encoded index writes fill the engine's WAL flush envelope
+        // (at least one row). Each row comes from the batch snapshot and is tracked
+        // for update exactly as GetForUpdate would, so a racing row commit
+        // conflicts the batch, which restarts from the range's durable cursor.
+        const uint32_t ranges = static_cast<uint32_t>(bounds.size());
+        std::atomic<uint32_t> next{0}; std::atomic<bool> stop{false};
+        std::mutex failure_mutex; Status failure; std::mutex progress_mutex; uint64_t completed = 0; // completed: progress_mutex
+        auto fail = [&](Status status) { std::lock_guard<std::mutex> lock(failure_mutex); if (failure.ok()) failure = std::move(status); stop.store(true); };
+        auto copy_range = [&](uint32_t range) -> Status {
+            const auto range_key = BackfillRangeKey(progress_key, range);
+            const std::string& upper = range + 1 < ranges ? bounds[range + 1] : limit;
+            while (!stop.load(std::memory_order_relaxed)) {
+                std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(impl_->administration, {}, &transaction); if (!status.ok()) return status;
+                std::shared_ptr<const TableLayout> table; const IndexLayout* found = nullptr;
+                status = building(*transaction, &table, &found); if (!status.ok()) return status;
+                if (found->definition.state == IndexState::kReady) return {};
+                auto& native = *transaction->impl_->transaction; std::vector<uint8_t> value;
+                status = native.GetForUpdate(*impl_->family, range_key, &value);
+                if (status.ok() && value.size() == 1 && value[0] == 'D') return {};
+                if (!status.ok() && !status.IsNotFound()) return status;
+                std::string lower = bounds[range];
+                if (status.ok()) {
+                    if (value.empty() || value[0] != 'C') return Status::Corruption("malformed index build range cursor");
+                    lower.assign(reinterpret_cast<const char*>(value.data()) + 1, value.size() - 1); lower.push_back('\0');
+                }
+                ReadOptions options; options.iterate_lower_bound = lower; options.iterate_upper_bound = upper;
+                auto iterator = native.NewIterator(options, *impl_->family); iterator->SeekToFirst();
+                uint64_t bytes = 0, rows = 0; std::string last;
+                while (iterator->Valid() && (rows == 0 || bytes + range_key.size() + last.size() + 1 < envelope)) {
+                    const auto key = iterator->key();
+                    status = native.TrackForUpdate(*impl_->family, key); if (!status.ok()) return status;
+                    Row primary, row; status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
+                    status = StoredRow(*table, primary, iterator->value(), &row); if (!status.ok()) return status;
+                    IndexImage image; status = Image(id, *table, *found, row, &image); if (!status.ok()) return status;
+                    status = transaction->impl_->PutIndexImage(*found, image); if (!status.ok()) return status;
+                    bytes += image.key.size() + image.value.size(); ++rows; last = key.ToString();
+                    iterator->Next();
+                }
+                if (!iterator->status().ok()) return iterator->status();
+                const bool done = !iterator->Valid(); iterator.reset();
+                status = native.Put(*impl_->family, range_key, done ? std::string("D") : 'C' + last); if (!status.ok()) return status;
+                status = transaction->Commit();
+                if (status.IsBusy() || status.code() == Status::Code::kAborted) continue;
+                if (!status.ok()) return status;
+                if (rows && progress) {
+                    std::lock_guard<std::mutex> lock(progress_mutex); completed += rows;
+                    try { progress(completed); } catch (const std::exception& e) { return Status::Aborted(std::string("index progress callback: ") + e.what()); }
+                }
+                if (done) return {};
+            }
+            return {};
+        };
+        std::vector<std::thread> threads;
+        for (size_t n = 0; n < std::min<size_t>(builders, ranges); ++n) threads.emplace_back([&] {
+            try {
+                for (uint32_t range; !stop.load() && (range = next.fetch_add(1)) < ranges;) {
+                    auto status = copy_range(range); if (!status.ok()) { fail(std::move(status)); return; }
+                }
+            } catch (const std::exception& e) { fail(Status::Aborted(std::string("index backfill: ") + e.what())); }
+        });
+        for (auto& thread : threads) thread.join();
+        if (!failure.ok()) return failure;
+        // 3. Publish READY once every range is durably done, at an unchanged table generation.
+        for (;;) {
+            std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(impl_->administration, {}, &transaction); if (!status.ok()) return status;
+            std::shared_ptr<const TableLayout> table; const IndexLayout* found = nullptr;
+            status = building(*transaction, &table, &found); if (!status.ok()) return status;
+            if (found->definition.state == IndexState::kReady) return {};
+            auto& native = *transaction->impl_->transaction;
+            for (uint32_t range = 0; range < ranges; ++range) {
+                std::vector<uint8_t> value; status = native.Get(*impl_->family, BackfillRangeKey(progress_key, range), &value);
+                if (!status.ok() || value.size() != 1 || value[0] != 'D') return status.ok() || status.IsNotFound() ? Status::Corruption("index build range incomplete") : status;
+            }
+            (void)transaction->Rollback();
+            std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); status = impl_->Ready(); if (!status.ok()) return status;
+            const auto current = impl_->catalog->tables.find(id);
+            if (current == impl_->catalog->tables.end()) return Status::NotFound("relational table");
+            if (current->second->generation != table->generation) continue;
+            auto ready = std::make_shared<TableLayout>(*table);
+            for (auto& index : ready->schema.indexes) if (index.id == found->definition.id) index.state = IndexState::kReady;
+            if (ready->generation == UINT64_MAX) return Status::NotSupported("relational generation exhausted");
+            ++ready->generation; ready->Compile(); auto next_catalog = std::make_shared<Catalog>(*impl_->catalog); next_catalog->tables[id] = ready;
+            return impl_->Publish(next_catalog);
         }
     });
 }
