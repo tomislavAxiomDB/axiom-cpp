@@ -51,6 +51,14 @@ public:
     // a value. This does not assert existence; callers may reuse a result from
     // this transaction's snapshot and private-write view.
     Status TrackForUpdate(const ColumnFamilyHandle& family, Slice key);
+    // Derived writes whose conflicts this transaction already owns through
+    // other tracked keys, as an index entry's source row does. Commit
+    // publishes them in the same atomic batch, after the ordinary writes,
+    // without locking or validating their keys. They are invisible to this
+    // transaction's reads and iterators. A key written here must not repeat or
+    // also be written through Put/Insert/Merge/Delete. TTL families are not
+    // supported. One family lookup covers the whole call.
+    Status PutUntracked(const ColumnFamilyHandle& family, const Slice* keys, const Slice* values, size_t count);
     // As GetForUpdate, each valid key (including absence) is tracked for
     // commit validation. Pessimistic transactions retain the acquired locks.
     Status MultiGetForUpdate(const Slice* keys, size_t count,

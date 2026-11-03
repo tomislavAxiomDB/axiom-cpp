@@ -807,6 +807,9 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
         // (at least one row). Each row comes from the batch snapshot and is tracked
         // for update exactly as GetForUpdate would, so a racing row commit
         // conflicts the batch, which restarts from the range's durable cursor.
+        // A non-unique entry belongs to exactly one of those tracked rows, so it
+        // is published without its own lock or validation (PutUntracked); a
+        // unique entry keeps GetForUpdate's duplicate check.
         const uint32_t ranges = static_cast<uint32_t>(bounds.size());
         std::atomic<uint32_t> next{0}; std::atomic<bool> stop{false}; std::atomic<uint64_t> batches{0}, retries{0};
         std::mutex failure_mutex; Status failure; std::mutex progress_mutex; uint64_t completed = 0; // completed: progress_mutex
@@ -830,19 +833,25 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
                 }
                 ReadOptions options; options.iterate_lower_bound = lower; options.iterate_upper_bound = upper;
                 auto iterator = native.NewIterator(options, *impl_->family); iterator->SeekToFirst();
-                uint64_t bytes = 0, rows = 0; std::string last;
+                uint64_t bytes = 0, rows = 0; std::string last; std::vector<IndexImage> derived;
                 while (iterator->Valid() && (rows == 0 || bytes + range_key.size() + last.size() + 1 < envelope)) {
                     const auto key = iterator->key();
                     status = native.TrackForUpdate(*impl_->family, key); if (!status.ok()) return status;
                     Row primary, row; status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
                     status = StoredRow(*table, primary, iterator->value(), &row); if (!status.ok()) return status;
                     IndexImage image; status = Image(id, *table, *found, row, &image); if (!status.ok()) return status;
-                    status = transaction->impl_->PutIndexImage(*found, image); if (!status.ok()) return status;
+                    if (image.unique) { status = transaction->impl_->PutIndexImage(*found, image); if (!status.ok()) return status; }
                     bytes += image.key.size() + image.value.size(); ++rows; last = key.ToString();
+                    if (!image.unique) derived.push_back(std::move(image));
                     iterator->Next();
                 }
                 if (!iterator->status().ok()) return iterator->status();
                 const bool done = !iterator->Valid(); iterator.reset();
+                if (!derived.empty()) {
+                    std::vector<Slice> keys, values; keys.reserve(derived.size()); values.reserve(derived.size());
+                    for (const auto& image : derived) { keys.emplace_back(image.key); values.emplace_back(image.value); }
+                    status = native.PutUntracked(*impl_->family, keys.data(), values.data(), keys.size()); if (!status.ok()) return status;
+                }
                 status = native.Put(*impl_->family, range_key, done ? std::string("D") : 'C' + last); if (!status.ok()) return status;
                 status = transaction->Commit();
                 if (status.IsBusy() || status.code() == Status::Code::kAborted) { retries.fetch_add(1, std::memory_order_relaxed); continue; }

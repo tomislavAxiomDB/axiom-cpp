@@ -302,6 +302,43 @@ void PessimisticOwnership(const std::string& path) {
             "close deadlocked with a lock waiter or allowed a late write");
     db.reset(); Ok(retained->Rollback());
 }
+void UntrackedWrites(const std::string& path) {
+    std::unique_ptr<axiom::DB> db; Ok(axiom::DB::Open(Options(), path, &db));
+    const auto& family = db->DefaultColumnFamily();
+    const auto put = [&](axiom::Transaction& tx, std::vector<std::string> keys, std::vector<std::string> values) {
+        std::vector<axiom::Slice> k(keys.begin(), keys.end()), v(values.begin(), values.end());
+        return tx.PutUntracked(family, k.data(), v.data(), k.size());
+    };
+    Require(Begin(*db)->PutUntracked(family, nullptr, nullptr, 1).IsInvalidArgument(), "null untracked writes accepted");
+    // Published atomically with the ordinary writes, invisible to the writer before Commit.
+    auto tx = Begin(*db);
+    Ok(tx->Put("row", "r1")); Ok(put(*tx, {"entry1", "entry2"}, {"e1", "e2"}));
+    std::vector<uint8_t> value;
+    Require(tx->Get("entry1", &value).IsNotFound(), "untracked write visible before commit");
+    Ok(tx->Commit());
+    Require(Read(*db, "row") == "r1" && Read(*db, "entry1") == "e1" && Read(*db, "entry2") == "e2", "untracked writes not published");
+    // Rollback and savepoints discard them like ordinary writes.
+    tx = Begin(*db); Ok(put(*tx, {"dropped"}, {"x"})); Ok(tx->Rollback());
+    Require(db->Get({}, "dropped", &value).IsNotFound(), "rolled-back untracked write published");
+    tx = Begin(*db); Ok(put(*tx, {"kept"}, {"k"})); Ok(tx->SetSavePoint());
+    Ok(put(*tx, {"undone"}, {"u"})); Ok(tx->RollbackToSavePoint()); Ok(put(*tx, {"after"}, {"a"})); Ok(tx->Commit());
+    Require(Read(*db, "kept") == "k" && Read(*db, "after") == "a" && db->Get({}, "undone", &value).IsNotFound(),
+            "savepoint rollback did not restore untracked writes");
+    // The key itself is neither locked nor validated: a racing commit does not abort it.
+    auto late = Begin(*db); Ok(put(*late, {"entry3"}, {"late"}));
+    Ok(db->Put({}, "entry3", "racing"));
+    Ok(late->Commit()); Require(Read(*db, "entry3") == "late", "untracked write was validated or lost");
+    // A tracked source key still owns the batch: its conflict discards the untracked writes too.
+    auto derived = Begin(*db); Ok(derived->TrackForUpdate(family, "row")); Ok(put(*derived, {"entry4"}, {"e4"}));
+    Ok(db->Put({}, "row", "r2"));
+    Require(derived->Commit().IsBusy(), "tracked conflict did not abort untracked writes"); Ok(derived->Rollback());
+    Require(db->Get({}, "entry4", &value).IsNotFound(), "aborted batch published an untracked write");
+    if (axiom::test::feature_wal_enabled) {
+        Ok(db->Close()); db.reset(); Ok(axiom::DB::Open(Options(), path, &db));
+        Require(Read(*db, "entry1") == "e1" && Read(*db, "entry3") == "late", "untracked writes lost on reopen");
+    }
+    Ok(db->Close());
+}
 }
 int main(int argc, char** argv) {
     axiom::test::ParseFeatureWalMode(argc, argv);
@@ -313,7 +350,8 @@ int main(int argc, char** argv) {
         ConcurrentFirstActivation((root / "first-activation").string());
         RecentValidation((root / "recent").string());
         PessimisticOwnership((root / "pessimistic").string());
-        std::cout << "PASS transaction conflicts, snapshots, overlays, families, savepoints and concurrent validation\n";
+        UntrackedWrites((root / "untracked").string());
+        std::cout << "PASS transaction conflicts, snapshots, overlays, families, savepoints, untracked writes and concurrent validation\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << " evidence=" << root << '\n'; return 1;
     }

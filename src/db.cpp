@@ -804,7 +804,12 @@ struct Transaction::Impl {
     std::set<std::string, std::less<>> reads, for_update;
     struct EmptyRange { std::string first, end; std::optional<std::string> restored_key; };
     std::vector<EmptyRange> empty_ranges;
-    struct SavePoint { TransactionWriteSet writes; size_t empty_ranges; };
+    // PutUntracked writes, encoded back to back: offsets survive growth.
+    struct Untracked { size_t key, key_size, value_size; };
+    std::string untracked_bytes;
+    std::vector<Untracked> untracked;
+    std::vector<uint32_t> untracked_families;
+    struct SavePoint { TransactionWriteSet writes; size_t empty_ranges, untracked, untracked_bytes; };
     std::vector<SavePoint> savepoints;
     ~Impl() { Finish(); }
     Status Ready() const {
@@ -821,6 +826,7 @@ struct Transaction::Impl {
     void Finish() {
         done = true;
         writes.Clear(); reads.clear(); for_update.clear(); empty_ranges.clear(); savepoints.clear(); snapshot = {};
+        untracked_bytes = {}; untracked = {}; untracked_families = {};
         if (pessimistic_owner) { db->transaction_locks.Release(pessimistic_owner); pessimistic_owner = 0; }
         if (registered) {
             db->transactions.fetch_sub(1, std::memory_order_release);
@@ -1062,6 +1068,38 @@ Status Transaction::Read(const ColumnFamilyHandle& family, Slice key, std::vecto
     } catch (const std::bad_alloc&) { return Status::Busy("transaction read allocation failed"); }
     catch (const std::system_error& error) { return Status::FromError(error.code()); }
 }
+Status Transaction::PutUntracked(const ColumnFamilyHandle& family, const Slice* keys, const Slice* values, size_t count) {
+    if (count && (!keys || !values)) return Status::InvalidArgument("invalid untracked writes");
+    std::shared_lock<std::shared_mutex> lock(impl_->db->families);
+    auto status = impl_->Ready();
+    if (status.ok()) status = impl_->db->Family(family, family.owner_);
+    if (!status.ok()) return status;
+    if (impl_->db->Ttl(family.id())) return Status::NotSupported("untracked writes on TTL families");
+    try {
+        const auto prefix = ColumnFamilyRegistry::Prefix(family.id());
+        size_t bytes = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (!keys[i].valid() || !values[i].valid() || values[i].size() > UINT32_MAX ||
+                keys[i].size() > UINT32_MAX - prefix.size())
+                return Status::InvalidArgument("invalid untracked write");
+            bytes += prefix.size() + keys[i].size() + values[i].size();
+        }
+        // Reserve first: allocation failure leaves every earlier write unchanged.
+        impl_->untracked.reserve(impl_->untracked.size() + count);
+        impl_->untracked_bytes.reserve(impl_->untracked_bytes.size() + bytes);
+        if (std::find(impl_->untracked_families.begin(), impl_->untracked_families.end(), family.id()) ==
+            impl_->untracked_families.end()) impl_->untracked_families.push_back(family.id());
+        for (size_t i = 0; i < count; ++i) {
+            const size_t at = impl_->untracked_bytes.size();
+            impl_->untracked_bytes += prefix;
+            impl_->untracked_bytes.append(keys[i].data(), keys[i].size());
+            impl_->untracked_bytes.append(values[i].data(), values[i].size());
+            impl_->untracked.push_back({at, prefix.size() + keys[i].size(), values[i].size()});
+        }
+        return Status::OK();
+    } catch (const std::bad_alloc&) { return Status::Busy("transaction write allocation failed"); }
+}
+
 Status Transaction::Get(Slice key, std::vector<uint8_t>* value) { return Get(impl_->default_family, key, value); }
 Status Transaction::Get(const ColumnFamilyHandle& family, Slice key, std::vector<uint8_t>* value) { return Read(family, key, value, false); }
 Status Transaction::GetForUpdate(Slice key, std::vector<uint8_t>* value) { return GetForUpdate(impl_->default_family, key, value); }
@@ -1232,7 +1270,11 @@ Status Transaction::SetSavePoint() {
     std::shared_lock<std::shared_mutex> lock(impl_->db->families);
     const auto status = impl_->Ready();
     if (!status.ok()) return status;
-    try { impl_->savepoints.push_back({impl_->writes, impl_->empty_ranges.size()}); return Status::OK(); }
+    try {
+        impl_->savepoints.push_back({impl_->writes, impl_->empty_ranges.size(), impl_->untracked.size(),
+                                     impl_->untracked_bytes.size()});
+        return Status::OK();
+    }
     catch (const std::bad_alloc&) { return Status::Busy("savepoint allocation failed"); }
 }
 Status Transaction::RollbackToSavePoint() {
@@ -1241,7 +1283,9 @@ Status Transaction::RollbackToSavePoint() {
     if (!status.ok()) return status;
     if (impl_->savepoints.empty()) return Status::NotFound("no transaction savepoint");
     impl_->writes = std::move(impl_->savepoints.back().writes);
-    impl_->empty_ranges.resize(impl_->savepoints.back().empty_ranges); impl_->savepoints.pop_back();
+    impl_->empty_ranges.resize(impl_->savepoints.back().empty_ranges);
+    impl_->untracked.resize(impl_->savepoints.back().untracked);
+    impl_->untracked_bytes.resize(impl_->savepoints.back().untracked_bytes); impl_->savepoints.pop_back();
     return Status::OK();
 }
 Status Transaction::Rollback() { impl_->Finish(); return Status::OK(); }
@@ -1310,6 +1354,11 @@ Status Transaction::Commit() {
             if (!status.ok()) return status;
             validation_keys.push_back(request.first);
         }
+        for (const auto family : impl_->untracked_families) {
+            const auto* registered = impl_->db->registry.Find(family);
+            if (!registered || registered->state != ColumnFamilyRegistry::State::kLive)
+                return Status::InvalidArgument("transaction refers to a dropped column family");
+        }
         bool changed = false;
         status = impl_->db->engine->HasWritesSinceLocked(validation_keys.data(),
             validation_keys.size(), impl_->snapshot, &changed);
@@ -1357,6 +1406,12 @@ Status Transaction::Commit() {
             }
             status = IsDeletion(value.type) ? batch.Delete(key) : value.type == RecordType::kMerge ?
                 batch.Merge(key, bytes) : batch.Put(key, bytes);
+            if (!status.ok()) return status;
+        }
+        for (const auto& write : impl_->untracked) {
+            const std::string_view bytes(impl_->untracked_bytes);
+            status = batch.Put(bytes.substr(write.key, write.key_size),
+                               bytes.substr(write.key + write.key_size, write.value_size));
             if (!status.ok()) return status;
         }
         if (impl_->db->transaction_validation_test_hook) impl_->db->transaction_validation_test_hook();
