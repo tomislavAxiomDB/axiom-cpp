@@ -120,9 +120,14 @@ Result Read(const std::string& path, size_t maximum_payload,
     for (uint64_t offset = kPage; offset < size;) {
         const size_t available = std::min<uint64_t>(kHeader, size - offset);
         file.ReadAt(page.data(), available, offset);
-        if (std::all_of(page.begin(), page.begin() + std::min<size_t>(8, available),
+        // An fsync point zero-pads to the next page boundary, which may be as
+        // little as one byte away. Test zeros only up to that boundary: a
+        // frame's first byte (its magic) is never zero, while an 8-byte test
+        // reached into the next page's frame and refused valid recoveries.
+        const size_t to_boundary = std::min<uint64_t>(kPage - offset % kPage, size - offset);
+        if (std::all_of(page.begin(), page.begin() + std::min<size_t>({8, available, to_boundary}),
                         [](uint8_t b) { return b == 0; })) {
-            const size_t padding = std::min<uint64_t>(kPage - offset % kPage, size - offset);
+            const size_t padding = to_boundary;
             file.ReadAt(page.data(), padding, offset);
             if (!std::all_of(page.begin(), page.begin() + padding, [](uint8_t b) { return b == 0; })) {
                 tail(offset, "nonzero WAL page padding"); break;

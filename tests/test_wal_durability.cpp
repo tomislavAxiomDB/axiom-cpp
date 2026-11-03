@@ -119,6 +119,37 @@ void Codec(const fs::path& path) {
     Store(path, bytes);
     std::cout << "PASS frame checksums, bounded decoding and every truncated suffix\n";
 }
+// An fsync point pads the stream with zeros to the next 4 KiB boundary, so a
+// frame may end 1..7 bytes before it. That short padding must read as padding:
+// an 8-byte zero test spanning into the next page's frame magic reported a
+// checksum failure, refusing recovery as corruption (relational_layer
+// Recovery, 2026-11-03). A real frame never begins with a zero byte.
+void SmallPagePadding(const fs::path& path) {
+    for (size_t padding : {size_t(1), size_t(2), size_t(4), size_t(7), size_t(8), size_t(31), size_t(32)}) {
+        Bytes bytes(frame::kPage, 0);
+        const auto header = frame::Header(frame::kFileMagic, frame::kPage, 0);
+        std::copy(header.begin(), header.end(), bytes.begin());
+        axiom::WriteBatch first, second;
+        // Size the first frame so it ends `padding` bytes before the page boundary.
+        for (size_t value = 0;; ++value) {
+            first.Clear(); Ok(first.Put("key", std::string(value, 'v')));
+            const size_t frame_bytes = frame::kHeader + first.ByteSize() + frame::kTrailer;
+            if (frame_bytes % frame::kPage == frame::kPage - padding) break;
+            Check(value < 2 * frame::kPage, "cannot size padding fixture");
+        }
+        Ok(second.Put("next", "frame"));
+        Append(bytes, first, 0);
+        Check(bytes.size() % frame::kPage == frame::kPage - padding, "padding fixture geometry");
+        bytes.resize(bytes.size() + padding, 0);
+        Append(bytes, second, 1);
+        Store(path, bytes);
+        size_t frames = 0;
+        const auto result = frame::Read(path.string(), 1u << 20, [&](uint64_t, const axiom::WriteBatch&) { ++frames; });
+        Check(frames == 2 && result.frames == 2 && result.last == 1 && !result.incomplete_tail,
+              "short page padding before a frame was not read as padding");
+    }
+    std::cout << "PASS zero padding of 1..32 bytes before a page boundary\n";
+}
 axiom::DatabaseConfig Config(const std::string& path, bool tiered = false) {
     // Small correctness settings; independent of representative benchmark settings.
     axiom::DatabaseConfig config;
@@ -517,6 +548,7 @@ int main() {
     try {
         fs::create_directories(root);
         Codec(root / "codec.wal");
+        SmallPagePadding(root / "small-padding.wal");
         Group(root / "group-directory", false);
         Group(root / "group-pool", true);
         Group(root / "group-pool-full-blocks", true, false, false, false, true);
