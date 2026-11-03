@@ -104,10 +104,10 @@ int main(int argc, char** argv) {
 
         r::Index index; index.name = "lines_by_item"; index.columns = {4};
         Ok(db->BeginIndex(table, index));
-        const double build_begin = Now(); double last_emit = build_begin; uint64_t built = 0;
+        const double build_begin = Now(); double last_emit = build_begin, last_batch = build_begin; uint64_t built = 0;
         r::Database::IndexBuildStats stats;
         const auto status = db->ResumeIndex(table, index.name, [&](uint64_t completed) {
-            built = completed; const double now = Now();
+            built = completed; const double now = Now(); last_batch = now;
             if (now - last_emit >= 5) {
                 last_emit = now;
                 Emit({{"event", "progress"}, {"phase", "build"}, {"rows", completed}, {"seconds", now - build_begin},
@@ -122,7 +122,9 @@ int main(int argc, char** argv) {
         Json result{{"event", "phase"}, {"phase", "build"}, {"progress_rows", built}, {"seconds", build_seconds},
                     {"rows_s", built / build_seconds}, {"complete", !timed_out}, {"foreground_updates", updates.load()},
                     {"foreground_conflicts", update_conflicts.load()},
-                    {"batches", stats.batches}, {"batch_retries", stats.retries}};
+                    {"batches", stats.batches}, {"batch_retries", stats.retries},
+                    // From the last committed batch to ResumeIndex's return: READY publication.
+                    {"last_batch_seconds", last_batch - build_begin}, {"publish_seconds", build_seconds - (last_batch - build_begin)}};
         if (!timed_out) {
             std::unique_ptr<r::Transaction> tx; Ok(db->BeginTransaction(writes, {}, &tx));
             std::unique_ptr<r::Cursor> cursor; r::ScanOptions scan; scan.projection = {4};
