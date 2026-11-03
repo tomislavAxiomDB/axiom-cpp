@@ -821,6 +821,11 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
         auto copy_range = [&](uint32_t range) -> Status {
             const auto range_key = BackfillRangeKey(progress_key, range);
             const std::string& upper = range + 1 < ranges ? bounds[range + 1] : limit;
+            // Each batch's source row keys and non-unique entries, back to back;
+            // these buffers keep their capacity across the range's batches.
+            struct Entry { size_t at, key_size, value_size; };
+            std::string tracked, entries, last; std::vector<std::pair<size_t, size_t>> spans; std::vector<Entry> entry_spans;
+            std::vector<Slice> keys, values; Row primary, row; IndexImage image;
             while (!stop.load(std::memory_order_relaxed)) {
                 std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(backfill, {}, &transaction); if (!status.ok()) return status;
                 std::shared_ptr<const TableLayout> table; const IndexLayout* found = nullptr;
@@ -837,29 +842,30 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
                 }
                 ReadOptions options; options.iterate_lower_bound = lower; options.iterate_upper_bound = upper;
                 auto iterator = native.NewIterator(options, *impl_->family); iterator->SeekToFirst();
-                uint64_t bytes = 0, rows = 0; std::string last; std::vector<IndexImage> derived;
-                std::string tracked; std::vector<std::pair<size_t, size_t>> spans; // source row keys, back to back
-                while (iterator->Valid() && (rows == 0 || bytes + range_key.size() + last.size() + 1 < envelope)) {
+                uint64_t bytes = 0, rows = 0; tracked.clear(); entries.clear(); spans.clear(); entry_spans.clear();
+                while (iterator->Valid() && (rows == 0 || bytes + range_key.size() + spans.back().second + 1 < envelope)) {
                     const auto key = iterator->key();
                     spans.emplace_back(tracked.size(), key.size()); tracked.append(key.data(), key.size());
-                    Row primary, row; status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
+                    status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
                     status = StoredRow(*table, primary, iterator->value(), &row); if (!status.ok()) return status;
-                    IndexImage image; status = Image(id, *table, *found, row, &image); if (!status.ok()) return status;
+                    status = Image(id, *table, *found, row, &image); if (!status.ok()) return status;
                     if (image.unique) { status = transaction->impl_->PutIndexImage(*found, image); if (!status.ok()) return status; }
-                    bytes += image.key.size() + image.value.size(); ++rows; last = key.ToString();
-                    if (!image.unique) derived.push_back(std::move(image));
+                    else { entry_spans.push_back({entries.size(), image.key.size(), image.value.size()}); entries += image.key; entries += image.value; }
+                    bytes += image.key.size() + image.value.size(); ++rows;
                     iterator->Next();
                 }
                 if (!iterator->status().ok()) return iterator->status();
                 const bool done = !iterator->Valid(); iterator.reset();
-                {
-                    std::vector<Slice> keys; keys.reserve(spans.size());
-                    for (const auto& [at, size] : spans) keys.emplace_back(std::string_view(tracked).substr(at, size));
-                    status = native.TrackForUpdate(*impl_->family, keys.data(), keys.size()); if (!status.ok()) return status;
-                }
-                if (!derived.empty()) {
-                    std::vector<Slice> keys, values; keys.reserve(derived.size()); values.reserve(derived.size());
-                    for (const auto& image : derived) { keys.emplace_back(image.key); values.emplace_back(image.value); }
+                if (rows) last.assign(tracked, spans.back().first, spans.back().second); else last.clear();
+                keys.clear();
+                for (const auto& [at, size] : spans) keys.emplace_back(std::string_view(tracked).substr(at, size));
+                status = native.TrackForUpdate(*impl_->family, keys.data(), keys.size()); if (!status.ok()) return status;
+                if (!entry_spans.empty()) {
+                    keys.clear(); values.clear();
+                    for (const auto& entry : entry_spans) {
+                        keys.emplace_back(std::string_view(entries).substr(entry.at, entry.key_size));
+                        values.emplace_back(std::string_view(entries).substr(entry.at + entry.key_size, entry.value_size));
+                    }
                     status = native.PutUntracked(*impl_->family, keys.data(), values.data(), keys.size()); if (!status.ok()) return status;
                 }
                 status = native.Put(*impl_->family, range_key, done ? std::string("D") : 'C' + last); if (!status.ok()) return status;
