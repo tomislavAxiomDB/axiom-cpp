@@ -28,6 +28,17 @@
 namespace {
 
 using namespace std::chrono_literals;
+// Wall-clock limits for waits that poll until background work settles and
+// then require the settled state. Debug ASan/UBSan builds run this test about
+// ten times slower (24 s alone against 2.4 s release on 2026-11-03), and past
+// 30 s when sharing the CPU with other sanitizer tests; no check changes.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr auto kSettle = 90s;
+constexpr auto kPrepare = 15s;
+#else
+constexpr auto kSettle = 30s;
+constexpr auto kPrepare = 5s;
+#endif
 constexpr size_t kLowerKeys = 65536;
 constexpr size_t kUpstreamKeys = 4096;
 constexpr size_t kOtherL0Keys = 128;
@@ -311,7 +322,7 @@ void CheckCompleteFusion(const std::filesystem::path& directory) {
                 readers_ok.store(false, std::memory_order_release);
             }
         });
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        const auto deadline = std::chrono::steady_clock::now() + kSettle;
         while ((database.GetUpperCohortFusionCount() == 0 ||
                 !database.CompactionQuiescent()) &&
                std::chrono::steady_clock::now() < deadline && readers_ok.load())
@@ -368,7 +379,7 @@ void CheckSealedCrashRecovery(const std::filesystem::path& directory) {
     if (child == 0) {
         ::setenv("AXIOM_CRASH_AFTER_UPPER_FUSION_SEAL", "1", 1);
         axiom::Database database(Config(directory));
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        const auto deadline = std::chrono::steady_clock::now() + kSettle;
         while (std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
         ::_exit(89);
@@ -514,7 +525,7 @@ void CheckRecoveredPartialL0(const std::filesystem::path& directory) {
                 return run.generation_seq == 1;
             });
         };
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        const auto deadline = std::chrono::steady_clock::now() + kSettle;
         // The older suffix contains the same keys as the newer generation.
         // Checking both sides of that overlap catches a falsely newer merge
         // rank and a whole-level reset that accidentally retires other values.
@@ -562,7 +573,7 @@ void CheckDiskOnlyL0Fusion(const std::filesystem::path& directory) {
         // 1 -> 2 reservation transition and calls it compaction growth. Wait
         // for the named owner, not a sleep or a looser memory ceiling; retain
         // exact equality and high-water checks throughout the actual fixture.
-        const auto prepare_deadline = std::chrono::steady_clock::now() + 5s;
+        const auto prepare_deadline = std::chrono::steady_clock::now() + kPrepare;
         while (database.GetMemtableMemoryStats().prepared_sets == 0 &&
                std::chrono::steady_clock::now() < prepare_deadline)
             std::this_thread::sleep_for(1ms);
@@ -605,7 +616,7 @@ void CheckDiskOnlyL0Fusion(const std::filesystem::path& directory) {
                 readers_ok.store(false, std::memory_order_release);
             }
         });
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        const auto deadline = std::chrono::steady_clock::now() + kSettle;
         while ((database.GetUpperCohortFusionCount() == 0 ||
                 !database.CompactionQuiescent()) &&
                std::chrono::steady_clock::now() < deadline && readers_ok.load())
@@ -667,7 +678,7 @@ void CheckL0SealedCrashRecovery(const std::filesystem::path& directory) {
     if (child == 0) {
         ::setenv("AXIOM_CRASH_AFTER_UPPER_FUSION_SEAL", "1", 1);
         axiom::Database database(Config(directory));
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        const auto deadline = std::chrono::steady_clock::now() + kSettle;
         while (std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
         ::_exit(89);
@@ -689,7 +700,7 @@ void CheckL0SealedCrashRecovery(const std::filesystem::path& directory) {
 void CheckCoalescedL0Declined(const std::filesystem::path& directory) {
     const L0Fixture fixture = PrepareL0(directory, true);
     axiom::Database database(Config(directory));
-    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    const auto deadline = std::chrono::steady_clock::now() + kSettle;
     while (!database.CompactionQuiescent() && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(1ms);
     Require(database.CompactionQuiescent() && database.GetUpperCohortFusionCount() == 0,
@@ -712,7 +723,7 @@ void CheckFullCohortNotCarried(const std::filesystem::path& directory) {
     (void)Prepare(directory);
     exact_carry_test = true;
     axiom::Database database(Config(directory));
-    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    const auto deadline = std::chrono::steady_clock::now() + kSettle;
     while (!database.CompactionQuiescent() && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(1ms);
     Require(database.CompactionQuiescent() && database.GetExactCohortCarryCount() == 0 &&
