@@ -1,4 +1,4 @@
-# M9 relational layer — paused for M10, 2026-11-03
+# M9 relational layer — paused; M10 deferred; next deployment and DevOps, 2026-11-03
 
 Branch `feat/relational-layer-20261027` (not pushed). REL-1..REL-5 are implemented
 and the full-scale comparisons are recorded: the order workload without foreign
@@ -20,7 +20,9 @@ mixes, index counts, reopen), about 30 h for the plan's two rounds.
 
 Future work, not pursued: one range lock and one range check per backfill batch
 (patch and measurements in the index-build RESULT), read-ahead for long scans,
-pacing builders while clients are busy. Next: M10 graph layer (GR-1..GR-3).
+pacing builders while clients are busy. M10 (graph layer, GR-1..GR-3) was also
+deferred by the author the same day. Next: deployment infrastructure and DevOps
+(`docs/deployment_platform_plan.md`, `docs/devops_checklist.md`).
 
 # Main integration — 2026-10-27
 
