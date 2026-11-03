@@ -738,6 +738,11 @@ public:
     // no I/O, no allocation proportional to the database.
     uint64_t ApproximateDiskBytes(const std::vector<uint8_t>& begin,
                                   const std::vector<uint8_t>& end) const;
+    // Up to parts-1 keys strictly inside (begin, end) that split it into
+    // parts of similar on-disk size: inter-chunk separators of all runs,
+    // chosen by ApproximateDiskBytes. In-memory metadata only.
+    std::vector<std::vector<uint8_t>> RangeSplitPoints(const std::vector<uint8_t>& begin,
+                                                       const std::vector<uint8_t>& end, size_t parts) const;
     // Number of idle-fold merges claimed (DatabaseConfig::fold_idle_ms).
     uint64_t IdleFolds() const { return stat_idle_folds_.load(std::memory_order_relaxed); }
     uint64_t IdleL0Closes() const { return stat_l0_closes_.load(std::memory_order_relaxed); }

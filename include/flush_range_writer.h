@@ -116,4 +116,12 @@ struct FlushRangeWriteResult {
 bool WriteFlushRange(const FlushRangeWriteOptions& options,
                      FlushRangeWriteResult* result, std::error_code& error);
 
+// Concatenate lane results, each holding records in ascending key order and
+// together strictly ordered, into one run's metadata. Lane chunk and bitmap
+// coordinates are local slots, rebased by the prior lanes' SST count * 16384;
+// fence payloads are moved, not rebuilt, and one separator joins each pair of
+// lanes. Consumes the lanes' metadata. The caller sets bucket identity.
+bool StitchFlushRangeLanes(FlushRangeWriteResult* results, size_t lanes,
+                           BucketMetadata* stitched, std::error_code& error);
+
 }  // namespace axiom

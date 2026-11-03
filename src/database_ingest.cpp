@@ -211,8 +211,8 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
                         return Status::Corruption("external records have invalid keys, tags or order");
                     if (ttl && record.type == RecordType::kPut) {
                         TtlValue decoded;
-                        const auto status = TtlValue::Decode({record.value_data, record.value_size}, &decoded);
-                        if (!status.ok() || decoded.reset_base || decoded.expires < decoded.first_write ||
+                        const auto decoded_status = TtlValue::Decode({record.value_data, record.value_size}, &decoded);
+                        if (!decoded_status.ok() || decoded.reset_base || decoded.expires < decoded.first_write ||
                             decoded.expires - decoded.first_write != ttl * 1000000u)
                             return Status::Corruption("invalid external TTL value");
                     }
@@ -220,11 +220,11 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
                     if (!out.any) out.first.assign(current.data(), current.size());
                     out.last.assign(current.data(), current.size()); out.any = true;
                     seek.assign(record.key_data, record.key_data + record.key_size);
-                    if (md.find_candidate_page(seek) != reader.GetLastRecordPage())
+                    if (md.find_candidate_page(seek) != reader.GetLastRecordSlotPage())
                         return Status::Corruption("external fence does not locate its record start");
                     uint64_t hash; bool end;
-                    auto status = witness.Next(&hash, &end);
-                    if (!status.ok()) return status;
+                    const auto next = witness.Next(&hash, &end);
+                    if (!next.ok()) return next;
                     if (end || hash != XXH3_64bits(current.data(), current.size()))
                         return Status::Corruption("external witness does not match its record");
                     ++out.count;
@@ -237,8 +237,8 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
                 for (size_t index; (index = next.fetch_add(1)) < paths.size();) {
                     try { results[index].status = validate(index); }
                     catch (const std::bad_alloc&) { results[index].status = Status::Busy("external validation allocation failed"); }
-                    catch (const std::system_error& error) { results[index].status = Status::FromError(error.code()); }
-                    catch (const std::exception& error) { results[index].status = Status::Corruption(error.what()); }
+                    catch (const std::system_error& e) { results[index].status = Status::FromError(e.code()); }
+                    catch (const std::exception& e) { results[index].status = Status::Corruption(e.what()); }
                 }
             };
             const size_t threads = std::min<size_t>(paths.size(), std::max(1u, std::thread::hardware_concurrency()));

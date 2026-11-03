@@ -94,8 +94,30 @@ routing-entry insertion and ~17% in per-record validation. Two changes:
   is checked from each file's first and last key.
 
 100M keys, same bench: ingest **186.3 s → 19.96 s (5.01M keys/s)**, now faster
-than writing the same keys (2.84M keys/s). Export (141.4 s, 707k keys/s, one
-thread) is the remaining bottleneck of a range move.
+than writing the same keys (2.84M keys/s).
+
+### Export speed (11-03)
+
+Export ran on one thread: an iterator merging the runs feeding one bundle
+writer (141.4 s for 100M keys). Now:
+
+- `SstFileWriter::WriteParallel` writes one bundle from several ordered,
+  disjoint sources at once. Each lane writes its own block of SST ids through
+  the flush range writer; afterwards the lanes' metadata is stitched with the
+  same code parallel flush uses (`StitchFlushRangeLanes`, moved out of
+  `parallel_flush.cpp` unchanged) and the lane files are renamed to dense ids.
+  `Write` is the one-lane case.
+- `ExportRange` uses one lane per 64 MiB (one SST) of data on disk, up to the
+  hardware thread count. Split keys are inter-chunk separators of all runs,
+  chosen so each lane gets an equal share of `ApproximateDiskBytes`; the first
+  version took them from one run and left one lane with nearly all the work
+  (93.2 s; one lane thread had 12,682 perf samples, the other 31 about 700).
+- Ingest validation compares fence pages with the reader's slot page
+  (`GetLastRecordSlotPage`): a stitched run has short SSTs mid-run, where the
+  dense physical page differs from the fixed 16,384-page slot numbering.
+
+100M keys: export **141.4 s → 29.3 s (3.42M keys/s)**; ingest 19.9 s. A whole
+range move (export + ingest) takes about 49 s, from 317.8 s this morning.
 
 ## 3. Range size estimates (ENG-P2)
 

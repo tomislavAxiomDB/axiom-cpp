@@ -122,6 +122,13 @@ public:
     // yet emitted cursor key, so it is a safe source-retirement frontier.
     size_t GetLastRecordSstIndex() const { return last_record_sst_index_; }
     size_t GetLastRecordPage() const { return last_record_page_; }
+    // The same page in the fence metadata's fixed 16384-page SST slots. It
+    // differs from the dense page above once a short SST precedes the record,
+    // as in runs stitched from independently written lanes.
+    size_t GetLastRecordSlotPage() const {
+        const size_t sst = last_record_sst_index_;
+        return sst * kPagesPerSstable + static_cast<size_t>(last_record_page_ - sst_page_offsets_[sst]);
+    }
 
     bool IsOpen() const { return !sst_paths_.empty() && read_buffer_ != nullptr; }
 

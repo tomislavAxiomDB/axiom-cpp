@@ -1501,6 +1501,50 @@ uint64_t Database::ApproximateDiskBytes(const std::vector<uint8_t>& begin,
     return pages * kRecordPageBytes;
 }
 
+std::vector<std::vector<uint8_t>> Database::RangeSplitPoints(const std::vector<uint8_t>& begin,
+                                                             const std::vector<uint8_t>& end,
+                                                             size_t parts) const {
+    std::vector<std::vector<uint8_t>> splits;
+    if (parts < 2) return splits;
+    std::vector<std::shared_ptr<const BucketMetadata>> runs;
+    {
+        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+        runs.reserve(bucket_metadata_.size());
+        for (const auto& [id, md] : bucket_metadata_) runs.push_back(md);
+    }
+    const auto less = [](const auto& a, const auto& b) {
+        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+    };
+    // Candidate boundaries: every run's inter-chunk separators inside the
+    // range (already resident metadata, one per chunk of a few MB).
+    std::vector<std::vector<uint8_t>> candidates;
+    for (const auto& md : runs) {
+        if (!md) continue;
+        const auto& separators = md->chunk_separators;
+        auto at = std::upper_bound(separators.begin(), separators.end(), begin, less);
+        for (; at != separators.end() && less(*at, end); ++at) candidates.emplace_back(at->begin(), at->end());
+    }
+    std::sort(candidates.begin(), candidates.end(), less);
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+    const uint64_t total = ApproximateDiskBytes(begin, end);
+    if (candidates.empty() || total == 0) return splits;
+    // Balance bytes across all runs: for each fraction i/parts, the first
+    // candidate whose estimated prefix size reaches it.
+    size_t from = 0;
+    for (size_t i = 1; i < parts && from < candidates.size(); ++i) {
+        const uint64_t target = total / parts * i;
+        size_t lo = from, hi = candidates.size();
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (ApproximateDiskBytes(begin, candidates[mid]) < target) lo = mid + 1; else hi = mid;
+        }
+        if (lo == candidates.size()) break;
+        splits.push_back(candidates[lo]);
+        from = lo + 1;
+    }
+    return splits;
+}
+
 std::vector<size_t> Database::RunsPerTier() const {
     std::vector<size_t> out;
     if (!bucket_id_allocator_) return out;

@@ -322,55 +322,11 @@ std::optional<BucketMetadata> FlushSortedRanges(
         }
         trace.Mark("flush.produce");
 
-        // The bitmap/chunks address fixed-size LOGICAL SST slots, not sparse
-        // physical file IDs. Move the existing fence payloads; don't rebuild
-        // or copy their compressed contents. Nonfinal short SSTs gain invalid
-        // bitmap bits, not disk padding. The reader already handles this for
-        // independently produced compaction partitions.
-        BucketMetadata metadata = std::move(results[0].metadata);
+        // Lane slots are rebased and fence payloads moved (StitchFlushRangeLanes).
+        BucketMetadata metadata;
+        if (!StitchFlushRangeLanes(results.data(), lanes, &metadata, error)) return std::nullopt;
         metadata.bucket_id = bucket_id;
         metadata.bucket_number = bucket_number;
-        for (size_t lane = 1; lane < lanes; ++lane) {
-            auto& next = results[lane].metadata;
-            metadata.has_point_deletions |= next.has_point_deletions;
-            metadata.has_multi_versions |= next.has_multi_versions;
-            metadata.has_merge_operands |= next.has_merge_operands;
-            metadata.point_max_seq = std::max(metadata.point_max_seq, next.point_max_seq);
-            const uint64_t page_base = metadata.sstable_ids.size() * 16384;
-            metadata.valid_pages_bitmap.reserve(page_base / 8 + next.valid_pages_bitmap.size());
-            metadata.valid_pages_bitmap.resize(page_base / 8, 0);
-            metadata.valid_pages_bitmap.insert(metadata.valid_pages_bitmap.end(),
-                next.valid_pages_bitmap.begin(), next.valid_pages_bitmap.end());
-            decltype(next.valid_pages_bitmap){}.swap(next.valid_pages_bitmap);
-            metadata.sstable_ids.reserve(metadata.sstable_ids.size() + next.sstable_ids.size());
-            metadata.sstable_ids.insert(metadata.sstable_ids.end(),
-                next.sstable_ids.begin(), next.sstable_ids.end());
-            decltype(next.sstable_ids){}.swap(next.sstable_ids);
-            const MemSpan left = results[lane - 1].last_key;
-            const MemSpan right = results[lane].first_key;
-            size_t common = 0;
-            while (common < std::min(left.len, right.len) &&
-                   left.data[common] == right.data[common]) ++common;
-            if (common >= right.len || !MemSpanLess(left, right)) {
-                error = std::make_error_code(std::errc::invalid_argument);
-                return std::nullopt;
-            }
-            metadata.chunk_separators.reserve(metadata.chunk_separators.size() +
-                1 + next.chunk_separators.size());
-            metadata.chunk_separators.emplace_back(right.data, right.data + common + 1);
-            for (auto& separator : next.chunk_separators)
-                metadata.chunk_separators.push_back(std::move(separator));
-            decltype(next.chunk_separators){}.swap(next.chunk_separators);
-            metadata.chunks.reserve(metadata.chunks.size() + next.chunks.size());
-            for (auto& chunk : next.chunks) {
-                chunk.start_page_index += page_base;
-                chunk.end_page_index += page_base;
-                if (chunk.readable_end_page_index != 0)
-                    chunk.readable_end_page_index += page_base;
-                metadata.chunks.push_back(std::move(chunk));
-            }
-            decltype(next.chunks){}.swap(next.chunks);
-        }
 
         size_t emitted = 0;
         // Only duplicates leave a gap. All witness borrowers have returned;

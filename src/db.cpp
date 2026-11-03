@@ -1,5 +1,6 @@
 #include "axiom/db.h"
 #include "axiom/sst_file_writer.h"
+#include <thread>
 #include "column_family_registry.h"
 #include "database.h"
 #include "transaction_lock_manager.h"
@@ -714,8 +715,9 @@ Status DB::ExportRange(const ColumnFamilyHandle& family, Slice begin, Slice end,
         return Status::InvalidArgument("invalid export range");
     try {
         SstFileOptions file;
+        std::vector<std::string> bounds{begin.ToString()};
         {
-            // Checks only; the iterator below takes its own family lease.
+            // Checks and lane planning only; iterators take their own leases.
             std::shared_lock<std::shared_mutex> lock(impl_->families);
             auto status = impl_->Ready();
             if (status.ok()) status = impl_->Family(family, family.owner_);
@@ -723,23 +725,45 @@ Status DB::ExportRange(const ColumnFamilyHandle& family, Slice begin, Slice end,
             if (impl_->Ttl(family.id()))
                 return Status::NotSupported("range export from TTL families");
             file.column_family_id = options.destination_family_id.value_or(family.id());
+            // One lane per SST's worth (64 MiB) of data on disk, up to one per
+            // hardware thread, split at the range's own chunk separators.
+            std::string first, last;
+            status = EncodeKey(family.id(), begin, &first);
+            if (status.ok()) status = EncodeKey(family.id(), end, &last);
+            if (!status.ok()) return status;
+            const std::vector<uint8_t> lower(first.begin(), first.end()), upper(last.begin(), last.end());
+            const uint64_t bytes = impl_->engine->ApproximateDiskBytes(lower, upper);
+            const size_t lanes = static_cast<size_t>(std::clamp<uint64_t>(bytes / (uint64_t{64} << 20), 1,
+                std::max(1u, std::thread::hardware_concurrency())));
+            const auto prefix = ColumnFamilyRegistry::Prefix(family.id());
+            for (const auto& split : impl_->engine->RangeSplitPoints(lower, upper, lanes)) {
+                if (split.size() <= prefix.size() || !std::equal(prefix.begin(), prefix.end(), split.begin())) continue;
+                std::string key(split.begin() + prefix.size(), split.end());
+                if (Slice(key).compare(bounds.back()) > 0 && Slice(key).compare(end) < 0) bounds.push_back(std::move(key));
+            }
         }
-        ReadOptions read;
-        read.snapshot = options.snapshot ? options.snapshot : GetSnapshot();
-        read.iterate_lower_bound = begin; read.iterate_upper_bound = end;
-        auto iterator = NewIterator(read, family);
-        iterator->SeekToFirst();
-        bool started = false;
-        // The writer borrows each key and value until its next call, so the
-        // iterator advances only when the next record is requested.
-        return SstFileWriter::Write(file, directory, [&](SstFileWriter::Record* record, bool* done) {
-            if (started) iterator->Next();
-            started = true;
-            if (!iterator->Valid()) { *done = true; return iterator->status(); }
-            record->type = SstFileWriter::Record::Type::kPut;
-            record->key = iterator->key(); record->value = iterator->value();
-            return Status{};
-        }, info);
+        bounds.push_back(end.ToString());
+        const Snapshot snapshot = options.snapshot ? options.snapshot : GetSnapshot();
+        struct Lane { std::unique_ptr<Iterator> iterator; bool started = false; };
+        std::vector<Lane> lanes(bounds.size() - 1);
+        std::vector<SstFileWriter::Source> sources;
+        for (size_t i = 0; i < lanes.size(); ++i) {
+            ReadOptions read; read.snapshot = snapshot;
+            read.iterate_lower_bound = Slice(bounds[i]); read.iterate_upper_bound = Slice(bounds[i + 1]);
+            lanes[i].iterator = NewIterator(read, family);
+            lanes[i].iterator->SeekToFirst();
+            // The writer borrows each key and value until its next call, so
+            // the iterator advances only when the next record is requested.
+            sources.push_back([&lane = lanes[i]](SstFileWriter::Record* record, bool* done) {
+                if (lane.started) lane.iterator->Next();
+                lane.started = true;
+                if (!lane.iterator->Valid()) { *done = true; return lane.iterator->status(); }
+                record->type = SstFileWriter::Record::Type::kPut;
+                record->key = lane.iterator->key(); record->value = lane.iterator->value();
+                return Status{};
+            });
+        }
+        return SstFileWriter::WriteParallel(file, directory, sources, info);
     } catch (const std::bad_alloc&) { return Status::Busy("range export allocation failed"); }
       catch (const std::system_error& error) { return Status::FromError(error.code()); }
 }

@@ -174,6 +174,52 @@ void ApproximateSizes(const std::filesystem::path& root) {
               << static_cast<uint64_t>(written) << " B written, " << exported.data_bytes << " B exported\n";
     Ok(db->Close());
 }
+// SstFileWriter::WriteParallel: lanes written concurrently, stitched into one
+// run with dense SST ids. Ingest refuses non-dense ids or misplaced pages, so a
+// successful ingest plus exact reads verifies the stitched bundle.
+void ParallelBundle(const std::filesystem::path& root) {
+    constexpr int kRecords = 48;
+    const auto value_of = [](int i) { return std::string(i % 3 ? (3u << 20) : 100, static_cast<char>('a' + i % 26)); };
+    const auto deleted = [](int i) { return i % 11 == 10; };
+    struct Cursor { int next, end; std::string key, value; };
+    const auto lane = [&](Cursor& c) {
+        return axiom::SstFileWriter::Source([&c, &value_of, &deleted](axiom::SstFileWriter::Record* record, bool* done) {
+            if (c.next == c.end) { *done = true; return axiom::Status{}; }
+            const int i = c.next++;
+            c.key = Key(i); record->key = c.key;
+            if (deleted(i)) { c.value.clear(); record->type = axiom::SstFileWriter::Record::Type::kDelete; record->value = c.value; }
+            else { c.value = value_of(i); record->type = axiom::SstFileWriter::Record::Type::kPut; record->value = c.value; }
+            return axiom::Status{};
+        });
+    };
+    std::vector<Cursor> cursors{{0, 16}, {16, 16}, {16, kRecords}};
+    std::vector<axiom::SstFileWriter::Source> sources;
+    for (auto& cursor : cursors) sources.push_back(lane(cursor));
+    axiom::ExternalFileInfo info;
+    Ok(axiom::SstFileWriter::WriteParallel({}, (root / "parallel").string(), sources, &info));
+    Require(info.point_records == kRecords && info.data_bytes > (64u << 20), "parallel bundle lost records or SSTs");
+    std::unique_ptr<axiom::DB> db;
+    Ok(axiom::DB::Open(Fixture(), (root / "parallel-db").string(), &db));
+    Ok(db->Put({}, Key(10), "older"));  // an ingested delete hides it
+    Ok(db->IngestExternalFile((root / "parallel").string()));
+    for (int i = 0; i < kRecords; ++i) {
+        std::vector<uint8_t> value;
+        const auto status = db->Get({}, Key(i), &value);
+        if (deleted(i)) Require(status.IsNotFound(), "parallel bundle delete not applied at " + Key(i));
+        else Require(status.ok() && std::string(value.begin(), value.end()) == value_of(i),
+                     "parallel bundle value differs at " + Key(i));
+    }
+    Require(Read(*db, db->DefaultColumnFamily()).size() == static_cast<size_t>(kRecords - kRecords / 11),
+            "parallel bundle record count differs");
+    Ok(db->Close());
+    // Lanes must be ordered and disjoint.
+    std::vector<Cursor> overlapping{{0, 20}, {10, 30}};
+    std::vector<axiom::SstFileWriter::Source> bad;
+    for (auto& cursor : overlapping) bad.push_back(lane(cursor));
+    Require(axiom::SstFileWriter::WriteParallel({}, (root / "overlap").string(), bad).IsInvalidArgument(),
+            "overlapping writer lanes accepted");
+    std::cout << "parallel bundle: 3 lanes (one empty), " << info.data_bytes << " B, ingested exactly\n";
+}
 }  // namespace
 
 int main() {
@@ -188,10 +234,11 @@ int main() {
     try {
         MoveRange(root);
         ApproximateSizes(root);
+        ParallelBundle(root);
     } catch (const std::exception& error) {
         std::cerr << "range export: " << error.what() << '\n';
         return 1;
     }
-    std::cout << "range export: snapshot export, id remap, ingest, source delete, reopen and size estimates passed\n";
+    std::cout << "range export: snapshot export, id remap, ingest, source delete, reopen, size estimates and parallel bundles passed\n";
     return 0;
 }

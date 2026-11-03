@@ -5,6 +5,7 @@
 #include "axiom/status.h"
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace axiom {
 struct SstFileOptions {
@@ -33,5 +34,10 @@ public:
     // leaves an uncommitted directory for inspection and is never ingestible.
     static Status Write(const SstFileOptions& options, const std::string& directory,
                         const Source& source, ExternalFileInfo* info = nullptr);
+    // The same bundle from several sources written concurrently: each source
+    // yields strictly increasing keys, and every key of one source orders
+    // before every key of the next (a range tombstone counts up to its end).
+    static Status WriteParallel(const SstFileOptions& options, const std::string& directory,
+                                const std::vector<Source>& sources, ExternalFileInfo* info = nullptr);
 };
 } // namespace axiom
