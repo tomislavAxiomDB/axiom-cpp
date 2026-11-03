@@ -339,6 +339,38 @@ void UntrackedWrites(const std::string& path) {
     }
     Ok(db->Close());
 }
+void BatchedTracking(const std::string& path) {
+    std::unique_ptr<axiom::DB> db; Ok(axiom::DB::Open(Options(), path, &db));
+    const auto& family = db->DefaultColumnFamily();
+    const auto track = [&](axiom::Transaction& tx, std::vector<std::string> keys) {
+        std::vector<axiom::Slice> k(keys.begin(), keys.end());
+        return tx.TrackForUpdate(family, k.data(), k.size());
+    };
+    Require(Begin(*db)->TrackForUpdate(family, nullptr, 1).IsInvalidArgument(), "null tracked keys accepted");
+    for (const auto* key : {"t1", "t2", "t3"}) Ok(db->Put({}, key, "old"));
+    // Each batched key conflicts exactly as a single TrackForUpdate, including repeats and absent keys.
+    auto quiet = Begin(*db); Ok(track(*quiet, {"t1", "t2", "t2", "absent"})); Ok(quiet->Put("w", "quiet")); Ok(quiet->Commit());
+    for (const auto* racing : {"t1", "t3", "absent"}) {
+        auto tx = Begin(*db); Ok(track(*tx, {"t1", "t2"})); Ok(track(*tx, {"t3", "absent"})); Ok(tx->Put("w", racing));
+        Ok(db->Put({}, racing, "new"));
+        Require(tx->Commit().IsBusy(), "batched tracked key missed a racing commit"); Ok(tx->Rollback());
+    }
+    Require(Read(*db, "w") == "quiet", "conflicting batch published its write");
+    // A tracked key that is also written keeps the write's ordinary ownership.
+    auto both = Begin(*db); Ok(track(*both, {"t2"})); Ok(both->Put("t2", "both")); Ok(both->Commit());
+    Require(Read(*db, "t2") == "both", "tracked and written key not published");
+    // Pessimistic transactions own every batched key when it is tracked.
+    auto holder = Pessimistic(*db, 0); Ok(track(*holder, {"t1", "t3"}));
+    axiom::WriteOptions no_wait; no_wait.no_slowdown = true;
+    Require(db->Put(no_wait, "t3", "outside").IsBusy(), "batched pessimistic tracking did not own its keys");
+    auto blocked = Pessimistic(*db, 0);
+    Require(!track(*blocked, {"t2", "t3"}).ok(), "conflicting batched tracking was granted");
+    Ok(blocked->Rollback()); Ok(holder->Commit());
+    Ok(db->Put(no_wait, "t3", "released"));
+    uint64_t locks = 999;
+    Require(db->GetIntProperty("axiom.transaction-locks", &locks) && locks == 0, "batched tracking leaked locks");
+    Ok(db->Close());
+}
 }
 int main(int argc, char** argv) {
     axiom::test::ParseFeatureWalMode(argc, argv);
@@ -351,7 +383,8 @@ int main(int argc, char** argv) {
         RecentValidation((root / "recent").string());
         PessimisticOwnership((root / "pessimistic").string());
         UntrackedWrites((root / "untracked").string());
-        std::cout << "PASS transaction conflicts, snapshots, overlays, families, savepoints, untracked writes and concurrent validation\n";
+        BatchedTracking((root / "batched-tracking").string());
+        std::cout << "PASS transaction conflicts, snapshots, overlays, families, savepoints, untracked writes, batched tracking and concurrent validation\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << " evidence=" << root << '\n'; return 1;
     }

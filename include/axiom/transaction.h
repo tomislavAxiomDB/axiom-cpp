@@ -51,6 +51,10 @@ public:
     // a value. This does not assert existence; callers may reuse a result from
     // this transaction's snapshot and private-write view.
     Status TrackForUpdate(const ColumnFamilyHandle& family, Slice key);
+    // TrackForUpdate for many keys under one family lookup. The keys are kept
+    // back to back in one buffer rather than one ordered-set node each; Commit
+    // locks and validates every one exactly as TrackForUpdate's.
+    Status TrackForUpdate(const ColumnFamilyHandle& family, const Slice* keys, size_t count);
     // Derived writes whose conflicts this transaction already owns through
     // other tracked keys, as an index entry's source row does. Commit
     // publishes them in the same atomic batch, after the ordinary writes,

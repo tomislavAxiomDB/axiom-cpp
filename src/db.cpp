@@ -804,7 +804,10 @@ struct Transaction::Impl {
     std::set<std::string, std::less<>> reads, for_update;
     struct EmptyRange { std::string first, end; std::optional<std::string> restored_key; };
     std::vector<EmptyRange> empty_ranges;
-    // PutUntracked writes, encoded back to back: offsets survive growth.
+    // Batched TrackForUpdate keys and PutUntracked writes, each encoded back
+    // to back in one buffer: offsets survive growth.
+    std::string tracked_bytes;
+    std::vector<std::pair<size_t, size_t>> tracked;
     struct Untracked { size_t key, key_size, value_size; };
     std::string untracked_bytes;
     std::vector<Untracked> untracked;
@@ -826,7 +829,7 @@ struct Transaction::Impl {
     void Finish() {
         done = true;
         writes.Clear(); reads.clear(); for_update.clear(); empty_ranges.clear(); savepoints.clear(); snapshot = {};
-        untracked_bytes = {}; untracked = {}; untracked_families = {};
+        tracked_bytes = {}; tracked = {}; untracked_bytes = {}; untracked = {}; untracked_families = {};
         if (pessimistic_owner) { db->transaction_locks.Release(pessimistic_owner); pessimistic_owner = 0; }
         if (registered) {
             db->transactions.fetch_sub(1, std::memory_order_release);
@@ -1065,6 +1068,49 @@ Status Transaction::Read(const ColumnFamilyHandle& family, Slice key, std::vecto
             impl_->db->engine->Get(ReadOptions{impl_->snapshot}, encoded, value);
         if (status.ok()) status = impl_->db->Unwrap(family.id(), impl_->snapshot, value);
         return status;
+    } catch (const std::bad_alloc&) { return Status::Busy("transaction read allocation failed"); }
+    catch (const std::system_error& error) { return Status::FromError(error.code()); }
+}
+Status Transaction::TrackForUpdate(const ColumnFamilyHandle& family, const Slice* keys, size_t count) {
+    if (count && !keys) return Status::InvalidArgument("invalid tracked keys");
+    std::shared_lock<std::shared_mutex> lock(impl_->db->families);
+    auto status = impl_->Ready();
+    if (status.ok()) status = impl_->db->Family(family, family.owner_);
+    if (!status.ok()) return status;
+    try {
+        const auto prefix = ColumnFamilyRegistry::Prefix(family.id());
+        size_t bytes = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (!keys[i].valid() || keys[i].size() > UINT32_MAX - prefix.size())
+                return Status::InvalidArgument("invalid tracked key");
+            bytes += prefix.size() + keys[i].size();
+        }
+        // Reserve first: allocation failure leaves every earlier key unchanged.
+        const size_t first = impl_->tracked.size(), offset = impl_->tracked_bytes.size();
+        impl_->tracked.reserve(first + count);
+        impl_->tracked_bytes.reserve(offset + bytes);
+        for (size_t i = 0; i < count; ++i) {
+            impl_->tracked.emplace_back(impl_->tracked_bytes.size(), prefix.size() + keys[i].size());
+            impl_->tracked_bytes += prefix;
+            impl_->tracked_bytes.append(keys[i].data(), keys[i].size());
+        }
+        if (impl_->pessimistic_owner && count) {
+            std::vector<TransactionLockManager::Request> requests;
+            requests.reserve(count);
+            for (size_t i = first; i < impl_->tracked.size(); ++i)
+                requests.push_back({std::string_view(impl_->tracked_bytes).substr(
+                    impl_->tracked[i].first, impl_->tracked[i].second), {}, false});
+            DB::Impl::KeyAccessGuard guard(*impl_->db, requests.data(), requests.size(), impl_->options.lock_timeout_ms,
+                impl_->write_options.no_slowdown, lock, impl_->pessimistic_owner);
+            status = guard.status;
+            if (status.ok()) status = impl_->db->Family(family, family.owner_);
+            if (!status.ok()) {
+                impl_->tracked.resize(first); impl_->tracked_bytes.resize(offset);
+                if (status.code() == Status::Code::kAborted) impl_->Finish();
+                return status;
+            }
+        }
+        return Status::OK();
     } catch (const std::bad_alloc&) { return Status::Busy("transaction read allocation failed"); }
     catch (const std::system_error& error) { return Status::FromError(error.code()); }
 }
@@ -1329,11 +1375,15 @@ Status Transaction::Commit() {
         // of an unrelated key. Descriptors borrow this transaction's stable
         // private state; the manager retains only active owners' key/range locks.
         const auto& ordered = impl_->writes.Ordered();
-        requests.reserve(impl_->writes.Size() + impl_->for_update.size() + impl_->reads.size() +
-                         impl_->empty_ranges.size() + (impl_->read_range ? 1 : 0));
+        requests.reserve(impl_->writes.Size() + impl_->for_update.size() + impl_->tracked.size() +
+                         impl_->reads.size() + impl_->empty_ranges.size() + (impl_->read_range ? 1 : 0));
         for (const auto id : ordered) requests.push_back({impl_->writes.At(id).first, {}, false});
         for (const auto& key : impl_->for_update)
             if (!impl_->writes.Contains(key)) requests.push_back({key, {}, false});
+        for (const auto& [at, size] : impl_->tracked) {
+            const auto key = std::string_view(impl_->tracked_bytes).substr(at, size);
+            if (!impl_->writes.Contains(key)) requests.push_back({key, {}, false});
+        }
         for (const auto& key : impl_->reads)
             if (!impl_->writes.Contains(key) && !impl_->for_update.count(key)) requests.push_back({key, {}, false});
         if (impl_->read_range) requests.push_back({Slice("", 0), Slice("\2", 1), true});

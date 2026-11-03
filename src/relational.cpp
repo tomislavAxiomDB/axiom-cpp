@@ -834,9 +834,10 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
                 ReadOptions options; options.iterate_lower_bound = lower; options.iterate_upper_bound = upper;
                 auto iterator = native.NewIterator(options, *impl_->family); iterator->SeekToFirst();
                 uint64_t bytes = 0, rows = 0; std::string last; std::vector<IndexImage> derived;
+                std::string tracked; std::vector<std::pair<size_t, size_t>> spans; // source row keys, back to back
                 while (iterator->Valid() && (rows == 0 || bytes + range_key.size() + last.size() + 1 < envelope)) {
                     const auto key = iterator->key();
-                    status = native.TrackForUpdate(*impl_->family, key); if (!status.ok()) return status;
+                    spans.emplace_back(tracked.size(), key.size()); tracked.append(key.data(), key.size());
                     Row primary, row; status = PrimaryFromKey(id, *table, key, &primary); if (!status.ok()) return status;
                     status = StoredRow(*table, primary, iterator->value(), &row); if (!status.ok()) return status;
                     IndexImage image; status = Image(id, *table, *found, row, &image); if (!status.ok()) return status;
@@ -847,6 +848,11 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
                 }
                 if (!iterator->status().ok()) return iterator->status();
                 const bool done = !iterator->Valid(); iterator.reset();
+                {
+                    std::vector<Slice> keys; keys.reserve(spans.size());
+                    for (const auto& [at, size] : spans) keys.emplace_back(std::string_view(tracked).substr(at, size));
+                    status = native.TrackForUpdate(*impl_->family, keys.data(), keys.size()); if (!status.ok()) return status;
+                }
                 if (!derived.empty()) {
                     std::vector<Slice> keys, values; keys.reserve(derived.size()); values.reserve(derived.size());
                     for (const auto& image : derived) { keys.emplace_back(image.key); values.emplace_back(image.value); }
