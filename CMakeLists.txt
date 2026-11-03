@@ -953,7 +953,11 @@ if(BUILD_TESTING)
     add_test(NAME rolling_sizing COMMAND test_rolling_sizing)
     add_test(NAME rolling_sizing_crash COMMAND test_rolling_sizing --crash)
     add_test(NAME rolling_size_distance COMMAND test_rolling_sizing --size-distance)
-    set_tests_properties(rolling_sizing PROPERTIES TIMEOUT 180)
+    # Its compaction-outcome checks depend on scheduling timing and fail under
+    # parallel test load (passes alone: devops_checklist "rolling_sizing is
+    # sensitive to parallel load ... isolate it in its own serial job").
+    # RUN_SERIAL runs it with no other test; it must still pass.
+    set_tests_properties(rolling_sizing PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     set_tests_properties(rolling_sizing_crash PROPERTIES TIMEOUT 180)
     set_tests_properties(rolling_size_distance PROPERTIES TIMEOUT 180)
     add_test(NAME rolling_bottom_sibling_growth COMMAND test_rolling_sizing --bottom-sibling)

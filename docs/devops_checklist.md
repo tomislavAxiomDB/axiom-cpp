@@ -176,8 +176,11 @@ common way database products slip: correctness and performance cannot be demonst
 ## First steps (in order)
 
 1. [ ] Encode the section 0 rules in a CI script and stand up the pre-merge tier on self-hosted
-   runners.
-2. [ ] Make the whole unit suite green and gating, and fix or isolate `rolling_sizing`.
+   runners. (2026-11-03: `ci/run_suite.py` encodes them and runs either tier on any CI
+   service; standing up a service and runners is open.)
+2. [x] Make the whole unit suite green and gating, and fix or isolate `rolling_sizing`.
+   (2026-11-03: 289/289 in release and ASan/UBSan; `rolling_sizing` runs with
+   `RUN_SERIAL`, its checks unchanged.)
 3. [ ] Add the post-merge sanitizer tier.
 4. [ ] Turn the existing `bench/checkpoints` launch and qualification scripts into a lab scheduler
    with a results database, starting with the current machine, then add identical machines.
