@@ -6848,6 +6848,13 @@ void Database::Shutdown() {
     // Return the final active reservation before joining a preparer that may
     // be waiting for exactly that headroom at the existing hard byte cap.
     StopMemtablePrepareThread();
+    // No writer, flush or compaction remains, so nothing needs the routing-map
+    // governor. Join it here, not only in ~Database: a resize still running
+    // when Shutdown returns holds route transient memory and route workers
+    // past the shutdown boundary (seen: a level-5 relayout holding 25,785 B
+    // when bottom_epoch_crash_recovery read the ledger after Shutdown).
+    // The map itself stays until destruction for raw routing observers.
+    if (trl_map_) trl_map_->StopLevelLoadWorkers();
     // Directory mode is a no-op. Pool mode must report catalog/barrier errors
     // at this explicit durability boundary, not only from Mount's destructor.
     try { storage_mount_->sync(); }

@@ -6,14 +6,24 @@ estimates; `e2d45ec` replay on one lane per hardware thread (1B-key reopen 22.8 
 8.0 s); `26b4861` corruption-test race; `ccae3bb` WAL reader refused recovery after
 1-7 bytes of page padding (also on main); `fca95b0` ingest 186.3 s -> 19.96 s for 100M
 keys; `91b6611` parallel export 141.4 s -> 29.3 s (a whole 100M range move ~49 s);
-CI runner `ci/run_suite.py` with `rolling_sizing` on RUN_SERIAL.
+CI runner `ci/run_suite.py` with `rolling_sizing` on RUN_SERIAL; `74aa18a` GitHub
+Actions workflow on self-hosted runners labelled `axiom-ci` (the author chose GitHub
+Actions; no runner registered yet).
 
-Open: `bottom_epoch_crash_recovery` failed once under full-suite parallel load (release
+Fixed: `bottom_epoch_crash_recovery` failed once under full-suite parallel load (release
 self-test 2 of the CI runner): right after `Shutdown()` the route transient ledger
-still held 25,785 bytes (`map-transient-live`, `gate-live`); it passed alone and in
-40 + 40 concurrent runs of the test on builds of main (`cfcb190`) and the branch.
-Not yet attributed. Ingest still pauses writers to its whole family and flushes all
-memtables; a narrower design is proposed to the author.
+still held 25,785 bytes (`map-transient-live`, `gate-live`). `Shutdown()` never joined
+the routing-map governor (only `~Database` did, since `01f0278`). The failing log
+shows a level-5 relayout (one parent at a time, largest parent 25,982 B) logging its
+completion after the test's error line, i.e. still running when the test read the
+ledger. In 160 diagnostic runs, 8 at a time, a relayout started during shutdown once
+and the ledger was 0 at every `Shutdown()` return; the failure was not reproduced on
+demand. `Shutdown()` now joins the governor after the last writer, flush and
+compaction; the map stays until destruction for routing observers. Whole suite with the
+change: release 289/289, sanitizer 289/289.
+
+Open: ingest still pauses writers to its whole family and flushes all memtables; a
+narrower design is proposed to the author.
 
 # Whole unit suite green in release and sanitizer builds — 2026-11-03
 
