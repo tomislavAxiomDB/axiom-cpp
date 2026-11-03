@@ -82,9 +82,9 @@ Indexes reference base rows by their real primary key, never a recycled run ID.
 
 ## Transaction and constraint protocol
 
-At begin, a transaction captures the immutable catalog and an engine snapshot under
-a short shared schema gate. Operations resolve table IDs in that catalog. Normal
-row operations do not hold a schema mutex while reading, encoding or computing.
+At begin, a transaction captures the immutable published catalog and an engine
+snapshot. Operations resolve table IDs in that catalog. Normal row operations hold
+no schema lock while reading, encoding or computing.
 
 Insert first tracks absence of the base primary key. Update/Delete track the old
 row and derive old/new index images from it. Unique claims use GetForUpdate on the
@@ -92,12 +92,18 @@ actual unique key, including absence, before installation. Existing ownership by
 another primary key is a constraint violation. Snapshot validation rejects a racing
 claim; there is no process-wide uniqueness hash table or per-key side index.
 
-Before commit, the transaction takes the shared schema gate and verifies that every
-touched table still has the schema generation it captured. It then uses the existing
-atomic commit. DDL uses the exclusive gate only for its small durable catalog
-publication. A transaction using an obsolete schema aborts and can be retried; it
-cannot commit an unindexed row after a new index begins receiving writes. Independent
-ordinary transactions hold shared ownership and can commit concurrently.
+Schema changes never block transactions. There is no schema reader/writer lock: a
+transaction marks itself in flight (a per-thread striped counter in the current
+epoch) only while it reads the published catalog and, at commit, from verifying
+that every touched table still has the schema generation it captured through the
+existing atomic commit. Schema changes serialize on their own mutex, which
+transactions never take, durably publish the next catalog, swap the published
+pointer, and, when a table generation changed, wait only for the commits already
+in flight (a grace period); later commits see the new catalog. A transaction using
+an obsolete schema aborts and can be retried; it cannot commit an unindexed row
+after a new index begins receiving writes. A reader-preferring lock had let
+continuous commits starve the exclusive side (READY waited up to 22 s under 32
+synchronous updaters).
 
 Savepoints preserve pending-write and failure-state semantics. Schemas cannot be
 changed through raw writes exposed by this library. Table IDs are never reused.
@@ -131,8 +137,10 @@ can compose index-to-row MultiGet joins; their work counts in comparisons.
    backfill work. Workspace limits derive from supplied/existing budgets, not an
    arbitrary fixed record count.
 3. Reaching the end plus continuing foreground maintenance makes the index complete.
-   Publish READY under the short schema gate. Query transactions see either an
-   unavailable BUILDING index or a complete READY index.
+   Publish READY without changing the table generation: writes maintain a BUILDING
+   index exactly as a READY one, so in-flight transactions stay valid and READY waits
+   for none of them. Query transactions see either an unavailable BUILDING index or a
+   complete READY index.
 4. A duplicate encountered by a unique build reports failure and leaves a visible
    non-queryable state that can be dropped or resumed after correction. Partial
    output never becomes query-visible merely because a scan ended.
@@ -273,15 +281,22 @@ common prefix, and stores the plan durably beside the progress key. The ranges
 partition the work only: together they always cover every row key, so split
 quality changes balance, never which rows are indexed. Each range keeps its own
 durable cursor ('C' plus the last copied key, or 'D' when done). A builder takes
-the next unfinished range and commits one durable transaction per batch: it
-copies rows in key order until the range's index writes reach the engine's WAL
-flush envelope (`axiom.wal-max-bytes`, 64 KiB in the recorded profile; at least
-one row), then writes the range cursor and commits. Rows come from the batch
-snapshot and are tracked for update exactly as `GetForUpdate` would, so a racing
-row commit conflicts the batch, which restarts from that range's cursor. Unique
-entries are read with `GetForUpdate`, so duplicates in different ranges still
-conflict or fail the build. READY is published only after every range is
-durably done, at an unchanged table generation. Progress reports are serialized
+the next unfinished range and commits one transaction per batch: it copies rows
+in key order until the range's index writes reach the engine's WAL buffer
+threshold (`axiom.wal-max-bytes`, 64 KiB in the recorded profile; at least one
+row), then writes the range cursor and commits. Rows come from the batch snapshot
+and are tracked for update exactly as `GetForUpdate` would, registered with one
+batched `TrackForUpdate` call, so a racing row commit conflicts the batch, which
+restarts from that range's cursor. A non-unique entry belongs to exactly one
+tracked row, so it is published untracked (`PutUntracked`: no lock or validation
+of its own); unique entries are read with `GetForUpdate`, so duplicates in
+different ranges still conflict or fail the build. Batches do not wait for the
+WAL: the WAL is durable as a prefix (replay stops at the first gap), so READY's
+synchronous catalog commit makes every batch durable, and a crash before it loses
+only a suffix of each range together with its cursor. READY is published only
+after every range is done, at an unchanged table generation. Batches four and
+sixteen times larger were measured and gave no idle gain and 3–11× more retries
+under concurrent updates. Progress reports are serialized
 and monotonic. Dropping the index point-deletes the progress key, plan and
 range cursors (a `DeleteRange` over that small prefix made compaction throw
 `route transfer has no involved entries` in the sanitizer build; that engine

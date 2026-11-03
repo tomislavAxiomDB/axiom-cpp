@@ -16,7 +16,9 @@ InnoDB and MyRocks runs. Packets, logs and the comparison JSON are under
 
 | Engine (build method) | Idle build, 576.6M rows | Online build | Clients during online build vs baseline | Clients after build vs baseline | Full window commits/s vs baseline | p99 ms vs baseline | Arm |
 |---|---|---|---|---|---|---|---|
-| **Axiom r2** (parallel backfill, 32 builders, `e62a355`) | **220 s** (2,615.5k rows/s) | **512.5 s** (764.1M rows scanned) | 24,985 vs 55,288 (−54.8%) | 49,410 vs 54,388 (−9.2%) | **42,459.7** vs 54,645.9 (−22.3%) | 11.27 vs 8.00 | PASS |
+| **Axiom r4** (r3 + grace-period schema gate + batched conflict validation, `b496216`) | **132 s** (4,379.8k rows/s) | **326.4 s** (753.0M rows scanned) | 20,625 vs 56,630 (−63.6%) | 50,349 vs 54,204 (−7.1%) | **44,965.0** vs 54,645.9 (−17.7%) | 10.75 vs 8.00 | online + updated checks PASS; reopen recount pending at commit |
+| Axiom r3 (build-cost fixes, `d757c9e`) | 136 s (4,235.2k rows/s) | 328.2 s (751.7M rows scanned) | 21,295 vs 56,632 (−62.4%) | 49,572 vs 54,201 (−8.5%) | 44,418.4 vs 54,645.9 (−18.7%) | 10.75 vs 8.00 | PASS |
+| Axiom r2 (parallel backfill, 32 builders, `e62a355`) | 220 s (2,615.5k rows/s) | 512.5 s (764.1M rows scanned) | 24,985 vs 55,288 (−54.8%) | 49,410 vs 54,388 (−9.2%) | 42,459.7 vs 54,645.9 (−22.3%) | 11.27 vs 8.00 | PASS |
 | Axiom r1 (one batched builder, `883ba8f`) | 2,235 s (258.0k rows/s) | 5,625.8 s (1,800 s under load, rest alone) | 47,976 vs 54,644 (−12.2%) | — | 47,977.7 vs 54,645.9 (−12.2%) | 8.91 vs 8.00 | stopped after online check |
 | PostgreSQL tuned r2 (9 build workers, 1 GiB sort memory) | 441 s (1,307.0k rows/s) | 526.8 s | 10,068 vs 21,152 (−52.4%) | 19,628 vs 20,557 (−4.5%) | 16,832.2 vs 20,731.9 (−18.8%) | 44.04 vs 34.60 | PASS |
 | PostgreSQL defaults r1 (`CREATE INDEX CONCURRENTLY`, 2 workers) | 478 s (1,206.9k rows/s) | 745.5 s | 10,431 vs 21,112 (−50.6%) | 19,236 vs 20,462 (−6.0%) | 15,591.5 vs 20,731.9 (−24.8%) | 52.43 vs 34.60 | PASS |
@@ -26,8 +28,8 @@ InnoDB and MyRocks runs. Packets, logs and the comparison JSON are under
 
 Index correctness: Axiom's full count (16 read transactions over 64+64 key
 ranges) matched exactly after the idle build (576,600,000 entries = rows), after
-the online build (1,079,785,710 = rows) and after reopen; r1's serial counts
-matched the same way. Competitors used 1,000 sampled per-item probes against the
+the online build (r2 1,079,785,710; r3 1,096,517,140; r4 1,102,558,600 = rows) and after reopen;
+r1's serial counts matched the same way. Competitors used 1,000 sampled per-item probes against the
 generated rows (exact at every check that ran); their builds are the vendors'
 own code.
 
@@ -86,14 +88,55 @@ Results:
   measurable while it runs; the build thread got a small share of the device
   under load (table scan ≈30 min under load vs ≈15 min idle).
 
+## Build-cost fixes (2026-11-03, r3 and r4)
+
+Profiled on the 50M-row `index_build_bench` micro (`/mnt/nvme1/axiom-build-profile.20261103`),
+the parallel backfill spent 8.2 µs of CPU per row, over half of it on per-key
+transaction bookkeeping: every source row was tracked through an ordered set,
+every index entry was locked and validated at commit, a registry rwlock was taken
+twice per row, and each batch waited for its WAL fsync. Under 32 synchronous
+updaters, builds also stalled 0.7–22 s at READY waiting for the exclusive schema
+lock (glibc's reader-preferring `std::shared_mutex` starved it).
+
+| Commit | Change | 50M micro, idle (2 runs) |
+|---|---|---|
+| baseline `e62a355` | — | 2.88M rows/s, 7.9 µs/row |
+| `be92dc5` | non-unique backfill entries published untracked (`Transaction::PutUntracked`); the source row owns the conflict | 3.41M, 6.07 µs |
+| `f5e3914` | batch source rows tracked in one call (flat buffer, one registry lookup) | 4.26M, 5.14 µs |
+| `2b3a9da` | batches unsynced; READY's synchronous commit is the durability point (WAL prefix) | 4.03M, 5.17 µs |
+| `1a12d7f` | buffer reuse | 4.56M, 4.73 µs |
+| `d7b6183` | grace-period schema gate: transactions never wait for schema changes; READY keeps the generation and waits for nothing | READY wait 0.7–22 s → 0.0 s under 32 updaters |
+| `b496216` | conflict validation probes memtables 64 keys at a time (`FindLatestBatch`) | 4.61 → 4.18 µs/row idle, 5.23 → 4.74 µs with 32 updaters |
+
+Larger batches (4× and 16× the 64 KiB WAL buffer threshold) were measured and
+rejected: no idle gain, and under 32 updaters 3–11× more batch retries
+(`batch-scale.log`). The updaters-only commit-path A/B for the schema gate gave
+53,935 vs 52,945 updates/s (old vs new, 3 alternating runs each; the old path's
+own spread was 5%).
+
+At full scale Axiom's idle build is 3.3× faster than tuned PostgreSQL's and its
+online build 1.6× faster, with 2.67× PostgreSQL's commits over the window at a
+quarter of its p99 and a smaller relative window loss (−17.7% vs −18.8%).
+PostgreSQL keeps a smaller relative dip *during* its build (−52.4% vs Axiom's
+−63.6%), over 527 s instead of 326 s. What remains of Axiom's loss is build CPU
+and I/O: builders run 17–20 of 32 cores busy, waiting on one-page-group scan
+reads, and about a third of build CPU plus the −7.1% after the build is the
+engine writing every index entry through memtables, flushes and tier merges.
+
 ## Open questions for the author
 
 1. Should Axiom's online build yield to foreground work (fewer builders while
    clients are active, or letting the existing pressure pacing slow builder
-   batches)? r2 shows the cost of 32 unthrottled builders.
-2. Should InnoDB be rerun with a larger `innodb_online_alter_log_max_size`? That
-   changes the validated competitor profile.
-3. Engine: compaction throws `route transfer has no involved entries`
+   batches)? r4 shows the cost of 32 unthrottled builders.
+2. (Answered 11-03: InnoDB rerun with a 32 GiB online log; it completes.)
+3. Ingest-behind for backfills: write each batch's index entries as a sorted run
+   ingested at the build snapshot's sequence, below newer writes and without
+   locks, instead of transactional batches. Newer client writes win by
+   sequence, so builders need no conflict tracking; it removes the memtable,
+   flush and tier-merge path for index entries. Needs engine support (the
+   existing `IngestExternalFile` drains writers, takes a family-wide range lock
+   and assigns the newest sequence).
+4. Engine: compaction throws `route transfer has no involved entries`
    (`src/compaction.cpp`, `BuildRouteTransientBudget`) after a `DeleteRange` over
    a small key prefix in the sanitizer build; reproduced 2/2 and worked around in
    the relational layer only.
