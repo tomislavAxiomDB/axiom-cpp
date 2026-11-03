@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <vector>
 #include <cerrno>
 #include <condition_variable>
 #include <cstdint>
@@ -32,18 +33,26 @@ struct ReplayBatchRecord {
 };
 static_assert(sizeof(ReplayBatchRecord) == 16);
 
-// Same maximum parallelism as PutHashBatchDirect: caller plus three helpers.
+// Replay runs while the database opens, before any foreground or background
+// work, so it uses one lane per hardware thread (caller plus helpers). Every
+// lane's buffers come out of the same bounded replay workspace ceiling, so
+// more lanes never add memory; per-lane bookkeeping scales with cores only.
 // A failed lane never skips the completion barrier or outlives its captures.
 class ReplayWorkers {
 public:
-    static constexpr size_t kLanes = 4;
-    ReplayWorkers() {
+    static size_t DefaultLanes() {
+        return std::max<size_t>(1, std::thread::hardware_concurrency());
+    }
+    explicit ReplayWorkers(size_t lanes = DefaultLanes()) : lanes_(lanes) {
+        if (lanes_ == 0) throw std::invalid_argument("invalid replay lane count");
+        threads_.reserve(lanes_ - 1);
         try {
-            for (size_t lane = 1; lane < kLanes; ++lane)
-                threads_[lane - 1] = std::thread([this, lane] { Worker(lane); });
+            for (size_t lane = 1; lane < lanes_; ++lane)
+                threads_.emplace_back([this, lane] { Worker(lane); });
         } catch (...) { Stop(); throw; }
     }
     ~ReplayWorkers() { Stop(); }
+    size_t lanes() const { return lanes_; }
     ReplayWorkers(const ReplayWorkers&) = delete;
 
     template<class Work> void Run(Work&& work) {
@@ -51,7 +60,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             work_ = std::forward<Work>(work);
             error_ = nullptr;
-            pending_ = kLanes - 1;
+            pending_ = lanes_ - 1;
             ++generation_;
         }
         ready_.notify_all();
@@ -88,7 +97,8 @@ private:
         ready_.notify_all();
         for (auto& thread : threads_) if (thread.joinable()) thread.join();
     }
-    std::array<std::thread, kLanes - 1> threads_;
+    const size_t lanes_;
+    std::vector<std::thread> threads_;
     std::mutex mutex_;
     std::condition_variable ready_, finished_;
     std::function<void(size_t)> work_;
@@ -116,10 +126,14 @@ public:
     static constexpr size_t kMemoryCeiling = 2 * kMaxFileBytes + (4u << 20);
     static constexpr size_t kFixedAllowance = 1u << 20;
     static constexpr size_t kInputBytes = 4u << 20;
+    // One file reader's input span: kInputBytes over the original four lanes.
+    // The workspace ceiling, not the lane count, limits how many readers run.
+    static constexpr size_t kLaneInputBytes = kInputBytes / 4;
     static constexpr size_t kOutputBytes = 128u << 10;
     static constexpr size_t kAlignment = 4096;
 
-    explicit ReplayBatchWorkspace(ReplayWorkers& workers) : workers_(workers) {
+    explicit ReplayBatchWorkspace(ReplayWorkers& workers)
+        : workers_(workers), validation_buffers_(workers.lanes()), input_buffers_(workers.lanes()) {
         Configure(kMemoryCeiling, sizeof(ReplayBatchRecord));
     }
     static size_t Budget(size_t pipeline_bytes, uint64_t physical_entries) {
@@ -144,7 +158,7 @@ public:
     // Sort is complete before chunk apply starts. Its unused half can fund
     // per-lane packed merges without another allocation or retained capacity.
     size_t merge_bytes() const {
-        return (capacity_ * record_bytes_ / ReplayWorkers::kLanes) & ~size_t{63};
+        return (capacity_ * record_bytes_ / workers_.lanes()) & ~size_t{63};
     }
     uint8_t* merge_buffer(size_t lane) {
         if (input_lanes_ != 0) throw std::logic_error("input readers still own sort scratch");
@@ -156,16 +170,15 @@ public:
     // route staging is live concurrently. Each file keeps the established
     // per-lane input size and the existing worker limit.
     static size_t ValidationMemoryBytes(size_t lanes) {
-        if (lanes == 0 || lanes > ReplayWorkers::kLanes)
-            throw std::invalid_argument("invalid replay validation lane count");
+        if (lanes == 0) throw std::invalid_argument("invalid replay validation lane count");
         return std::max(kMemoryCeiling, kFixedAllowance +
-            lanes * ReaderStride(kInputBytes / ReplayWorkers::kLanes));
+            lanes * ReaderStride(kLaneInputBytes));
     }
     void PrepareValidation(size_t pipeline_bytes) {
         Configure(Budget(pipeline_bytes, 0), sizeof(ReplayBatchRecord));
-        const size_t input_bytes = kInputBytes / ReplayWorkers::kLanes;
+        const size_t input_bytes = kLaneInputBytes;
         const size_t stride = ReaderStride(input_bytes);
-        validation_lanes_ = std::min(ReplayWorkers::kLanes,
+        validation_lanes_ = std::min(workers_.lanes(),
             (memory_ceiling_ - kFixedAllowance) / stride);
         if (validation_lanes_ == 0) throw std::logic_error("no replay decoder fits");
         for (size_t lane = 0; lane < validation_lanes_; ++lane) {
@@ -186,24 +199,23 @@ public:
     }
 
     static size_t ParallelInputMemoryBytes(size_t lanes) {
-        if (lanes == 0 || lanes > ReplayWorkers::kLanes)
-            throw std::invalid_argument("invalid replay input lane count");
+        if (lanes == 0) throw std::invalid_argument("invalid replay input lane count");
         // Fund both radix halves from the existing loan. The idle half must
         // fit the extra decoders even at its worst direct-I/O alignment.
-        const size_t scratch = ((lanes - 1) * ReaderStride(kInputBytes / ReplayWorkers::kLanes) +
+        const size_t scratch = ((lanes - 1) * ReaderStride(kLaneInputBytes) +
             2 * (kAlignment - 1)) & ~(kAlignment - 1);
         return std::max(kMemoryCeiling, kFixedAllowance + RecordsOffset() + 2 * scratch);
     }
     template<class Work> size_t RunFileReaders(Work&& work) {
         if (validation_lanes_ != 0 || input_lanes_ != 0)
             throw std::logic_error("replay workspace already has active readers");
-        const size_t input_bytes = kInputBytes / ReplayWorkers::kLanes;
+        const size_t input_bytes = kLaneInputBytes;
         const size_t stride = ReaderStride(input_bytes);
         const size_t padding = (kAlignment -
             (reinterpret_cast<uintptr_t>(scratch_) & (kAlignment - 1))) & (kAlignment - 1);
         const size_t scratch_bytes = capacity_ * record_bytes_;
         const size_t additional = scratch_bytes < padding ? 0 :
-            std::min(ReplayWorkers::kLanes - 1, (scratch_bytes - padding) / stride);
+            std::min(workers_.lanes() - 1, (scratch_bytes - padding) / stride);
         const size_t lanes = 1 + additional;
         input_buffers_[0] = {input_, output_, decoder_, input_bytes};
         for (size_t lane = 1; lane < lanes; ++lane) {
@@ -219,11 +231,11 @@ public:
         } catch (...) {
             // Run has drained every lane before decoder bytes become scratch.
             input_lanes_ = 0;
-            input_buffers_ = {};
+            std::fill(input_buffers_.begin(), input_buffers_.end(), ReadBuffers{});
             throw;
         }
         input_lanes_ = 0;
-        input_buffers_ = {};
+        std::fill(input_buffers_.begin(), input_buffers_.end(), ReadBuffers{});
         return lanes;
     }
     template<class Visit>
@@ -294,10 +306,13 @@ private:
         };
         for (size_t offset = 0; offset < compressed_bytes; offset += buffers.input_bytes) {
             const size_t size = std::min(buffers.input_bytes, compressed_bytes - offset);
+            // Aligned spans: direct I/O needs aligned offsets for any lane count.
+            const size_t span = ((buffers.input_bytes + workers_.lanes() - 1) / workers_.lanes() +
+                                 kAlignment - 1) & ~(kAlignment - 1);
             const auto read_lane = [&](size_t lane) {
-                const size_t begin = lane * (buffers.input_bytes / ReplayWorkers::kLanes);
+                const size_t begin = lane * span;
                 if (begin >= size) return;
-                const size_t bytes = std::min(buffers.input_bytes / ReplayWorkers::kLanes, size - begin);
+                const size_t bytes = std::min(span, size - begin);
                 const size_t aligned = bytes & ~(kAlignment - 1);
                 ReadExact(fd.value, input_data + begin, aligned, offset + begin);
                 ReadExact(fd.value, input_data + begin + aligned, bytes - aligned,
@@ -353,8 +368,8 @@ public:
         const auto* source = Records<Record>();
         auto* destination = reinterpret_cast<Record*>(scratch_);
         workers_.Run([&](size_t lane) {
-            const size_t lane_begin = count * lane / ReplayWorkers::kLanes;
-            const size_t lane_end = count * (lane + 1) / ReplayWorkers::kLanes;
+            const size_t lane_begin = count * lane / workers_.lanes();
+            const size_t lane_end = count * (lane + 1) / workers_.lanes();
             size_t begin = 0;
             for (size_t file = first_file; begin < count; ++file) {
                 if (file >= file_count) throw std::runtime_error("replay file groups underrun");
@@ -389,8 +404,9 @@ public:
         if (count < 2) return;
         Record* source = Records<Record>();
         Record* destination = reinterpret_cast<Record*>(scratch_);
-        std::array<uint64_t, ReplayWorkers::kLanes> slot_difference{};
-        std::array<uint32_t, ReplayWorkers::kLanes> file_difference{};
+        const size_t lanes = workers_.lanes();
+        std::vector<uint64_t> slot_difference(lanes);
+        std::vector<uint32_t> file_difference(lanes);
         const uint64_t first_slot = slot_key(source[0]);
         const uint32_t first_file = file_key(source[0]);
         workers_.Run([&](size_t lane) {
@@ -399,36 +415,36 @@ public:
             // prevents the compiler from keeping the reduction in registers.
             uint64_t slots = 0;
             uint32_t files = 0;
-            for (size_t i = count * lane / ReplayWorkers::kLanes;
-                 i < count * (lane + 1) / ReplayWorkers::kLanes; ++i) {
+            for (size_t i = count * lane / lanes;
+                 i < count * (lane + 1) / lanes; ++i) {
                 slots |= first_slot ^ slot_key(source[i]);
                 files |= first_file ^ file_key(source[i]);
             }
             slot_difference[lane] = slots;
             file_difference[lane] = files;
         });
-        for (size_t lane = 1; lane < ReplayWorkers::kLanes; ++lane) {
+        for (size_t lane = 1; lane < lanes; ++lane) {
             slot_difference[0] |= slot_difference[lane];
             file_difference[0] |= file_difference[lane];
         }
-        std::array<std::array<size_t, 256>, ReplayWorkers::kLanes> counts;
+        std::vector<std::array<size_t, 256>> counts(lanes);
         auto pass = [&](auto&& key) {
             workers_.Run([&](size_t lane) {
                 counts[lane].fill(0);
-                for (size_t i = count * lane / ReplayWorkers::kLanes;
-                     i < count * (lane + 1) / ReplayWorkers::kLanes; ++i)
+                for (size_t i = count * lane / lanes;
+                     i < count * (lane + 1) / lanes; ++i)
                     ++counts[lane][key(source[i])];
             });
             size_t offset = 0;
             for (size_t key = 0; key < 256; ++key)
-                for (size_t lane = 0; lane < ReplayWorkers::kLanes; ++lane) {
+                for (size_t lane = 0; lane < lanes; ++lane) {
                     const size_t size = counts[lane][key];
                     counts[lane][key] = offset;
                     offset += size;
                 }
             workers_.Run([&](size_t lane) {
-                for (size_t i = count * lane / ReplayWorkers::kLanes;
-                     i < count * (lane + 1) / ReplayWorkers::kLanes; ++i)
+                for (size_t i = count * lane / lanes;
+                     i < count * (lane + 1) / lanes; ++i)
                     destination[counts[lane][key(source[i])]++] = source[i];
             });
             std::swap(source, destination);
@@ -463,7 +479,7 @@ private:
         memory_.reset();
         decoder_ = nullptr;
         validation_lanes_ = 0;
-        validation_buffers_ = {};
+        std::fill(validation_buffers_.begin(), validation_buffers_.end(), ReadBuffers{});
         void* memory = nullptr;
         if (posix_memalign(&memory, kAlignment, ceiling - kFixedAllowance) != 0)
             throw std::bad_alloc();
@@ -499,9 +515,9 @@ private:
     ZSTD_DStream* decoder_ = nullptr;
     uint8_t *records_ = nullptr, *scratch_ = nullptr;
     size_t capacity_ = 0, memory_ceiling_ = 0, record_bytes_ = 0;
-    std::array<ReadBuffers, ReplayWorkers::kLanes> validation_buffers_{};
+    std::vector<ReadBuffers> validation_buffers_;
     size_t validation_lanes_ = 0;
-    std::array<ReadBuffers, ReplayWorkers::kLanes> input_buffers_{};
+    std::vector<ReadBuffers> input_buffers_;
     size_t input_lanes_ = 0;
 };
 

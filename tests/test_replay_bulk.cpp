@@ -30,6 +30,9 @@ struct TRLMapDistinctHashTestAccess {
 }
 
 namespace {
+// This fixture funds and expects the four validation decoders it was written
+// for; the replay workspace ceiling, not the lane count, limits decoders.
+constexpr size_t kValidationLanes = 4;
 namespace io = axiom::storage;
 // Four files exceed a complete production CPU batch. Full-width witnesses
 // also cross the bulk input buffer and every decoder output boundary.
@@ -101,7 +104,7 @@ void CheckReplay(const std::string& directory, bool derive_geometry, bool wide =
     const size_t pipeline = input_reader_lanes != 0 ?
         axiom::detail::ReplayBatchWorkspace::ParallelInputMemoryBytes(input_reader_lanes) :
         parallel_validation ? axiom::detail::ReplayBatchWorkspace::ValidationMemoryBytes(
-            axiom::detail::ReplayWorkers::kLanes) : 0;
+            kValidationLanes) : 0;
     {
         std::ostringstream replay_log;
         const auto previous = std::cerr.rdbuf(replay_log.rdbuf());
@@ -129,7 +132,7 @@ void CheckReplay(const std::string& directory, bool derive_geometry, bool wide =
         Require(metric("record-bytes=") == (wide ? 16 : 8),
                 "slot materialization enlarged staging records");
         if (parallel_validation)
-            Require(metric("validation-lanes=") == axiom::detail::ReplayWorkers::kLanes,
+            Require(metric("validation-lanes=") == kValidationLanes,
                     "fixture did not exercise concurrent validation");
         Require(metric("batches=") == (4 * kRecords + metric("batch-records=") - 1) /
                 metric("batch-records="), "input scheduling changed the derived full-batch boundaries");

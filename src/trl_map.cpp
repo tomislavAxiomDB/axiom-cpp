@@ -3089,7 +3089,7 @@ bool TRLMap::Replay() {
     const auto validation_started = std::chrono::steady_clock::now();
     const size_t validation_lanes = workspace.validation_lanes();
     std::vector<std::exception_ptr> validation_errors(candidates.size());
-    std::array<uint64_t, detail::ReplayWorkers::kLanes> observations{};
+    std::vector<uint64_t> observations(workers.lanes());
     workers.Run([&](size_t lane) {
         if (lane >= validation_lanes) return;
         uint64_t distinct_observations = 0;
@@ -3227,7 +3227,7 @@ bool TRLMap::Replay() {
         uint64_t merges = 0, reuses = 0, allocations = 0, grows = 0;
         uint64_t presizes = 0, trims = 0, trimmed_bytes = 0;
     };
-    std::array<ReplayStats, detail::ReplayWorkers::kLanes> statistics{};
+    std::vector<ReplayStats> statistics(workers.lanes());
     const auto total = [&](auto member) {
         uint64_t sum = 0;
         for (const auto& lane : statistics) sum += lane.*member;
@@ -3287,7 +3287,7 @@ bool TRLMap::Replay() {
                   << " batch-records=" << workspace.capacity()
                   << " record-bytes=" << workspace.record_bytes()
                   << " record-encoding=" << (direct_slots ? "slot" : compact ? "hash" : "wide")
-                  << " workers=" << detail::ReplayWorkers::kLanes << std::endl;
+                  << " workers=" << workers.lanes() << std::endl;
         const auto build = [&](auto* record_type, auto direct_tag) {
         using Record = std::remove_pointer_t<decltype(record_type)>;
         constexpr bool direct = decltype(direct_tag)::value;
@@ -3468,10 +3468,11 @@ bool TRLMap::Replay() {
             const auto sort_finished = std::chrono::steady_clock::now();
             sort_seconds += std::chrono::duration<double>(sort_finished - sort_started).count();
             auto* records = workspace.Records<Record>();
-            std::array<size_t, detail::ReplayWorkers::kLanes + 1> cuts{};
-            cuts.back() = populated;
-            for (size_t lane = 1; lane < detail::ReplayWorkers::kLanes; ++lane) {
-                size_t cut = std::max(cuts[lane - 1], populated * lane / detail::ReplayWorkers::kLanes);
+            const size_t lanes = workers.lanes();
+            std::vector<size_t> cuts(lanes + 1);
+            cuts[lanes] = populated;
+            for (size_t lane = 1; lane < lanes; ++lane) {
+                size_t cut = std::max(cuts[lane - 1], populated * lane / lanes);
                 while (cut < populated && cut > 0 && chunk_for(records[cut - 1]) == chunk_for(records[cut])) ++cut;
                 cuts[lane] = cut;
             }
@@ -3600,8 +3601,8 @@ bool TRLMap::Replay() {
         // Each lane owns disjoint chunks and no entry pin spans Rinne realloc.
         const auto trim_started = std::chrono::steady_clock::now();
         workers.Run([&](size_t lane) {
-            for (uint64_t index = replay_layout.num_chunks * lane / detail::ReplayWorkers::kLanes;
-                 index < replay_layout.num_chunks * (lane + 1) / detail::ReplayWorkers::kLanes; ++index) {
+            for (uint64_t index = replay_layout.num_chunks * lane / workers.lanes();
+                 index < replay_layout.num_chunks * (lane + 1) / workers.lanes(); ++index) {
                 Chunk* chunk = LoadLayoutChunk(replay_layout, index);
                 if (!chunk || !chunk->entries_handle) continue;
                 const auto& level = replay_layout.levels[LevelForChunkIdx(replay_layout.levels, index)];
@@ -3645,7 +3646,7 @@ bool TRLMap::Replay() {
               << " presized-chunks=" << total(&ReplayStats::presizes)
               << " trimmed-chunks=" << total(&ReplayStats::trims)
               << " trimmed-bytes=" << total(&ReplayStats::trimmed_bytes)
-              << " workers=" << detail::ReplayWorkers::kLanes
+              << " workers=" << workers.lanes()
               << " scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0" << std::endl;
     std::cerr << "[trl-replay] files=" << replayed_files
               << " hashes=" << replayed_hashes

@@ -19,6 +19,8 @@ uint64_t Hash(uint64_t x) {
     x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
     return x ^ (x >> 31);
 }
+// The fixtures below were written for four lanes; they pass four explicitly.
+constexpr size_t kLanes = 4;
 void Concurrency(ReplayWorkers& workers) {
     std::promise<void> release, entered, independent;
     auto allowed = release.get_future().share();
@@ -103,7 +105,7 @@ void CompactAndBudget(ReplayBatchWorkspace& workspace) {
     for (size_t i = 0; i < count; ++i)
         Require(workspace.Records<uint64_t>()[i] == expected[i], "compact radix changed stable recency");
     // Merge storage is disjoint from populated records and from other lanes.
-    for (size_t lane = 0; lane < ReplayWorkers::kLanes; ++lane)
+    for (size_t lane = 0; lane < kLanes; ++lane)
         std::memset(workspace.merge_buffer(lane), int(lane + 1), workspace.merge_bytes());
     for (size_t i = 0; i < count; ++i)
             Require(workspace.Records<uint64_t>()[i] == expected[i], "merge scratch overlaps sorted records");
@@ -178,10 +180,10 @@ void InvalidFrames(ReplayBatchWorkspace& workspace, const std::filesystem::path&
 }
 template<class Record>
 void ParallelConstruction(ReplayBatchWorkspace& workspace,
-                          const std::array<std::string, ReplayWorkers::kLanes>& paths,
-                          const std::array<size_t, ReplayWorkers::kLanes>& sizes, size_t count) {
+                          const std::array<std::string, kLanes>& paths,
+                          const std::array<size_t, kLanes>& sizes, size_t count) {
     constexpr bool compact = std::is_same_v<Record, uint64_t>;
-    for (size_t lanes = 1; lanes <= ReplayWorkers::kLanes; ++lanes) {
+    for (size_t lanes = 1; lanes <= kLanes; ++lanes) {
         // An extra record in each half exercises non-page-aligned scratch.
         const size_t budget = ReplayBatchWorkspace::ParallelInputMemoryBytes(lanes) + 2 * sizeof(Record);
         workspace.Prepare(budget, 0, compact);
@@ -194,7 +196,7 @@ void ParallelConstruction(ReplayBatchWorkspace& workspace,
         Require(actual == lanes && completed == lanes && workspace.capacity() == capacity &&
                 workspace.memory_ceiling() == budget, "input readers changed staging capacity or budget");
     }
-    Require(count * ReplayWorkers::kLanes <= workspace.capacity(), "parallel input fixture exceeds staging");
+    Require(count * kLanes <= workspace.capacity(), "parallel input fixture exceeds staging");
     for (unsigned orientation = 0; orientation != 2; ++orientation) {
         auto* records = workspace.Records<Record>();
         std::promise<void> release, entered, independent;
@@ -235,9 +237,9 @@ void ParallelConstruction(ReplayBatchWorkspace& workspace,
         const bool advanced = progressed.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
         const bool waiting = run.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
         release.set_value();
-        Require(run.get() == ReplayWorkers::kLanes && started && advanced && waiting,
+        Require(run.get() == kLanes && started && advanced && waiting,
                 "input readers serialized or escaped their completion barrier");
-        for (size_t i = 0; i < count * ReplayWorkers::kLanes; ++i) {
+        for (size_t i = 0; i < count * kLanes; ++i) {
             if constexpr (compact) Require(records[i] == Hash(i), "input scratch overwrote staged records");
             else Require(records[i].hash == Hash(i) && records[i].file == i / count,
                          "input scratch overwrote staged records or file ordinal");
@@ -263,16 +265,16 @@ void ParallelConstruction(ReplayBatchWorkspace& workspace,
             ++drained;
         });
     } catch (const std::runtime_error&) { failed = true; }
-    Require(failed && drained == ReplayWorkers::kLanes, "input failure released live decoder memory");
+    Require(failed && drained == kLanes, "input failure released live decoder memory");
     workspace.Sort<Record>(0, [](const Record&) { return 0u; }, [](const Record&) { return 0u; });
     (void)workspace.merge_buffer(0);
 }
 void ParallelValidation(ReplayWorkers& workers, ReplayBatchWorkspace& workspace,
                         const std::filesystem::path& root) {
     const size_t count = ReplayBatchWorkspace::kInputBytes / sizeof(uint64_t) + 1;
-    std::array<std::string, ReplayWorkers::kLanes> paths;
-    std::array<size_t, ReplayWorkers::kLanes> sizes{};
-    for (size_t lane = 0; lane < ReplayWorkers::kLanes; ++lane) {
+    std::array<std::string, kLanes> paths;
+    std::array<size_t, kLanes> sizes{};
+    for (size_t lane = 0; lane < kLanes; ++lane) {
         paths[lane] = (root / ("lane-" + std::to_string(lane) + ".trl")).string();
         std::vector<uint8_t> payload(count * 9);
         for (size_t i = 0; i < count; ++i) {
@@ -285,13 +287,13 @@ void ParallelValidation(ReplayWorkers& workers, ReplayBatchWorkspace& workspace,
         sizes[lane] = ZSTD_compress(compressed.data(), compressed.size(),
             payload.data(), payload.size(), 1);
         Require(!ZSTD_isError(sizes[lane]) &&
-                sizes[lane] > ReplayBatchWorkspace::kInputBytes / ReplayWorkers::kLanes,
+                sizes[lane] > ReplayBatchWorkspace::kInputBytes / kLanes,
                 "parallel fixture must cross each lane's input and decoder boundaries");
         axiom::storage::ofstream out(paths[lane], std::ios::binary);
         out.write(reinterpret_cast<const char*>(compressed.data()), sizes[lane]);
         Require(bool(out), "cannot write parallel witness fixture");
     }
-    for (size_t lanes = 1; lanes <= ReplayWorkers::kLanes; ++lanes) {
+    for (size_t lanes = 1; lanes <= kLanes; ++lanes) {
         const size_t budget = ReplayBatchWorkspace::ValidationMemoryBytes(lanes);
         workspace.PrepareValidation(budget);
         Require(workspace.validation_lanes() == lanes && workspace.memory_ceiling() == budget,
@@ -305,7 +307,7 @@ void ParallelValidation(ReplayWorkers& workers, ReplayBatchWorkspace& workspace,
     auto allowed = release.get_future().share();
     auto held = entered.get_future();
     auto progressed = independent.get_future();
-    std::array<size_t, ReplayWorkers::kLanes> completed{};
+    std::array<size_t, kLanes> completed{};
     auto run = std::async(std::launch::async, [&] {
         workers.Run([&](size_t lane) {
             size_t seen = 0;
@@ -340,7 +342,7 @@ void ParallelValidation(ReplayWorkers& workers, ReplayBatchWorkspace& workspace,
             ++drained;
         });
     } catch (const std::runtime_error&) { failed = true; }
-    Require(failed && drained == ReplayWorkers::kLanes, "validation error outlived a reader");
+    Require(failed && drained == kLanes, "validation error outlived a reader");
     ParallelConstruction<uint64_t>(workspace, paths, sizes, count);
     ParallelConstruction<ReplayBatchRecord>(workspace, paths, sizes, count);
     workspace.Prepare(0, 0, false);
@@ -353,7 +355,7 @@ int main() {
     const char* root = ::mkdtemp(pattern);
     if (!root) return 1;
     try {
-        ReplayWorkers workers;
+        ReplayWorkers workers(kLanes);
         Concurrency(workers);
         ReplayBatchWorkspace workspace(workers);
         Sort(workspace);
@@ -362,6 +364,15 @@ int main() {
         GroupedFiles<ReplayBatchRecord>(workspace);
         GroupedFiles<uint64_t>(workspace);
         ParallelValidation(workers, workspace, root);
+        // Uneven lane counts: aligned parallel read spans and sort splits.
+        ReplayWorkers seven(7);
+        Require(seven.lanes() == 7 && ReplayWorkers(ReplayWorkers::DefaultLanes()).lanes() ==
+                std::max<size_t>(1, std::thread::hardware_concurrency()),
+                "replay lane count");
+        ReplayBatchWorkspace uneven(seven);
+        Sort(uneven);
+        GroupedFiles<ReplayBatchRecord>(uneven);
+        GroupedFiles<uint64_t>(uneven);
         std::filesystem::remove_all(root);
         std::cout << "PASS replay batch: independent workers, drain, stable radix, bounded streaming\n";
         return 0;
