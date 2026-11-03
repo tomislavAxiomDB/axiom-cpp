@@ -1,6 +1,7 @@
 // A record that starts inside its fence must remain readable to completion,
 // including key/value lengths and payload on continuation-only pages.
 #include "database.h"
+#include "record_page.h"
 
 #include <filesystem>
 #include <fstream>
@@ -93,6 +94,11 @@ void CheckGeometry(const std::string& path, const Case& test,
     // physical file number before their final page-file suffix.
     const auto error = metadata.load_from_disk(path, stem.substr(0, stem.find('-', 7)));
     Require(!error, "cannot load persisted fixture metadata");
+    // New SSTs use the checksummed layout: header [0, 2), records [2, 4092),
+    // XXH3 trailer [4092, 4096). The case coordinates below assume it.
+    Require(metadata.page_format == axiom::kChecksummedPageFormat,
+            "new fixture SST does not use the checksummed page layout");
+    const size_t page_end = axiom::RecordPageEnd(metadata.page_format);
 
     size_t cursor = 2;
     std::vector<size_t> first_starts(disk.size() / 4096, 0);
@@ -100,7 +106,7 @@ void CheckGeometry(const std::string& path, const Case& test,
         for (uint8_t byte : expected) {
             Require(cursor < disk.size() && disk[cursor] == byte,
                     "SST byte mismatch at " + std::to_string(cursor));
-            if (++cursor % 4096 == 0) cursor += 2;
+            if (++cursor % 4096 == page_end) cursor += 4096 - page_end + 2;
         }
     };
     const size_t target_index = test.prefix_value_bytes ? 1 : 0;
@@ -138,7 +144,7 @@ void CheckGeometry(const std::string& path, const Case& test,
     }
     Require(cursor < disk.size(), "fixture lacks a padding sentinel");
     for (size_t n = cursor; n < disk.size(); ++n)
-        Require(disk[n] == 0, "nonzero SST tail padding");
+        Require(n % 4096 >= page_end || disk[n] == 0, "nonzero SST tail padding");
 }
 void CheckReads(axiom::Database& db, const std::vector<Record>& records, bool routed) {
     for (const auto& record : records) Check(db, record.key, &record.value);
@@ -192,24 +198,27 @@ int main() {
         ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
     } cleanup{directory};
     try {
-        // Coordinates are physical SST byte offsets; each crossed page reserves
-        // two header bytes, including when a field ends exactly at the boundary.
+        // Coordinates are physical SST byte offsets in the checksummed layout:
+        // records end at byte 4092 of each page, its 4-byte checksum follows,
+        // and the next page reserves two header bytes, including when a field
+        // ends exactly at the boundary. Each case keeps the same distance from
+        // the end of the record area as it had in the unchecksummed layout.
         const Case cases[] = {
-            {"key-length-varint-crosses", 4089, 128, 257, 4095, 4227, 4486},
-            {"matching-key-crosses", 4081, 32, 257, 4087, 4122, 4381},
-            {"value-length-varint-crosses", 4072, 16, 257, 4078, 4095, 4356},
-            {"key-ends-at-boundary", 4073, 16, 257, 4079, 4098, 4357},
-            {"value-ends-at-boundary", 0, 16, 4075, 2, 19, 4098},
-            {"multi-page-value", 0, 16, 12419, 2, 19, 12446},
+            {"key-length-varint-crosses", 4085, 128, 257, 4091, 4227, 4486},
+            {"matching-key-crosses", 4077, 32, 257, 4083, 4122, 4381},
+            {"value-length-varint-crosses", 4068, 16, 257, 4074, 4091, 4356},
+            {"key-ends-at-boundary", 4069, 16, 257, 4075, 4098, 4357},
+            {"value-ends-at-boundary", 0, 16, 4071, 2, 19, 4098},
+            {"multi-page-value", 0, 16, 12419, 2, 19, 12458},
             {"tail-padding", 0, 16, 31, 2, 19, 51},
         };
         const Case typed_cases[] = {
-            {"key-length-varint-crosses", 4088, 128, 257, 4095, 4228, 4487},
-            {"matching-key-crosses", 4080, 32, 257, 4087, 4123, 4382},
-            {"value-length-varint-crosses", 4070, 16, 257, 4077, 4095, 4356},
-            {"key-ends-at-boundary", 4072, 16, 257, 4079, 4099, 4358},
-            {"value-ends-at-boundary", 0, 16, 4074, 2, 20, 4098},
-            {"multi-page-value", 0, 16, 12419, 2, 20, 12447},
+            {"key-length-varint-crosses", 4084, 128, 257, 4091, 4228, 4487},
+            {"matching-key-crosses", 4076, 32, 257, 4083, 4123, 4382},
+            {"value-length-varint-crosses", 4066, 16, 257, 4073, 4091, 4356},
+            {"key-ends-at-boundary", 4068, 16, 257, 4075, 4099, 4358},
+            {"value-ends-at-boundary", 0, 16, 4070, 2, 20, 4098},
+            {"multi-page-value", 0, 16, 12419, 2, 20, 12459},
             {"tail-padding", 0, 16, 31, 2, 20, 52},
         };
         for (uint32_t format : {axiom::kLegacyRecordFormat, axiom::kTypedRecordFormat})
