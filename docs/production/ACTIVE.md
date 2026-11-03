@@ -1,3 +1,27 @@
+# M9 relational layer — paused for M10, 2026-11-03
+
+Branch `feat/relational-layer-20261027` (not pushed). REL-1..REL-5 are implemented
+and the full-scale comparisons are recorded: the order workload without foreign
+keys (`docs/relational_innodb_comparison.md`, latest Axiom
+`bench/checkpoints/20261030-wal-catalog-overlap/RESULT.md`), with nine foreign
+keys and four secondary indexes against PostgreSQL, InnoDB, MyRocks and SQLite
+(`bench/checkpoints/20261030-relational-fk/RESULT.md`), and online index builds
+(`bench/checkpoints/20261031-index-build/RESULT.md`). One run per engine in each.
+
+Deferred by the author ("save this for later"): the index-heavy read series. Saved
+design: reuse the foreign-key series' four-index load (`orders_by_customer`,
+`stocks_by_item`, `lines_by_stock`, `histories_by_customer`) with no schema, index
+or accepted-SQL change; add only new read request types in every engine — a
+(warehouse, item) lookup in `lines_by_stock` followed by fetching the line, 10–100
+entry range scans in the same index, reads answered from index columns alone, and
+those reads mixed with the existing writes. Estimate: 4–6 h of driver work and
+qualification, then about 15 h per round of four engines (load, four 600 s + 1,800 s
+mixes, index counts, reopen), about 30 h for the plan's two rounds.
+
+Future work, not pursued: one range lock and one range check per backfill batch
+(patch and measurements in the index-build RESULT), read-ahead for long scans,
+pacing builders while clients are busy. Next: M10 graph layer (GR-1..GR-3).
+
 # Main integration — 2026-10-27
 
 The user requested committing the accepted stack to main. The qualified

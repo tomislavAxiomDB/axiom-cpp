@@ -527,8 +527,11 @@ Implementation update, 2026-10-28: the optional `axiom_relational` library on
 for the selected release/sanitizer gates, PostgreSQL/SQLite semantic checks and
 full-scale order-workload comparison. The new API's measured throughput is
 23.70% below the previous hand-maintained Axiom workload. Large online-index
-build rates, the separate index-heavy performance matrix and final performance
-acceptance remain open; this does not mark the full M9 release gate complete.
+build rates were measured on 2026-10-31..11-03
+(`bench/checkpoints/20261031-index-build/RESULT.md`). The separate index-heavy
+read series was deferred by the author on 2026-11-03 (saved design in
+`docs/production/ACTIVE.md`); it and final performance acceptance remain open, so
+this does not mark the full M9 release gate complete.
 
 The subsequent [MyRocks and bounded PostgreSQL comparison](relational_myrocks_comparison.md)
 completed on 2026-10-28 with the validated Axiom configuration preserved.
