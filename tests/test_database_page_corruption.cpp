@@ -93,6 +93,18 @@ void PublicFailures(const std::string& root) {
         Require(meta.empty(), "unknown-format fixture needs one run"); meta = entry.path().string();
     }
     Require(!meta.empty(), "missing metadata fixture");
+    // The reopen above may legitimately compact the restored run into a new
+    // run before Close, or leave the empty output of a compaction that Close
+    // interrupted. Refusal must keep the remaining run's own data file.
+    const auto stem = io::fs::path(meta).stem().string() + "-";
+    std::string current;
+    for (const auto& entry : io::fs::directory_iterator(path)) {
+        const auto name = entry.path().filename().string();
+        if (entry.path().extension() == ".sst" && name.compare(0, stem.size(), stem) == 0) {
+            Require(current.empty(), "remaining run needs one SST"); current = entry.path().string();
+        }
+    }
+    Require(!current.empty(), "missing remaining run SST");
     const int fd = io::open(meta.c_str(), O_RDWR); Require(fd >= 0, "open metadata mutation");
     struct stat st{}; Require(io::fstat(fd, &st) == 0 && st.st_size > 32, "stat metadata");
     std::vector<uint8_t> original(st.st_size); Require(io::pread(fd, original.data(), original.size(), 0) == st.st_size, "read metadata");
@@ -103,7 +115,7 @@ void PublicFailures(const std::string& root) {
         std::memcpy(changed.data() + changed.size() - 8, &hash, 8);
         Require(io::pwrite(fd, changed.data(), changed.size(), 0) == st.st_size && io::fsync(fd) == 0, "write unknown format");
         Require(axiom::DB::Open(Fixture(), path, &db).IsCorruption() && !db, "Open accepted unknown page codec");
-        Require(io::fs::exists(file), "unknown-format refusal deleted data");
+        Require(io::fs::exists(current), "unknown-format refusal deleted data");
     }
     Require(io::pwrite(fd, original.data(), original.size(), 0) == st.st_size && io::fsync(fd) == 0, "restore metadata"); io::close(fd);
     Ok(axiom::DB::Open(Fixture(), path, &db)); Ok(db->Get({}, "key", &value)); Ok(db->Close());
