@@ -809,7 +809,11 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
         // conflicts the batch, which restarts from the range's durable cursor.
         // A non-unique entry belongs to exactly one of those tracked rows, so it
         // is published without its own lock or validation (PutUntracked); a
-        // unique entry keeps GetForUpdate's duplicate check.
+        // unique entry keeps GetForUpdate's duplicate check. Batches do not wait
+        // for the WAL: the WAL is durable as a prefix, so READY's synchronous
+        // catalog commit below makes every batch durable. A crash before then
+        // loses only a suffix of each range, whose cursor moved with it.
+        WriteOptions backfill = impl_->administration; backfill.sync = false;
         const uint32_t ranges = static_cast<uint32_t>(bounds.size());
         std::atomic<uint32_t> next{0}; std::atomic<bool> stop{false}; std::atomic<uint64_t> batches{0}, retries{0};
         std::mutex failure_mutex; Status failure; std::mutex progress_mutex; uint64_t completed = 0; // completed: progress_mutex
@@ -818,7 +822,7 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
             const auto range_key = BackfillRangeKey(progress_key, range);
             const std::string& upper = range + 1 < ranges ? bounds[range + 1] : limit;
             while (!stop.load(std::memory_order_relaxed)) {
-                std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(impl_->administration, {}, &transaction); if (!status.ok()) return status;
+                std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(backfill, {}, &transaction); if (!status.ok()) return status;
                 std::shared_ptr<const TableLayout> table; const IndexLayout* found = nullptr;
                 status = building(*transaction, &table, &found); if (!status.ok()) return status;
                 if (found->definition.state == IndexState::kReady) return {};
@@ -882,7 +886,8 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
         for (auto& thread : threads) thread.join();
         if (stats) *stats = {batches.load(), retries.load()};
         if (!failure.ok()) return failure;
-        // 3. Publish READY once every range is durably done, at an unchanged table generation.
+        // 3. Publish READY once every range is done, at an unchanged table generation.
+        // Its synchronous commit is also every batch's durability point.
         for (;;) {
             std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(impl_->administration, {}, &transaction); if (!status.ok()) return status;
             std::shared_ptr<const TableLayout> table; const IndexLayout* found = nullptr;
