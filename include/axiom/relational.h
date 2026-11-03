@@ -130,9 +130,10 @@ public:
     // ResumeIndex backfills disjoint key ranges on `builders` threads (0: one per
     // hardware thread); progress reports the rows copied so far, serialized.
     Status BeginIndex(TableId table, const Index& definition);
-    // stats, if given, receives this call's committed batches and the batches
-    // redone after a commit conflict.
-    struct IndexBuildStats { uint64_t batches = 0, retries = 0; };
+    // stats, if given, receives this call's committed batches, the batches
+    // redone after a commit conflict, and READY publication's time waiting for
+    // exclusive schema ownership and committing the catalog.
+    struct IndexBuildStats { uint64_t batches = 0, retries = 0; double ready_lock_seconds = 0, ready_commit_seconds = 0; };
     Status ResumeIndex(TableId table, const std::string& index,
                        const std::function<void(uint64_t)>& progress = {}, size_t builders = 0,
                        IndexBuildStats* stats = nullptr);

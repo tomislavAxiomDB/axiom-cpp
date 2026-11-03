@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <absl/container/flat_hash_map.h>
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -890,7 +891,7 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
             } catch (const std::exception& e) { fail(Status::Aborted(std::string("index backfill: ") + e.what())); }
         });
         for (auto& thread : threads) thread.join();
-        if (stats) *stats = {batches.load(), retries.load()};
+        if (stats) *stats = {batches.load(), retries.load(), 0, 0};
         if (!failure.ok()) return failure;
         // 3. Publish READY once every range is done, at an unchanged table generation.
         // Its synchronous commit is also every batch's durability point.
@@ -905,7 +906,10 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
                 if (!status.ok() || value.size() != 1 || value[0] != 'D') return status.ok() || status.IsNotFound() ? Status::Corruption("index build range incomplete") : status;
             }
             (void)transaction->Rollback();
+            const auto waited = std::chrono::steady_clock::now();
             std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); status = impl_->Ready(); if (!status.ok()) return status;
+            const auto owned = std::chrono::steady_clock::now();
+            if (stats) stats->ready_lock_seconds += std::chrono::duration<double>(owned - waited).count();
             const auto current = impl_->catalog->tables.find(id);
             if (current == impl_->catalog->tables.end()) return Status::NotFound("relational table");
             if (current->second->generation != table->generation) continue;
@@ -913,7 +917,9 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
             for (auto& index : ready->schema.indexes) if (index.id == found->definition.id) index.state = IndexState::kReady;
             if (ready->generation == UINT64_MAX) return Status::NotSupported("relational generation exhausted");
             ++ready->generation; ready->Compile(); auto next_catalog = std::make_shared<Catalog>(*impl_->catalog); next_catalog->tables[id] = ready;
-            return impl_->Publish(next_catalog);
+            status = impl_->Publish(next_catalog);
+            if (stats) stats->ready_commit_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - owned).count();
+            return status;
         }
     });
 }

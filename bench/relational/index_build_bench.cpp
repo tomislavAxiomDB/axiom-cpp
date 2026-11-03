@@ -124,7 +124,8 @@ int main(int argc, char** argv) {
                     {"foreground_conflicts", update_conflicts.load()},
                     {"batches", stats.batches}, {"batch_retries", stats.retries},
                     // From the last committed batch to ResumeIndex's return: READY publication.
-                    {"last_batch_seconds", last_batch - build_begin}, {"publish_seconds", build_seconds - (last_batch - build_begin)}};
+                    {"last_batch_seconds", last_batch - build_begin}, {"publish_seconds", build_seconds - (last_batch - build_begin)},
+                    {"ready_lock_seconds", stats.ready_lock_seconds}, {"ready_commit_seconds", stats.ready_commit_seconds}};
         if (!timed_out) {
             std::unique_ptr<r::Transaction> tx; Ok(db->BeginTransaction(writes, {}, &tx));
             std::unique_ptr<r::Cursor> cursor; r::ScanOptions scan; scan.projection = {4};
