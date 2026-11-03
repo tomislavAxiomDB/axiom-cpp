@@ -4,6 +4,7 @@
 // on a filesystem directory, WAL on, durable commits. Not a comparison arm.
 //
 // usage: index_build_bench DIR ROWS LOADERS MAX_BUILD_SECONDS [UPDATERS]
+// A negative MAX_BUILD_SECONDS runs only the updaters for that many seconds.
 // Emits one JSON object per line. A positive MAX_BUILD_SECONDS stops the
 // build there (the index stays BUILDING); zero builds to READY and verifies
 // the index entry count against the table.
@@ -101,6 +102,16 @@ int main(int argc, char** argv) {
                 else Ok(status);
             }
         });
+        if (max_seconds < 0) {
+            // Updaters only, for -MAX_BUILD_SECONDS: the foreground commit path without a build.
+            const double begin = Now(); const uint64_t before = updates.load();
+            std::this_thread::sleep_for(std::chrono::duration<double>(-max_seconds));
+            const double seconds = Now() - begin; const uint64_t done = updates.load() - before;
+            stop = true; for (auto& thread : foreground) thread.join();
+            Emit({{"event", "phase"}, {"phase", "updates"}, {"updaters", updaters}, {"seconds", seconds},
+                  {"updates", done}, {"updates_s", done / seconds}, {"conflicts", update_conflicts.load()}});
+            Emit({{"event", "complete"}, {"status", "PASS"}}); Ok(db->Close()); return 0;
+        }
 
         r::Index index; index.name = "lines_by_item"; index.columns = {4};
         Ok(db->BeginIndex(table, index));
