@@ -1,3 +1,18 @@
+# Whole unit suite green in release and sanitizer builds — 2026-11-03
+
+DevOps checklist first step 2. Earlier qualifications ran a 107-test subset; the
+whole suite (every registered ctest except `^(database_nowal_rotation|fuzzer|zstreamtest)$`)
+had never been run. On `ba99b4d` it found 1 release failure (295 tests) and 5
+Debug ASan/UBSan failures; four were also red on unmodified main `afa89e0`.
+Fixed in `3c07575` (test byte positions predated page checksums), `b557084`
+(stack-naming helper named ASan's fake stack), `15a8bf8` (sanitizer wait room,
+no check changed) and `39ecb2a` (fused L0 promotion commented out at the
+author's direction, marker `FUSED-L0-DISABLED`; it was off in every production
+profile). Final runs on the committed source: 288/288 release in 174.6 s and
+288/288 sanitizer in 535.9 s, 8 tests in parallel
+(`/mnt/nvme1/axiom-devops.20261103/census-fixes3-*`, runner `census.py`). The
+whole release suite fits the plan's 20-minute pre-merge budget.
+
 # M9 relational layer — paused; M10 deferred; next deployment and DevOps, 2026-11-03
 
 Branch `feat/relational-layer-20261027` (not pushed). REL-1..REL-5 are implemented
