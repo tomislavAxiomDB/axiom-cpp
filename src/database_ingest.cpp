@@ -7,6 +7,8 @@
 
 #include <array>
 #include <set>
+#include <thread>
+#include <atomic>
 #include <zstd.h>
 #define XXH_INLINE_ALL
 #include <xxhash.h>
@@ -174,48 +176,86 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
         }
         uint64_t count = 0; bool deleted = false;
         if (!paths.empty()) {
-            SortedRunReader reader;
-            if (!reader.Open(paths, staging + "/bucket-0.vpmeta", false, 0, false, nullptr, 0, {}, kTypedRecordFormat, 0, 0, md.page_format, md.checksum_kind))
-                return Status::Corruption("cannot open external SST reader");
-            std::vector<uint8_t> key, value, seek;
-            std::string previous; bool have_previous = false;
-            SortedRunReader::RecordView record;
-            size_t witness_index = 0;
-            auto witness = std::make_unique<WitnessReader>(Witness(paths.front()));
-            while (reader.NextView(record, key, value)) {
-                const Slice current(record.key_data, record.key_size);
-                if (!FamilyKey(current, prefix) || record.sequence != 0 ||
-                    (record.type != RecordType::kPut && record.type != RecordType::kDelete) ||
-                    (record.type == RecordType::kDelete && record.value_size) ||
-                    (have_previous && Slice(previous).compare(current) >= 0))
+            // Each SST file is validated on its own thread with the same
+            // per-record checks: family, sequence, type, order, TTL, page
+            // location and witness hash. A file's reader starts at the file's
+            // fixed page slot and owns the records that start in that file;
+            // key order across files is checked from each file's first and
+            // last key afterwards. Readers and buffers scale with cores.
+            struct FileResult {
+                Status status; uint64_t count = 0; bool deleted = false, any = false;
+                std::string first, last;
+            };
+            std::vector<FileResult> results(paths.size());
+            const auto validate = [&](size_t index) -> Status {
+                FileResult& out = results[index];
+                SortedRunReader reader;
+                if (!reader.Open(paths, staging + "/bucket-0.vpmeta", index != 0,
+                                 static_cast<uint64_t>(index) * BucketMetadata::PAGES_PER_SSTABLE, false, nullptr, 0, {},
+                                 kTypedRecordFormat, 0, 0, md.page_format, md.checksum_kind))
+                    return Status::Corruption("cannot open external SST reader");
+                std::vector<uint8_t> key, value, seek;
+                SortedRunReader::RecordView record;
+                WitnessReader witness(Witness(paths[index]));
+                while (reader.NextView(record, key, value)) {
+                    if (reader.GetLastRecordSstIndex() != index) {
+                        if (reader.GetLastRecordSstIndex() < index)
+                            return Status::Corruption("external reader started before its file");
+                        break;  // the next file's first record
+                    }
+                    const Slice current(record.key_data, record.key_size);
+                    if (!FamilyKey(current, prefix) || record.sequence != 0 ||
+                        (record.type != RecordType::kPut && record.type != RecordType::kDelete) ||
+                        (record.type == RecordType::kDelete && record.value_size) ||
+                        (out.any && Slice(out.last).compare(current) >= 0))
+                        return Status::Corruption("external records have invalid keys, tags or order");
+                    if (ttl && record.type == RecordType::kPut) {
+                        TtlValue decoded;
+                        const auto status = TtlValue::Decode({record.value_data, record.value_size}, &decoded);
+                        if (!status.ok() || decoded.reset_base || decoded.expires < decoded.first_write ||
+                            decoded.expires - decoded.first_write != ttl * 1000000u)
+                            return Status::Corruption("invalid external TTL value");
+                    }
+                    out.deleted |= record.type == RecordType::kDelete;
+                    if (!out.any) out.first.assign(current.data(), current.size());
+                    out.last.assign(current.data(), current.size()); out.any = true;
+                    seek.assign(record.key_data, record.key_data + record.key_size);
+                    if (md.find_candidate_page(seek) != reader.GetLastRecordPage())
+                        return Status::Corruption("external fence does not locate its record start");
+                    uint64_t hash; bool end;
+                    auto status = witness.Next(&hash, &end);
+                    if (!status.ok()) return status;
+                    if (end || hash != XXH3_64bits(current.data(), current.size()))
+                        return Status::Corruption("external witness does not match its record");
+                    ++out.count;
+                }
+                if (reader.Status()) return Status::Corruption("invalid external SST encoding");
+                return witness.Finish();
+            };
+            std::atomic<size_t> next{0};
+            const auto worker = [&] {
+                for (size_t index; (index = next.fetch_add(1)) < paths.size();) {
+                    try { results[index].status = validate(index); }
+                    catch (const std::bad_alloc&) { results[index].status = Status::Busy("external validation allocation failed"); }
+                    catch (const std::system_error& error) { results[index].status = Status::FromError(error.code()); }
+                    catch (const std::exception& error) { results[index].status = Status::Corruption(error.what()); }
+                }
+            };
+            const size_t threads = std::min<size_t>(paths.size(), std::max(1u, std::thread::hardware_concurrency()));
+            std::vector<std::thread> pool;
+            pool.reserve(threads - 1);
+            try { for (size_t t = 1; t < threads; ++t) pool.emplace_back(worker); }
+            catch (...) { worker(); for (auto& thread : pool) thread.join(); throw; }
+            worker();
+            for (auto& thread : pool) thread.join();
+            const std::string* previous = nullptr;
+            for (const auto& result : results) {
+                if (!result.status.ok()) return result.status;
+                count += result.count; deleted |= result.deleted;
+                if (!result.any) continue;
+                if (previous && Slice(*previous).compare(result.first) >= 0)
                     return Status::Corruption("external records have invalid keys, tags or order");
-                if (ttl && record.type == RecordType::kPut) {
-                    TtlValue decoded; status = TtlValue::Decode({record.value_data, record.value_size}, &decoded);
-                    if (!status.ok() || decoded.reset_base || decoded.expires < decoded.first_write ||
-                        decoded.expires - decoded.first_write != ttl * 1000000u)
-                        return Status::Corruption("invalid external TTL value");
-                }
-                deleted |= record.type == RecordType::kDelete;
-                previous = current.ToString(); have_previous = true;
-                seek.assign(record.key_data, record.key_data + record.key_size);
-                if (md.find_candidate_page(seek) != reader.GetLastRecordPage())
-                    return Status::Corruption("external fence does not locate its record start");
-                while (witness_index < reader.GetLastRecordSstIndex()) {
-                    status = witness->Finish(); if (!status.ok()) return status;
-                    witness = std::make_unique<WitnessReader>(Witness(paths[++witness_index]));
-                }
-                uint64_t hash; bool end;
-                status = witness->Next(&hash, &end);
-                if (!status.ok()) return status;
-                if (end || hash != XXH3_64bits(current.data(), current.size()))
-                    return Status::Corruption("external witness does not match its record");
-                ++count;
-            }
-            if (reader.Status()) return Status::Corruption("invalid external SST encoding");
-            for (;;) {
-                status = witness->Finish(); if (!status.ok()) return status;
-                if (++witness_index == paths.size()) break;
-                witness = std::make_unique<WitnessReader>(Witness(paths[witness_index]));
+                previous = &result.last;
             }
         }
         if (count != manifest.info.point_records || deleted != (md.has_point_deletions != 0))
@@ -369,20 +409,27 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
             }
             trl_map_->NotifyBucketCreated(bucket); routes = true;
         }
-        std::array<uint64_t, 4096> hashes;
+        // PutHashBatch rebuilds every routing chunk a batch touches once, so
+        // tiny batches rebuild the same chunks over and over. Batches span
+        // the run's witness files, bounded at 1M hashes (8 MiB): 20M routes
+        // ingested in 34.0 s with 4,096-hash batches, 11.8 s at 1M, 11.5 s
+        // at 8M (range_move_bench, 2026-11-03).
+        constexpr uint64_t kRouteBatch = uint64_t{1} << 20;
+        std::vector<uint64_t> hashes(static_cast<size_t>(std::min<uint64_t>(kRouteBatch,
+            std::max<uint64_t>(1, prepared.manifest.info.point_records))));
+        size_t count = 0;
+        const auto put = [&] { if (count) trl_map_->PutHashBatch(hashes.data(), count, bucket); count = 0; };
         for (const auto& path : witnesses) {
             WitnessReader witness(path); bool end = false;
-            while (!end) {
-                size_t count = 0;
-                while (count != hashes.size()) {
-                    auto status = witness.Next(&hashes[count], &end);
-                    if (!status.ok()) return status;
-                    if (end) break;
-                    ++count;
-                }
-                if (count) trl_map_->PutHashBatch(hashes.data(), count, bucket);
+            for (;;) {
+                if (count == hashes.size()) put();
+                auto status = witness.Next(&hashes[count], &end);
+                if (!status.ok()) return status;
+                if (end) break;
+                ++count;
             }
         }
+        put();
         if (ingest_test_hook_) ingest_test_hook_("before_commit");
         Crash("AXIOM_CRASH_INGEST_BEFORE_COMMIT");
         if (!bucket_id_allocator_->CommitL0(bucket, durable, error))

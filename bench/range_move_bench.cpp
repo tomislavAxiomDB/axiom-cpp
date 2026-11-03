@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <time.h>
 
 namespace {
 void Ok(const axiom::Status& status, const char* what) {
@@ -21,9 +22,15 @@ std::string Key(uint64_t i) { char text[24]; std::snprintf(text, sizeof(text), "
 double Since(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
+double Monotonic() {
+    timespec now{}; clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec * 1e-9;
+}
+// end_mono (CLOCK_MONOTONIC seconds) lets a perf recording made with
+// -k CLOCK_MONOTONIC be cut to each step: [end_mono - seconds, end_mono].
 void Report(const char* step, double seconds, uint64_t keys) {
-    std::printf("{\"step\":\"%s\",\"seconds\":%.3f,\"keys\":%llu,\"keys_per_s\":%.0f}\n",
-                step, seconds, (unsigned long long)keys, seconds > 0 ? keys / seconds : 0.0);
+    std::printf("{\"step\":\"%s\",\"seconds\":%.3f,\"keys\":%llu,\"keys_per_s\":%.0f,\"end_mono\":%.6f}\n",
+                step, seconds, (unsigned long long)keys, seconds > 0 ? keys / seconds : 0.0, Monotonic());
     std::fflush(stdout);
 }
 }  // namespace
