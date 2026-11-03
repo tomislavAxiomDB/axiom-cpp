@@ -56,8 +56,11 @@ manual scripts and no CI. Tests are run by hand, and a test can sit red on main 
 - [ ] **Build matrix:**
   - [ ] GCC and Clang
   - [ ] Release, Debug, ASan/UBSan and TSan builds (`tests/tsan.supp`)
+    (2026-11-03: `ci/run_suite.py --mode tsan` exists; first whole-suite run 85 of 289
+    failed, see `docs/production/ACTIVE.md`; not a gate.)
   - [ ] x86-64 and arm64
-  - [ ] a portable-ISA release build (no `-march=native`) next to the native performance build
+  - [x] a portable-ISA release build (no `-march=native`) next to the native performance build
+    (2026-11-03: `-DAXIOM_MARCH=x86-64-v2`, default `native`; `--mode portable` 289/289; post-merge job.)
 - [ ] **Build caching** (ccache or a remote compiler cache). Target: engine plus tests rebuild in
   minutes.
 - [ ] **Gating tiers:**

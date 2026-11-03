@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One GitHub Actions job on a self-hosted runner: one tier of ci/run_suite.py.
 #
-# usage: ci/github_job.sh release|sanitizer
+# usage: ci/github_job.sh release|sanitizer|portable|tsan
 #
 # Runner environment (put these in the runner's .env file, see ci/README.md):
 #   AXIOM_CI_WORK             directory for the build and the results (default $RUNNER_TEMP, which the
@@ -17,8 +17,8 @@ set -uo pipefail
 
 mode="${1:-}"
 case "$mode" in
-    release|sanitizer) ;;
-    *) echo "usage: $0 release|sanitizer" >&2; exit 2 ;;
+    release|sanitizer|portable|tsan) ;;
+    *) echo "usage: $0 release|sanitizer|portable|tsan" >&2; exit 2 ;;
 esac
 
 source_dir="$(cd "$(dirname "$0")/.." && pwd)"

@@ -34,7 +34,11 @@ set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g -O0 -fno-omit-frame-point
 
 # Release build flags
 # set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG -fno-omit-frame-pointer")
-set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG -fno-omit-frame-pointer -g -march=native")
+# Release code generation target. "native" tunes for the build machine (performance and
+# benchmark builds). Binaries that must run on other x86-64 machines use a portable level,
+# e.g. -DAXIOM_MARCH=x86-64-v2 (ci/run_suite.py --mode portable).
+set(AXIOM_MARCH "native" CACHE STRING "Release -march= target: native, or a portable level such as x86-64-v2")
+set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG -fno-omit-frame-pointer -g -march=${AXIOM_MARCH}")
 # set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG -fno-omit-frame-pointer -g -march=native -fsanitize=address")
 # set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG -fno-omit-frame-pointer -mno-avx512f -mno-avx512vl -mno-avx512bw -mno-avx512dq -mno-avx")
 

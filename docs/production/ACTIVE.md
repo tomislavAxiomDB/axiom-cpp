@@ -1,3 +1,32 @@
+# ThreadSanitizer census and portable build — 2026-11-03
+
+Portable build: `-DAXIOM_MARCH=` (default `native`, the existing flags); `ci/run_suite.py
+--mode portable` builds for x86-64-v2 and passed 289/289 (all 405 compile commands
+x86-64-v2). The only CPU-specific code is `pause` and SSE2 streaming stores.
+
+First whole-suite ThreadSanitizer run (`--mode tsan`, `87e9a1d`; Debug -O1, gcc 15.2;
+`/mnt/nvme1/ci/tsan-census-87e9a1d`): 85 of 289 tests failed, 697 reports at 19 distinct
+locations. Classified, none yet shown to lose data or deadlock:
+
+- Lock-order inversions in the snapshot path (3 groups, 244 reports): `CreateSnapshot`
+  holds `batch_write_mutex_` exclusively; the range-batch writer holds it exclusively and the
+  point-batch writer shared (`LockSharedBatchPreparation`), so neither cycle can run
+  concurrently. TSan does not model the outer lock.
+- `lib/rinne` handle table and relocation (10 groups, ~445 reports): the pin protocol is
+  deliberately unfenced (documented residual at `is_handle_pinned`, ~1e-12 per check;
+  `RINNE_PINCHECK_MEMBARRIER` is the provable option). TSan sees no ordering. One pattern is
+  a formal race regardless: the ghost-slab drain reads pins of a handle number that was freed
+  and reused, while `HandleTable::insert` initialises it with plain stores.
+- `TRLMap::GetMemoryBreakdown()` reads chunk sizes without chunk locks while migrations
+  change them (8 reports): statistics may be momentarily wrong.
+- TSan effects: 15 tests timed out from the slowdown (10 also had reports); `ingest` and
+  `ingest_streaming` start threads after fork (TSan refuses); `caller_slack` measures CPU.
+
+Decisions asked of the author: suppressions for the gated lock cycles; sanitizer-only
+ordering annotations (as the TRLMap RCU wrapper has) or suppressions for `lib/rinne`;
+chunk locks in `GetMemoryBreakdown`; TSan-tier timeouts, `die_after_fork=0`, and
+`caller_slack` in that tier.
+
 # Cluster primitives, faster restart/ingest/export, WAL fix, CI runner — 2026-11-03
 
 Branch `feat/cluster-primitives-20261103` (not pushed), details in

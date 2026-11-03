@@ -13,6 +13,8 @@ Encodes the rules of docs/devops_checklist.md section 0:
 Tiers (docs/production/ACTIVE.md, 2026-11-03, 32-core host, 8 tests at a time):
   pre-merge   --mode release    build ~2 min, 289 tests ~175 s
   post-merge  --mode sanitizer  Debug + ASan/UBSan, build ~2 min, 289 tests ~640 s (rolling_sizing alone at the end)
+              --mode tsan       Debug -O1 + ThreadSanitizer with tests/tsan.supp; any race report fails the test
+              --mode portable   release built for x86-64-v2 instead of the build machine (-march=native)
 
 Tests leak scratch directories named /tmp/axiom-* (/tmp here is a quota-limited tmpfs). After a passing
 run the ones this run created are removed; a failing run keeps them as evidence and lists them.
@@ -30,12 +32,14 @@ from pathlib import Path
 
 NEVER_RUN = '^(database_nowal_rotation|fuzzer|zstreamtest)$'
 SANITIZER_FLAGS = '-fsanitize=address,undefined -fno-sanitize-recover=all'
+TSAN_FLAGS = '-fsanitize=thread -O1'
+PORTABLE_MARCH = 'x86-64-v2'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--out', required=True, type=Path)
-    parser.add_argument('--mode', choices=('release', 'sanitizer'), default='release')
+    parser.add_argument('--mode', choices=('release', 'sanitizer', 'tsan', 'portable'), default='release')
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument('--jobs', type=int, default=8, help='tests run concurrently')
     parser.add_argument('--build-jobs', type=int, default=os.cpu_count() or 8)
@@ -48,7 +52,8 @@ def main():
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     sanitizer = args.mode == 'sanitizer'
-    timeout = '3600' if sanitizer else '1800'
+    tsan = args.mode == 'tsan'
+    timeout = '3600' if sanitizer or tsan else '1800'
     state = {'state': 'RUNNING', 'mode': args.mode, 'never_run': NEVER_RUN, 'steps': [], 'source': str(args.source)}
 
     def utc():
@@ -83,8 +88,13 @@ def main():
         if sanitizer:
             configure += ['-DCMAKE_BUILD_TYPE=Debug', f'-DCMAKE_CXX_FLAGS=-DAXIOM_INSTRUMENT=0 {SANITIZER_FLAGS}',
                           '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined']
+        elif tsan:
+            configure += ['-DCMAKE_BUILD_TYPE=Debug', f'-DCMAKE_CXX_FLAGS=-DAXIOM_INSTRUMENT=0 {TSAN_FLAGS}',
+                          '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread']
         else:
             configure += ['-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_FLAGS=-DAXIOM_INSTRUMENT=0']
+            if args.mode == 'portable':
+                configure += [f'-DAXIOM_MARCH={PORTABLE_MARCH}']
         if args.cmake_args_file:
             state['cmake_args_file'] = str(args.cmake_args_file)
             configure += [line.strip() for line in args.cmake_args_file.read_text().splitlines()
@@ -95,6 +105,10 @@ def main():
         listing = subprocess.check_output(['ctest', '-N', '--test-dir', str(build), '-E', NEVER_RUN], text=True)
         state['tests_selected'] = int(re.search(r'Total Tests: (\d+)', listing).group(1)); save()
         env = dict(os.environ, MALLOC_ARENA_MAX=os.environ.get('MALLOC_ARENA_MAX', '16'))
+        if tsan:
+            # Default exitcode 66 when any race was reported; keep running to collect every report.
+            env['TSAN_OPTIONS'] = f"suppressions={args.source / 'tests' / 'tsan.supp'} halt_on_error=0 second_deadlock_stack=1"
+            state['tsan_options'] = env['TSAN_OPTIONS']
         step = {'name': 'ctest', 'start': utc()}; state['steps'].append(step); save()
         with (out / 'ctest.log').open('w') as log:
             rc = subprocess.call(['ctest', '--test-dir', str(build), '-E', NEVER_RUN, f'-j{args.jobs}',

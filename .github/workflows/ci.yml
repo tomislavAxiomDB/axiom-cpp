@@ -61,3 +61,25 @@ jobs:
             ${{ env.AXIOM_CI_OUT }}/junit.xml
             ${{ env.AXIOM_CI_OUT }}/*.log
           if-no-files-found: warn
+
+  post-merge-portable:
+    name: Post-merge (portable x86-64-v2 release, whole unit suite)
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, axiom-ci]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build for x86-64-v2 and run the whole unit suite
+        run: ci/github_job.sh portable
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: post-merge-portable
+          path: |
+            ${{ env.AXIOM_CI_OUT }}/status.json
+            ${{ env.AXIOM_CI_OUT }}/junit.xml
+            ${{ env.AXIOM_CI_OUT }}/*.log
+          if-no-files-found: warn
