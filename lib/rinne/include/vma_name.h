@@ -38,9 +38,10 @@ inline void NameCurrentThreadStack(
 #if defined(__linux__)
     // pthread_getattr_np() may return a range that includes a PROT_NONE guard;
     // PR_SET_VMA_ANON_NAME rejects ranges spanning unlike VMAs.  Resolve the
-    // one mapping containing the live stack pointer instead.
-    volatile std::uint8_t marker = 0;
-    const auto target = reinterpret_cast<std::uintptr_t>(&marker);
+    // one mapping containing this frame instead.  The frame address, not a
+    // local's address: AddressSanitizer's use-after-return mode moves
+    // addressable locals to a separate fake-stack mapping.
+    const auto target = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
     std::FILE* maps = std::fopen("/proc/self/maps", "re");
     if (maps == nullptr) return;
     char line[512];

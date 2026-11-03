@@ -156,6 +156,14 @@ bool CheckResidentSnapshots() {
 #endif
 }
 
+// AddressSanitizer's use-after-return checking gives instrumented frames'
+// arrays a separate fake stack, so the pages written below would not land on
+// the pthread stack being measured. This frame alone is left uninstrumented.
+__attribute__((noinline, no_sanitize_address)) void TouchThreadStackPages() {
+    volatile std::uint8_t pages[256 * 1024]{};
+    for (std::size_t offset = 0; offset < sizeof(pages); offset += 4096)
+        pages[offset] = 1;
+}
 }  // namespace
 
 int main() {
@@ -227,9 +235,7 @@ int main() {
     std::atomic<bool> stack_stop{false};
     std::thread named_stack([&] {
         NameCurrentThreadStack();
-        volatile std::uint8_t pages[256 * 1024]{};
-        for (std::size_t offset = 0; offset < sizeof(pages); offset += 4096)
-            pages[offset] = 1;
+        TouchThreadStackPages();
         stack_ready.store(true, std::memory_order_release);
         while (!stack_stop.load(std::memory_order_acquire))
             std::this_thread::yield();
