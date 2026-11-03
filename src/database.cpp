@@ -4671,40 +4671,64 @@ Status Database::HasWritesSinceLocked(const Slice* keys, size_t count,
             if (std::find(readers.sets.begin(), readers.sets.end(), set) == readers.sets.end())
                 readers.sets.push_back(set);
         bool conflict = false;
-        for (size_t i = 0; i < count && !conflict; ++i) {
+        // Independent keys expose their slot and record misses together, as
+        // MultiGet's bounded probe does; each key keeps its own set, shard and
+        // range-tombstone checks, and the first conflict ends the validation.
+        constexpr size_t kBatch = Memtable::kLatestProbeBatch;
+        std::array<MemSpan, kBatch> spans, shard_spans;
+        std::array<uint64_t, kBatch> hashes, shard_hashes;
+        std::array<const MemtableSlot*, kBatch> latest;
+        const auto newer = [&](const Memtable* table, const MemSpan* probes, const uint64_t* probe_hashes, size_t n) {
+            if (n == 0) return false;
+            const auto range = table->GetSequenceRange();
+            if (!range || range->second < minimum) return false;
+            if (!table->FindLatestBatch(probes, probe_hashes, n, latest.data()))
+                throw std::logic_error("invalid bounded conflict probe");
+            for (size_t j = 0; j < n; ++j)
+                if (latest[j] && table->Sequence(*latest[j]) >= minimum) return true;
+            return false;
+        };
+        for (size_t first = 0; first < count && !conflict; first += kBatch) {
+            const size_t n = std::min(kBatch, count - first);
 #if AXIOM_INSTRUMENT
             const auto started = std::chrono::steady_clock::now();
 #else
-            get_segs_[kGetTotal].count.fetch_add(1, std::memory_order_relaxed);
+            get_segs_[kGetTotal].count.fetch_add(n, std::memory_order_relaxed);
 #endif
-            const MemSpan key{reinterpret_cast<const uint8_t*>(keys[i].data()),
-                              static_cast<uint32_t>(keys[i].size())};
-            const uint64_t hash = MemSpanHash{}(key);
-            const auto probe = [&](const Memtable* table) {
-                const auto range = table->GetSequenceRange();
-                if (!range || range->second < minimum) return false;
-                const auto sequence = table->LatestSequence(key, hash);
-                return sequence != kNoRecordSequence && sequence >= minimum;
-            };
+            for (size_t j = 0; j < n; ++j) {
+                spans[j] = {reinterpret_cast<const uint8_t*>(keys[first + j].data()),
+                            static_cast<uint32_t>(keys[first + j].size())};
+                hashes[j] = MemSpanHash{}(spans[j]);
+            }
             for (const auto* set : readers.sets) {
                 const auto& tables = set->GetMemtables();
-                if (!tables.empty()) {
-                    const auto range = tables.front()->CoveringRangeSequence(keys[i], UINT64_MAX);
-                    if (range && *range >= minimum) { conflict = true; break; }
-                }
-                if (MemtableSet::KeyShardEnabled()) {
-                    conflict = probe(set->MemtableForHash(hash));
-                } else {
+                if (!tables.empty())
+                    for (size_t j = 0; j < n && !conflict; ++j) {
+                        const auto range = tables.front()->CoveringRangeSequence(keys[first + j], UINT64_MAX);
+                        conflict = range && *range >= minimum;
+                    }
+                if (!conflict && MemtableSet::KeyShardEnabled()) {
+                    for (const auto* table : tables) {
+                        size_t m = 0;
+                        for (size_t j = 0; j < n; ++j)
+                            if (set->MemtableForHash(hashes[j]) == table) {
+                                shard_spans[m] = spans[j]; shard_hashes[m++] = hashes[j];
+                            }
+                        if (newer(table, shard_spans.data(), shard_hashes.data(), m)) { conflict = true; break; }
+                    }
+                } else if (!conflict) {
                     for (const auto* table : tables)
-                        if (probe(table)) { conflict = true; break; }
+                        if (newer(table, spans.data(), hashes.data(), n)) { conflict = true; break; }
                 }
                 if (conflict) break;
             }
 #if AXIOM_INSTRUMENT
             const auto elapsed = static_cast<uint64_t>(std::chrono::duration_cast<
                 std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
-            get_segs_[kGetMem].Record(elapsed);
-            get_segs_[kGetTotal].Record(elapsed);
+            for (size_t j = 0; j < n; ++j) {
+                get_segs_[kGetMem].Record(elapsed / n);
+                get_segs_[kGetTotal].Record(elapsed / n);
+            }
 #endif
         }
         // Flush raises the disk bound before removing its memory owner under
