@@ -1,3 +1,20 @@
+# Cluster primitives, faster restart/ingest/export, WAL fix, CI runner — 2026-11-03
+
+Branch `feat/cluster-primitives-20261103` (not pushed), details in
+`docs/production/cluster-primitives.md`. Commits: `15d42db` range export and size
+estimates; `e2d45ec` replay on one lane per hardware thread (1B-key reopen 22.8 s ->
+8.0 s); `26b4861` corruption-test race; `ccae3bb` WAL reader refused recovery after
+1-7 bytes of page padding (also on main); `fca95b0` ingest 186.3 s -> 19.96 s for 100M
+keys; `91b6611` parallel export 141.4 s -> 29.3 s (a whole 100M range move ~49 s);
+CI runner `ci/run_suite.py` with `rolling_sizing` on RUN_SERIAL.
+
+Open: `bottom_epoch_crash_recovery` failed once under full-suite parallel load (release
+self-test 2 of the CI runner): right after `Shutdown()` the route transient ledger
+still held 25,785 bytes (`map-transient-live`, `gate-live`); it passed alone and in
+40 + 40 concurrent runs of the test on builds of main (`cfcb190`) and the branch.
+Not yet attributed. Ingest still pauses writers to its whole family and flushes all
+memtables; a narrower design is proposed to the author.
+
 # Whole unit suite green in release and sanitizer builds — 2026-11-03
 
 DevOps checklist first step 2. Earlier qualifications ran a 107-test subset; the
