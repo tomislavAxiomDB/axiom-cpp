@@ -740,7 +740,8 @@ std::vector<std::string> SplitKeys(const std::string& first, const std::string& 
 }
 } // namespace
 
-Status Database::ResumeIndex(TableId id, const std::string& name, const std::function<void(uint64_t)>& progress, size_t builders) {
+Status Database::ResumeIndex(TableId id, const std::string& name, const std::function<void(uint64_t)>& progress, size_t builders,
+                             IndexBuildStats* stats) {
     return Guard([&]() -> Status {
         uint64_t envelope = 0;
         if (!impl_->db->GetIntProperty("axiom.wal-max-bytes", &envelope) || envelope == 0)
@@ -807,7 +808,7 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
         // for update exactly as GetForUpdate would, so a racing row commit
         // conflicts the batch, which restarts from the range's durable cursor.
         const uint32_t ranges = static_cast<uint32_t>(bounds.size());
-        std::atomic<uint32_t> next{0}; std::atomic<bool> stop{false};
+        std::atomic<uint32_t> next{0}; std::atomic<bool> stop{false}; std::atomic<uint64_t> batches{0}, retries{0};
         std::mutex failure_mutex; Status failure; std::mutex progress_mutex; uint64_t completed = 0; // completed: progress_mutex
         auto fail = [&](Status status) { std::lock_guard<std::mutex> lock(failure_mutex); if (failure.ok()) failure = std::move(status); stop.store(true); };
         auto copy_range = [&](uint32_t range) -> Status {
@@ -844,8 +845,9 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
                 const bool done = !iterator->Valid(); iterator.reset();
                 status = native.Put(*impl_->family, range_key, done ? std::string("D") : 'C' + last); if (!status.ok()) return status;
                 status = transaction->Commit();
-                if (status.IsBusy() || status.code() == Status::Code::kAborted) continue;
+                if (status.IsBusy() || status.code() == Status::Code::kAborted) { retries.fetch_add(1, std::memory_order_relaxed); continue; }
                 if (!status.ok()) return status;
+                batches.fetch_add(1, std::memory_order_relaxed);
                 if (rows && progress) {
                     std::lock_guard<std::mutex> lock(progress_mutex); completed += rows;
                     try { progress(completed); } catch (const std::exception& e) { return Status::Aborted(std::string("index progress callback: ") + e.what()); }
@@ -863,6 +865,7 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
             } catch (const std::exception& e) { fail(Status::Aborted(std::string("index backfill: ") + e.what())); }
         });
         for (auto& thread : threads) thread.join();
+        if (stats) *stats = {batches.load(), retries.load()};
         if (!failure.ok()) return failure;
         // 3. Publish READY once every range is durably done, at an unchanged table generation.
         for (;;) {

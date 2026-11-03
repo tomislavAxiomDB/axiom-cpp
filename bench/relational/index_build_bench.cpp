@@ -105,6 +105,7 @@ int main(int argc, char** argv) {
         r::Index index; index.name = "lines_by_item"; index.columns = {4};
         Ok(db->BeginIndex(table, index));
         const double build_begin = Now(); double last_emit = build_begin; uint64_t built = 0;
+        r::Database::IndexBuildStats stats;
         const auto status = db->ResumeIndex(table, index.name, [&](uint64_t completed) {
             built = completed; const double now = Now();
             if (now - last_emit >= 5) {
@@ -113,14 +114,15 @@ int main(int argc, char** argv) {
                       {"foreground_updates", updates.load()}, {"foreground_conflicts", update_conflicts.load()}});
             }
             if (max_seconds > 0 && now - build_begin >= max_seconds) throw std::runtime_error("time box reached");
-        });
+        }, 0, &stats);
         const double build_seconds = Now() - build_begin;
         stop = true; for (auto& thread : foreground) thread.join();
         const bool timed_out = !status.ok() && status.ToString().find("time box reached") != std::string::npos;
         if (!status.ok() && !timed_out) Ok(status);
         Json result{{"event", "phase"}, {"phase", "build"}, {"progress_rows", built}, {"seconds", build_seconds},
                     {"rows_s", built / build_seconds}, {"complete", !timed_out}, {"foreground_updates", updates.load()},
-                    {"foreground_conflicts", update_conflicts.load()}};
+                    {"foreground_conflicts", update_conflicts.load()},
+                    {"batches", stats.batches}, {"batch_retries", stats.retries}};
         if (!timed_out) {
             std::unique_ptr<r::Transaction> tx; Ok(db->BeginTransaction(writes, {}, &tx));
             std::unique_ptr<r::Cursor> cursor; r::ScanOptions scan; scan.projection = {4};
