@@ -129,17 +129,49 @@ engine writing every index entry through memtables, flushes and tier merges.
    clients are active, or letting the existing pressure pacing slow builder
    batches)? r4 shows the cost of 32 unthrottled builders.
 2. (Answered 11-03: InnoDB rerun with a 32 GiB online log; it completes.)
-3. Ingest-behind for backfills: write each batch's index entries as a sorted run
-   ingested at the build snapshot's sequence, below newer writes and without
-   locks, instead of transactional batches. Newer client writes win by
-   sequence, so builders need no conflict tracking; it removes the memtable,
-   flush and tier-merge path for index entries. Needs engine support (the
-   existing `IngestExternalFile` drains writers, takes a family-wide range lock
-   and assigns the newest sequence).
+3. (Answered 11-03: not pursued.) Builders writing each batch's index entries
+   as one finished sorted file that the engine adds directly, stamped older
+   than any later client change. The engine sends each key to its newest
+   location and orders tiers by age, so such a file would need a new place
+   below the bottom tier; the author ruled that the tiered engine does not
+   change.
 4. Engine: compaction throws `route transfer has no involved entries`
    (`src/compaction.cpp`, `BuildRouteTransientBudget`) after a `DeleteRange` over
    a small key prefix in the sanitizer build; reproduced 2/2 and worked around in
    the relational layer only.
+
+## Future work: one range lock and one range check per batch (11-03, reverted)
+
+Each backfill batch still takes a lock and makes a conflict check for every
+source row it copied (c8 profile, idle: per-row checks 10.5% of build CPU, per-row
+locks about 4.5%). A replacement was built and measured, then reverted at the
+author's direction and left as future work. It is saved as a patch against
+`67b8d36`: `/mnt/nvme1/axiom-build-profile.20261103/range-lock-per-batch.patch`
+(sha256 `9f6ebeff…c2af8`); its new tests were written but never compiled or run.
+
+- `Transaction::TrackRangeForUpdate(family, lower, upper)`: one range per batch,
+  from the batch's first key through the last row copied.
+- Engine `HasRangeWritesSinceLocked`: one binary search per in-memory sorted
+  run, then a walk over the records inside the range; a flush of records newer
+  than the snapshot during the batch makes the batch redo.
+- Lock manager: a new commit's range is installed at once (later commits
+  touching it wait), then it waits only for commits already holding a key
+  inside it, instead of scanning every lock chain under the exclusive lock.
+
+50M-row micro, 2 runs each, against the c8 control (same code as `b496216`):
+
+| | range lock, idle | c8, idle | range lock, 32 updaters | c8, 32 updaters |
+|---|---|---|---|---|
+| CPU per row | 3.43 / 3.39 µs | 4.18 / 4.18 µs | 3.92 / 3.89 µs | 4.73 / 4.75 µs |
+| Build time | 12.91 / 10.96 s | 11.68 / 12.12 s | 11.74 / 12.89 s | 13.43 / 12.29 s |
+| Rows/s | 3.87M / 4.56M | 4.28M / 4.12M | 4.26M / 3.88M | 3.72M / 4.07M |
+| Batch retries | 0 / 0 | 0 / 0 | 95 / 87 | 120 / 126 |
+| Updates/s | — | — | 11,717 / 9,240 | 10,774 / 13,342 |
+
+Build CPU per row dropped about 18% (4.18 → 3.4 µs idle, 4.74 → 3.9 µs with
+updaters), but build time and updater throughput did not change by more than
+the runs' own spread. Fewer cores were busy (13.3–16.7 against 17.2–19.3), so
+the builders spent the saved CPU waiting; where they waited was not measured.
 
 ## Other measured facts
 
