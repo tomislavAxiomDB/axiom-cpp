@@ -132,7 +132,7 @@ public:
     Status BeginIndex(TableId table, const Index& definition);
     // stats, if given, receives this call's committed batches, the batches
     // redone after a commit conflict, and READY publication's time waiting for
-    // exclusive schema ownership and committing the catalog.
+    // other schema changes and committing the catalog.
     struct IndexBuildStats { uint64_t batches = 0, retries = 0; double ready_lock_seconds = 0, ready_commit_seconds = 0; };
     Status ResumeIndex(TableId table, const std::string& index,
                        const std::function<void(uint64_t)>& progress = {}, size_t builders = 0,
@@ -145,6 +145,9 @@ public:
     Status Close();
     bool GetIntProperty(Slice name, uint64_t* value) const;
     bool GetProperty(Slice name, std::string* value) const;
+    // Tests install this before starting transactions. Commit calls it after
+    // validating against the published schema, before publishing its writes.
+    void SetCommitTestHook(std::function<void()> hook);
 private:
     struct Impl;
     explicit Database(std::shared_ptr<Impl> impl);

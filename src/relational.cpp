@@ -2,6 +2,7 @@
 #include "axiom/encoding.h"
 #include "relational_codec.h"
 #include <algorithm>
+#include <array>
 #include <absl/container/flat_hash_map.h>
 #include <atomic>
 #include <chrono>
@@ -9,9 +10,9 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <set>
-#include <shared_mutex>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace axiom::relational {
 namespace {
@@ -88,7 +89,8 @@ struct TableLayout {
     }
 };
 struct Garbage { TableId table; uint64_t index; unsigned storage_format = 1; };
-struct Catalog {
+// Copies start unowned: enable_shared_from_this never copies its owner.
+struct Catalog : std::enable_shared_from_this<Catalog> {
     uint64_t format = 1;
     uint64_t next_table = 1, next_index = 1;
     std::map<TableId, std::shared_ptr<const TableLayout>> tables;
@@ -312,19 +314,80 @@ Status Bound(const TableLayout& table, const std::vector<uint32_t>& columns, con
 }
 } // namespace
 
+// Schema readers never wait for schema changes. A reader is in flight only
+// while it reads the published catalog (Commit: while it validates against it
+// and publishes). A schema change installs its catalog, then waits only for the
+// readers already in flight -- a grace period. Readers entering meanwhile use
+// the next epoch, see the new catalog and are not waited for.
+class SchemaEpoch {
+public:
+    class Reader {
+    public:
+        explicit Reader(std::atomic<int64_t>* count) : count_(count) {}
+        Reader(Reader&& other) noexcept : count_(std::exchange(other.count_, nullptr)) {}
+        Reader(const Reader&) = delete;
+        Reader& operator=(const Reader&) = delete;
+        Reader& operator=(Reader&&) = delete;
+        ~Reader() { if (count_) count_->fetch_sub(1, std::memory_order_release); }
+    private:
+        std::atomic<int64_t>* count_;
+    };
+    Reader Enter() {
+        auto& counts = stripes_[Stripe()].count;
+        for (;;) {
+            // An entry counts only if the epoch is unchanged after the increment:
+            // Synchronize then observes it, or the reader retries in the new epoch.
+            const uint64_t epoch = epoch_.load(std::memory_order_seq_cst);
+            counts[epoch & 1].fetch_add(1, std::memory_order_seq_cst);
+            if (epoch_.load(std::memory_order_seq_cst) == epoch) return Reader(&counts[epoch & 1]);
+            counts[epoch & 1].fetch_sub(1, std::memory_order_release);
+        }
+    }
+    void Synchronize() {
+        std::lock_guard<std::mutex> one(synchronize_);
+        const uint64_t epoch = epoch_.fetch_add(1, std::memory_order_seq_cst);
+        for (auto& stripe : stripes_)
+            while (stripe.count[epoch & 1].load(std::memory_order_acquire) != 0) std::this_thread::yield();
+    }
+private:
+    static constexpr size_t kStripes = 64;
+    static size_t Stripe() {
+        static std::atomic<size_t> next{0};
+        thread_local const size_t stripe = next.fetch_add(1, std::memory_order_relaxed) % kStripes;
+        return stripe;
+    }
+    struct alignas(64) Counts { std::atomic<int64_t> count[2]{}; };
+    std::array<Counts, kStripes> stripes_{};
+    std::atomic<uint64_t> epoch_{0};
+    std::mutex synchronize_;
+};
+
 struct Database::Impl {
     std::unique_ptr<axiom::DB> db;
     std::unique_ptr<ColumnFamilyHandle> family;
-    std::shared_mutex schema_gate;
-    std::shared_ptr<const Catalog> catalog;
-    std::atomic<bool> closed{false};
-    Status catalog_error;
+    // Schema changes serialize on schema_writer, which data transactions never
+    // take, and own the catalog through `catalog`. Readers load `live` inside a
+    // SchemaEpoch reader; a replaced catalog stays alive until a grace period.
+    std::mutex schema_writer;
+    SchemaEpoch readers;
+    std::shared_ptr<const Catalog> catalog;                // schema_writer
+    std::vector<std::shared_ptr<const Catalog>> retired;   // schema_writer
+    std::atomic<const Catalog*> live{nullptr};
+    std::atomic<bool> closed{false}, failed{false};
+    Status catalog_error; // written once, before `failed`
     WriteOptions administration;
-    Status Ready() const { // schema_gate held by caller
-        return closed.load(std::memory_order_acquire) ? Status::ShutdownInProgress("relational database closed") : catalog_error;
+    std::function<void()> commit_test_hook;
+    Status Ready() const {
+        if (closed.load(std::memory_order_acquire)) return Status::ShutdownInProgress("relational database closed");
+        return failed.load(std::memory_order_acquire) ? catalog_error : Status::OK();
     }
-    Status Publish(std::shared_ptr<Catalog> next, const std::optional<std::string>& progress = {}) {
-        // Exclusive schema_gate spans validation, durable publication and cache replacement.
+    // The published catalog; valid while the caller's SchemaEpoch reader lives.
+    const Catalog& Live() const { return *live.load(std::memory_order_acquire); }
+    // schema_writer held: durably installs `next`. grace: a table's generation
+    // changed, so wait until no commit validated against the previous catalog
+    // can still publish. Otherwise the previous catalog is retired and freed by
+    // a later grace period; no reader waits and this waits for none.
+    Status Publish(std::shared_ptr<Catalog> next, bool grace, const std::optional<std::string>& progress = {}) {
         std::unique_ptr<axiom::Transaction> transaction;
         auto status = CompileReferences(next.get()); if (!status.ok()) return status;
         status = db->BeginTransaction(administration, {}, &transaction);
@@ -333,12 +396,18 @@ struct Database::Impl {
         status = transaction->Put(*family, CatalogKey(), bytes);
         if (status.ok() && progress) status = transaction->Put(*family, *progress, "");
         if (status.ok()) status = transaction->Commit();
-        if (!status.ok()) { catalog_error = status; return status; }
-        catalog = std::move(next); return {};
+        if (!status.ok()) {
+            if (!failed.load(std::memory_order_relaxed)) { catalog_error = status; failed.store(true, std::memory_order_release); }
+            return status;
+        }
+        if (catalog) retired.push_back(std::move(catalog));
+        catalog = std::move(next); live.store(catalog.get(), std::memory_order_release);
+        if (grace) { readers.Synchronize(); retired.clear(); }
+        return {};
     }
     Status Reclaim() {
         std::vector<Garbage> pending;
-        { std::shared_lock<std::shared_mutex> gate(schema_gate); auto status = Ready(); if (!status.ok()) return status; pending = catalog->garbage; }
+        { std::lock_guard<std::mutex> writer(schema_writer); auto status = Ready(); if (!status.ok()) return status; pending = catalog->garbage; }
         for (const auto garbage : pending) {
             std::vector<std::string> prefixes;
             if (garbage.index) prefixes.push_back(IndexPrefix(garbage.table, garbage.index, garbage.storage_format));
@@ -365,12 +434,12 @@ struct Database::Impl {
                 }
                 for (const auto& done : {BackfillPlanKey(key), key}) { status = db->Delete(administration, *family, done); if (!status.ok()) return status; }
             }
-            std::unique_lock<std::shared_mutex> gate(schema_gate); auto status = Ready(); if (!status.ok()) return status;
+            std::lock_guard<std::mutex> writer(schema_writer); auto status = Ready(); if (!status.ok()) return status;
             auto next = std::make_shared<Catalog>(*catalog);
             next->garbage.erase(std::remove_if(next->garbage.begin(), next->garbage.end(), [&](const auto& x) {
                 return x.table == garbage.table && x.index == garbage.index;
             }), next->garbage.end());
-            status = Publish(next); if (!status.ok()) return status;
+            status = Publish(next, false); if (!status.ok()) return status;
         }
         return {};
     }
@@ -605,9 +674,12 @@ Status Database::Open(const Options& options, const std::string& directory, std:
             if (!existing->status().ok()) return existing->status();
             if (existing->Valid()) return Status::Corruption("relational data exists without its catalog");
             existing.reset();
-            auto catalog = std::make_shared<Catalog>(); std::unique_lock<std::shared_mutex> gate(state->schema_gate);
-            status = state->Publish(catalog);
-        } else if (status.ok()) status = DecodeCatalog({value.data(), value.size()}, &state->catalog);
+            auto catalog = std::make_shared<Catalog>(); std::lock_guard<std::mutex> writer(state->schema_writer);
+            status = state->Publish(catalog, false);
+        } else if (status.ok()) {
+            status = DecodeCatalog({value.data(), value.size()}, &state->catalog);
+            if (status.ok()) state->live.store(state->catalog.get(), std::memory_order_release);
+        }
         if (!status.ok()) return status;
         status = state->Reclaim(); if (!status.ok()) return status;
         *output = std::unique_ptr<Database>(new Database(std::move(state))); return {};
@@ -617,7 +689,7 @@ Status Database::CreateTable(const Schema& definition, TableId* output) {
     if (!output) return Status::InvalidArgument("null table output");
     return Guard([&]() -> Status {
         auto status = ValidateSchema(definition); if (!status.ok()) return status;
-        std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); status = impl_->Ready(); if (!status.ok()) return status;
+        std::lock_guard<std::mutex> writer(impl_->schema_writer); status = impl_->Ready(); if (!status.ok()) return status;
         for (const auto& [id, table] : impl_->catalog->tables) { (void)id; if (table->schema.name == definition.name) return Status::InvalidArgument("table already exists"); }
         auto next = std::make_shared<Catalog>(*impl_->catalog);
         if (next->next_table == UINT64_MAX || definition.indexes.size() >= UINT64_MAX - next->next_index) return Status::NotSupported("relational identifiers exhausted");
@@ -642,46 +714,47 @@ Status Database::CreateTable(const Schema& definition, TableId* output) {
             ++parent->generation; next->tables[parent_id] = std::move(parent);
         }
         table->Compile(); next->tables.emplace(id, table);
-        status = impl_->Publish(next); if (status.ok()) *output = id; return status;
+        status = impl_->Publish(next, true); if (status.ok()) *output = id; return status;
     });
 }
 Status Database::FindTable(const std::string& name, TableId* output) const {
     if (!output) return Status::InvalidArgument("null table output");
-    std::shared_lock<std::shared_mutex> gate(impl_->schema_gate); auto status = impl_->Ready(); if (!status.ok()) return status;
-    for (const auto& [id, table] : impl_->catalog->tables) if (table->schema.name == name) { *output = id; return {}; }
+    const auto reader = impl_->readers.Enter(); auto status = impl_->Ready(); if (!status.ok()) return status;
+    for (const auto& [id, table] : impl_->Live().tables) if (table->schema.name == name) { *output = id; return {}; }
     return Status::NotFound("relational table");
 }
 Status Database::DescribeTable(TableId id, Schema* output) const {
     if (!output) return Status::InvalidArgument("null schema output");
     return Guard([&]() -> Status {
-        std::shared_lock<std::shared_mutex> gate(impl_->schema_gate); auto status = impl_->Ready(); if (!status.ok()) return status;
-        const auto found = impl_->catalog->tables.find(id); if (found == impl_->catalog->tables.end()) return Status::NotFound("relational table");
+        const auto reader = impl_->readers.Enter(); auto status = impl_->Ready(); if (!status.ok()) return status;
+        const auto& catalog = impl_->Live();
+        const auto found = catalog.tables.find(id); if (found == catalog.tables.end()) return Status::NotFound("relational table");
         *output = found->second->schema; return {};
     });
 }
 Status Database::ListTables(std::vector<std::pair<TableId, Schema>>* output) const {
     if (!output) return Status::InvalidArgument("null table list output");
     return Guard([&]() -> Status {
-        std::shared_lock<std::shared_mutex> gate(impl_->schema_gate); auto status = impl_->Ready(); if (!status.ok()) return status;
+        const auto reader = impl_->readers.Enter(); auto status = impl_->Ready(); if (!status.ok()) return status;
         std::vector<std::pair<TableId, Schema>> result;
-        for (const auto& [id, table] : impl_->catalog->tables) result.emplace_back(id, table->schema);
+        for (const auto& [id, table] : impl_->Live().tables) result.emplace_back(id, table->schema);
         *output = std::move(result); return {};
     });
 }
 Status Database::DropTable(TableId id) {
     return Guard([&]() -> Status {
-        { std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); auto status = impl_->Ready(); if (!status.ok()) return status;
+        { std::lock_guard<std::mutex> writer(impl_->schema_writer); auto status = impl_->Ready(); if (!status.ok()) return status;
           if (!impl_->catalog->tables.count(id)) return Status::NotFound("relational table");
           auto next = std::make_shared<Catalog>(*impl_->catalog);
           const auto format = next->tables.at(id)->storage_format;
           next->tables.erase(id); next->garbage.push_back({id, 0, format});
-          status = impl_->Publish(next); if (!status.ok()) return status; }
+          status = impl_->Publish(next, true); if (!status.ok()) return status; }
         return impl_->Reclaim();
     });
 }
 Status Database::BeginIndex(TableId id, const Index& definition) {
     return Guard([&]() -> Status {
-        std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); auto status = impl_->Ready(); if (!status.ok()) return status;
+        std::lock_guard<std::mutex> writer(impl_->schema_writer); auto status = impl_->Ready(); if (!status.ok()) return status;
         const auto found = impl_->catalog->tables.find(id); if (found == impl_->catalog->tables.end()) return Status::NotFound("relational table");
         if (definition.id) return Status::InvalidArgument("index ID is assigned by catalog");
         auto table = std::make_shared<TableLayout>(*found->second);
@@ -691,12 +764,12 @@ Status Database::BeginIndex(TableId id, const Index& definition) {
         if (next->next_index == UINT64_MAX || table->generation == UINT64_MAX) return Status::NotSupported("relational generation exhausted");
         auto index = definition; index.id = next->next_index++; index.state = IndexState::kBuilding;
         table->schema.indexes.push_back(index); ++table->generation; table->Compile(); next->tables[id] = table;
-        return impl_->Publish(next, ProgressKey(id, index.id, table->storage_format));
+        return impl_->Publish(next, true, ProgressKey(id, index.id, table->storage_format));
     });
 }
 Status Database::DropIndex(TableId id, const std::string& name) {
     return Guard([&]() -> Status {
-        { std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); auto status = impl_->Ready(); if (!status.ok()) return status;
+        { std::lock_guard<std::mutex> writer(impl_->schema_writer); auto status = impl_->Ready(); if (!status.ok()) return status;
           const auto found = impl_->catalog->tables.find(id); if (found == impl_->catalog->tables.end()) return Status::NotFound("relational table");
           auto table = std::make_shared<TableLayout>(*found->second);
           auto item = std::find_if(table->schema.indexes.begin(), table->schema.indexes.end(), [&](const auto& x) { return x.name == name; });
@@ -704,16 +777,17 @@ Status Database::DropIndex(TableId id, const std::string& name) {
           if (table->generation == UINT64_MAX) return Status::NotSupported("relational generation exhausted");
           auto next = std::make_shared<Catalog>(*impl_->catalog); next->garbage.push_back({id, item->id, table->storage_format});
           table->schema.indexes.erase(item); ++table->generation; table->Compile(); next->tables[id] = table;
-          status = impl_->Publish(next); if (!status.ok()) return status; }
+          status = impl_->Publish(next, true); if (!status.ok()) return status; }
         return impl_->Reclaim();
     });
 }
 Status Database::BeginTransaction(const WriteOptions& writes, const TransactionOptions& options, std::unique_ptr<Transaction>* output) {
     if (!output) return Status::InvalidArgument("null relational transaction output");
     return Guard([&]() -> Status {
-        std::shared_lock<std::shared_mutex> gate(impl_->schema_gate); auto status = impl_->Ready(); if (!status.ok()) return status;
-        auto state = std::make_unique<Transaction::Impl>(); state->db = impl_; state->catalog = impl_->catalog;
-        status = impl_->db->BeginTransaction(writes, options, &state->transaction); if (!status.ok()) return status;
+        auto state = std::make_unique<Transaction::Impl>(); state->db = impl_;
+        { const auto reader = impl_->readers.Enter(); auto status = impl_->Ready(); if (!status.ok()) return status;
+          state->catalog = impl_->Live().shared_from_this(); }
+        auto status = impl_->db->BeginTransaction(writes, options, &state->transaction); if (!status.ok()) return status;
         *output = std::unique_ptr<Transaction>(new Transaction(std::move(state))); return {};
     });
 }
@@ -894,7 +968,8 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
         if (stats) *stats = {batches.load(), retries.load(), 0, 0};
         if (!failure.ok()) return failure;
         // 3. Publish READY once every range is done, at an unchanged table generation.
-        // Its synchronous commit is also every batch's durability point.
+        // Its synchronous commit is also every batch's durability point. Only other
+        // schema changes serialize with it; no transaction waits for it.
         for (;;) {
             std::unique_ptr<Transaction> transaction; auto status = BeginTransaction(impl_->administration, {}, &transaction); if (!status.ok()) return status;
             std::shared_ptr<const TableLayout> table; const IndexLayout* found = nullptr;
@@ -907,7 +982,7 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
             }
             (void)transaction->Rollback();
             const auto waited = std::chrono::steady_clock::now();
-            std::unique_lock<std::shared_mutex> gate(impl_->schema_gate); status = impl_->Ready(); if (!status.ok()) return status;
+            std::lock_guard<std::mutex> writer(impl_->schema_writer); status = impl_->Ready(); if (!status.ok()) return status;
             const auto owned = std::chrono::steady_clock::now();
             if (stats) stats->ready_lock_seconds += std::chrono::duration<double>(owned - waited).count();
             const auto current = impl_->catalog->tables.find(id);
@@ -915,9 +990,10 @@ Status Database::ResumeIndex(TableId id, const std::string& name, const std::fun
             if (current->second->generation != table->generation) continue;
             auto ready = std::make_shared<TableLayout>(*table);
             for (auto& index : ready->schema.indexes) if (index.id == found->definition.id) index.state = IndexState::kReady;
-            if (ready->generation == UINT64_MAX) return Status::NotSupported("relational generation exhausted");
-            ++ready->generation; ready->Compile(); auto next_catalog = std::make_shared<Catalog>(*impl_->catalog); next_catalog->tables[id] = ready;
-            status = impl_->Publish(next_catalog);
+            // Writes maintain a BUILDING index exactly as a READY one, so READY keeps the
+            // table generation: in-flight transactions stay valid and nothing waits.
+            ready->Compile(); auto next_catalog = std::make_shared<Catalog>(*impl_->catalog); next_catalog->tables[id] = ready;
+            status = impl_->Publish(next_catalog, false);
             if (stats) stats->ready_commit_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - owned).count();
             return status;
         }
@@ -927,6 +1003,7 @@ Status Database::Flush() { return impl_->db->Flush(); }
 Status Database::Close() { impl_->closed.store(true, std::memory_order_release); return impl_->db->Close(); }
 bool Database::GetIntProperty(Slice name, uint64_t* value) const { return impl_->db->GetIntProperty(name, value); }
 bool Database::GetProperty(Slice name, std::string* value) const { return impl_->db->GetProperty(name, value); }
+void Database::SetCommitTestHook(std::function<void()> hook) { impl_->commit_test_hook = std::move(hook); }
 
 Transaction::Transaction(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Transaction::~Transaction() = default;
@@ -1122,12 +1199,16 @@ Status Transaction::RollbackToSavePoint() {
 Status Transaction::Commit() {
     const auto status = Guard([&]() -> Status {
         auto ready = impl_->Ready(); if (!ready.ok()) return ready;
-        std::shared_lock<std::shared_mutex> gate(impl_->db->schema_gate); ready = impl_->db->Ready(); if (!ready.ok()) return ready;
+        // In flight from validation through publication: a schema change that
+        // altered a touched table either is seen here or waits for this commit.
+        const auto reader = impl_->db->readers.Enter(); ready = impl_->db->Ready(); if (!ready.ok()) return ready;
+        const auto& catalog = impl_->db->Live();
         for (const auto& [id, generation] : impl_->touched) {
-            const auto found = impl_->db->catalog->tables.find(id);
-            if (found == impl_->db->catalog->tables.end() || found->second->generation != generation)
+            const auto found = catalog.tables.find(id);
+            if (found == catalog.tables.end() || found->second->generation != generation)
                 return Status::Aborted("relational schema changed; retry transaction");
         }
+        if (impl_->db->commit_test_hook) impl_->db->commit_test_hook();
         return impl_->transaction->Commit();
     });
     if (status.ok()) { impl_->done = true; impl_->observed.clear(); }

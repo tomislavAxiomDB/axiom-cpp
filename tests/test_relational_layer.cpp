@@ -3,15 +3,18 @@
 #include "axiom/encoding.h"
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <filesystem>
 #include <future>
 #include <iostream>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <random>
 #include <stdexcept>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 namespace r = axiom::relational;
@@ -335,6 +338,52 @@ void Recovery(const std::string& root, const char* executable) {
 #include "relational_compact_cases.h"
 #include "relational_read_reuse_cases.h"
 }
+// Schema changes never block data transactions. A commit is held in flight
+// after validating against the schema: BEGIN INDEX waits only for it, while a
+// later transaction commits; READY waits for nothing. Both held commits publish
+// and every row is indexed.
+void SchemaChangesDoNotBlock(const std::string& path) {
+    auto db = Open(path); r::TableId table; Ok(db->CreateTable(Accounts(), &table));
+    const uint64_t rows = 512; InsertAccounts(*db, table, 1, rows);
+    std::atomic<std::thread::id> hold{}; std::mutex held_mutex; std::condition_variable held_changed; bool entered = false, released = false;
+    db->SetCommitTestHook([&] {
+        if (std::this_thread::get_id() != hold.load()) return;
+        std::unique_lock<std::mutex> lock(held_mutex); entered = true; held_changed.notify_all();
+        held_changed.wait(lock, [&] { return released; });
+    });
+    const auto held_commit = [&](uint64_t id) {
+        return std::async(std::launch::async, [&, id] {
+            hold.store(std::this_thread::get_id());
+            auto tx = Begin(*db); Ok(tx->Insert(table, Account(id, 1, 1))); return tx->Commit();
+        });
+    };
+    const auto wait_entered = [&] {
+        std::unique_lock<std::mutex> lock(held_mutex);
+        Check(held_changed.wait_for(lock, std::chrono::seconds(20), [&] { return entered; }), "held commit did not reach its hook");
+    };
+    const auto release = [&] { std::lock_guard<std::mutex> lock(held_mutex); released = true; held_changed.notify_all(); };
+    const auto reset = [&] { std::lock_guard<std::mutex> lock(held_mutex); entered = released = false; hold.store({}); };
+    // BEGIN INDEX changes the table generation, so it waits for the held commit; a new one does not wait.
+    auto first = held_commit(rows + 1); wait_entered();
+    auto begin = std::async(std::launch::async, [&] { return db->BeginIndex(table, {"held", {3}, {1}}); });
+    Check(begin.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout, "BEGIN INDEX ignored an in-flight commit");
+    auto later = std::async(std::launch::async, [&] { auto tx = Begin(*db); Ok(tx->Insert(table, Account(rows + 2, 2, 2))); return tx->Commit(); });
+    Check(later.wait_for(std::chrono::seconds(20)) == std::future_status::ready, "a schema change blocked a new transaction");
+    auto later_status = later.get(); Check(later_status.ok() || later_status.code() == axiom::Status::Code::kAborted, "new transaction failed during a schema change");
+    if (!later_status.ok()) { auto retry = Begin(*db); Ok(retry->Insert(table, Account(rows + 2, 2, 2))); Ok(retry->Commit()); }
+    Check(begin.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout, "BEGIN INDEX finished before the in-flight commit");
+    release(); Ok(first.get()); Ok(begin.get()); reset();
+    // READY keeps the generation and waits for no in-flight commit.
+    auto second = held_commit(rows + 3); wait_entered();
+    auto build = std::async(std::launch::async, [&] { return db->ResumeIndex(table, "held", {}, 2); });
+    Check(build.wait_for(std::chrono::seconds(20)) == std::future_status::ready, "READY waited for an in-flight commit");
+    Ok(build.get()); release(); Ok(second.get()); reset();
+    db->SetCommitTestHook({});
+    auto tx = Begin(*db); auto base = Scan(*tx, table), indexed = Scan(*tx, table, "held");
+    std::sort(base.begin(), base.end()); std::sort(indexed.begin(), indexed.end());
+    Check(base.size() == rows + 3 && indexed == base, "held or later commits missing from the index"); Ok(tx->Rollback());
+    Ok(db->Close());
+}
 int main(int argc, char** argv) {
     try {
         if (argc == 4 && std::string(argv[1]) == "--crash-child") CrashChild(argv[2], std::stoi(argv[3]));
@@ -369,6 +418,7 @@ int main(int argc, char** argv) {
         test_context = "Concurrency"; Concurrency(root + "/concurrency");
         test_context = "Online"; Online(root + "/online");
         test_context = "ParallelBackfill"; ParallelBackfill(root + "/parallel-backfill");
+        test_context = "SchemaChangesDoNotBlock"; SchemaChangesDoNotBlock(root + "/schema-no-block");
         test_context = "Model"; Model(root + "/model");
         test_context = "AtomicTables"; AtomicTables(root + "/atomic");
         test_context = "ReadReuse"; ReadReuse(root + "/read-reuse");
