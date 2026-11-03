@@ -221,7 +221,7 @@ public:
         Check(db_->ResumeIndex(tables_[OrderLine], spec.name, progress));
     }
     void DropIndex(const IndexBuild& spec) override { Check(db_->DropIndex(tables_[OrderLine], spec.name)); }
-    std::string IndexBuildMethod() const override { return "BeginIndex+ResumeIndex: durable batches up to the WAL envelope; writes continue"; }
+    std::string IndexBuildMethod() const override { return "BeginIndex+ResumeIndex: parallel range batches up to the WAL envelope, durable at READY; writes continue"; }
     // One cursor reads its run one page group at a time, so a full count walks
     // 64 disjoint item ranges of the index and 64 warehouse ranges of the table
     // on parallel read transactions. No writer runs during validation.
