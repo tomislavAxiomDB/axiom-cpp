@@ -51,6 +51,8 @@ manual scripts and no CI. Tests are run by hand, and a test can sit red on main 
 
 - [ ] **CI service with self-hosted runners.** Images carry liburing, liburcu, GCC 15 and Clang, and
   the FetchContent dependency mirrors. NVMe-backed runners are needed for realistic tests.
+  (2026-11-03: the author chose GitHub Actions; `.github/workflows/ci.yml`, runner setup in
+  `ci/README.md`. No runner is registered yet.)
 - [ ] **Build matrix:**
   - [ ] GCC and Clang
   - [ ] Release, Debug, ASan/UBSan and TSan builds (`tests/tsan.supp`)
@@ -177,11 +179,13 @@ common way database products slip: correctness and performance cannot be demonst
 
 1. [ ] Encode the section 0 rules in a CI script and stand up the pre-merge tier on self-hosted
    runners. (2026-11-03: `ci/run_suite.py` encodes them and runs either tier on any CI
-   service; standing up a service and runners is open.)
+   service. GitHub Actions workflow `.github/workflows/ci.yml` runs it on self-hosted
+   runners labelled `axiom-ci`; registering a runner is open.)
 2. [x] Make the whole unit suite green and gating, and fix or isolate `rolling_sizing`.
    (2026-11-03: 289/289 in release and ASan/UBSan; `rolling_sizing` runs with
    `RUN_SERIAL`, its checks unchanged.)
-3. [ ] Add the post-merge sanitizer tier.
+3. [ ] Add the post-merge sanitizer tier. (2026-11-03: the workflow's `post-merge` job runs it
+   on every push to main; live once a runner is registered.)
 4. [ ] Turn the existing `bench/checkpoints` launch and qualification scripts into a lab scheduler
    with a results database, starting with the current machine, then add identical machines.
 5. [ ] Add nightly fuzzing and, once the engine plan's model and crash tests exist, nightly model,

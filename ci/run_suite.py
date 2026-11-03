@@ -12,13 +12,17 @@ Encodes the rules of docs/devops_checklist.md section 0:
 
 Tiers (docs/production/ACTIVE.md, 2026-11-03, 32-core host, 8 tests at a time):
   pre-merge   --mode release    build ~2 min, 289 tests ~175 s
-  post-merge  --mode sanitizer  Debug + ASan/UBSan, build ~2 min, 289 tests ~540 s
+  post-merge  --mode sanitizer  Debug + ASan/UBSan, build ~2 min, 289 tests ~640 s (rolling_sizing alone at the end)
 
 Tests leak scratch directories named /tmp/axiom-* (/tmp here is a quota-limited tmpfs). After a passing
 run the ones this run created are removed; a failing run keeps them as evidence and lists them.
 
+Every tier builds with -DAXIOM_BUILD_RELATIONAL_COMPARISON=ON, as every whole-suite gate run has, so the
+machine needs libpq. Machine-specific configure arguments (libpq paths, FetchContent source mirrors) come
+from --cmake-args-file, one argument per line, '#' starting a comment line.
+
 usage: run_suite.py --out DIR [--mode release|sanitizer] [--source DIR] [--jobs N] [--lock PATH]
-                    [--cmake-arg ARG ...]
+                    [--cmake-args-file PATH] [--cmake-arg ARG ...]
 Writes DIR/status.json, DIR/junit.xml and one log per step. Exit status 0 only when every test passed.
 """
 import argparse, datetime, fcntl, glob, json, os, re, shutil, subprocess, sys, time
@@ -36,6 +40,8 @@ def main():
     parser.add_argument('--jobs', type=int, default=8, help='tests run concurrently')
     parser.add_argument('--build-jobs', type=int, default=os.cpu_count() or 8)
     parser.add_argument('--lock', type=Path, help='serial benchmark lock to hold (flock -n semantics)')
+    parser.add_argument('--cmake-args-file', type=Path,
+                        help="this machine's extra configure arguments, one per line; '#' starts a comment line")
     parser.add_argument('--cmake-arg', action='append', default=[], help='extra configure argument (repeatable)')
     args = parser.parse_args()
 
@@ -73,12 +79,16 @@ def main():
         save()
         build = out / 'build'
         configure = ['cmake', '-S', str(args.source), '-B', str(build), '-DBUILD_TESTING=ON',
-                     '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON']
+                     '-DAXIOM_BUILD_RELATIONAL_COMPARISON=ON', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON']
         if sanitizer:
             configure += ['-DCMAKE_BUILD_TYPE=Debug', f'-DCMAKE_CXX_FLAGS=-DAXIOM_INSTRUMENT=0 {SANITIZER_FLAGS}',
                           '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined']
         else:
             configure += ['-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_FLAGS=-DAXIOM_INSTRUMENT=0']
+        if args.cmake_args_file:
+            state['cmake_args_file'] = str(args.cmake_args_file)
+            configure += [line.strip() for line in args.cmake_args_file.read_text().splitlines()
+                          if line.strip() and not line.strip().startswith('#')]
         configure += args.cmake_arg
         run('configure', configure)
         run('compile', ['cmake', '--build', str(build), f'-j{args.build_jobs}'])
