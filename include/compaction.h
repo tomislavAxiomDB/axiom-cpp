@@ -29,6 +29,8 @@ class VersionRetention;
 // re-witnesses these records into the output run, but (unlike disk inputs)
 // never attempts to retire a source route because no L0 route was published
 // for them.
+// FUSED-L0-DISABLED (2026-11-03): only fused L0 promotion passed memory inputs;
+// with it commented out, CompactRuns always receives none.
 struct CompactionMemtableInput {
     std::vector<Memtable*> memtables;
     uint64_t min_seq = 0;

@@ -489,9 +489,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_database_write_stalls PRIVATE axiom_core)
     add_test(NAME database_write_stalls COMMAND test_database_write_stalls)
     add_test(NAME database_write_stalls_coalesced COMMAND test_database_write_stalls --coalesced)
-    add_test(NAME database_write_stalls_fused COMMAND test_database_write_stalls --fused)
+    # FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out; its variants are not registered.
+    # add_test(NAME database_write_stalls_fused COMMAND test_database_write_stalls --fused)
     set_tests_properties(database_write_stalls database_write_stalls_coalesced
-                         database_write_stalls_fused PROPERTIES TIMEOUT 120)
+                         PROPERTIES TIMEOUT 120)
 
     add_executable(test_database_delete tests/test_database_delete.cpp)
     target_link_libraries(test_database_delete PRIVATE axiom_core)
@@ -504,10 +505,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_database_range_delete PRIVATE axiom_core)
     add_test(NAME database_range_delete COMMAND test_database_range_delete)
     add_test(NAME database_range_delete_coalesced COMMAND test_database_range_delete --coalesced)
-    add_test(NAME database_range_delete_fused COMMAND test_database_range_delete --fused)
+    # FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out; its variants are not registered.
+    # add_test(NAME database_range_delete_fused COMMAND test_database_range_delete --fused)
     add_test(NAME database_range_empty_cohorts COMMAND test_database_range_delete --marker-only)
     set_tests_properties(database_range_delete database_range_delete_coalesced
-                         database_range_delete_fused database_range_empty_cohorts PROPERTIES TIMEOUT 180)
+                         database_range_empty_cohorts PROPERTIES TIMEOUT 180)
 
     add_executable(test_database_batch tests/test_database_batch.cpp)
     add_executable(test_owned_batch_publication tests/test_owned_batch_publication.cpp)
@@ -519,8 +521,9 @@ if(BUILD_TESTING)
     add_test(NAME database_batch_keyshard COMMAND test_database_batch --parallel-keyshard)
     set_tests_properties(database_batch_keyshard PROPERTIES TIMEOUT 120)
     add_test(NAME database_batch_coalesced COMMAND test_database_batch --coalesced)
-    add_test(NAME database_batch_fused COMMAND test_database_batch --fused)
-    set_tests_properties(database_batch database_batch_coalesced database_batch_fused
+    # FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out; its variants are not registered.
+    # add_test(NAME database_batch_fused COMMAND test_database_batch --fused)
+    set_tests_properties(database_batch database_batch_coalesced
                          PROPERTIES TIMEOUT 180)
     add_executable(test_batch_flush tests/test_batch_flush.cpp)
     target_link_libraries(test_batch_flush PRIVATE axiom_core)
@@ -537,9 +540,10 @@ if(BUILD_TESTING)
     add_test(NAME database_resolved_read_independence COMMAND test_database_get_sequence --resolve-no-scheduling-locks)
     set_tests_properties(database_resolved_read_independence PROPERTIES TIMEOUT 120)
     add_test(NAME database_get_sequence_coalesced COMMAND test_database_get_sequence --coalesced)
-    add_test(NAME database_get_sequence_fused COMMAND test_database_get_sequence --fused)
+    # FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out; its variants are not registered.
+    # add_test(NAME database_get_sequence_fused COMMAND test_database_get_sequence --fused)
     set_tests_properties(database_get_sequence database_get_sequence_coalesced
-                         database_get_sequence_fused PROPERTIES TIMEOUT 180)
+                         PROPERTIES TIMEOUT 180)
 
     add_executable(test_storage_pool tests/test_storage_pool.cpp)
     target_link_libraries(test_storage_pool PRIVATE axiom_core)
@@ -1118,12 +1122,13 @@ if(BUILD_TESTING)
     set_tests_properties(wal_pipeline_handoff PROPERTIES TIMEOUT 300)
     set_tests_properties(wal_async_sync PROPERTIES TIMEOUT 30)
 
-    add_executable(test_fused_l0_promotion
-        tests/test_fused_l0_promotion.cpp
-    )
-    target_link_libraries(test_fused_l0_promotion PRIVATE axiom_core)
-    add_test(NAME fused_l0_promotion COMMAND test_fused_l0_promotion)
-    set_tests_properties(fused_l0_promotion PROPERTIES TIMEOUT 60)
+    # FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out; its variants are not registered.
+    # add_executable(test_fused_l0_promotion
+    #     tests/test_fused_l0_promotion.cpp
+    # )
+    # target_link_libraries(test_fused_l0_promotion PRIVATE axiom_core)
+    # add_test(NAME fused_l0_promotion COMMAND test_fused_l0_promotion)
+    # set_tests_properties(fused_l0_promotion PROPERTIES TIMEOUT 60)
 
     add_executable(test_coalesced_l0_flush
         tests/test_coalesced_l0_flush.cpp
@@ -1234,15 +1239,16 @@ if(BUILD_TESTING)
     add_test(NAME shared_pipeline_cache COMMAND test_shared_pipeline_cache)
     add_test(NAME shared_pipeline_cache_wal COMMAND test_shared_pipeline_cache --wal)
     add_test(NAME shared_pipeline_cache_coflush COMMAND test_shared_pipeline_cache --coflush)
-    add_test(NAME shared_pipeline_cache_fused COMMAND test_shared_pipeline_cache --fused --wal)
+    # FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out; its variants are not registered.
+    # add_test(NAME shared_pipeline_cache_fused COMMAND test_shared_pipeline_cache --fused --wal)
     add_test(NAME shared_pipeline_cache_idle_crash COMMAND test_shared_pipeline_cache --crash-idle)
     add_test(NAME shared_pipeline_cache_idle_crash_wal COMMAND test_shared_pipeline_cache --crash-idle --wal)
     add_test(NAME shared_pipeline_cache_retain COMMAND test_shared_pipeline_cache --retain-tail)
     add_test(NAME shared_pipeline_cache_retain_wal COMMAND test_shared_pipeline_cache --retain-tail --wal)
     add_test(NAME shared_pipeline_cache_retain_coflush COMMAND test_shared_pipeline_cache --retain-tail --coflush)
-    add_test(NAME shared_pipeline_cache_retain_fused COMMAND test_shared_pipeline_cache --retain-tail --fused --wal)
+    # add_test(NAME shared_pipeline_cache_retain_fused COMMAND test_shared_pipeline_cache --retain-tail --fused --wal)
     set_tests_properties(shared_pipeline_cache shared_pipeline_cache_wal
-        shared_pipeline_cache_coflush shared_pipeline_cache_fused
+        shared_pipeline_cache_coflush
         shared_pipeline_cache_idle_crash shared_pipeline_cache_idle_crash_wal PROPERTIES TIMEOUT 120)
 
     add_executable(test_fd_cache_epoch

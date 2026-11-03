@@ -816,10 +816,12 @@ int main() {
         CheckRegisteredCrashRecovery(directory / "pre-marker-crash", true);
         CheckRequiredProgress(directory / "required-young", false, false);
         CheckRequiredProgress(directory / "required-bottom", true, false);
+        // FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out
+        // and opening with it is rejected, so its two cases are not run.
         // The fused variant also regresses a tiny promotion whose inline
         // admission formerly omitted each route worker's fixed sort workspace.
-        CheckRequiredProgress(directory / "fused-required-young", false, true);
-        CheckRequiredProgress(directory / "fused-required-bottom", true, true);
+        // CheckRequiredProgress(directory / "fused-required-young", false, true);
+        // CheckRequiredProgress(directory / "fused-required-bottom", true, true);
         CheckOptionalBottomProgress(directory / "scan-optional-bottom");
     } catch (const std::exception& error) {
         std::cerr << "preterminal fold: " << error.what() << '\n';

@@ -460,6 +460,11 @@ Database::Database(const DatabaseConfig& config)
     }
     if (config_.rolling_bottom && !config_.size_tiered)
         throw std::invalid_argument("rolling_bottom requires size_tiered=true");
+    // FUSED-L0-DISABLED (2026-11-03): the fused L0 promotion experiment is commented out.
+    // No production profile enabled it; the flag stays in the config only so
+    // configuration lines and recorded profiles are unchanged.
+    if (config_.fused_l0_promotion)
+        throw std::invalid_argument("fused_l0_promotion is disabled (FUSED-L0-DISABLED)");
     if (const char* enabled = std::getenv("AXIOM_PRETERMINAL_FOLD");
         config_.rolling_bottom && enabled && std::strcmp(enabled, "1") == 0) {
         const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
@@ -1388,6 +1393,8 @@ size_t Database::TierBacklogLocked(uint32_t tier) const {
 }
 
 bool Database::FusedL0GenerationReady() const {
+    // FUSED-L0-DISABLED (2026-11-03): never ready; fused_sets stays empty.
+#if 0  // FUSED-L0-DISABLED
     if (!config_.size_tiered || !config_.fused_l0_promotion ||
         batch_write_active_.load(std::memory_order_acquire) ||
         force_flush_active_.load(std::memory_order_acquire) ||
@@ -1425,6 +1432,8 @@ bool Database::FusedL0GenerationReady() const {
     return !present.empty() &&
            std::all_of(present.begin(), present.end(),
                        [](uint8_t value) { return value != 0; });
+#endif  // FUSED-L0-DISABLED
+    return false;
 }
 
 bool Database::L0GenerationReadyOnDisk() const {
@@ -6931,6 +6940,9 @@ void Database::FlushWorkerThread() {
             std::lock_guard<std::mutex> lock(flush_queue_mutex_);
             if (!flush_queue_.empty()) {
                 bool hold_for_fused_l0 = false;
+                // FUSED-L0-DISABLED (2026-11-03): sealed sets are never held back for a fused
+                // merge, so the branch below that holds them is unreachable.
+#if 0  // FUSED-L0-DISABLED
                 if (config_.size_tiered && config_.fused_l0_promotion &&
                     !force_flush_active_.load(std::memory_order_acquire) &&
                     !batch_write_active_.load(std::memory_order_acquire) &&
@@ -6957,6 +6969,7 @@ void Database::FlushWorkerThread() {
                             front_set->L0GenerationSeq() == generation;
                     }
                 }
+#endif  // FUSED-L0-DISABLED
                 if (hold_for_fused_l0) {
                     // The immutable bound is the batching bound: writers can
                     // fill only the exact missing generation tail. Once it is
@@ -7098,7 +7111,7 @@ void Database::FlushWorkerThread() {
                 if (old < batch_size) std::abort();
                 flush_complete_cv_.notify_all();
             }
-        } else if (held_for_fused_l0) {
+        } else if (held_for_fused_l0) {  // FUSED-L0-DISABLED: unreachable
             // Queue-nonempty is intentionally not a wake predicate here: it
             // is the state being held. Compaction or another rotation will
             // change the generation state within this short bounded wait.
@@ -7490,6 +7503,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         // Claim the K oldest complete runs of this tier not already being merged.
         std::vector<std::string> input_ids;
         std::vector<uint32_t> claimed;
+        // FUSED-L0-DISABLED (2026-11-03): always empty. Every branch below that tests,
+        // requeues, merges (memory_inputs) or retires fused_sets is unreachable.
         std::vector<std::pair<MemtableSet*, std::string>> fused_sets;
         uint64_t fused_memory_entries = 0;
         size_t logical_claimed = 0;
@@ -7923,6 +7938,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 logical_claimed = static_cast<size_t>(std::count(
                     present.begin(), present.end(), uint8_t{1}));
                 source_routing_level = L0RoutingLevel(generation);
+                // FUSED-L0-DISABLED (2026-11-03): queued sets are never claimed into a merge.
+#if 0  // FUSED-L0-DISABLED
                 if (logical_claimed < c.k && c.fused_ready) {
                     std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
                     std::vector<size_t> selected;
@@ -7963,6 +7980,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                             fused_sets.size(), std::memory_order_relaxed);
                     }
                 }
+#endif  // FUSED-L0-DISABLED
             } else {
                 for (const auto& r : runs) {
                     if (compacting_ids_.count(r.id)) continue;

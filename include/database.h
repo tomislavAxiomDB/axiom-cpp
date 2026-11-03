@@ -241,6 +241,10 @@ struct DatabaseConfig {
     // the inverse portion while retaining that stop.
     uint32_t l0_full_speed_generations = 2;
 
+    // FUSED-L0-DISABLED (2026-11-03): the experiment below is commented out in
+    // src/database.cpp and opening with true is rejected. No production
+    // profile enabled it; the field stays so configuration lines and recorded
+    // profiles (fused_l0_promotion=0) are unchanged.
     // When an oldest L0 generation can be completed by bounded immutable
     // MemtableSets, merge its existing disk runs and those sealed sets
     // directly into tier 1. This is the original memory-to-tier1 fusion
