@@ -16,7 +16,7 @@ InnoDB and MyRocks runs. Packets, logs and the comparison JSON are under
 
 | Engine (build method) | Idle build, 576.6M rows | Online build | Clients during online build vs baseline | Clients after build vs baseline | Full window commits/s vs baseline | p99 ms vs baseline | Arm |
 |---|---|---|---|---|---|---|---|
-| **Axiom r4** (r3 + grace-period schema gate + batched conflict validation, `b496216`) | **132 s** (4,379.8k rows/s) | **326.4 s** (753.0M rows scanned) | 20,625 vs 56,630 (−63.6%) | 50,349 vs 54,204 (−7.1%) | **44,965.0** vs 54,645.9 (−17.7%) | 10.75 vs 8.00 | online + updated checks PASS; reopen recount pending at commit |
+| **Axiom r4** (r3 + grace-period schema gate + batched conflict validation, `b496216`) | **132 s** (4,379.8k rows/s) | **326.4 s** (753.0M rows scanned) | 20,625 vs 56,630 (−63.6%) | 50,349 vs 54,204 (−7.1%) | **44,965.0** vs 54,645.9 (−17.7%) | 10.75 vs 8.00 | PASS |
 | Axiom r3 (build-cost fixes, `d757c9e`) | 136 s (4,235.2k rows/s) | 328.2 s (751.7M rows scanned) | 21,295 vs 56,632 (−62.4%) | 49,572 vs 54,201 (−8.5%) | 44,418.4 vs 54,645.9 (−18.7%) | 10.75 vs 8.00 | PASS |
 | Axiom r2 (parallel backfill, 32 builders, `e62a355`) | 220 s (2,615.5k rows/s) | 512.5 s (764.1M rows scanned) | 24,985 vs 55,288 (−54.8%) | 49,410 vs 54,388 (−9.2%) | 42,459.7 vs 54,645.9 (−22.3%) | 11.27 vs 8.00 | PASS |
 | Axiom r1 (one batched builder, `883ba8f`) | 2,235 s (258.0k rows/s) | 5,625.8 s (1,800 s under load, rest alone) | 47,976 vs 54,644 (−12.2%) | — | 47,977.7 vs 54,645.9 (−12.2%) | 8.91 vs 8.00 | stopped after online check |

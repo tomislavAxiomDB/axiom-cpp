@@ -1,4 +1,108 @@
 {
+  "axiom-r4 (grace-period schema gate + batched validation, b496216)": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-axiom-r4",
+    "baseline": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1",
+    "load_seconds": 472.843227864,
+    "idle_build_seconds": 131.649014369,
+    "idle_build_rows_s": 4379827.7014353,
+    "index_build_method": "BeginIndex+ResumeIndex: parallel range batches up to the WAL envelope, durable at READY; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 576600000,
+        "table_rows": 576600000,
+        "sampled_entries": 5612240,
+        "probe_seconds": 29.892130676,
+        "count_seconds": 139.235376059
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 1102558600,
+        "table_rows": 1102558600,
+        "sampled_entries": 11197193,
+        "probe_seconds": 10.29566506,
+        "count_seconds": 250.786595577
+      },
+      "index-reopened": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 1102558600,
+        "table_rows": 1102558600,
+        "sampled_entries": 11197193,
+        "probe_seconds": 11.104512785,
+        "count_seconds": 247.634645069
+      }
+    },
+    "measurement_commits_s": 44965.03965363192,
+    "baseline_commits_s": 54645.8827457644,
+    "measurement_vs_baseline": -0.17715594671920354,
+    "p99_ms": 10.747903,
+    "baseline_p99_ms": 7.995391,
+    "online_build_seconds": 326.380749869,
+    "online_progress_rows": 753029330,
+    "online_finished_within_measurement": true,
+    "during_build_commits_s": 20624.63872467563,
+    "during_build_baseline": 56630.116680867126,
+    "during_build_vs_baseline": -0.6358008788697445,
+    "after_build_commits_s": 50349.005320620716,
+    "after_build_baseline": 54204.32620820753,
+    "after_build_vs_baseline": -0.07112570448303157,
+    "run_state": "PASS"
+  },
+  "axiom-r3 (cost fixes, d757c9e)": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-axiom-r3",
+    "baseline": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1",
+    "load_seconds": 474.864056566,
+    "idle_build_seconds": 136.143682605,
+    "idle_build_rows_s": 4235231.403817072,
+    "index_build_method": "BeginIndex+ResumeIndex: parallel range batches up to the WAL envelope, durable at READY; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 576600000,
+        "table_rows": 576600000,
+        "sampled_entries": 5612240,
+        "probe_seconds": 17.324732245,
+        "count_seconds": 149.572362872
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 1096517140,
+        "table_rows": 1096517140,
+        "sampled_entries": 11131990,
+        "probe_seconds": 9.938138672,
+        "count_seconds": 244.828342083
+      },
+      "index-reopened": {
+        "status": "PASS",
+        "full_count": true,
+        "index_entries": 1096517140,
+        "table_rows": 1096517140,
+        "sampled_entries": 11131990,
+        "probe_seconds": 9.323035747,
+        "count_seconds": 237.296304417
+      }
+    },
+    "measurement_commits_s": 44418.44312120677,
+    "baseline_commits_s": 54645.8827457644,
+    "measurement_vs_baseline": -0.18715846667058111,
+    "p99_ms": 10.747903,
+    "baseline_p99_ms": 7.995391,
+    "online_build_seconds": 328.233275095,
+    "online_progress_rows": 751668800,
+    "online_finished_within_measurement": true,
+    "during_build_commits_s": 21294.661587149294,
+    "during_build_baseline": 56632.47490859255,
+    "during_build_vs_baseline": -0.6239849729060956,
+    "after_build_commits_s": 49571.78455003841,
+    "after_build_baseline": 54200.502569966724,
+    "after_build_vs_baseline": -0.08539990960329502,
+    "run_state": "PASS"
+  },
   "axiom-r2 (parallel, e62a355)": {
     "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-axiom-r2",
     "baseline": "/mnt/nvme1/axiom-relational-wal-catalog-overlap.20261030/representative-axiom-r1",
