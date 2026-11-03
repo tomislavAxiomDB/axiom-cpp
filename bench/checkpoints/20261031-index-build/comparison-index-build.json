@@ -143,6 +143,58 @@
     "after_build_vs_baseline": -0.05993109249700035,
     "run_state": "PASS"
   },
+  "postgresql-tuned (r2: 9 build workers, 1 GiB sort)": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-postgresql-r2",
+    "baseline": "/mnt/ebs-archive/axiom-myrocks-relational.20261028/representative-postgresql-memory6g",
+    "load_seconds": 1966.675718792,
+    "idle_build_seconds": 441.160163758,
+    "idle_build_rows_s": 1307008.3098352824,
+    "index_build_method": "CREATE INDEX CONCURRENTLY; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 5612240,
+        "probe_seconds": 538.330207444,
+        "count_seconds": 9.315e-06
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 7685146,
+        "probe_seconds": 727.698464363,
+        "count_seconds": 8.269e-06
+      },
+      "index-reopened": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 7685146,
+        "probe_seconds": 716.803790678,
+        "count_seconds": 8.224e-06
+      }
+    },
+    "measurement_commits_s": 16832.225391207427,
+    "baseline_commits_s": 20731.912150580214,
+    "measurement_vs_baseline": -0.1881006793318699,
+    "p99_ms": 44.040191,
+    "baseline_p99_ms": 34.603007,
+    "online_build_seconds": 526.76367656,
+    "online_progress_rows": 0,
+    "online_finished_within_measurement": true,
+    "during_build_commits_s": 10067.708195402707,
+    "during_build_baseline": 21152.19406846327,
+    "during_build_vs_baseline": -0.5240348040105639,
+    "after_build_commits_s": 19627.66298975156,
+    "after_build_baseline": 20557.10385881827,
+    "after_build_vs_baseline": -0.045212636733749534,
+    "run_state": "PASS"
+  },
   "innodb": {
     "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-innodb-r1",
     "baseline": "/mnt/ebs-archive/axiom-innodb-relational.20261028/representative-innodb",
@@ -167,6 +219,55 @@
     "p99_ms": 31.981567,
     "baseline_p99_ms": 36.700159,
     "run_state": "FAILED"
+  },
+  "innodb-tuned (r2: 64 MiB sort, 32 GiB online log)": {
+    "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-innodb-r2",
+    "baseline": "/mnt/ebs-archive/axiom-innodb-relational.20261028/representative-innodb",
+    "load_seconds": 933.513971042,
+    "idle_build_seconds": 1258.223293974,
+    "idle_build_rows_s": 458265.24016961566,
+    "index_build_method": "ALTER TABLE ADD INDEX, ALGORITHM=INPLACE, LOCK=NONE; writes continue",
+    "validations": {
+      "index-idle": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 5612240,
+        "probe_seconds": 2.845693042,
+        "count_seconds": 6.848e-06
+      },
+      "index-online": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 6922102,
+        "probe_seconds": 4.141161292,
+        "count_seconds": 7.904e-06
+      },
+      "index-reopened": {
+        "status": "PASS",
+        "full_count": false,
+        "index_entries": null,
+        "table_rows": null,
+        "sampled_entries": 6922102,
+        "probe_seconds": 3.696837887,
+        "count_seconds": 7.6e-06
+      }
+    },
+    "measurement_commits_s": 10159.388567652826,
+    "baseline_commits_s": 10050.687402861966,
+    "measurement_vs_baseline": 0.010815296549757214,
+    "p99_ms": 31.981567,
+    "baseline_p99_ms": 36.700159,
+    "online_build_seconds": 2493.267200667,
+    "online_progress_rows": 0,
+    "online_finished_within_measurement": false,
+    "during_build_commits_s": 10159.450993674056,
+    "during_build_baseline": 10050.834740269232,
+    "during_build_vs_baseline": 0.010806689813498416,
+    "run_state": "PASS"
   },
   "myrocks": {
     "packet": "/mnt/nvme1/axiom-index-build.20261030/representative-myrocks-r1",
