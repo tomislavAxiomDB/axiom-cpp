@@ -12,6 +12,7 @@
 
 namespace axiom {
 struct CheckpointImage;
+struct ExternalFileInfo;
 
 // Public ownership boundary. No engine headers are needed by callers.
 class DB {
@@ -65,6 +66,24 @@ public:
     Status IngestExternalFile(const std::string& directory, const IngestOptions& options = {});
     Status IngestExternalFile(const ColumnFamilyHandle& family, const std::string& directory,
                               const IngestOptions& options = {});
+    // Write the visible keys of [begin, end) in `family`, as of one snapshot,
+    // into a new SstFileWriter bundle at `directory` (which must not exist),
+    // for IngestExternalFile on another database: moving a key range as files.
+    // Only live values are written, never tombstones, so the destination
+    // range must be empty or deleted first; the source keeps its keys until
+    // the caller deletes them. Reads only: writers and compaction continue.
+    // TTL families are not supported yet.
+    // Approximate on-disk bytes of [begin, end) in `family`, for deciding
+    // when to split or move a range: the record pages between begin and end
+    // in every run, including older versions not yet merged away. Page
+    // granular: a range inside one 4 KiB page reports 0. Writes still in
+    // memtables are not counted (Flush first to include them). Uses the
+    // runs' in-memory page indexes; no I/O.
+    Status GetApproximateSize(const ColumnFamilyHandle& family, Slice begin, Slice end,
+                              uint64_t* bytes);
+    Status ExportRange(const ColumnFamilyHandle& family, Slice begin, Slice end,
+                       const std::string& directory, const ExportRangeOptions& options = {},
+                       ExternalFileInfo* info = nullptr);
     // Compact cohorts overlapping [begin, end) through the existing bottom.
     // Missing bounds cover the entire family. File/cohort boundaries can
     // expand physical work beyond the requested keys.

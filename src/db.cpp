@@ -1,4 +1,5 @@
 #include "axiom/db.h"
+#include "axiom/sst_file_writer.h"
 #include "column_family_registry.h"
 #include "database.h"
 #include "transaction_lock_manager.h"
@@ -684,6 +685,62 @@ Status DB::IngestExternalFile(const ColumnFamilyHandle& family, const std::strin
         if (status.ok()) impl_->write_epoch.fetch_add(1, std::memory_order_release);
         return status;
     } catch (const std::bad_alloc&) { return Status::Busy("external ingest allocation failed"); }
+      catch (const std::system_error& error) { return Status::FromError(error.code()); }
+}
+Status DB::GetApproximateSize(const ColumnFamilyHandle& family, Slice begin, Slice end,
+                              uint64_t* bytes) {
+    if (!bytes) return Status::InvalidArgument("null size output");
+    *bytes = 0;
+    if (!begin.valid() || !end.valid() || begin.compare(end) >= 0)
+        return Status::InvalidArgument("invalid size range");
+    std::shared_lock<std::shared_mutex> lock(impl_->families);
+    auto status = impl_->Ready();
+    if (status.ok()) status = impl_->Family(family, family.owner_);
+    if (!status.ok()) return status;
+    try {
+        std::string first, last;
+        status = EncodeKey(family.id(), begin, &first);
+        if (status.ok()) status = EncodeKey(family.id(), end, &last);
+        if (!status.ok()) return status;
+        *bytes = impl_->engine->ApproximateDiskBytes(std::vector<uint8_t>(first.begin(), first.end()),
+                                                     std::vector<uint8_t>(last.begin(), last.end()));
+        return Status::OK();
+    } catch (const std::bad_alloc&) { return Status::Busy("size estimate allocation failed"); }
+}
+Status DB::ExportRange(const ColumnFamilyHandle& family, Slice begin, Slice end,
+                       const std::string& directory, const ExportRangeOptions& options,
+                       ExternalFileInfo* info) {
+    if (!begin.valid() || !end.valid() || begin.compare(end) >= 0)
+        return Status::InvalidArgument("invalid export range");
+    try {
+        SstFileOptions file;
+        {
+            // Checks only; the iterator below takes its own family lease.
+            std::shared_lock<std::shared_mutex> lock(impl_->families);
+            auto status = impl_->Ready();
+            if (status.ok()) status = impl_->Family(family, family.owner_);
+            if (!status.ok()) return status;
+            if (impl_->Ttl(family.id()))
+                return Status::NotSupported("range export from TTL families");
+            file.column_family_id = options.destination_family_id.value_or(family.id());
+        }
+        ReadOptions read;
+        read.snapshot = options.snapshot ? options.snapshot : GetSnapshot();
+        read.iterate_lower_bound = begin; read.iterate_upper_bound = end;
+        auto iterator = NewIterator(read, family);
+        iterator->SeekToFirst();
+        bool started = false;
+        // The writer borrows each key and value until its next call, so the
+        // iterator advances only when the next record is requested.
+        return SstFileWriter::Write(file, directory, [&](SstFileWriter::Record* record, bool* done) {
+            if (started) iterator->Next();
+            started = true;
+            if (!iterator->Valid()) { *done = true; return iterator->status(); }
+            record->type = SstFileWriter::Record::Type::kPut;
+            record->key = iterator->key(); record->value = iterator->value();
+            return Status{};
+        }, info);
+    } catch (const std::bad_alloc&) { return Status::Busy("range export allocation failed"); }
       catch (const std::system_error& error) { return Status::FromError(error.code()); }
 }
 Status DB::Close() {

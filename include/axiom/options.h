@@ -76,6 +76,14 @@ struct WriteOptions {
     int64_t lock_timeout_ms = 1000;
 };
 
+// DB::ExportRange. An empty snapshot exports the range as of the call. The
+// bundle names the family it will be ingested into; unset keeps the source
+// family's id, which matches when both databases created it in the same order.
+struct ExportRangeOptions {
+    Snapshot snapshot;
+    std::optional<uint32_t> destination_family_id;
+};
+
 struct IngestOptions {
     // Applies only to point/range lock conflicts. Validation still performs I/O.
     int64_t lock_timeout_ms = 1000;

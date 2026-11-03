@@ -730,6 +730,14 @@ public:
     ScanStats GetScanStats() const;
     // Complete runs per tier, index 0 = L0 (physical runs), last = bottom.
     std::vector<size_t> RunsPerTier() const;
+    // Bytes of record pages between [begin, end) in every published run:
+    // data pages from each run's candidate page for begin up to end's
+    // candidate page, excluding unused gaps between a run's files. Includes
+    // older versions not yet merged; a range inside one page counts nothing;
+    // memtables are not counted. In-memory page indexes and chunk lists only:
+    // no I/O, no allocation proportional to the database.
+    uint64_t ApproximateDiskBytes(const std::vector<uint8_t>& begin,
+                                  const std::vector<uint8_t>& end) const;
     // Number of idle-fold merges claimed (DatabaseConfig::fold_idle_ms).
     uint64_t IdleFolds() const { return stat_idle_folds_.load(std::memory_order_relaxed); }
     uint64_t IdleL0Closes() const { return stat_l0_closes_.load(std::memory_order_relaxed); }
