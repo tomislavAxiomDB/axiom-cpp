@@ -337,7 +337,7 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
         WriteSequenceDomain::Lease lease;
         auto reservation = write_sequences_.Reserve(next_sequence_number_, lease);
         active.unlock(); batch.unlock();
-        if (empty) { WaitForReaderSlots(empty); empty->WaitForReaders(); delete empty; }
+        if (empty) { WaitForMemtableSetUsers(empty); delete empty; }
         flush_backlog_cv_.notify_all(); compaction_cv_.notify_all();
         if (reservation.first() > kMaxRecordSequence) return Status::InvalidArgument("record sequence space exhausted");
         std::error_code error; std::string id;

@@ -1531,6 +1531,17 @@ private:
     void WaitForWriterSlots(MemtableSet* target) const {
         writer_hazards_.WaitFor(target);
     }
+    // Before freeing a set that was ever active: no reader or writer slot may
+    // name it and no reader may hold it. A seal waits for writer slots before it
+    // swaps the active pointer, so a writer can announce the sealed set after
+    // that wait, pass its active-pointer check, and still read IsLocked() from
+    // it; freeing must wait for that slot too (TSan, wal_pipeline_handoff,
+    // 2026-11-04: flush deleted a set a writer had just read).
+    void WaitForMemtableSetUsers(MemtableSet* set) const {
+        WaitForReaderSlots(set);
+        WaitForWriterSlots(set);
+        set->WaitForReaders();
+    }
 
     // SHARED_MUTEX, not mutex: the Put fast path only READS this pointer and calls
     // SelectMemtable() (atomics only), so writers hold it SHARED and never queue on

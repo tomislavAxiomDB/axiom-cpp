@@ -223,15 +223,13 @@ bool Database::ReclaimRetiredBatchEmpty(bool wait) {
     if (!retired_batch_empty_pending_.load(std::memory_order_acquire)) return true;
     if (!retired_batch_empty_) return false; // Another owner is draining outside this lock.
     if (!wait && (!reader_hazards_.TryWaitFor(retired_batch_empty_.get()) ||
+                  !writer_hazards_.TryWaitFor(retired_batch_empty_.get()) ||
                   retired_batch_empty_->HasReaders())) return false;
     auto retired = std::move(retired_batch_empty_);
     // Never hold the reporting lock while waiting for readers: a memory sampler
     // can own flush_queue_mutex_, which a reader may still need to finish Scan.
     state_lock.unlock();
-    if (wait) {
-        WaitForReaderSlots(retired.get());
-        retired->WaitForReaders();
-    }
+    if (wait) WaitForMemtableSetUsers(retired.get());
     state_lock.lock();
     batch_empty_predecessor_ = nullptr;
     retired.reset();
@@ -282,10 +280,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
             ~Owners() {
                 // The empty predecessor is no longer discoverable. Existing
                 // short readers may still hold it; never delete their owner.
-                if (empty && !no_wait) {
-                    db.WaitForReaderSlots(empty.get());
-                    empty->WaitForReaders();
-                }
+                if (empty && !no_wait) db.WaitForMemtableSetUsers(empty.get());
                 {
                     std::lock_guard<std::mutex> lock(db.batch_state_mutex_);
                     db.preparing_batch_set_ = nullptr;

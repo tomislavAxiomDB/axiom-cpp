@@ -144,8 +144,7 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
         active_lock.unlock();
         // Unrelated returning writers and disk reads can progress while an
         // already-registered scan finishes. Its reservation stays charged.
-        WaitForReaderSlots(set);
-        set->WaitForReaders();
+        WaitForMemtableSetUsers(set);
         delete set;
         std::cerr << "[pipeline-cache] idle-empty-write-set released\n";
     }

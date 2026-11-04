@@ -6454,8 +6454,7 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
         }
     }
     if (retired_empty) {
-        WaitForReaderSlots(retired_empty);
-        retired_empty->WaitForReaders();
+        WaitForMemtableSetUsers(retired_empty);
         delete retired_empty;
     }
     
@@ -6480,8 +6479,7 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
             if (front.first) {
                 auto readable = PrepareReadableMemoryLocked(nullptr, &front.first, 1);
                 readable.Commit();
-                WaitForReaderSlots(front.first);   // slot holders are about to AddReader
-                front.first->WaitForReaders();
+                WaitForMemtableSetUsers(front.first);   // slot holders are about to AddReader
                 delete front.first;
                 const size_t old = immutable_memtable_sets_.fetch_sub(
                     1, std::memory_order_acq_rel);
@@ -9819,8 +9817,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 // this point may readers lose the in-memory fallback and WALs
                 // become unnecessary for recovery.
                 for (const auto& item : fused_sets) {
-                    WaitForReaderSlots(item.first);
-                    item.first->WaitForReaders();
+                    WaitForMemtableSetUsers(item.first);
                     delete item.first;
                     const size_t old_immutable =
                         immutable_memtable_sets_.fetch_sub(
@@ -10998,8 +10995,7 @@ void Database::FlushMemtableSets(
         // No new reader can discover these sets after the erase. Existing
         // probes are drained outside the queue lock below.
         for (MemtableSet* set : sets) {
-            WaitForReaderSlots(set);
-            set->WaitForReaders();
+            WaitForMemtableSetUsers(set);
             delete set;
         }
     };

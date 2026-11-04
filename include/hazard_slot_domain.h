@@ -7,6 +7,10 @@
 #include <mutex>
 #include <vector>
 
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 namespace axiom {
 
 // Dynamically registered, cache-line-isolated hazard slots. A Lease registers
@@ -20,6 +24,26 @@ namespace axiom {
 // pointer, then calls WaitFor(). Therefore a registrant absent from the snapshot
 // cannot subsequently validate target, while every thread that could have
 // validated target was already registered and is present in the snapshot.
+//
+// The announcement is a release store and the validation acquire loads, with no
+// fence between them (the Put hot path), so the CPU may still hold the
+// announcement in its store buffer when it validates. WaitFor/TryWaitFor
+// therefore issue HazardRetirementBarrier() after the caller's retirement store
+// and before scanning: an announcer whose validation ran before that barrier
+// reached its CPU had its earlier announcement drained, so the scan sees it; one
+// whose validation ran after it sees the retirement.
+
+// Every running thread of this process executes a full memory barrier before
+// this returns (Linux membarrier, PRIVATE_EXPEDITED; GLOBAL if refused).
+inline void HazardRetirementBarrier() {
+    static const long command = [] {
+        if (::syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0) == 0)
+            return static_cast<long>(MEMBARRIER_CMD_PRIVATE_EXPEDITED);
+        return static_cast<long>(MEMBARRIER_CMD_GLOBAL);
+    }();
+    ::syscall(__NR_membarrier, command, 0, 0);
+}
+
 template <typename T>
 class HazardSlotDomain {
 public:
@@ -113,6 +137,7 @@ public:
 
     void WaitFor(T* target) const {
         if (!target) return;
+        HazardRetirementBarrier();
         const std::vector<Slot*> snapshot = state_->Snapshot();
         for (Slot* slot : snapshot) {
             while (slot->value.load(std::memory_order_acquire) == target) {
@@ -129,6 +154,7 @@ public:
     // with WaitFor. Refuse registry contention or any outstanding holder.
     bool TryWaitFor(T* target) const {
         if (!target) return true;
+        HazardRetirementBarrier();
         std::unique_lock<std::mutex> lock(state_->mutex, std::try_to_lock);
         if (!lock.owns_lock()) return false;
         for (const auto& slot : state_->slots)
