@@ -10,7 +10,7 @@ too, since the service only checks out the commit, runs the command and archives
 | Pre-merge | every push to any branch | `ci/run_suite.py --mode release --out OUT` | build ~2 min + 289 tests ~3 min |
 | Post-merge | every push to main | `ci/run_suite.py --mode sanitizer --out OUT` | build ~2 min + 289 tests ~11 min |
 | Post-merge | every push to main | `ci/run_suite.py --mode portable --out OUT` (release built for x86-64-v2, not `-march=native`) | build ~2 min + 289 tests ~3 min |
-| Not a gate yet | by hand | `ci/run_suite.py --mode tsan --out OUT` (ThreadSanitizer, `tests/tsan.supp`) | build ~2 min + 289 tests ~20 min; 288/289 on 2026-11-04 (0 reports), see `docs/production/ACTIVE.md` |
+| Not a gate yet | by hand | `ci/run_suite.py --mode tsan --out OUT` (ThreadSanitizer, `tests/tsan.supp`) | build ~2 min + 289 tests ~20 min; 289/289 on 2026-11-04 (`8acfc23`, 0 reports), see `docs/production/ACTIVE.md` |
 
 Rules it enforces (`docs/devops_checklist.md` section 0):
 

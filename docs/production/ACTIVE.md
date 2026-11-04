@@ -67,7 +67,8 @@ constructor, debug output and layout.
 
 Result on the fixed tree (`/mnt/nvme1/ci/final-gates-20261104`): release 289/289,
 ASan/UBSan 289/289, TSan 288/289 with 0 reports; the one failure (`caller_slack`,
-preempted under parallel TSan load) passed alone and now runs alone in that tier.
+preempted under parallel TSan load) passed alone and now runs alone in that tier. Confirmed on
+the committed `8acfc23` (`/mnt/nvme1/ci/tsan-8acfc23`): TSan 289/289, 0 reports, 1,186 s.
 
 Still open, needs the author: the documented ~1e-12 pin-check store-buffer window
 (`is_handle_pinned`). A provable closure without a per-check fence is proposed (pin stores
