@@ -39,9 +39,40 @@ tests pass. The 45: 15 timeouts (same count as before) and 30 with reports, all 
 statistics kind (7). `uring_eintr` failed for the first time with 2 `lib/rinne` reports;
 `caller_slack` passed this time.
 
-Still asked of the author (these do happen in normal operation): sanitizer-only ordering
-annotations (as the TRLMap RCU wrapper has) or suppressions for `lib/rinne`; chunk locks
-in `GetMemoryBreakdown`; TSan-tier timeouts and `caller_slack` in that tier.
+Fixed 2026-11-04 (author: fix all of it; performance must not be affected). Release
+machine code was compared function by function with `8127582` (objdump of every
+`axiom_core`/`rinne_rt` object, `/mnt/nvme1/ci/objdiff-20261104`): 44 of 46 objects are
+identical, including all of TRLMap, all of `lib/rinne` and every read/write-path function;
+the rest differ only in `CompactRuns` (once per merge), the size estimate, the
+constructor, debug output and layout.
+
+- `lib/rinne`: the unpin is a release store (same `mov`); `HandleTable::insert` uses
+  relaxed atomic stores and every spin step also yields, both in TSan builds only. The
+  yield fixed a TSan-only livelock: 31 threads spinning on an installing slab kept its
+  publishing store out of TSan's per-address lock (`rinne_donor_convoy` >7 min, now ~1 s).
+- TRLMap statistics: chunk count/handle stores and the unlocked walk's loads are relaxed
+  atomics in TSan builds only (as atomics in release the adjacent stores stopped merging).
+- Compaction log lines (`[tiering] merge ... phases`, `route-transfer*`) no longer set
+  `std::fixed`/`setprecision` on the shared `std::cerr`; each is formatted in its own
+  stream and prints as before. Two merges finishing together raced on cerr.
+- Size estimates (`ApproximateDiskBytes`, `src/database_size.cpp`) count an in-flight merge
+  once, as reads do: a pending output only inside its `published_key_ranges`, its inputs
+  only in the gaps. Mid-merge estimates read 3,231,744 B and 528,384 B where the settled
+  layout gives 2,154,496 B; `range_export` failed in 5/8, then 10/24 concurrent TSan copies,
+  now 0/24.
+- TSan tier: `detect_deadlocks=0` for `transaction_lock_manager` and the four
+  `relational_layer` tests (one lock-manager request holds more than TSan's 128-lock
+  tracker limit; TSan failed an internal CHECK and deadlocked itself); explicit timeouts
+  ×6 (largest measured 2.95×); `caller_slack` runs alone.
+
+Result on the fixed tree (`/mnt/nvme1/ci/final-gates-20261104`): release 289/289,
+ASan/UBSan 289/289, TSan 288/289 with 0 reports; the one failure (`caller_slack`,
+preempted under parallel TSan load) passed alone and now runs alone in that tier.
+
+Still open, needs the author: the documented ~1e-12 pin-check store-buffer window
+(`is_handle_pinned`). A provable closure without a per-check fence is proposed (pin stores
+before reading donor territory; relocators wait for the existing base-advance membarrier);
+it changes release code and needs a benchmark.
 
 # Cluster primitives, faster restart/ingest/export, WAL fix, CI runner — 2026-11-03
 

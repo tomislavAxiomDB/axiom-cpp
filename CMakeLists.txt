@@ -1422,6 +1422,38 @@ if(BUILD_TESTING)
         set_tests_properties(database_io_close_compaction_active_routes
             database_close_compaction_active_routes PROPERTIES TIMEOUT 1200)
     endif()
+    if(CMAKE_CXX_FLAGS MATCHES "fsanitize=thread")
+        # ThreadSanitizer tier only. One transaction-lock-manager request locks
+        # every hash chain it touches, in sorted order; a request covering more
+        # than 128 chains holds more than 128 mutexes at once (the lock manager
+        # test, and relational commits through Transaction::Commit). TSan's
+        # lock-order tracker has a fixed 128-lock limit: past it TSan fails an
+        # internal CHECK (sanitizer_deadlock_detector.h:67, DeadlockDetectorTLS::
+        # addLock) and then deadlocks on its own locks. Race detection stays on.
+        set_tests_properties(transaction_lock_manager
+            relational_layer relational_layer_wal_off
+            relational_layer_streaming relational_layer_wal_off_streaming PROPERTIES
+            ENVIRONMENT_MODIFICATION "TSAN_OPTIONS=string_append: detect_deadlocks=0")
+        # caller_slack spins 50 ms of wall time and requires 40-70 ms of its own
+        # thread CPU; beside seven TSan tests it can be preempted below 40 ms
+        # (failed in the 2026-11-04 tier, passed alone in 0.13 s). Run it alone.
+        set_tests_properties(caller_slack PROPERTIES RUN_SERIAL TRUE)
+        # Every explicit test timeout is scaled for TSan's slowdown; tests
+        # keep their internal deadlines and assertions. 2026-11-04, two whole
+        # TSan runs at -j8: the slowest passing test used 2.95x its timeout
+        # (database_io_close_compaction_active_routes, 707 s of 240 s); 6 is
+        # twice that, rounded up.
+        set(AXIOM_TSAN_TIMEOUT_SCALE "6" CACHE STRING
+            "Multiplier for test TIMEOUT properties in ThreadSanitizer builds")
+        get_property(_axiom_tests DIRECTORY PROPERTY TESTS)
+        foreach(_axiom_test IN LISTS _axiom_tests)
+            get_test_property(${_axiom_test} TIMEOUT _axiom_timeout)
+            if(_axiom_timeout)
+                math(EXPR _axiom_timeout "${_axiom_timeout} * ${AXIOM_TSAN_TIMEOUT_SCALE}")
+                set_tests_properties(${_axiom_test} PROPERTIES TIMEOUT ${_axiom_timeout})
+            endif()
+        endforeach()
+    endif()
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
