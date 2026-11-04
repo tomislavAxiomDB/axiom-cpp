@@ -11015,11 +11015,28 @@ void Database::FlushMemtableSets(
         flush_workspace_bytes += item.first->FlushWorkspaceBytes();
     }
 
-    if (memtables.empty()) {
+    // A set without records owns no run; FlushMemtableSet deleted such a set
+    // before the batch form (08d2ee5), and the batch keeps that per set. A
+    // forced seal can queue one: ForceFlush seals an empty active set when the
+    // WAL writer still buffers records the ring drained after the previous
+    // rotation (2026-11-04, Shutdown aborted here in 15 of 40 TSan
+    // coalesced_l0_flush runs on cfcb190).
+    std::optional<std::pair<uint64_t, uint64_t>> op_range;
+    for (const auto& item : flush_batch) {
+        const auto range = item.first->GetSequenceRange();
+        if (!range) continue;
+        if (!op_range) {
+            op_range = range;
+        } else {
+            op_range->first = std::min(op_range->first, range->first);
+            op_range->second = std::max(op_range->second, range->second);
+        }
+    }
+    if (memtables.empty() || !op_range) {
         destroy_batch();
         return;
     }
-    
+
     // Allocate bucket ID and seq from allocator (creates marker; seq used for recency).
     // Tier 0's ID pool is bounded; under sustained write pressure it can be transiently
     // exhausted until the compaction worker merges runs and frees IDs. Backpressure here
@@ -11038,19 +11055,7 @@ void Database::FlushMemtableSets(
         std::abort();
     }
     std::string bucket_id;
-    uint64_t seq = 0;
-    std::optional<std::pair<uint64_t, uint64_t>> op_range;
-    for (const auto& item : flush_batch) {
-        const auto range = item.first->GetSequenceRange();
-        if (!range) std::abort();
-        if (!op_range) {
-            op_range = range;
-        } else {
-            op_range->first = std::min(op_range->first, range->first);
-            op_range->second = std::max(op_range->second, range->second);
-        }
-    }
-    seq = op_range->second;
+    uint64_t seq = op_range->second;
     {
         // WAIT, NEVER DROP. This previously gave up after 120s and discarded the
         // whole memtable set -- silent data loss, reproduced twice under
