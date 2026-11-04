@@ -1460,47 +1460,6 @@ bool Database::L0GenerationReadyOnDisk() const {
                        [](uint8_t value) { return value != 0; });
 }
 
-uint64_t Database::ApproximateDiskBytes(const std::vector<uint8_t>& begin,
-                                        const std::vector<uint8_t>& end) const {
-    // Published metadata is immutable and reference counted: copy the run
-    // list under the lock, search the page indexes outside it.
-    std::vector<std::shared_ptr<const BucketMetadata>> runs;
-    {
-        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-        runs.reserve(bucket_metadata_.size());
-        for (const auto& [id, md] : bucket_metadata_) runs.push_back(md);
-    }
-    uint64_t pages = 0;
-    for (const auto& md : runs) {
-        if (!md) continue;
-        const size_t total = md->num_pages();
-        if (total == 0) continue;
-        // SIZE_MAX: the key orders before the run's first record.
-        const size_t first = md->find_candidate_page(begin);
-        const size_t last = md->find_candidate_page(end);
-        if (last == SIZE_MAX) continue;
-        // From begin's page up to end's page, exclusive, as RocksDB's
-        // offset-based estimate does: a range inside one page, or before a
-        // run's first key (which also maps to page 0), counts nothing, and a
-        // large range under-counts by end's page. Page numbers span a run's
-        // files with unused gaps between them, so only pages inside chunk
-        // data regions (record starts and their continuations) are counted.
-        const uint64_t lo = first == SIZE_MAX ? 0 : first;
-        const uint64_t hi = std::min<uint64_t>(last, total);
-        if (hi <= lo) continue;
-        if (md->chunks.empty()) {
-            for (uint64_t page = lo; page < hi; ++page) pages += md->is_page_valid(page);
-            continue;
-        }
-        for (const ChunkEntry& chunk : md->chunks) {
-            const uint64_t data_end = std::max(chunk.end_page_index, chunk.readable_end_page_index);
-            const uint64_t a = std::max(lo, chunk.start_page_index), b = std::min(hi, data_end);
-            if (b > a) pages += b - a;
-        }
-    }
-    return pages * kRecordPageBytes;
-}
-
 std::vector<std::vector<uint8_t>> Database::RangeSplitPoints(const std::vector<uint8_t>& begin,
                                                              const std::vector<uint8_t>& end,
                                                              size_t parts) const {

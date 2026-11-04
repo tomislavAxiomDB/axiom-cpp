@@ -115,6 +115,7 @@ add_library(axiom_core STATIC
     src/rolling_tiers.cpp
     src/database_scan.cpp
     src/database_cache.cpp
+    src/database_size.cpp
     src/wal.cpp
     src/wal_frame.cpp
     src/wal_flush_coverage.cpp
