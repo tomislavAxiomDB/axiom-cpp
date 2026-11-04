@@ -107,7 +107,10 @@ def main():
         env = dict(os.environ, MALLOC_ARENA_MAX=os.environ.get('MALLOC_ARENA_MAX', '16'))
         if tsan:
             # Default exitcode 66 when any race was reported; keep running to collect every report.
-            env['TSAN_OPTIONS'] = f"suppressions={args.source / 'tests' / 'tsan.supp'} halt_on_error=0 second_deadlock_stack=1"
+            # die_after_fork=0: the engine never forks; crash tests fork a child that opens the database,
+            # and TSan otherwise kills that child when it starts the engine's threads.
+            env['TSAN_OPTIONS'] = (f"suppressions={args.source / 'tests' / 'tsan.supp'} halt_on_error=0 "
+                                   "second_deadlock_stack=1 die_after_fork=0")
             state['tsan_options'] = env['TSAN_OPTIONS']
         step = {'name': 'ctest', 'start': utc()}; state['steps'].append(step); save()
         with (out / 'ctest.log').open('w') as log:

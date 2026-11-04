@@ -8,10 +8,14 @@ First whole-suite ThreadSanitizer run (`--mode tsan`, `87e9a1d`; Debug -O1, gcc 
 `/mnt/nvme1/ci/tsan-census-87e9a1d`): 85 of 289 tests failed, 697 reports at 19 distinct
 locations. Classified, none yet shown to lose data or deadlock:
 
-- Lock-order inversions in the snapshot path (3 groups, 244 reports): `CreateSnapshot`
-  holds `batch_write_mutex_` exclusively; the range-batch writer holds it exclusively and the
-  point-batch writer shared (`LockSharedBatchPreparation`), so neither cycle can run
-  concurrently. TSan does not model the outer lock.
+- Lock-order inversions (244 reports, 21 distinct cycles). 243 pass through
+  `CreateSnapshot`'s fenced path, which holds `batch_write_mutex_` exclusively; each of
+  those cycles also needs a range-batch writer (holds it exclusively) or a point-batch
+  writer (holds it shared, `LockSharedBatchPreparation`), so the two threads can never
+  hold their first locks at once. TSan does not model the outer lock. The other report
+  (`test_trl_migration_concurrency`) joins two different mutexes of two TRLMaps built one
+  after the other at the same stack address; TSan names a `std::mutex` by address and is
+  never told it was destroyed.
 - `lib/rinne` handle table and relocation (10 groups, ~445 reports): the pin protocol is
   deliberately unfenced (documented residual at `is_handle_pinned`, ~1e-12 per check;
   `RINNE_PINCHECK_MEMBARRIER` is the provable option). TSan sees no ordering. One pattern is
@@ -22,10 +26,22 @@ locations. Classified, none yet shown to lose data or deadlock:
 - TSan effects: 15 tests timed out from the slowdown (10 also had reports); `ingest` and
   `ingest_streaming` start threads after fork (TSan refuses); `caller_slack` measures CPU.
 
-Decisions asked of the author: suppressions for the gated lock cycles; sanitizer-only
-ordering annotations (as the TRLMap RCU wrapper has) or suppressions for `lib/rinne`;
-chunk locks in `GetMemoryBreakdown`; TSan-tier timeouts, `die_after_fork=0`, and
-`caller_slack` in that tier.
+Author's rule (2026-11-04): a TSan finding that cannot happen in normal operation is not
+tested. Applied: `tests/tsan.supp` suppresses the 244 lock-order reports (patterns
+`WriteSequenceDomain::BeginSnapshotBoundary(` and `Memtable::ProtectSnapshotBoundary(`,
+both called only from the fenced snapshot path, and the test function
+`BoundedBackgroundWave`); the TSan tier runs with `die_after_fork=0` (the engine never
+forks; the crash tests' children do). Second whole-suite run with these
+(`/mnt/nvme1/ci/tsan-supp-00472ee`, same build): 45 of 289 failed (was 85), 450 reports
+(was 697), 0 lock-order reports; `ingest`, `ingest_streaming` and the snapshot/batch
+tests pass. The 45: 15 timeouts (same count as before) and 30 with reports, all of the
+`lib/rinne` handle-table/relocation kind (442 + 1 relocation copy) or the TRLMap
+statistics kind (7). `uring_eintr` failed for the first time with 2 `lib/rinne` reports;
+`caller_slack` passed this time.
+
+Still asked of the author (these do happen in normal operation): sanitizer-only ordering
+annotations (as the TRLMap RCU wrapper has) or suppressions for `lib/rinne`; chunk locks
+in `GetMemoryBreakdown`; TSan-tier timeouts and `caller_slack` in that tier.
 
 # Cluster primitives, faster restart/ingest/export, WAL fix, CI runner — 2026-11-03
 

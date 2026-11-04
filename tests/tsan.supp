@@ -1,3 +1,31 @@
 # Add only narrow, investigated suppressions here. The TRLMap RCU wrapper
 # provides a sanitizer-only happens-before edge, so layout retirement should
 # never need suppression.
+#
+# Each entry below silences a report that cannot happen in normal operation.
+# A pattern hides every report with a matching frame in any of its stacks, so
+# each entry also says what else it would hide.
+
+# Lock-order cycles through CreateSnapshot's fenced path (243 of 244 lock-order
+# reports in the 2026-11-03 census, 21 distinct cycles). That path takes the
+# batch-preparation lock exclusively (LockBatchPreparation in
+# Database::CreateSnapshot) before BeginSnapshotBoundary and
+# ProtectSnapshotBoundary, and both functions are called only there. Every
+# reported cycle also needs a point batch (which holds the same lock shared) or
+# a range batch (which holds it exclusively), so the snapshot thread and the
+# batch thread can never both hold their first lock, and the cycle cannot close.
+# TSan does not model a lock that excludes the whole cycle.
+# Also hidden: any future cycle through these two functions, including one with
+# a path that does not hold the batch-preparation lock.
+deadlock:axiom::WriteSequenceDomain::BeginSnapshotBoundary(
+deadlock:axiom::Memtable::ProtectSnapshotBoundary(
+
+# test_trl_migration_concurrency builds two TRLMaps one after the other on the
+# main thread's stack. TSan identifies a mutex by its address, and std::mutex
+# never reports its destruction, so the second map's widen_mutex_ inherits the
+# first map's seg_attach_mutex_ history: the reported cycle (RCU read guard ->
+# seg_attach_mutex_, widen_mutex_ -> synchronize) is between two different
+# mutexes of two different maps. Engine TRLMaps are heap objects, and freeing
+# one clears TSan's record. Also hidden: any other lock-order report whose
+# stacks pass through this one test function.
+deadlock:BoundedBackgroundWave
