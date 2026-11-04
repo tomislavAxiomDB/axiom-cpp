@@ -273,35 +273,32 @@ static void* rinne_pin_cold(uint64_t h) {
     if (owner == my_tid()) {
         uint64_t new_lp = lp + 1;
 
+        // Pin first, then decide. needs_xchg's class_info read must follow
+        // this store in program order: PoolAllocator::publishDonorTerritory
+        // completes a membarrier between publishing a new donor slab in
+        // class_info and letting relocators take it from slab_base_index. If
+        // the read below still sees the old territory, it ran before that
+        // membarrier's fence on this CPU, so this store was drained before
+        // any relocator could check the pin. The signal fence keeps the
+        // compiler from sinking the store below the loads that follow.
+        e.local_pins.store(new_lp, std::memory_order_relaxed);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         uint64_t packed = e.packed.load(std::memory_order_acquire);
-        uint32_t ci = axiom::PoolHandleWord::size_class(packed);
-        uint64_t slab = axiom::PoolHandleWord::slab_index(packed);
+        const uint32_t ci = axiom::PoolHandleWord::size_class(packed);
+        const uint64_t slab = axiom::PoolHandleWord::slab_index(packed);
 
         if (__builtin_expect(needs_xchg(ci, slab), 0)) {
+            // Donor territory: a relocator may be checking this pin now. The
+            // exchange is a full fence against its LOCK CAS (Dekker): either
+            // the load below sees its LOCK, or it sees this pin.
             e.local_pins.exchange(new_lp, std::memory_order_acq_rel);
             packed = e.packed.load(std::memory_order_acquire);
-            if (__builtin_expect(packed & HandleTable::LOCK_BIT, 0)) {
-                e.local_pins.exchange(lp, std::memory_order_acq_rel);
-                goto atomic_fallback;
-            }
-        } else {
-            e.local_pins.store(new_lp, std::memory_order_relaxed);
-            // Re-load packed AFTER the pin store — the pre-store load can
-            // predate a relocator's LOCK and would miss it entirely. The
-            // signal fence stops the compiler sinking the store below this
-            // load; the remaining hardware StoreLoad reorder (pin store
-            // still in our buffer while the relocator checks pins) is
-            // closed by the relocator's membarrier after it takes LOCK:
-            // either we see its LOCK here and back off, or our store
-            // predates its membarrier and it sees our pin.
-            std::atomic_signal_fence(std::memory_order_seq_cst);
-            packed = e.packed.load(std::memory_order_acquire);
-            if (__builtin_expect(packed & HandleTable::LOCK_BIT, 0)) {
-                // Release, as in rinne_release_v14: this restores a count the
-                // relocator may read before it copies.
-                e.local_pins.store(lp, std::memory_order_release);
-                goto atomic_fallback;
-            }
+        }
+        if (__builtin_expect(packed & HandleTable::LOCK_BIT, 0)) {
+            // Release, as in rinne_release_v14: this restores a count the
+            // relocator may read before it copies.
+            e.local_pins.store(lp, std::memory_order_release);
+            goto atomic_fallback;
         }
 
         uint64_t arc = e.addr_rc.load(std::memory_order_acquire);

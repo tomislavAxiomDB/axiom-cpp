@@ -445,6 +445,11 @@ private:
 
     void initSlabPolicy();
     void ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx);
+    // Raise class_info_[ci]'s donor base (never lowers it); see pool_allocator.cpp.
+    void raiseClassInfoBase(std::uint32_t ci, std::uint64_t base);
+    // Publish next_base as donor territory and complete a membarrier; call
+    // before the slab_base_index CAS that makes next_base the donor slab.
+    void publishDonorTerritory(SizeClass& sc, std::uint64_t next_base);
     __attribute__((noinline)) void decommitSlab(SizeClass& sc, std::uint64_t slab);
     // Slab-tail reclaim: close + decommit the frontier slab of a quiescent
     // class once every slot the bump pointer handed out there has been freed.

@@ -88,13 +88,38 @@ static void pool_membarrier() {
     syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
 }
 
-void PoolAllocator::bump_compaction_epoch() {
-    for (uint32_t ci = 1; ci < kNumSizeClasses; ci++) {
-        uint64_t base = sc_[ci].slab_base_index.load(std::memory_order_relaxed);
-        uint64_t frontier = sc_[ci].next_slot.load(std::memory_order_relaxed) >> kSlabShift;
-        uint64_t active_bit = (frontier > base) ? (1ULL << 63) : 0;
-        class_info_[ci].store(active_bit | base, std::memory_order_release);
+// class_info_[ci] = [63] active (frontier > base) | [62:0] donor base, read by
+// pinners (needs_xchg) to choose a plain or XCHG pin store. Its base only rises:
+// publishDonorTerritory raises it before the slab_base_index CAS, so an epoch
+// bump that read an older slab_base_index must not lower it again.
+void PoolAllocator::raiseClassInfoBase(std::uint32_t ci, std::uint64_t base) {
+    std::uint64_t cur = class_info_[ci].load(std::memory_order_relaxed);
+    for (;;) {
+        const std::uint64_t new_base = std::max<std::uint64_t>(cur & 0x7FFFFFFFFFFFFFFFULL, base);
+        const std::uint64_t frontier =
+            sc_[ci].next_slot.load(std::memory_order_relaxed) >> kSlabShift;
+        const std::uint64_t next = ((frontier > new_base) ? (1ULL << 63) : 0) | new_base;
+        if (next == cur) return;
+        if (class_info_[ci].compare_exchange_weak(cur, next, std::memory_order_release,
+                                                  std::memory_order_relaxed))
+            return;
     }
+}
+
+// Call before the slab_base_index CAS that makes next_base the donor slab.
+// rinne_pin_cold stores its pin BEFORE reading class_info. A pinner that still
+// reads the old territory executed that read before this membarrier's fence on
+// its CPU, so its earlier pin store was drained before the membarrier returned,
+// i.e. before any relocator can take next_base from slab_base_index and check
+// the pin. A pinner that reads the new territory pins with XCHG (full fence).
+void PoolAllocator::publishDonorTerritory(SizeClass& sc, std::uint64_t next_base) {
+    raiseClassInfoBase(static_cast<std::uint32_t>(&sc - sc_.data()), next_base);
+    pool_membarrier();
+}
+
+void PoolAllocator::bump_compaction_epoch() {
+    for (uint32_t ci = 1; ci < kNumSizeClasses; ci++)
+        raiseClassInfoBase(ci, sc_[ci].slab_base_index.load(std::memory_order_relaxed));
     compaction_epoch_.fetch_add(1, std::memory_order_release);
     pool_membarrier();
 }
@@ -102,18 +127,17 @@ void PoolAllocator::bump_compaction_epoch() {
 // ─── is_handle_pinned (biased + atomic) ─────────────────────────────
 // Checks both the atomic refcount AND the biased local pin count.
 // Callers hold the handle's LOCK_BIT. Dekker vs the biased plain-store
-// pin: fresh-snapshot pinners of donor-territory slabs use XCHG
-// (needs_xchg) — sound against these plain loads. Stale-snapshot plain
-// pinners re-load packed AFTER their pin store (see rinne_pin_cold): if
-// that re-load missed our LOCK it preceded our CAS, so their pin store
-// is already executed and drains within store-buffer latency (~100ns; a
-// preempted pinner's buffer is flushed by the context switch, so
-// staleness never stretches the window). Residual: a stale-snapshot pin
-// whose store survives buffered past our check — double-rare (~1e-12
-// per check). Global closers per check are ruinous here (membarrier
-// IPIs: -32% load @20M; 2us pause-spin: -63%) because donor scans call
-// this per candidate. RINNE_PINCHECK_MEMBARRIER opts into the provable
-// closer for paranoia runs.
+// pin: pinners of donor-territory slabs use XCHG (needs_xchg) — sound
+// against these plain loads. A plain pinner stores its pin BEFORE reading
+// the territory (rinne_pin_cold), and a slab becomes donor territory only
+// after publishDonorTerritory's membarrier: if that pinner read the old
+// territory, its pin store was drained before this slab could be chosen,
+// so this check sees it. (Until 2026-11-04 the territory read came first,
+// leaving a stale-snapshot store-buffer window, ~1e-12 per check.)
+// Global closers per check are ruinous here (membarrier IPIs: -32% load
+// @20M; 2us pause-spin: -63%) because donor scans call this per candidate;
+// the closer now runs once per base advance instead.
+// RINNE_PINCHECK_MEMBARRIER still adds the per-check closer for paranoia runs.
 static bool is_handle_pinned(HandleTable& ht, std::uint64_t handle_id) {
     HandleEntry* arena = ht.get_arena();
 #ifdef RINNE_PINCHECK_MEMBARRIER
@@ -913,6 +937,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         if (had_pin_skip) {
             std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
             if (old_base == base) {
+                publishDonorTerritory(sc, base + 1);
                 if (sc.slab_base_index.compare_exchange_strong(old_base, base + 1,
                         std::memory_order_release, std::memory_order_relaxed)) {
                     sc.scan_cursor.store(0, std::memory_order_relaxed);
@@ -965,6 +990,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
             1, std::memory_order_acq_rel);
         if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
             std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            if (old_base <= base) publishDonorTerritory(sc, base + 1);
             while (old_base <= base) {
                 if (sc.slab_base_index.compare_exchange_weak(old_base, base + 1,
                         std::memory_order_release, std::memory_order_relaxed)) {
@@ -1279,6 +1305,7 @@ void PoolAllocator::gapBaseSlabEntry(SizeClass& sc, std::uint64_t slab,
     if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
         // Advance base BEFORE decommit so other threads stop targeting this slab.
         std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+        if (old_base <= slab) publishDonorTerritory(sc, slab + 1);
         while (old_base <= slab) {
             if (sc.slab_base_index.compare_exchange_weak(old_base, slab + 1,
                     std::memory_order_release, std::memory_order_relaxed)) {
@@ -1471,6 +1498,7 @@ void PoolAllocator::Deallocate(Handle h) {
         if (had_pin_skip) {
             std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
             if (old_base == base) {
+                publishDonorTerritory(sc, base + 1);
                 if (sc.slab_base_index.compare_exchange_strong(old_base, base + 1,
                         std::memory_order_release, std::memory_order_relaxed)) {
                     sc.scan_cursor.store(0, std::memory_order_relaxed);
@@ -1526,6 +1554,7 @@ void PoolAllocator::Deallocate(Handle h) {
             1, std::memory_order_acq_rel);
         if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
             std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            if (old_base <= base) publishDonorTerritory(sc, base + 1);
             while (old_base <= base) {
                 if (sc.slab_base_index.compare_exchange_weak(old_base, base + 1,
                         std::memory_order_release, std::memory_order_relaxed)) {
@@ -1960,6 +1989,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         if (had_pin_skip) {
             std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
             if (old_base == base) {
+                publishDonorTerritory(sc, base + 1);
                 if (sc.slab_base_index.compare_exchange_strong(old_base, base + 1,
                         std::memory_order_release, std::memory_order_relaxed)) {
                     sc.scan_cursor.store(0, std::memory_order_relaxed);
@@ -2012,6 +2042,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
             1, std::memory_order_acq_rel);
         if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
             std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            if (old_base <= base) publishDonorTerritory(sc, base + 1);
             while (old_base <= base) {
                 if (sc.slab_base_index.compare_exchange_weak(old_base, base + 1,
                         std::memory_order_release, std::memory_order_relaxed)) {
@@ -2329,6 +2360,7 @@ bool PoolAllocator::maybeCloseFrontierTail(SizeClass& sc, std::uint64_t slab,
     }
 
     std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+    if (old_base <= slab) publishDonorTerritory(sc, slab + 1);
     while (old_base <= slab) {
         if (sc.slab_base_index.compare_exchange_weak(old_base, slab + 1,
                 std::memory_order_release, std::memory_order_relaxed)) {
