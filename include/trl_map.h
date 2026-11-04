@@ -115,6 +115,22 @@ inline size_t TrlEntriesBlockSize(TrlEntriesHandle h, size_t requested) {
 }
 #endif
 
+// TRLMap::GetMemoryBreakdown walks every chunk without chunk locks (a
+// diagnostic sample; it must not delay writers or segment reclamation), so it
+// reads elementCount and entries_handle while lock holders change them. Each
+// such store and load is one aligned 4-byte mov. ThreadSanitizer builds make
+// them relaxed atomics so TSan checks them as atomics. Release builds keep
+// plain accesses: as relaxed atomics the compiler stopped merging the adjacent
+// entries_handle/elementCount stores and changed 57 TRLMap functions
+// (2026-11-04 object comparison).
+#if defined(__SANITIZE_THREAD__)
+#define AXIOM_TRL_CHUNK_STORE(field, value) __atomic_store_n(&(field), (value), __ATOMIC_RELAXED)
+#define AXIOM_TRL_CHUNK_LOAD(field) __atomic_load_n(&(field), __ATOMIC_RELAXED)
+#else
+#define AXIOM_TRL_CHUNK_STORE(field, value) ((field) = (value))
+#define AXIOM_TRL_CHUNK_LOAD(field) (field)
+#endif
+
 // Chunk represents one bitmap region of kTrlSlotsPerChunk bits in the global slot space.
 // Each chunk contains entry data with fixed-width entries
 struct Chunk {
@@ -140,18 +156,18 @@ struct Chunk {
           , capacityBytes(o.capacityBytes)
 #endif
     {
-        o.entries_handle = 0;
+        AXIOM_TRL_CHUNK_STORE(o.entries_handle, TrlEntriesHandle{0});
     }
     Chunk& operator=(Chunk&& o) noexcept {
         if (this != &o) {
             if (entries_handle != 0) TrlEntriesFree(entries_handle);
             bitmap = o.bitmap;
-            entries_handle = o.entries_handle;
-            elementCount = o.elementCount;
+            AXIOM_TRL_CHUNK_STORE(entries_handle, o.entries_handle);
+            AXIOM_TRL_CHUNK_STORE(elementCount, o.elementCount);
 #ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
             capacityBytes = o.capacityBytes;
 #endif
-            o.entries_handle = 0;
+            AXIOM_TRL_CHUNK_STORE(o.entries_handle, TrlEntriesHandle{0});
         }
         return *this;
     }
@@ -182,6 +198,28 @@ inline void TrlChunkSetEntriesCapacity(Chunk& chunk, size_t bytes) {
 #else
     (void)chunk;
     (void)bytes;
+#endif
+}
+
+// Writers and the unlocked statistics walk; see AXIOM_TRL_CHUNK_STORE above.
+inline void TrlStoreElementCount(Chunk& chunk, uint32_t count) {
+    AXIOM_TRL_CHUNK_STORE(chunk.elementCount, count);
+}
+inline void TrlStoreEntriesHandle(Chunk& chunk, TrlEntriesHandle handle) {
+    AXIOM_TRL_CHUNK_STORE(chunk.entries_handle, handle);
+}
+inline uint32_t TrlLoadElementCountUnlocked(const Chunk& chunk) {
+    return AXIOM_TRL_CHUNK_LOAD(chunk.elementCount);
+}
+// A handle read here can be freed and recycled before the size lookup; the
+// lookup reads the always-mapped handle table, so the worst case is a wrong
+// size in that one sample.
+inline size_t TrlChunkEntriesCapacityUnlocked(const Chunk& chunk) {
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+    return AXIOM_TRL_CHUNK_LOAD(chunk.entries_handle) == 0
+        ? 0 : AXIOM_TRL_CHUNK_LOAD(chunk.capacityBytes);
+#else
+    return TrlEntriesBlockSize(AXIOM_TRL_CHUNK_LOAD(chunk.entries_handle), 0);
 #endif
 }
 

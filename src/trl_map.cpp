@@ -441,7 +441,7 @@ static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry,
     // yet still contain thousands of empty handles). Release it outright.
     if (chunk.elementCount == 0) {
         axiom::TrlEntriesFree(chunk.entries_handle);
-        chunk.entries_handle = 0;
+        TrlStoreEntriesHandle(chunk, 0);
         axiom::TrlChunkSetEntriesCapacity(chunk, 0);
         return;
     }
@@ -451,7 +451,7 @@ static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry,
     if (!exact && needed >= current / 2) return;
     uint64_t newHandle = axiom::TrlEntriesRealloc(chunk.entries_handle, needed);
     if (newHandle == 0) return;  // shrink failure keeps the old buffer — harmless
-    chunk.entries_handle = newHandle;
+    TrlStoreEntriesHandle(chunk, newHandle);
     axiom::TrlChunkSetEntriesCapacity(chunk, needed);
 }
 
@@ -908,11 +908,11 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
             bool useful = false;
             for (size_t i = 0; i < limit; ++i) {
                 const Chunk& ch = seg[i];
-                const uint32_t count = ch.elementCount;
+                const uint32_t count = TrlLoadElementCountUnlocked(ch);
                 useful |= count != 0;
                 if (count == 0) result.empty_table_bytes += sizeof(Chunk);
                 result.entries += count;
-                result.cap_entry_bytes += TrlChunkEntriesCapacity(ch);
+                result.cap_entry_bytes += TrlChunkEntriesCapacityUnlocked(ch);
                 result.used_entry_bytes +=
                     (static_cast<uint64_t>(count) * lv.bitsPerEntry + 7) / 8;
             }
@@ -3442,14 +3442,14 @@ bool TRLMap::Replay() {
             }
             if (!reuse) {
                 const auto old_handle = chunk.entries_handle;
-                chunk.entries_handle = allocation.handle;
+                TrlStoreEntriesHandle(chunk, allocation.handle);
                 allocation.handle = 0;
                 TrlChunkSetEntriesCapacity(chunk, allocation_bytes);
                 if (old_handle) { TrlEntriesFree(old_handle); ++statistics[lane].grows; }
                 ++statistics[lane].allocations;
                 if (allocation_bytes > heap_bytes) ++statistics[lane].presizes;
             }
-            chunk.elementCount = elements;
+            TrlStoreElementCount(chunk, elements);
             chunk.bitmap = bitmap;
             if (!ValidateChunkLocked(chunk, bits, "replay-batch", chunk_index))
                 throw std::runtime_error("replay produced an invalid chunk");
@@ -3612,7 +3612,7 @@ bool TRLMap::Replay() {
                 if (capacity <= target) continue;
                 const auto handle = TrlEntriesRealloc(chunk->entries_handle, needed);
                 if (!handle) throw std::bad_alloc();
-                chunk->entries_handle = handle;
+                TrlStoreEntriesHandle(*chunk, handle);
                 TrlChunkSetEntriesCapacity(*chunk, needed);
                 if (TrlChunkEntriesCapacity(*chunk) != target)
                     throw std::runtime_error("replay trim retained excess chunk capacity");
@@ -4228,7 +4228,7 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                 std::abort();
             child.bitmap = {};
             const size_t heap = HeapAllocationSize(output.count, bpe_new);
-            child.entries_handle = TrlEntriesAlloc(heap);
+            TrlStoreEntriesHandle(child, TrlEntriesAlloc(heap));
             if (child.entries_handle == 0) throw std::bad_alloc();
             TrlChunkSetEntriesCapacity(child, heap);
             output.dst = PinEntries(child.entries_handle);
@@ -4245,9 +4245,9 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                 output.dst = nullptr;
             }
             if (child.entries_handle != 0) TrlEntriesFree(child.entries_handle);
-            child.entries_handle = 0;
+            TrlStoreEntriesHandle(child, 0);
             TrlChunkSetEntriesCapacity(child, 0);
-            child.elementCount = 0;
+            TrlStoreElementCount(child, 0);
             child.bitmap = {};
         }
         release_child_locks();
@@ -4466,7 +4466,7 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         if (output.out != output.count) std::abort();
         const uint64_t gc = gc0 + output.local;
         Chunk& child = StagingChunkForWrite(mig, gc);
-        child.elementCount = output.out;
+        TrlStoreElementCount(child, output.out);
         if (!ValidateChunkLocked(child, bpe_new, "widen-split-child", gc))
             std::abort();
     }
@@ -4675,9 +4675,9 @@ bool TRLMap::MigrateLazyWidenParentWidthFrozen(
         RetireMigrationChunk(lay, mig, old_chunk_idx);
         if (parent != nullptr) {
             if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
-            parent->entries_handle = 0;
+            TrlStoreEntriesHandle(*parent, 0);
             TrlChunkSetEntriesCapacity(*parent, 0);
-            parent->elementCount = 0;
+            TrlStoreElementCount(*parent, 0);
             parent->bitmap = {};
         }
         mig->flips.fetch_add(1, std::memory_order_release);
@@ -4752,9 +4752,9 @@ bool TRLMap::MigrateLazyNarrowPairWidthFrozen(
         for (Chunk* parent : parents) {
             if (parent == nullptr) continue;
             if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
-            parent->entries_handle = 0;
+            TrlStoreEntriesHandle(*parent, 0);
             TrlChunkSetEntriesCapacity(*parent, 0);
-            parent->elementCount = 0;
+            TrlStoreElementCount(*parent, 0);
             parent->bitmap = {};
         }
         mig->flips.fetch_add(2, std::memory_order_release);
@@ -5126,7 +5126,7 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
     LockStagingChunk(mig, gc);
     Chunk& child = StagingChunkForWrite(mig, gc);
     const size_t heap = HeapAllocationSize(total_ec, bpe_new);
-    child.entries_handle = TrlEntriesAlloc(heap);
+    TrlStoreEntriesHandle(child, TrlEntriesAlloc(heap));
     if (child.entries_handle == 0) {
         UnlockStagingChunk(mig, gc);
         throw std::bad_alloc();
@@ -5214,7 +5214,7 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
             std::abort();
         }
     }
-    child.elementCount = out_idx;
+    TrlStoreElementCount(child, out_idx);
     // Same coverage gap as widen-split: entry counts were checked, structure was not.
     if (!ValidateChunkLocked(child, bpe_new, "narrow-merge-child", gc)) std::abort();
     ReleaseEntries(child.entries_handle);
@@ -5234,7 +5234,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     Chunk& child = StagingChunkForWrite(mig, cidx);
     child.bitmap = parent.bitmap;
     if (ec == 0) {
-        child.elementCount = 0;
+        TrlStoreElementCount(child, 0);
         UnlockStagingChunk(mig, cidx);
         return;
     }
@@ -5252,7 +5252,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     const uint32_t bpe_new = new_lv.bitsPerEntry;
 
     const size_t heap = HeapAllocationSize(ec, bpe_new);
-    child.entries_handle = TrlEntriesAlloc(heap);
+    TrlStoreEntriesHandle(child, TrlEntriesAlloc(heap));
     if (child.entries_handle == 0) {
         UnlockStagingChunk(mig, cidx);
         throw std::bad_alloc();
@@ -5266,7 +5266,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     if (src == nullptr) {
         // ec > 0 with no buffer would be structural skew; leave child empty
         // rather than fabricate entries (validated elsewhere).
-        child.elementCount = 0;
+        TrlStoreElementCount(child, 0);
         ReleaseEntries(child.entries_handle);
         UnlockStagingChunk(mig, cidx);
         return;
@@ -5275,7 +5275,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     detail::RepackRouteEntryWidths(src, dst, ec, la_old, la_new,
                                   vb_old, vb_new, old_lv.value_widths.data());
 
-    child.elementCount = ec;
+    TrlStoreElementCount(child, ec);
     // Third migration path, same gap.
     if (!ValidateChunkLocked(child, bpe_new, "rela-repack-child", cidx)) std::abort();
     ReleaseEntries(child.entries_handle);
@@ -5353,9 +5353,9 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
         mig.flips.fetch_add(1, std::memory_order_relaxed);
         if (parent != nullptr) {
             if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
-            parent->entries_handle = 0;
+            TrlStoreEntriesHandle(*parent, 0);
             TrlChunkSetEntriesCapacity(*parent, 0);
-            parent->elementCount = 0;
+            TrlStoreElementCount(*parent, 0);
             parent->bitmap = {};
         }
         UnlockLayoutChunk(snap, cidx);
@@ -7009,9 +7009,9 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
         removed += ch.elementCount;
         if (ch.entries_handle != 0) {
             TrlEntriesFree(ch.entries_handle);
-            ch.entries_handle = 0;
+            TrlStoreEntriesHandle(ch, 0);
         }
-        ch.elementCount = 0;
+        TrlStoreElementCount(ch, 0);
         TrlChunkSetEntriesCapacity(ch, 0);
         ch.bitmap.fill(0);
         // VALIDATE THE RESET. This is the one bitmap-clearing mutation with no structural
@@ -7661,9 +7661,9 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 RetireMigrationChunk(*snap2, mig, sib);
                 mig->flips.fetch_add(1, std::memory_order_relaxed);
                 if (sch.entries_handle != 0) TrlEntriesFree(sch.entries_handle);
-                sch.entries_handle = 0;
+                TrlStoreEntriesHandle(sch, 0);
                 TrlChunkSetEntriesCapacity(sch, 0);
-                sch.elementCount = 0;
+                TrlStoreElementCount(sch, 0);
                 sch.bitmap = {};
                 UnlockLayoutChunk(*snap2, sib);
                 (void)CompleteMigrationChunkStorageRelease(*snap2, mig, sib);
@@ -7699,9 +7699,9 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             if (ch.entries_handle != 0) {
                 TrlEntriesFree(ch.entries_handle);
             }
-            ch.entries_handle = 0;
+            TrlStoreEntriesHandle(ch, 0);
             TrlChunkSetEntriesCapacity(ch, 0);
-            ch.elementCount = 0;
+            TrlStoreElementCount(ch, 0);
             ch.bitmap = {};
             UnlockLayoutChunk(*snap2, cidx);
             (void)CompleteMigrationChunkStorageRelease(*snap2, mig, cidx);
@@ -9639,9 +9639,9 @@ uint64_t TRLMap::RetirePublishedRouteSourceDomain(
         if (chunk != nullptr) {
             if (chunk->entries_handle != 0) {
                 TrlEntriesFree(chunk->entries_handle);
-                chunk->entries_handle = 0;
+                TrlStoreEntriesHandle(*chunk, 0);
             }
-            chunk->elementCount = 0;
+            TrlStoreElementCount(*chunk, 0);
             TrlChunkSetEntriesCapacity(*chunk, 0);
             chunk->bitmap.fill(0);
             if (!ValidateChunkLocked(*chunk, st.bitsPerEntry,
@@ -10841,9 +10841,9 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
             std::abort();
         }
         const uint64_t oldHandle = chunk.entries_handle;
-        chunk.entries_handle = newHandle;
+        TrlStoreEntriesHandle(chunk, newHandle);
         TrlChunkSetEntriesCapacity(chunk, newHeap);
-        chunk.elementCount = dstEntry;
+        TrlStoreElementCount(chunk, dstEntry);
         if (oldHandle != 0) TrlEntriesFree(oldHandle);
         // Structure check: runends must equal set bitmap bits, or run
         // location (popcount-indexed) shifts for every later slot in the
@@ -11184,7 +11184,7 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
             if (read_bytes > used_bytes)
                 std::memset(data + used_bytes, 0, read_bytes - used_bytes);
             ReleaseEntries(chunk.entries_handle);
-            chunk.elementCount = new_count;
+            TrlStoreElementCount(chunk, new_count);
             if (!ValidateChunkLocked(chunk, bpe, "published-inplace-post", chunk_idx))
                 std::abort();
             if (lock_stats != nullptr) {
@@ -11596,9 +11596,9 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
             std::abort();
         }
         const uint64_t old_handle = chunk.entries_handle;
-        chunk.entries_handle = new_handle;
+        TrlStoreEntriesHandle(chunk, new_handle);
         TrlChunkSetEntriesCapacity(chunk, new_heap);
-        chunk.elementCount = dst_entry;
+        TrlStoreElementCount(chunk, dst_entry);
         if (old_handle != 0) TrlEntriesFree(old_handle);
         if (!ValidateChunkLocked(chunk, bpe, "published-insert-post",
                                  chunk_idx)) {
@@ -11831,7 +11831,7 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
                       (static_cast<size_t>(runStart) + keptCount) * bpe,
                       tailBits);
     }
-    chunk.elementCount = elementCount - K;
+    TrlStoreElementCount(chunk, elementCount - K);
 
     if (level_packed_entry_counts_ && level_idx < level_packed_entry_counts_len_) {
         level_packed_entry_counts_[level_idx].fetch_sub(K, std::memory_order_relaxed);
@@ -12525,7 +12525,7 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                       << " level=" << level_idx << std::endl;
             std::abort();
         }
-        chunk.elementCount = dstEntry;
+        TrlStoreElementCount(chunk, dstEntry);
         if (drops > 0 && level_packed_entry_counts_ && level_idx < level_packed_entry_counts_len_) {
             level_packed_entry_counts_[level_idx].fetch_sub(drops, std::memory_order_relaxed);
         }
@@ -12831,9 +12831,9 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
         LockLayoutChunk(lay, cidx);
         Chunk& ch = ChunkAt(lay, cidx);
         if (ch.entries_handle != 0) TrlEntriesFree(ch.entries_handle);
-        ch.entries_handle = 0;
+        TrlStoreEntriesHandle(ch, 0);
         TrlChunkSetEntriesCapacity(ch, 0);
-        ch.elementCount = 0;
+        TrlStoreElementCount(ch, 0);
         ch.bitmap = {};
         UnlockLayoutChunk(lay, cidx);
         if (source_count != 0 && source_level < level_packed_entry_counts_len_)
@@ -13563,9 +13563,9 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             std::abort();
         }
         const uint64_t old_handle = chunk.entries_handle;
-        chunk.entries_handle = new_handle;
+        TrlStoreEntriesHandle(chunk, new_handle);
         TrlChunkSetEntriesCapacity(chunk, new_heap);
-        chunk.elementCount = dst_entry;
+        TrlStoreElementCount(chunk, dst_entry);
         if (old_handle != 0) TrlEntriesFree(old_handle);
         if (drops != 0) MaybeShrinkChunkEntries(chunk, bpe, true);
         if (lock_stats != nullptr) {
@@ -14305,10 +14305,10 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 detail::AppendPackedRouteBits(output, arr, used_bits, read_bits - used_bits);
                 output.Finish();
                 ReleaseEntries(replacement_handle);
-                chunk.entries_handle = replacement_handle;
+                TrlStoreEntriesHandle(chunk, replacement_handle);
                 TrlChunkSetEntriesCapacity(chunk, result_heap);
             }
-            chunk.elementCount = dst_entry;
+            TrlStoreElementCount(chunk, dst_entry);
             if (drops != 0 && level_packed_entry_counts_ &&
                 li < level_packed_entry_counts_len_) {
                 level_packed_entry_counts_[li].fetch_sub(
@@ -14854,7 +14854,7 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
     }
     bitPos += valueBits;
 
-    ChunkAt(lay, chunkIdx).elementCount = newElementCount;
+    TrlStoreElementCount(ChunkAt(lay, chunkIdx), newElementCount);
 
     if (level_packed_entry_counts_ && levelIdx < level_packed_entry_counts_len_) {
         const int64_t net = static_cast<int64_t>(1) - static_cast<int64_t>(K);
@@ -15057,7 +15057,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     if (chunk.entries_handle == 0) {
         // Allocate initial capacity (4 slots); heap size from HeapAllocationSize(0, ...).
         size_t initialHeap = InitialChunkEntriesHeapSize(bitsPerEntry);
-        chunk.entries_handle = TrlEntriesAlloc(initialHeap);
+        TrlStoreEntriesHandle(chunk, TrlEntriesAlloc(initialHeap));
         if (chunk.entries_handle == 0) {
             // The bitmap bit was already set above; returning here strands it
             // (structure skew) and silently drops the insert. Must be loud.
@@ -15278,7 +15278,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
             }
             return; // Allocation failure
         }
-        chunk.entries_handle = newHandle;
+        TrlStoreEntriesHandle(chunk, newHandle);
         base = PinEntries(chunk.entries_handle);
         TrlChunkSetEntriesCapacity(chunk, newHeapSize);
         std::memset(base + logicalCurrentHeap, 0, newHeapSize - logicalCurrentHeap);
@@ -15488,7 +15488,7 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
     };
     std::memcpy(chunk.bitmap.data(), data + TRLMAP_CHUNK_HEADER_SIZE, axiom::kTrlChunkBitmapBytes);
     if (ec == 0) {
-        chunk.elementCount = 0;
+        TrlStoreElementCount(chunk, 0);
         publish_entry_delta(0);
         UnlockLayoutChunk(lay, chunkIdx);
         return true;
@@ -15502,7 +15502,7 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
             UnlockLayoutChunk(lay, chunkIdx);
             return false;
         }
-        chunk.entries_handle = newHandle;
+        TrlStoreEntriesHandle(chunk, newHandle);
         TrlChunkSetEntriesCapacity(chunk, neededHeap);
     } else if (chunk.entries_handle != 0) {
         TrlChunkSetEntriesCapacity(chunk, physicalHeapCap);
@@ -15510,7 +15510,7 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
     uint8_t* dst = PinEntries(chunk.entries_handle);
     std::memcpy(dst, data + TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes, entryBytes);
     ReleaseEntries(chunk.entries_handle);
-    chunk.elementCount = ec;
+    TrlStoreElementCount(chunk, ec);
     publish_entry_delta(ec);
     UnlockLayoutChunk(lay, chunkIdx);
     return true;
