@@ -11,6 +11,20 @@
 #include <vector>
 
 #include "vma_name.h"
+#include <sched.h>
+
+// One spin-wait step. Release builds: the bare pause instruction, unchanged.
+// ThreadSanitizer builds also yield: under TSan every atomic access in a spin
+// loop takes a lock on TSan's record for that address, and enough spinners
+// starve the one thread that must store to it (2026-11-04: all 32
+// rinne_donor_convoy threads waited minutes on one installing slab while its
+// publishing store sat inside TSan's mutex). Not reachable without TSan.
+inline void rinne_spin_pause() {
+    __builtin_ia32_pause();
+#if defined(__SANITIZE_THREAD__)
+    sched_yield();
+#endif
+}
 
 // ─── HandleTable (Slot Map) ─────────────────────────────────────────
 //
@@ -75,15 +89,30 @@ public:
     HandleTable& operator=(const HandleTable&) = delete;
 
     // ── insert (no lock) ───────────────────────────────────────────
-    // No other thread knows this index until the rev entry is published
-    // with a release store, so plain writes are safe here.
+    // A new owner learns this index only through the rev entry published
+    // with a release store. A recycled index can still be read concurrently:
+    // the ghost-slab drain (and a donor scan) reads pins and packed of the
+    // handle id stored in an older reverse entry, with atomic loads. Each
+    // store below is one aligned 8-byte mov, which those loads see whole.
+    // ThreadSanitizer builds use relaxed atomic stores so TSan checks them as
+    // atomics. Release builds keep plain stores: as relaxed atomics the
+    // compiler scheduled the surrounding code differently in six
+    // Allocate/Reallocate functions (2026-11-04 object comparison).
     std::uint64_t insert(std::uint64_t value, std::uint8_t* addr = nullptr) {
         std::uint64_t idx = alloc_index();
+#if defined(__SANITIZE_THREAD__)
+        arena_[idx].addr_rc.store(reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK,
+                                  std::memory_order_relaxed);
+        arena_[idx].local_pins.store(static_cast<std::uint64_t>(rinne_thread_id()) << 32,
+                                     std::memory_order_relaxed);
+        arena_[idx].packed.store(value, std::memory_order_relaxed);
+#else
         *reinterpret_cast<std::uint64_t*>(&arena_[idx].addr_rc) =
             reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK;
         *reinterpret_cast<std::uint64_t*>(&arena_[idx].local_pins) =
             static_cast<std::uint64_t>(rinne_thread_id()) << 32;
         *reinterpret_cast<std::uint64_t*>(&arena_[idx].packed) = value;
+#endif
         return idx;
     }
 
@@ -115,7 +144,7 @@ public:
         for (;;) {
             std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
             if (cur == EMPTY) return false;
-            if (cur & LOCK_BIT) { __builtin_ia32_pause(); continue; }
+            if (cur & LOCK_BIT) { rinne_spin_pause(); continue; }
             if (arena_[key].packed.compare_exchange_weak(cur, cur | LOCK_BIT,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
                 *value = cur & ~RESIZE_BIT;
@@ -215,7 +244,7 @@ public:
         for (;;) {
             std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
             if (cur == EMPTY) return false;
-            if (cur & LOCK_BIT) { __builtin_ia32_pause(); continue; }
+            if (cur & LOCK_BIT) { rinne_spin_pause(); continue; }
             if (arena_[key].packed.compare_exchange_weak(cur, EMPTY,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
                 arena_[key].addr_rc.store(0, std::memory_order_relaxed);
@@ -244,7 +273,7 @@ public:
             std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
             if (cur == EMPTY) return false;
             if (cur & LOCK_BIT) {
-                __builtin_ia32_pause();
+                rinne_spin_pause();
                 continue;
             }
             *value = cur;

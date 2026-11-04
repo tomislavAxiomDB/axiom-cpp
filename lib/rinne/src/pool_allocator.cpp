@@ -246,7 +246,7 @@ void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
             std::uint8_t expected = 0;
             while (!sc.va_free_lock.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
                 expected = 0;
-                __builtin_ia32_pause();
+                rinne_spin_pause();
             }
             std::uint8_t* result = nullptr;
             if (sc.va_free_head != nullptr) {
@@ -280,7 +280,7 @@ void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
     while (reinterpret_cast<std::uintptr_t>(
                __atomic_load_n(&sc.meta[slab_idx].data, __ATOMIC_ACQUIRE))
            == kSlabInstalling) {
-        __builtin_ia32_pause();
+        rinne_spin_pause();
     }
 }
 
@@ -335,7 +335,7 @@ void* PoolAllocator::obtainLargeRegion(int tier, std::uint32_t reserved_pages) {
     // ── Stack pop ──
     while (t.lock.exchange(1, std::memory_order_acquire) != 0) {
         while (t.lock.load(std::memory_order_relaxed) != 0)
-            __builtin_ia32_pause();
+            rinne_spin_pause();
     }
     if (t.count > 0) {
         void* region = t.stack[--t.count];
@@ -358,7 +358,7 @@ void* PoolAllocator::obtainLargeRegion(int tier, std::uint32_t reserved_pages) {
 
     while (t.lock.exchange(1, std::memory_order_acquire) != 0) {
         while (t.lock.load(std::memory_order_relaxed) != 0)
-            __builtin_ia32_pause();
+            rinne_spin_pause();
     }
     ++t.live_count;
     t.lock.store(0, std::memory_order_release);
@@ -375,7 +375,7 @@ void PoolAllocator::releaseLargeRegion(void* ptr, int tier,
 
     while (t.lock.exchange(1, std::memory_order_acquire) != 0) {
         while (t.lock.load(std::memory_order_relaxed) != 0)
-            __builtin_ia32_pause();
+            rinne_spin_pause();
     }
     --t.live_count;
     t.lock.store(0, std::memory_order_release);
@@ -387,7 +387,7 @@ void PoolAllocator::releaseLargeRegion(void* ptr, int tier,
 void DecommitQueue::reclaim_to_tier(void* ptr, LargeTierState* ts) {
     while (ts->lock.exchange(1, std::memory_order_acquire) != 0) {
         while (ts->lock.load(std::memory_order_relaxed) != 0)
-            __builtin_ia32_pause();
+            rinne_spin_pause();
     }
 
     ts->stack[ts->count++] = ptr;
@@ -806,14 +806,14 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         }
 
         std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
-        if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto realloc_acquire_base; }
+        if (__builtin_expect(!base_data, 0)) { rinne_spin_pause(); goto realloc_acquire_base; }
 
         tid = acquireScanSlot();
 
         base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_SEQ_CST);
         if (__builtin_expect(!base_data, 0)) {
             releaseScanSlot(tid);
-            __builtin_ia32_pause();
+            rinne_spin_pause();
             goto realloc_acquire_base;
         }
 
@@ -1368,14 +1368,14 @@ void PoolAllocator::Deallocate(Handle h) {
         }
 
         std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
-        if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto dealloc_acquire_base; }
+        if (__builtin_expect(!base_data, 0)) { rinne_spin_pause(); goto dealloc_acquire_base; }
 
         tid = acquireScanSlot();
 
         base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_SEQ_CST);
         if (__builtin_expect(!base_data, 0)) {
             releaseScanSlot(tid);
-            __builtin_ia32_pause();
+            rinne_spin_pause();
             goto dealloc_acquire_base;
         }
 
@@ -1579,7 +1579,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         if (__builtin_expect(handle_table_.has_resize_bit(h), 0)) {
             handle_table_.unlock_handle(h, packed);
             while (handle_table_.has_resize_bit(h))
-                __builtin_ia32_pause();
+                rinne_spin_pause();
             if (__builtin_expect(!handle_table_.lookup_and_lock(h, &packed), 0)) return {0, 0};
         }
 
@@ -1853,14 +1853,14 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         }
 
         std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
-        if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto realloc_acquire_base; }
+        if (__builtin_expect(!base_data, 0)) { rinne_spin_pause(); goto realloc_acquire_base; }
 
         tid = acquireScanSlot();
 
         base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_SEQ_CST);
         if (__builtin_expect(!base_data, 0)) {
             releaseScanSlot(tid);
-            __builtin_ia32_pause();
+            rinne_spin_pause();
             goto realloc_acquire_base;
         }
 
@@ -2157,7 +2157,7 @@ void PoolAllocator::decommitSlab(SizeClass& sc, std::uint64_t slab) {
                      __ATOMIC_SEQ_CST);
     for (int id = 0; id < kMaxScanThreads; ++id) {
         while (scan_flags_[id].active.load(std::memory_order_seq_cst) != 0)
-            __builtin_ia32_pause();
+            rinne_spin_pause();
     }
 
     // Park the region on the ghost list. The node overwrites the slab's
@@ -2172,7 +2172,7 @@ void PoolAllocator::decommitSlab(SizeClass& sc, std::uint64_t slab) {
         std::uint8_t expected = 0;
         while (!ghost_list_lock_.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
             expected = 0;
-            __builtin_ia32_pause();
+            rinne_spin_pause();
         }
         node->next = ghost_head_.load(std::memory_order_relaxed);
         ghost_head_.store(slab_base, std::memory_order_relaxed);
@@ -2211,7 +2211,7 @@ void PoolAllocator::drainGhostSlabs() {
         expected = 0;
         while (!ghost_list_lock_.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
             expected = 0;
-            __builtin_ia32_pause();
+            rinne_spin_pause();
         }
         list = ghost_head_.load(std::memory_order_relaxed);
         ghost_head_.store(nullptr, std::memory_order_relaxed);
@@ -2258,7 +2258,7 @@ void PoolAllocator::drainGhostSlabs() {
                     std::uint8_t e2 = 0;
                     while (!sc.va_free_lock.compare_exchange_weak(e2, 1, std::memory_order_acquire)) {
                         e2 = 0;
-                        __builtin_ia32_pause();
+                        rinne_spin_pause();
                     }
                     *reinterpret_cast<std::uint8_t**>(list) = sc.va_free_head;
                     sc.va_free_head = list;
@@ -2280,7 +2280,7 @@ void PoolAllocator::drainGhostSlabs() {
             expected = 0;
             while (!ghost_list_lock_.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
                 expected = 0;
-                __builtin_ia32_pause();
+                rinne_spin_pause();
             }
             reinterpret_cast<GhostSlabNode*>(keep_tail)->next =
                 ghost_head_.load(std::memory_order_relaxed);
@@ -2525,7 +2525,7 @@ PoolAllocator::MemoryStats PoolAllocator::GetMemoryStats() {
         LargeTierState& state = large_tiers_[tier];
         while (state.lock.exchange(1, std::memory_order_acquire) != 0) {
             while (state.lock.load(std::memory_order_relaxed) != 0)
-                __builtin_ia32_pause();
+                rinne_spin_pause();
         }
         const std::uint64_t live = state.live_count;
         const std::uint64_t cached = state.count;

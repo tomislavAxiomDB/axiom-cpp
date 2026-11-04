@@ -327,7 +327,7 @@ private:
                     return id;
                 }
             }
-            __builtin_ia32_pause();
+            rinne_spin_pause();
         }
     }
 
@@ -339,7 +339,7 @@ private:
     // magnitude above it and only converts a livelock into a left hole.
     static constexpr unsigned kDonorTransientRetryLimit = 256;
     static void donorRetryBackoff(unsigned attempt) {
-        if (attempt < 32) { __builtin_ia32_pause(); return; }
+        if (attempt < 32) { rinne_spin_pause(); return; }
         sched_yield();
     }
 

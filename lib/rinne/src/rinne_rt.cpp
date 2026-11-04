@@ -297,7 +297,9 @@ static void* rinne_pin_cold(uint64_t h) {
             std::atomic_signal_fence(std::memory_order_seq_cst);
             packed = e.packed.load(std::memory_order_acquire);
             if (__builtin_expect(packed & HandleTable::LOCK_BIT, 0)) {
-                e.local_pins.store(lp, std::memory_order_relaxed);
+                // Release, as in rinne_release_v14: this restores a count the
+                // relocator may read before it copies.
+                e.local_pins.store(lp, std::memory_order_release);
                 goto atomic_fallback;
             }
         }
@@ -313,7 +315,7 @@ atomic_fallback:
         for (;;) {
             uint64_t packed = e.packed.load(std::memory_order_acquire);
             if (packed & HandleTable::LOCK_BIT) {
-                __builtin_ia32_pause();
+                rinne_spin_pause();
                 continue;
             }
             (void)ht.rc_acquire(id);
@@ -329,7 +331,7 @@ atomic_fallback:
                 return reinterpret_cast<uint8_t*>(arc & ADDR_MASK) + hoff(h);
             }
             ht.rc_release(id);
-            __builtin_ia32_pause();
+            rinne_spin_pause();
         }
     }
 }
@@ -378,7 +380,11 @@ void rinne_release_v14(uint64_t h) {
 
     if (__builtin_expect((uint32_t)(lp >> LP_TID_SHIFT) == my_tid()
                          && (uint32_t)(lp & LP_COUNT_MASK) > 0, 1)) {
-        arena[id].local_pins.store(lp - 1, std::memory_order_relaxed);
+        // Release: a relocator that reads this count (acquire, in
+        // is_handle_pinned / drainGhostSlabs) and then copies the block must
+        // see every write made under the pin. x86-64 gives this to a plain
+        // store already; the release says so in C++ (same instruction).
+        arena[id].local_pins.store(lp - 1, std::memory_order_release);
         if ((uint32_t)(lp & LP_COUNT_MASK) == 1)
             pool().TryRelocateOnRelease(id);
         return;
