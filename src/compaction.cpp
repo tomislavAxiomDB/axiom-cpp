@@ -11924,9 +11924,9 @@ std::optional<BucketMetadata> CompactRuns(
             transfer_remove_sec + transfer_release_sec;
         const double transfer_domain_wall = elapsed_sec(
             transfer_domains_begin, transfer_domains_done);
-        auto print_transfer_memory_sample = [&](const char* label,
+        auto print_transfer_memory_sample = [&](std::ostream& out, const char* label,
                                                 const TransferMemorySample& sample) {
-            std::cerr << " " << label << "-bytes=" << sample.bytes
+            out << " " << label << "-bytes=" << sample.bytes
                       << " " << label << "-entries=" << sample.entries
                       << " " << label << "-accounting-entries="
                       << sample.accounting_entries
@@ -11951,15 +11951,20 @@ std::optional<BucketMetadata> CompactRuns(
                       << " " << label << "-domain=" << sample.domain
                       << " " << label << "-levels=[" << sample.levels << " ]";
         };
-        std::cerr << "[tiering] route-transfer-memory " << output_bucket_id
+        // Compaction workers log concurrently and std::cerr's format flags are
+        // shared: format each line in its own stream, then write it in one call.
+        std::ostringstream transfer_memory_line;
+        transfer_memory_line << "[tiering] route-transfer-memory " << output_bucket_id
                   << std::fixed << std::setprecision(3)
                   << " samples=" << transfer_memory_samples
                   << " dirty-samples=" << transfer_memory_dirty_samples
                   << " fences-included=0";
-        print_transfer_memory_sample("byte-peak", transfer_byte_peak);
-        print_transfer_memory_sample("bpe-worst", transfer_bpe_worst);
-        std::cerr << std::endl;
-        std::cerr << "[tiering] route-transfer profile " << output_bucket_id
+        print_transfer_memory_sample(transfer_memory_line, "byte-peak", transfer_byte_peak);
+        print_transfer_memory_sample(transfer_memory_line, "bpe-worst", transfer_bpe_worst);
+        transfer_memory_line << '\n';
+        std::cerr << transfer_memory_line.str() << std::flush;
+        std::ostringstream transfer_profile_line;
+        transfer_profile_line << "[tiering] route-transfer profile " << output_bucket_id
                   << std::fixed << std::setprecision(3)
                   << " direct-domain-spill=1"
                   << " setup=" << elapsed_sec(transfer_profile_start,
@@ -11975,7 +11980,8 @@ std::optional<BucketMetadata> CompactRuns(
                   << " total=" << elapsed_sec(transfer_profile_start,
                                                  transfer_domains_done)
                   << " output-records=" << expected_outputs
-                  << " source-records=" << expected_sources << std::endl;
+                  << " source-records=" << expected_sources << '\n';
+        std::cerr << transfer_profile_line.str() << std::flush;
         if (inserted != expected_outputs || replayed != expected_sources) {
             std::cerr << "[tiering] FATAL: route-transfer provenance count mismatch"
                       << " inserted=" << inserted << "/" << expected_outputs
@@ -12337,7 +12343,8 @@ std::optional<BucketMetadata> CompactRuns(
         auto sec = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double>(b - a).count();
         };
-        std::cerr << "[tiering] merge " << output_bucket_id << " phases:"
+        std::ostringstream phases_line;  // own format flags; see route-transfer-memory
+        phases_line << "[tiering] merge " << output_bucket_id << " phases:"
                   << std::fixed << std::setprecision(2)
                   << " prep=" << sec(t_f0, t_f1)
                   << " body=" << sec(t_f1, t_f2)
@@ -12348,7 +12355,8 @@ std::optional<BucketMetadata> CompactRuns(
                   << " delete=" << sec(t_input_quiesce_done, t_f5)
                   << " sweep+del=" << sec(t_f4, t_f5)
                   << " total=" << sec(t_f0, t_f5)
-                  << " P=" << P_eff << std::endl;
+                  << " P=" << P_eff << '\n';
+        std::cerr << phases_line.str() << std::flush;
         if (fragment_image_writes != 0) {
             const uint64_t actual_bytes =
                 fragment_image_bytes + fragment_manifest_bytes;
