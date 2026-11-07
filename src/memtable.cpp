@@ -91,11 +91,12 @@ MemtableShardPolicy::Decision MemtableShardPolicy::Next(
 
 Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
                    size_t max_resident_bytes)
-    : Memtable(max_size, expected_entry_bytes, max_resident_bytes, nullptr) {}
+    : Memtable(max_size, expected_entry_bytes, max_resident_bytes, nullptr, nullptr) {}
 
 Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
-                   size_t max_resident_bytes, std::atomic<SlotId>* set_slots)
-    : arena_(1u << 20, max_resident_bytes == 0 ? 0 : max_size),
+                   size_t max_resident_bytes, std::atomic<SlotId>* set_slots,
+                   SlabPool* recycler)
+    : arena_(1u << 20, max_resident_bytes == 0 ? 0 : max_size, recycler),
       max_memtable_size_(max_size),
       max_resident_bytes_(max_resident_bytes) {
     // Slot array sized from the shard's BYTE budget, so it never grows and no
@@ -217,9 +218,9 @@ void Memtable::Reset(size_t max_size, size_t expected_entry_bytes,
     if (!prepared_for_pool_) {
         for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
     }
-    // The recycler is process-global, so a later Database may use a different
-    // hint. Resize in either direction while the object is dead; otherwise an
-    // old conservative table silently defeats right-sizing for that instance.
+    // Adaptive generations may use a different hint within the same owner.
+    // Resize in either direction while dead so retained structures still fit
+    // the next generation's established geometry.
     if (required_slots != slots_.size()) {
         owned_slots_ = MmapLargeVector<std::atomic<SlotId>>(
             required_slots,
@@ -1181,8 +1182,10 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
                          size_t expected_entry_bytes,
                          size_t max_resident_bytes,
                          MemtableBudgetController::Reservation reservation,
-                         size_t flush_workspace_bytes)
+                         size_t flush_workspace_bytes,
+                         std::shared_ptr<MemtableRecyclers> recyclers)
     : resident_reservation_(std::move(reservation)),
+      recyclers_(std::move(recyclers)),
       flush_workspace_bytes_(flush_workspace_bytes),
       shard_owners_(new std::atomic<uint64_t>[num_memtables]),
       lease_epoch_(NextMemtableSetEpoch()),
@@ -1209,17 +1212,19 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
             num_memtables * slots_per_shard,
             MmapLargeAllocator<std::atomic<Memtable::SlotId>>("axiom-memtable-aux"));
     }
+    auto& pool = recyclers_ ? recyclers_->tables : MemtablePool::Instance();
+    auto* slabs = recyclers_ ? &recyclers_->slabs : &SlabPool::Instance();
     try {
         for (size_t i = 0; i < num_memtables; ++i) {
             std::unique_ptr<Memtable> m;
             if (!set_slots_.empty()) {
                 m.reset(new Memtable(max_size, expected_entry_bytes,
-                    max_resident_bytes, set_slots_.data() + i * slots_per_shard));
+                    max_resident_bytes, set_slots_.data() + i * slots_per_shard, slabs));
             } else {
-                m.reset(MemtablePool::Instance().Get());
+                m.reset(pool.Get());
                 if (m) m->Reset(max_size, expected_entry_bytes, max_resident_bytes);
                 else m.reset(new Memtable(max_size, expected_entry_bytes,
-                                          max_resident_bytes));
+                                          max_resident_bytes, nullptr, slabs));
             }
             m->SetSetSearchCounter(&scan_searches_);
             memtables_.push_back(m.get());
@@ -1233,6 +1238,14 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
 
 MemtablePool::~MemtablePool() {
     for (Memtable* memtable : pool_) delete memtable;
+}
+
+bool MemtablePool::Put(Memtable* memtable) {
+    if (memtable == nullptr || memtable->arena_.Recycler() != slabs_) return false;
+    std::lock_guard<std::mutex> lock(m_);
+    if (pool_.size() >= cap_) return false;
+    pool_.push_back(memtable);
+    return true;
 }
 
 void MemtablePool::SetCapCount(size_t n) {
@@ -1254,16 +1267,17 @@ MemtableSet::~MemtableSet() {
     // are no concurrent users here. Count the retirement before any memory
     // can be recycled (see Retirements).
     RetirementCounter().fetch_add(1, std::memory_order_acq_rel);
+    auto& pool = recyclers_ ? recyclers_->tables : MemtablePool::Instance();
     for (Memtable* memtable : memtables_) {
         if (!set_slots_.empty()) {
-            // Borrowed views must never escape into the process-global pool.
+            // Borrowed views must never escape into an object pool.
             // Reader/writer grace has already completed. There is no reason
             // to clear lookup arrays that are about to be destroyed together.
             delete memtable;
             continue;
         }
         memtable->PrepareForPool();
-        if (!MemtablePool::Instance().Put(memtable)) {
+        if (!pool.Put(memtable)) {
             delete memtable;
         }
     }

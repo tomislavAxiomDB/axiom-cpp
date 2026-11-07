@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <iostream>
+#include <new>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -24,6 +26,107 @@ void Spin(std::chrono::milliseconds d) {
     const auto end = std::chrono::steady_clock::now() + d;
     volatile uint64_t x = 0;
     while (std::chrono::steady_clock::now() < end) x = x + 1;
+}
+
+void InterleavedOwners(bool timed) {
+    axiom::CallerSlack a(timed), b(timed);
+#if AXIOM_TEST_WRAP_CLOCK
+    const auto before = clock_reads.load();
+#endif
+    {
+        auto outer = a.Enter();
+        {
+            auto other = b.Enter();
+            {
+                auto nested = a.Enter();
+                Require(a.Sum().active == 1 && b.Sum().active == 1,
+                        "A/B/A counts each owner once");
+                Require(a.Sum().calls == 0 && b.Sum().calls == 0,
+                        "interleaved callers have not completed");
+            }
+            Require(a.Sum().active == 1 && a.Sum().calls == 0,
+                    "nested A cannot finish the outer A call");
+        }
+        Require(a.Sum().active == 1 && b.Sum().active == 0 && b.Sum().calls == 1,
+                "B completion leaves the outer A call active");
+    }
+    Require(a.Sum().active == 0 && a.Sum().calls == 1,
+            "A completes once after B");
+#if AXIOM_TEST_WRAP_CLOCK
+    Require(clock_reads.load() - before == (timed ? 8u : 0u),
+            "cross-owner nesting adds no clocks to either outer interval");
+#endif
+    try {
+        auto outer = a.Enter();
+        auto other = b.Enter();
+        auto nested = a.Enter();
+        throw 1;
+    } catch (int) {}
+    Require(a.Sum().active == 0 && b.Sum().active == 0 &&
+            a.Sum().calls == 2 && b.Sum().calls == 2,
+            "exception unwinding releases each interleaved owner once");
+}
+
+void MovedAndEarlyOuterExit(bool timed) {
+    using Scope = axiom::CallerSlack::Scope;
+    axiom::CallerSlack a(timed), b(timed);
+    std::optional<Scope> outer(a.Enter());
+    std::optional<Scope> other(b.Enter());
+    std::optional<Scope> nested(a.Enter());
+    std::optional<Scope> moved;
+    moved.emplace(std::move(*outer));
+    outer.reset();
+    Require(a.Sum().active == 1 && b.Sum().active == 1,
+            "moving an outer frame preserves both live owners");
+    moved.reset();
+    Require(a.Sum().active == 1 && a.Sum().calls == 0,
+            "early outer destruction leaves the nested caller active");
+    auto tail = std::move(*nested);
+    nested.reset();
+    other.reset();
+    Require(a.Sum().active == 1 && b.Sum().active == 0 && b.Sum().calls == 1,
+            "removing an interior owner preserves the moved live tail");
+    // The last A scope moves once more and releases the original interval.
+    { auto final = std::move(tail); }
+    Require(a.Sum().active == 0 && a.Sum().calls == 1,
+            "last moved nested scope completes the original interval once");
+}
+
+void IndependentOwnerThreads() {
+    axiom::CallerSlack a(false), b(false);
+    std::atomic<unsigned> entered{0};
+    std::atomic<bool> release{false};
+    std::vector<std::thread> threads;
+    for (unsigned i = 0; i < 8; ++i) threads.emplace_back([&] {
+        auto outer = a.Enter();
+        auto other = b.Enter();
+        auto nested = a.Enter();
+        entered.fetch_add(1, std::memory_order_release);
+        while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+    });
+    while (entered.load(std::memory_order_acquire) != 8) std::this_thread::yield();
+    const auto held_a = a.Sum(), held_b = b.Sum();
+    release.store(true, std::memory_order_release);
+    for (auto& thread : threads) thread.join();
+    Require(held_a.active == 8 && held_b.active == 8 &&
+            held_a.calls == 0 && held_b.calls == 0,
+            "each thread is counted once for each held owner");
+    Require(a.Sum().active == 0 && b.Sum().active == 0 &&
+            a.Sum().calls == 8 && b.Sum().calls == 8,
+            "both owners receive every thread's completion");
+}
+
+void ReusedInstanceAddress() {
+    alignas(axiom::CallerSlack) unsigned char storage[sizeof(axiom::CallerSlack)];
+    auto* first = new (storage) axiom::CallerSlack;
+    { auto call = first->Enter(); }
+    first->~CallerSlack();
+    auto* second = new (storage) axiom::CallerSlack;
+    { auto call = second->Enter(); }
+    const auto totals = second->Sum();
+    second->~CallerSlack();
+    Require(totals.active == 0 && totals.calls == 1 && totals.outside_ns == 0,
+            "a reused database address cannot inherit the former instance's timing");
 }
 
 void CountsWithoutTiming() {
@@ -90,6 +193,12 @@ void CountsWithoutTiming() {
 
 int main() {
     try {
+        InterleavedOwners(false);
+        InterleavedOwners(true);
+        MovedAndEarlyOuterExit(false);
+        MovedAndEarlyOuterExit(true);
+        IndependentOwnerThreads();
+        ReusedInstanceAddress();
         CountsWithoutTiming();
         axiom::CallerSlack slack;
         // First call on a thread has no previous exit: nothing outside yet.

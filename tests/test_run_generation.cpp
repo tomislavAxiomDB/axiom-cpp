@@ -2,6 +2,7 @@
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
 #include "storage_io.h"
+#include "metadata_sst_fixture.h"
 
 #include <filesystem>
 #include <fstream>
@@ -20,6 +21,10 @@ void Require(bool condition, const char* message) {
 }
 std::string Stem(uint16_t id) { return "bucket-" + std::to_string(id); }
 void Touch(const Path& path) {
+    if (path.extension() == ".sst") {
+        WriteMetadataFixtureSst(path.string(), 1);
+        return;
+    }
     io::ofstream output(path, std::ios::binary);
     output.put('x');
     Require(bool(output), "cannot create fixture file");

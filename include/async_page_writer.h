@@ -82,6 +82,8 @@ public:
         void* ctx = nullptr;
         uint64_t submit_ns = 0;
         IoRetryContext* retry_context = nullptr;
+        IoRetryJob* retry_job = nullptr;
+        size_t max_transfer_bytes = 0;
     };
     static PageWritePool& Instance() {
         static PageWritePool pool;
@@ -110,7 +112,21 @@ private:
             if (v >= 1 && v <= 256) n = static_cast<size_t>(v);
         }
         threads_.reserve(n);
-        for (size_t i = 0; i < n; ++i) threads_.emplace_back([this] { Run(); });
+        try {
+            for (size_t i = 0; i < n; ++i) threads_.emplace_back([this] { Run(); });
+        } catch (...) {
+            // A failed function-local singleton construction runs no pool
+            // destructor. No caller can enqueue until construction succeeds,
+            // but every successfully started idle worker still borrows this.
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                stop_ = true;
+            }
+            cv_.notify_all();
+            for (auto& worker : threads_)
+                if (worker.joinable()) worker.join();
+            throw;
+        }
     }
     ~PageWritePool() {
         {
@@ -132,14 +148,17 @@ private:
                 r = queue_.front();
                 queue_.pop_front();
             }
+            // The writer drains this request and its completion before its
+            // coordinator can retire the borrowed job. Pool workers never
+            // retain the owner between independent requests.
+            IoRetryScope retry_scope(r.retry_context, r.retry_job);
             const int err = Perform(r);
             r.done(r.ctx, r, err);
         }
     }
     static int Perform(const Request& r) {
-        IoRetryScope retry_scope(r.retry_context);
         size_t off = 0;
-        IoScope io(r.io_class, r.n);
+        IoScope io(r.io_class, r.n, 1, r.max_transfer_bytes);
         // Environmental refusals block and retry with the buffer in hand: this
         // is the only copy of these bytes. Bug-class errnos abort here.
         uint64_t attempt = 0;
@@ -156,9 +175,11 @@ private:
             if (w < 0) {
                 const int err = errno ? errno : EIO;
                 if (IoErrnoIsBug(err)) {
-                    std::fprintf(stderr,
-                                 "[async-pwrite] FATAL bug-class errno=%d at off=%zu/%zu\n",
-                                 err, off, r.n);
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "io", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[async-pwrite] FATAL bug-class errno=%d at off=%zu/%zu\n",
+                                     err, off, r.n);
+                    });
                     std::abort();
                 }
                 IoRetryBackoff("async-pwrite", err, ++attempt);
@@ -203,9 +224,13 @@ public:
                     RecyclePolicy recycle = RecyclePolicy::kDiscardAfterWrite,
                     WriteMode mode = WriteMode::kSequential,
                     OptionalCompactionIo* optional_io = nullptr,
-                    IoRetryContext* retry_context = current_io_retry_context)
+                    IoRetryContext* retry_context = current_io_retry_context,
+                    IoRetryJob* retry_job = current_io_retry_job,
+                    size_t max_transfer_bytes = 0)
         : buf_size_(buf_size), io_class_(io_class), recycle_(recycle), mode_(mode),
           retry_context_(retry_context),
+          retry_job_(retry_job && retry_job->context() == retry_context ? retry_job : nullptr),
+          max_transfer_bytes_(max_transfer_bytes),
           optional_io_(optional_io), optional_capacity_(optional_io,
               WriterCapacity(buf_size, nbuf)) {
         if (nbuf <= 0 || buf_size == 0 || buf_size % 4096)
@@ -231,7 +256,14 @@ public:
             // Fresh anonymous mappings already read as zero. Eagerly touching
             // every page made the complete maximum queue depth resident even
             // for a short fold which used only one or two buffers.
-            owned_.push_back(static_cast<uint8_t*>(p));
+            try {
+                owned_.push_back(static_cast<uint8_t*>(p));
+            } catch (...) {
+                // The mapping exists but has not entered owned_ yet. The
+                // outer cleanup releases only successfully recorded mappings.
+                (void)::munmap(p, buf_size_);
+                throw;
+            }
             free_.push_back(static_cast<uint8_t*>(p));
         }
         if (mode_ == WriteMode::kSequential) {
@@ -376,6 +408,8 @@ private:
             r.ctx = this;
             r.submit_ns = PageWritePool::NowNs();
             r.retry_context = retry_context_;
+            r.retry_job = retry_job_;
+            r.max_transfer_bytes = max_transfer_bytes_;
             PageWritePool::Instance().Enqueue(r);
         }
     }
@@ -436,7 +470,7 @@ private:
 
     // ---- sequential mode -------------------------------------------------
     void Run() {
-        IoRetryScope retry_scope(retry_context_);
+        IoRetryScope retry_scope(retry_context_, retry_job_);
         NameCurrentThreadStack();
         for (;;) {
             Item it{};
@@ -450,7 +484,7 @@ private:
             int e = 0;
             size_t off = 0;
             {
-                IoScope io(io_class_, it.n);
+                IoScope io(io_class_, it.n, 1, max_transfer_bytes_);
                 // ENVIRONMENTAL refusals BLOCK AND RETRY HERE, with the buffer
                 // in hand — this is the only place these bytes still exist
                 // (the old break path memset the buffer and returned it to the
@@ -471,9 +505,11 @@ private:
                     if (w < 0) {
                         const int err = errno ? errno : EIO;
                         if (IoErrnoIsBug(err)) {
-                            std::fprintf(stderr,
-                                         "[async-pwrite] FATAL bug-class errno=%d at off=%zu/%zu\n",
-                                         err, off, it.n);
+                            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "io", [&](std::ostream& log) {
+                                axiom::DiagnosticPrintf(log,
+                                             "[async-pwrite] FATAL bug-class errno=%d at off=%zu/%zu\n",
+                                             err, off, it.n);
+                            });
                             std::abort();
                         }
                         IoRetryBackoff("async-pwrite", err, ++attempt);
@@ -518,6 +554,8 @@ private:
     const RecyclePolicy recycle_;
     const WriteMode mode_;
     IoRetryContext* retry_context_;
+    IoRetryJob* retry_job_;
+    const size_t max_transfer_bytes_;
     OptionalCompactionIo* optional_io_;
     OptionalCompactionIo::Capacity optional_capacity_;
     std::vector<uint8_t*> owned_;

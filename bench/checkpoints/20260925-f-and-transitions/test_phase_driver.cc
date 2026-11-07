@@ -129,6 +129,50 @@ void BasicGuards() {
   }
   Check(a == b, "not all random generator families were seeded");
 }
+void Resume(const std::string &root) {
+  Fixture f;
+  fixture = &f;
+  auto p = Props(root + "/resume-load.jsonl");
+  p.SetProperty("phase.schedule", "C:10");
+  p.SetProperty("phase.insert_budget", "0");
+  Check(RunPhaseEvaluation(p) == 0, "resume fixture load failed");
+  const auto original = f.records;
+  p.SetProperty("phase.output", root + "/resume-read.jsonl");
+  p.SetProperty("doload", "false");
+  Check(RunPhaseEvaluation(p) != 0 && f.opens == 1,
+        "run-only phases require explicit resume");
+  p.SetProperty("phase.resume", "true");
+  auto bad = p;
+  bad.SetProperty("doload", "true");
+  Check(RunPhaseEvaluation(bad) != 0 && f.opens == 1,
+        "resume accepted a fresh-load request");
+  bad = p;
+  bad.SetProperty("phase.resume", "typo");
+  Check(RunPhaseEvaluation(bad) != 0 && f.opens == 1,
+        "resume accepted invalid boolean");
+  Check(RunPhaseEvaluation(p) == 0 && f.inserts == 1000 &&
+        f.records.size() == original.size() && f.opens == 2 && f.closes == 2 && f.refs == 0,
+        "resume reinserted, changed or lost existing records, or leaked handles");
+  for (const auto &[key, fields] : original) {
+    const auto &actual = f.records.at(key);
+    Check(actual.size() == fields.size(), "resume changed field count");
+    for (size_t i = 0; i < fields.size(); ++i)
+      Check(actual[i].name == fields[i].name && actual[i].value == fields[i].value,
+            "resume overwrote existing values");
+  }
+  Fixture growth;
+  fixture = &growth;
+  Fake db;
+  db.Init();
+  p.SetProperty("recordcount", "5000000000");
+  Workload workload;
+  workload.InitBounded(p, 1);
+  Check(workload.AcknowledgedKey() == 4999999999ULL &&
+        workload.Execute(db, INSERT) == DB::kOK &&
+        workload.AcknowledgedKey() == 5000000000ULL && growth.inserts == 1,
+        "reopened growth narrowed 64-bit IDs or reset the insertion frontier");
+  db.Cleanup();
+}
 void Locality(const std::string &root) {
   auto p = Props(root + "/locality.jsonl");
   p.SetProperty("phase.schedule", "C:100,C:100,C:100");
@@ -196,6 +240,7 @@ int main(int argc, char **argv) {
     Check(argc == 2, "usage: test_phase_driver existing-output-directory");
     const std::string root = argv[1];
     BasicGuards();
+    Resume(root);
     Locality(root);
     Fixture f;
     fixture = &f;

@@ -3,6 +3,7 @@
 #include "storage_fd_guard.h"
 #include "fence_restart.h"
 #include "flush.h"
+#include "flush_io_retry.h"
 #include "record_page.h"
 #include "flush_sort_executor.h"
 #include "parallel_flush.h"
@@ -98,6 +99,28 @@ uint64_t ElapsedNs(std::chrono::steady_clock::time_point begin) {
             std::chrono::steady_clock::now() - begin).count());
 }
 
+// Serialize one already-retained fence chunk. The same bytes reconstruct the
+// full buffered prefix if its fsync discarded dirty pages. No second run-sized
+// metadata image is retained for retries.
+void WriteFlushFenceChunk(int fd, const ChunkEntry& chunk) {
+    const size_t compressed_size = chunk.compressed_data.size();
+    const size_t encoded_length = VarintSize(compressed_size);
+    std::vector<uint8_t> entry(2 * sizeof(uint64_t) + sizeof(uint32_t) +
+                               encoded_length + compressed_size);
+    size_t offset = 0;
+    std::memcpy(entry.data() + offset, &chunk.start_page_index, sizeof(uint64_t));
+    offset += sizeof(uint64_t);
+    std::memcpy(entry.data() + offset, &chunk.end_page_index, sizeof(uint64_t));
+    offset += sizeof(uint64_t);
+    std::memcpy(entry.data() + offset, &chunk.num_separators, sizeof(uint32_t));
+    offset += sizeof(uint32_t);
+    EncodeVarint(entry.data() + offset, encoded_length, compressed_size);
+    offset += encoded_length;
+    if (compressed_size != 0)
+        std::memcpy(entry.data() + offset, chunk.compressed_data.data(), compressed_size);
+    detail::WriteFlushBytes(fd, entry.data(), entry.size(), "flush-bmeta-write");
+}
+
 // L0 reserves its recency marker before writing the run. Recovery therefore
 // treats the presence of .vpmeta as the split-format commit, not merely as
 // another file. Publish it only after SSTs, witnesses and BOTH fence images
@@ -106,45 +129,40 @@ std::error_code PublishFlushBitmap(const std::string& directory,
                                   const std::string& path,
                                   const BucketMetadataBytes& bitmap) {
     const std::string temporary = path + ".tmp";
-    int fd = axiom::storage::open(temporary.c_str(),
-        O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    int directory_fd = -1;
-    const auto fail = [&](int error) {
-        if (fd >= 0) axiom::storage::close(fd);
-        if (directory_fd >= 0) axiom::storage::close(directory_fd);
-        std::error_code ignored;
-        axiom::storage::fs::remove(temporary, ignored);
-        return std::error_code(error ? error : EIO, std::system_category());
-    };
-    if (fd < 0) return fail(errno);
-    size_t written = 0;
-    while (written < bitmap.size()) {
-        const ssize_t n = axiom::storage::write(
-            fd, bitmap.data() + written, bitmap.size() - written);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return fail(n < 0 ? errno : EIO);
-        written += static_cast<size_t>(n);
+    int fd = -1;
+    detail::StorageFdGuard file_owner(fd);
+    for (uint64_t attempt = 0;;) {
+        fd = detail::OpenFlushFile(temporary,
+            O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, "flush-bitmap-open");
+        const auto write = [&](int descriptor) {
+            detail::WriteFlushBytes(descriptor, bitmap.data(), bitmap.size(),
+                                    "flush-bitmap-write");
+        };
+        detail::AppendFlushBuffered(fd, temporary, write, write);
+        detail::SyncFlushBuffered(fd, temporary, "flush-bitmap-fsync", write);
+        if (axiom::storage::close(std::exchange(fd, -1)) == 0) break;
+        const int error = errno ? errno : EIO;
+        // Close released the descriptor; repeat the private image from memory.
+        detail::FlushIoBackoff("flush-bitmap-close", error, ++attempt,
+                               temporary.c_str());
     }
-    const auto sync = [](int descriptor) {
-        int result;
-        do { result = axiom::storage::fsync(descriptor); }
-        while (result != 0 && errno == EINTR);
-        return result;
-    };
-    if (sync(fd) != 0) return fail(errno);
-    const int closed = axiom::storage::close(fd);
-    fd = -1;
-    if (closed != 0) return fail(errno);
-    directory_fd = axiom::storage::open(directory.c_str(),
-        O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (directory_fd < 0 || sync(directory_fd) != 0) return fail(errno);
+    int directory_fd = detail::OpenFlushFile(directory,
+        O_RDONLY | O_DIRECTORY | O_CLOEXEC, "flush-directory-open");
+    detail::StorageFdGuard directory_owner(directory_fd);
     // The first directory barrier persists every prerequisite name. The
     // second persists the commit itself before the caller retires its WAL.
-    if (axiom::storage::rename(temporary.c_str(), path.c_str()) != 0 ||
-        sync(directory_fd) != 0) return fail(errno);
-    const int directory_closed = axiom::storage::close(directory_fd);
-    directory_fd = -1;
-    if (directory_closed != 0) return fail(errno);
+    detail::SyncUnreplayableFile(directory_fd, "flush-directory-fsync");
+    for (uint64_t attempt = 0;;) {
+        if (!InjectIoFailure("flush-bitmap-rename") &&
+            axiom::storage::rename(temporary.c_str(), path.c_str()) == 0) break;
+        const int error = errno ? errno : EIO;
+        if (error == EINTR) continue;
+        detail::FlushIoBackoff("flush-bitmap-rename", error, ++attempt, path.c_str());
+    }
+    // Failure after rename is uncertain namespace durability. Never treat a
+    // later successful directory fsync as proof that the failed writeback recovered.
+    detail::SyncUnreplayableFile(directory_fd, "flush-directory-fsync");
+    detail::CloseUnreplayableFile(directory_fd, "flush-directory-close");
     return {};
 }
 
@@ -377,7 +395,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         metadata.record_max_seq = record_max_seq;
         metadata.point_max_seq = 0; // Range-only run.
         metadata.range_tombstones = std::move(range_tombstones);
-        error = metadata.finalize_runmeta_atomic(data_directory);
+        error = detail::PublishFlushMetadata("flush-runmeta", data_directory, [&] {
+            return metadata.finalize_runmeta_atomic(data_directory);
+        });
         if (error) return std::nullopt;
         profile.success = true;
         return metadata;
@@ -508,7 +528,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     sstable_name << data_directory << "/" << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
     std::string sstable_file_path = sstable_name.str();
 
-    int sstable_fd = axiom::storage::open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+    int sstable_fd = detail::OpenFlushFile(sstable_file_path,
+        O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, "flush-sst-open");
     detail::StorageFdGuard sstable_fd_owner(sstable_fd);
     if (sstable_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open SSTable file
@@ -516,7 +537,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
 
     // Open bmeta file for fence entries (append mode)
-    int bmeta_fd = axiom::storage::open(bmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int bmeta_fd = detail::OpenFlushFile(bmeta_file_path,
+        O_WRONLY | O_CREAT | O_APPEND, "flush-bmeta-open");
     detail::StorageFdGuard bmeta_fd_owner(bmeta_fd);
     if (bmeta_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open bmeta file
@@ -525,7 +547,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
 
     // Open csmeta file for inter-chunk separators (append mode)
-    int csmeta_fd = axiom::storage::open(csmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int csmeta_fd = detail::OpenFlushFile(csmeta_file_path,
+        O_WRONLY | O_CREAT | O_APPEND, "flush-csmeta-open");
     detail::StorageFdGuard csmeta_fd_owner(csmeta_fd);
     if (csmeta_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open csmeta file
@@ -540,7 +563,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // that motivated it (we were at ~41% of this device's capability with CPU
     // at only ~68% — latency-bound, not bandwidth-bound).
     const size_t buffer_size = 4096 * pages_before_flush;
-    AsyncPageWriter page_writer(buffer_size, kAsyncWriteBuffers);
+    AsyncPageWriter page_writer(buffer_size, kAsyncWriteBuffers,
+        IoAccount::kFlushWrite, AsyncPageWriter::RecyclePolicy::kDiscardAfterWrite,
+        AsyncPageWriter::WriteMode::kSequential, nullptr,
+        current_io_retry_context, current_io_retry_job,
+        storage::MaxTransferBytesForPath(data_directory));
     if (page_writer.alloc_failed()) {
         axiom::storage::close(std::exchange(sstable_fd, -1));
         axiom::storage::close(std::exchange(bmeta_fd, -1));
@@ -771,14 +798,16 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                              : trl_map->HashOfKey(key.data, key.len);
             if (verify_flush_hashes &&
                 route_hash != trl_map->HashOfKey(key.data, key.len)) {
-                std::fprintf(stderr,
-                             "[flush-verify] FATAL retained hash mismatch "
-                             "bucket=%s seq=%llu retained=%llu recomputed=%llu\n",
-                             bucket_id.c_str(),
-                             static_cast<unsigned long long>(winner_seq),
-                             static_cast<unsigned long long>(route_hash),
-                             static_cast<unsigned long long>(
-                                 trl_map->HashOfKey(key.data, key.len)));
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "flush", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log,
+                                 "[flush-verify] FATAL retained hash mismatch "
+                                 "bucket=%s seq=%llu retained=%llu recomputed=%llu\n",
+                                 bucket_id.c_str(),
+                                 static_cast<unsigned long long>(winner_seq),
+                                 static_cast<unsigned long long>(route_hash),
+                                 static_cast<unsigned long long>(
+                                     trl_map->HashOfKey(key.data, key.len)));
+                });
                 std::abort();
             }
             flush_all_hashes.push_back(route_hash);
@@ -862,30 +891,33 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         have_last_key = true;
 
         if (log_first_k > 0 && num_kvs_written < log_first_k) {
-            const size_t stream_pos_base = total_pages_written * buffer_size + last_byte_pos;
-            const size_t key_varint_start = stream_pos_base;
-            const size_t key_start = stream_pos_base + key_varint_size;
-            const size_t value_varint_start = stream_pos_base + key_varint_size + key.len;
-            const size_t value_start = value_varint_start + value_varint_size;
-            auto hex = [](const uint8_t* p, size_t n) {
-                std::ostringstream o;
-                o << std::hex << std::setfill('0');
-                for (size_t i = 0; i < n; i++) o << std::setw(2) << static_cast<unsigned>(p[i]);
-                return o.str();
-            };
-            std::cerr << "[flush] --- item index " << num_kvs_written << " ---" << std::endl;
-            std::cerr << "[flush]   key_len_varint stream_pos=" << key_varint_start
-                      << " in_page=" << (key_varint_start % 4096)
-                      << " decoded=" << key.len << " varint_bytes=" << key_varint_size
-                      << " varint_hex=" << hex(key_varint.data(), key_varint_size) << std::endl;
-            std::cerr << "[flush]   key_start stream_pos=" << key_start
-                      << " in_page=" << (key_start % 4096) << std::endl;
-            std::cerr << "[flush]   value_len_varint stream_pos=" << value_varint_start
-                      << " in_page=" << (value_varint_start % 4096)
-                      << " decoded=" << value.len << " varint_bytes=" << value_varint_size
-                      << " varint_hex=" << hex(value_varint.data(), value_varint_size) << std::endl;
-            std::cerr << "[flush]   value_start stream_pos=" << value_start
-                      << " in_page=" << (value_start % 4096) << std::endl;
+            LogCurrentDiagnostic(LogLevel::Info, "flush", [&](std::ostream& log) {
+                const size_t stream_pos_base = total_pages_written * buffer_size + last_byte_pos;
+                const size_t key_varint_start = stream_pos_base;
+                const size_t key_start = stream_pos_base + key_varint_size;
+                const size_t value_varint_start = stream_pos_base + key_varint_size + key.len;
+                const size_t value_start = value_varint_start + value_varint_size;
+                auto hex = [](const uint8_t* p, size_t n) {
+                    std::ostringstream o;
+                    o.exceptions(std::ios::badbit | std::ios::failbit);
+                    o << std::hex << std::setfill('0');
+                    for (size_t i = 0; i < n; i++) o << std::setw(2) << static_cast<unsigned>(p[i]);
+                    return o.str();
+                };
+                log << "[flush] --- item index " << num_kvs_written << " ---" << std::endl;
+                log << "[flush]   key_len_varint stream_pos=" << key_varint_start
+                          << " in_page=" << (key_varint_start % 4096)
+                          << " decoded=" << key.len << " varint_bytes=" << key_varint_size
+                          << " varint_hex=" << hex(key_varint.data(), key_varint_size) << std::endl;
+                log << "[flush]   key_start stream_pos=" << key_start
+                          << " in_page=" << (key_start % 4096) << std::endl;
+                log << "[flush]   value_len_varint stream_pos=" << value_varint_start
+                          << " in_page=" << (value_varint_start % 4096)
+                          << " decoded=" << value.len << " varint_bytes=" << value_varint_size
+                          << " varint_hex=" << hex(value_varint.data(), value_varint_size) << std::endl;
+                log << "[flush]   value_start stream_pos=" << value_start
+                          << " in_page=" << (value_start % 4096) << std::endl;
+            });
             num_kvs_written++;
         }
         return true;
@@ -992,53 +1024,14 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             if (total_pages_written == 16384) {
                 // Write chunk data for all completed chunks that haven't been written yet
                 while (chunks_written < chunk_objects.size()) {
-                    const auto& chunk = chunk_objects[chunks_written];
-                    
-                    // Format: [start_page (64-bit)][end_page (64-bit)][num_separators (32-bit)][compressed_length_varint][compressed_chunk_data]
-                    const size_t compressed_size = chunk.compressed_data.size();
-                    size_t compressed_length_varint_size = VarintSize(compressed_size);
-                    
-                    size_t total_chunk_entry_size = 2*sizeof(uint64_t) + 
-                                                     sizeof(uint32_t) +
-                                                     compressed_length_varint_size + compressed_size;
-                    std::vector<uint8_t> chunk_entry;
-                    chunk_entry.resize(total_chunk_entry_size);
-                    
-                    size_t offset = 0;
-                    // Write start_page as 64-bit integer (little-endian)
-                    uint64_t start_page_le = chunk.start_page_index;
-                    std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
-                    offset += sizeof(uint64_t);
-                    // Write end_page as 64-bit integer (little-endian)
-                    uint64_t end_page_le = chunk.end_page_index;
-                    std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
-                    offset += sizeof(uint64_t);
-                    // Write num_separators as 32-bit integer (little-endian)
-                    uint32_t num_separators_le = chunk.num_separators;
-                    std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
-                    offset += sizeof(uint32_t);
-                    // Write compressed_length
-                    EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, compressed_size);
-                    offset += compressed_length_varint_size;
-                    // Write compressed_chunk_data
-                    std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
-                    
-                    // Write to bmeta file
-                    ssize_t bytes_written_out = axiom::storage::write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
-                    if (bytes_written_out < 0) {
-                        error = std::error_code(errno, std::system_category()); // Write to bmeta failed
-                        axiom::storage::close(std::exchange(sstable_fd, -1));
-                        axiom::storage::close(std::exchange(bmeta_fd, -1));
-                        return std::nullopt;
-                    }
-                    if (static_cast<size_t>(bytes_written_out) != chunk_entry.size()) {
-                        error = std::make_error_code(std::errc::io_error); // Incomplete write to bmeta
-                        axiom::storage::close(std::exchange(sstable_fd, -1));
-                        axiom::storage::close(std::exchange(bmeta_fd, -1));
-                        return std::nullopt;
-                    }
-                    
-                    chunks_written++;
+                    detail::AppendFlushBuffered(bmeta_fd, bmeta_file_path,
+                        [&](int descriptor) {
+                            WriteFlushFenceChunk(descriptor, chunk_objects[chunks_written]);
+                        }, [&](int descriptor) {
+                            for (size_t i = 0; i <= chunks_written; ++i)
+                                WriteFlushFenceChunk(descriptor, chunk_objects[i]);
+                        });
+                    ++chunks_written;
                 }
                 
                 // All queued pages must land before this file is synced+closed.
@@ -1054,25 +1047,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 }
                 // sync and close the existing sstable file
                 const auto sstable_fsync_t0 = std::chrono::steady_clock::now();
-                const int sstable_fsync_result = axiom::storage::fsync(sstable_fd);
+                detail::SyncUnreplayableFile(sstable_fd, "flush-sst-fsync");
                 profile.sstable_fsync_ns += ElapsedNs(sstable_fsync_t0);
-                if (sstable_fsync_result < 0) {
-                    error = std::error_code(errno, std::system_category()); // Sync failed
-                    axiom::storage::close(std::exchange(sstable_fd, -1));
-                    axiom::storage::close(std::exchange(bmeta_fd, -1));
-                    axiom::storage::close(std::exchange(csmeta_fd, -1));
-                    return std::nullopt;
-                }
                 const auto bmeta_fsync_t0 = std::chrono::steady_clock::now();
-                const int bmeta_fsync_result = axiom::storage::fsync(bmeta_fd);
+                detail::SyncFlushBuffered(bmeta_fd, bmeta_file_path, "flush-bmeta-fsync",
+                    [&](int descriptor) {
+                        for (size_t i = 0; i < chunks_written; ++i)
+                            WriteFlushFenceChunk(descriptor, chunk_objects[i]);
+                    });
                 profile.metadata_fsync_ns += ElapsedNs(bmeta_fsync_t0);
-                if (bmeta_fsync_result < 0) {
-                    error = std::error_code(errno, std::system_category()); // Sync bmeta failed
-                    axiom::storage::close(std::exchange(sstable_fd, -1));
-                    axiom::storage::close(std::exchange(bmeta_fd, -1));
-                    axiom::storage::close(std::exchange(csmeta_fd, -1));
-                    return std::nullopt;
-                }
                 flush_segment_hashes();
                 const auto trl_segment_t0 = std::chrono::steady_clock::now();
                 const bool trl_segment_ok = WriteSstableTrlSegment(
@@ -1085,7 +1068,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     axiom::storage::close(std::exchange(csmeta_fd, -1));
                     return std::nullopt;
                 }
-                axiom::storage::close(std::exchange(sstable_fd, -1));
+                detail::CloseUnreplayableFile(sstable_fd, "flush-sst-close");
                 // open a new sstable file
                 sstable_id++;
                 current_sstable_segment_id = segment_id_for(sstable_id);
@@ -1094,7 +1077,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
                 sstable_file_path = new_sstable_name.str();
-                sstable_fd = axiom::storage::open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+                sstable_fd = detail::OpenFlushFile(sstable_file_path,
+                    O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, "flush-sst-open");
                 if (sstable_fd < 0) {
                     error = std::error_code(errno, std::system_category()); // Failed to open new SSTable file
                     axiom::storage::close(std::exchange(bmeta_fd, -1));
@@ -1114,27 +1098,29 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         const bool cpu_valid = production_cpu_started &&
             thread_cpu_ns(&production_cpu_end) &&
             production_cpu_end >= production_cpu_begin;
-        std::fprintf(stderr,
-            "[axiom-flush-produce] subject=%s begin_unix_us=%llu "
-            "end_unix_us=%llu elapsed_ns=%llu primary_cpu_valid=%u "
-            "primary_cpu_ns=%llu acquire_ns=%llu drain_ns=%llu "
-            "sst_sync_ns=%llu metadata_sync_ns=%llu segment_ns=%llu "
-            "witness_ns=%llu records=%llu\n",
-            bucket_id.c_str(),
-            static_cast<unsigned long long>(production_begin_unix_us),
-            static_cast<unsigned long long>(production_begin_unix_us +
-                                            production_elapsed / 1000),
-            static_cast<unsigned long long>(production_elapsed),
-            static_cast<unsigned>(cpu_valid),
-            static_cast<unsigned long long>(cpu_valid
-                ? production_cpu_end - production_cpu_begin : 0),
-            static_cast<unsigned long long>(profile.page_acquire_ns - production_acquire_begin),
-            static_cast<unsigned long long>(profile.page_drain_ns - production_drain_begin),
-            static_cast<unsigned long long>(profile.sstable_fsync_ns - production_sst_sync_begin),
-            static_cast<unsigned long long>(profile.metadata_fsync_ns - production_meta_sync_begin),
-            static_cast<unsigned long long>(profile.trl_segment_ns - production_segment_begin),
-            static_cast<unsigned long long>(profile.route_witness_ns - production_witness_begin),
-            static_cast<unsigned long long>(profile.records_emitted));
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "flush", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                "[axiom-flush-produce] subject=%s begin_unix_us=%llu "
+                "end_unix_us=%llu elapsed_ns=%llu primary_cpu_valid=%u "
+                "primary_cpu_ns=%llu acquire_ns=%llu drain_ns=%llu "
+                "sst_sync_ns=%llu metadata_sync_ns=%llu segment_ns=%llu "
+                "witness_ns=%llu records=%llu\n",
+                bucket_id.c_str(),
+                static_cast<unsigned long long>(production_begin_unix_us),
+                static_cast<unsigned long long>(production_begin_unix_us +
+                                                production_elapsed / 1000),
+                static_cast<unsigned long long>(production_elapsed),
+                static_cast<unsigned>(cpu_valid),
+                static_cast<unsigned long long>(cpu_valid
+                    ? production_cpu_end - production_cpu_begin : 0),
+                static_cast<unsigned long long>(profile.page_acquire_ns - production_acquire_begin),
+                static_cast<unsigned long long>(profile.page_drain_ns - production_drain_begin),
+                static_cast<unsigned long long>(profile.sstable_fsync_ns - production_sst_sync_begin),
+                static_cast<unsigned long long>(profile.metadata_fsync_ns - production_meta_sync_begin),
+                static_cast<unsigned long long>(profile.trl_segment_ns - production_segment_begin),
+                static_cast<unsigned long long>(profile.route_witness_ns - production_witness_begin),
+                static_cast<unsigned long long>(profile.records_emitted));
+        });
     }
     flush_trace.Mark("flush.produce");
     // Close the final chunk unconditionally: a chunk exists from its first valid
@@ -1189,53 +1175,14 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     
     // Write remaining chunk data for all completed chunks that haven't been written yet
     while (chunks_written < chunk_objects.size()) {
-        const auto& chunk = chunk_objects[chunks_written];
-        
-        // Format: [start_page (64-bit)][end_page (64-bit)][num_separators (32-bit)][compressed_length_varint][compressed_chunk_data]
-        const size_t compressed_size = chunk.compressed_data.size();
-        size_t compressed_length_varint_size = VarintSize(compressed_size);
-        
-        size_t total_chunk_entry_size = 2*sizeof(uint64_t) + 
-                                         sizeof(uint32_t) +
-                                         compressed_length_varint_size + compressed_size;
-        std::vector<uint8_t> chunk_entry;
-        chunk_entry.resize(total_chunk_entry_size);
-        
-        size_t offset = 0;
-        // Write start_page as 64-bit integer (little-endian)
-        uint64_t start_page_le = chunk.start_page_index;
-        std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
-        offset += sizeof(uint64_t);
-        // Write end_page as 64-bit integer (little-endian)
-        uint64_t end_page_le = chunk.end_page_index;
-        std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
-        offset += sizeof(uint64_t);
-        // Write num_separators as 32-bit integer (little-endian)
-        uint32_t num_separators_le = chunk.num_separators;
-        std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
-        offset += sizeof(uint32_t);
-        // Write compressed_length
-        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, compressed_size);
-        offset += compressed_length_varint_size;
-        // Write compressed_chunk_data
-        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
-        
-        // Write to bmeta file
-        ssize_t bytes_written_out = axiom::storage::write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
-        if (bytes_written_out < 0) {
-            error = std::error_code(errno, std::system_category()); // Write to bmeta failed
-            axiom::storage::close(std::exchange(sstable_fd, -1));
-            axiom::storage::close(std::exchange(bmeta_fd, -1));
-            return std::nullopt;
-        }
-        if (static_cast<size_t>(bytes_written_out) != chunk_entry.size()) {
-            error = std::make_error_code(std::errc::io_error); // Incomplete write to bmeta
-            axiom::storage::close(std::exchange(sstable_fd, -1));
-            axiom::storage::close(std::exchange(bmeta_fd, -1));
-            return std::nullopt;
-        }
-        
-        chunks_written++;
+        detail::AppendFlushBuffered(bmeta_fd, bmeta_file_path,
+            [&](int descriptor) {
+                WriteFlushFenceChunk(descriptor, chunk_objects[chunks_written]);
+            }, [&](int descriptor) {
+                for (size_t i = 0; i <= chunks_written; ++i)
+                    WriteFlushFenceChunk(descriptor, chunk_objects[i]);
+            });
+        ++chunks_written;
     }
 
     flush_trace.Mark("flush.prepare-route");
@@ -1258,15 +1205,17 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 const auto values = trl_map->GetByHash(flush_all_hashes[i]);
                 if (std::find(values.begin(), values.end(), bucket_id_uint16) ==
                     values.end()) {
-                    std::fprintf(stderr,
-                                 "[flush-verify] FATAL route absent after batch "
-                                 "bucket=%s index=%llu count=%llu hash=%llu\n",
-                                 bucket_id.c_str(),
-                                 static_cast<unsigned long long>(i),
-                                 static_cast<unsigned long long>(
-                                     flush_all_hashes.size()),
-                                 static_cast<unsigned long long>(
-                                     flush_all_hashes[i]));
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "flush", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[flush-verify] FATAL route absent after batch "
+                                     "bucket=%s index=%llu count=%llu hash=%llu\n",
+                                     bucket_id.c_str(),
+                                     static_cast<unsigned long long>(i),
+                                     static_cast<unsigned long long>(
+                                         flush_all_hashes.size()),
+                                     static_cast<unsigned long long>(
+                                         flush_all_hashes[i]));
+                    });
                     std::abort();
                 }
             }
@@ -1291,25 +1240,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
 
     const auto final_sstable_fsync_t0 = std::chrono::steady_clock::now();
-    const int final_sstable_fsync_result = axiom::storage::fsync(sstable_fd);
+    detail::SyncUnreplayableFile(sstable_fd, "flush-sst-fsync");
     profile.sstable_fsync_ns += ElapsedNs(final_sstable_fsync_t0);
-    if (final_sstable_fsync_result < 0) {
-        error = std::error_code(errno, std::system_category()); // Final sync failed
-        axiom::storage::close(std::exchange(sstable_fd, -1));
-        axiom::storage::close(std::exchange(bmeta_fd, -1));
-        axiom::storage::close(std::exchange(csmeta_fd, -1));
-        return std::nullopt;
-    }
     const auto final_bmeta_fsync_t0 = std::chrono::steady_clock::now();
-    const int final_bmeta_fsync_result = axiom::storage::fsync(bmeta_fd);
+    detail::SyncFlushBuffered(bmeta_fd, bmeta_file_path, "flush-bmeta-fsync",
+        [&](int descriptor) {
+            for (size_t i = 0; i < chunks_written; ++i)
+                WriteFlushFenceChunk(descriptor, chunk_objects[i]);
+        });
     profile.metadata_fsync_ns += ElapsedNs(final_bmeta_fsync_t0);
-    if (final_bmeta_fsync_result < 0) {
-        error = std::error_code(errno, std::system_category()); // Final sync bmeta failed
-        axiom::storage::close(std::exchange(sstable_fd, -1));
-        axiom::storage::close(std::exchange(bmeta_fd, -1));
-        axiom::storage::close(std::exchange(csmeta_fd, -1));
-        return std::nullopt;
-    }
     flush_segment_hashes();
     const auto final_trl_segment_t0 = std::chrono::steady_clock::now();
     const bool final_trl_segment_ok = WriteSstableTrlSegment(
@@ -1322,10 +1261,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         axiom::storage::close(std::exchange(csmeta_fd, -1));
         return std::nullopt;
     }
-    axiom::storage::close(std::exchange(sstable_fd, -1));
+    detail::CloseUnreplayableFile(sstable_fd, "flush-sst-close");
     axiom::storage::close(std::exchange(bmeta_fd, -1));
 
-    // Write inter-chunk separators to csmeta file
+    // Retain the serialized separators through their durability barrier.
+    std::vector<uint8_t> csmeta_buffer;
     if (!chunk_seps.empty()) {
         // Calculate total size needed for all separators
         size_t total_size = 0;
@@ -1334,7 +1274,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
         
         // Allocate buffer for serialized separators
-        std::vector<uint8_t> csmeta_buffer;
         csmeta_buffer.resize(total_size);
         
         // Serialize all separators into buffer
@@ -1349,31 +1288,24 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             offset += sep.size();
         }
         
-        // Write to csmeta file
-        ssize_t bytes_written_out = axiom::storage::write(csmeta_fd, csmeta_buffer.data(), csmeta_buffer.size());
-        if (bytes_written_out < 0) {
-            error = std::error_code(errno, std::system_category()); // Write to csmeta failed
-            axiom::storage::close(std::exchange(csmeta_fd, -1));
-            return std::nullopt;
-        }
-        if (static_cast<size_t>(bytes_written_out) != csmeta_buffer.size()) {
-            error = std::make_error_code(std::errc::io_error); // Incomplete write to csmeta
-            axiom::storage::close(std::exchange(csmeta_fd, -1));
-            return std::nullopt;
-        }
+        const auto write = [&](int descriptor) {
+            detail::WriteFlushBytes(descriptor, csmeta_buffer.data(), csmeta_buffer.size(),
+                                    "flush-csmeta-write");
+        };
+        detail::AppendFlushBuffered(csmeta_fd, csmeta_file_path, write, write);
     }
     
     // Sync csmeta file
     const auto csmeta_fsync_t0 = std::chrono::steady_clock::now();
-    const int csmeta_fsync_result = axiom::storage::fsync(csmeta_fd);
+    detail::SyncFlushBuffered(csmeta_fd, csmeta_file_path, "flush-csmeta-fsync",
+        [&](int descriptor) {
+            detail::WriteFlushBytes(descriptor, csmeta_buffer.data(), csmeta_buffer.size(),
+                                    "flush-csmeta-write");
+        });
     profile.metadata_fsync_ns += ElapsedNs(csmeta_fsync_t0);
-    if (csmeta_fsync_result < 0) {
-        error = std::error_code(errno, std::system_category()); // Sync csmeta failed
-        axiom::storage::close(std::exchange(csmeta_fd, -1));
-        return std::nullopt;
-    }
     
     axiom::storage::close(std::exchange(csmeta_fd, -1));
+    std::vector<uint8_t>{}.swap(csmeta_buffer);
 
     // Construct BucketMetadata object from accumulated data
     BucketMetadata metadata;
@@ -1406,7 +1338,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     if (metadata.page_format != kLegacyPageFormat || record_format != kLegacyRecordFormat || file_number != 0) {
         decltype(flush_all_hashes){}.swap(flush_all_hashes);
         const auto metadata_t0 = std::chrono::steady_clock::now();
-        error = metadata.finalize_runmeta_atomic(data_directory);
+        error = detail::PublishFlushMetadata("flush-runmeta", data_directory, [&] {
+            return metadata.finalize_runmeta_atomic(data_directory);
+        });
         profile.metadata_fsync_ns += ElapsedNs(metadata_t0);
         if (error) return std::nullopt;
     }

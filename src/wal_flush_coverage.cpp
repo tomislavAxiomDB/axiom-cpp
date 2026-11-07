@@ -207,7 +207,7 @@ std::vector<std::string> WalFlushCoverage::ValidateRetainedLogs(size_t read_buff
     for (const auto& path : paths) {
         if (wal_frame::IsFramed(path)) {
             const auto result = wal_frame::Read(path, maximum_payload ? maximum_payload : read_buffer_bytes,
-                                                 {}, repair && path == newest);
+                                                 {}, repair && path == newest, read_buffer_bytes);
             if (result.incomplete_tail) {
                 if (path != newest) Corrupt(path + ": incomplete sealed WAL");
                 if (repair) *repair = {path, result.file_bytes, result.valid_bytes};

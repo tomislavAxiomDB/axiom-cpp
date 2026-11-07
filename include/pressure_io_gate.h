@@ -76,7 +76,7 @@ public:
         do {
             request.next = head;
         } while (!arrivals_.compare_exchange_weak(
-            head, &request, std::memory_order_release, std::memory_order_relaxed));
+            head, &request, std::memory_order_seq_cst, std::memory_order_relaxed));
         Help(read_weights);
 
         std::unique_lock<std::mutex> lock(request.mutex);
@@ -154,7 +154,7 @@ private:
     bool TryOwn(unsigned state = kSelecting) {
         unsigned expected = kIdle;
         return selecting_.compare_exchange_strong(
-            expected, state, std::memory_order_acquire, std::memory_order_relaxed);
+            expected, state, std::memory_order_seq_cst, std::memory_order_seq_cst);
     }
 
     void PassSelection() {
@@ -173,10 +173,19 @@ private:
                 next->ready.notify_one();
                 return;
             }
-            selecting_.store(kIdle, std::memory_order_release);
-            // Close the publication/release race: either its producer owns
-            // selection or we arrange a handoff. No I/O completion is needed.
-            if (arrivals_.load(std::memory_order_acquire) == nullptr || !TryOwn())
+            // Publication and retirement form a two-atomic handshake. Merely
+            // using release stores and acquire loads lets BOTH sides miss:
+            // a producer sees the old owner and sleeps, while that owner sees
+            // an empty arrival list and leaves the gate idle forever.
+            // Keep these four operations in one SC order: publish the request,
+            // try ownership (including failure), retire, recheck arrivals.
+            // Missing the publication forces the producer's ownership check
+            // after retirement; missing retirement forces this check to see
+            // the publication. Either side then supplies a selector. Sharing
+            // an uncontended pipeline still uses only loads, and no device I/O
+            // completion participates in selection or wakeup.
+            selecting_.store(kIdle, std::memory_order_seq_cst);
+            if (arrivals_.load(std::memory_order_seq_cst) == nullptr || !TryOwn())
                 return;
         }
     }

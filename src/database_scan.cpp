@@ -253,6 +253,10 @@ struct RunCursor {
         exhausted = true;
         failure = why;
     }
+    void Corrupt(const char* why) {
+        corrupt = true;
+        Fail(why);
+    }
     bool SlabHas(int s, size_t p) const {
         return slab_pages[s] != 0 && p >= slab_first[s] &&
                p < slab_first[s] + slab_pages[s];
@@ -351,7 +355,9 @@ bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
             return EnsurePage(c, read, page) ? c.page : nullptr;
         }) : EnsurePage(c, read, c.next_page);
     if (!loaded) {
-        if (!c.failed) c.Fail("entry-page-read");
+        // A failed physical read marks the cursor in the reader callback.
+        // Otherwise the checked version-group header/extent was malformed.
+        if (!c.failed) c.Corrupt("entry-page-record");
         return false;
     }
     c.rewind_group = false;
@@ -360,7 +366,7 @@ bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
     ++c.next_page;
     const uint16_t start = RecordPageOffset(c.page, c.metadata->record_format);
     if (start < 2 || start >= c.page_end) {
-        c.Fail("entry-page-header");
+        c.Corrupt("entry-page-header");
         return false;
     }
     c.offset = start;
@@ -371,7 +377,7 @@ bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
 template <class Reader>
 bool LoadContinuationPage(RunCursor& c, Reader& read) {
     if (c.next_page >= c.readable_limit) {
-        c.Fail("continuation-eof");
+        c.Corrupt("continuation-eof");
         return false;
     }
     c.PreserveInPageFields();
@@ -401,7 +407,7 @@ bool ReadVarint(RunCursor& c, Reader& read, Integer& out) {
         v = (v << 7) | (b & 127);
         if ((b & 128) == 0) { out = v; return true; }
     }
-    c.Fail("varint-overflow");
+    c.Corrupt("varint-overflow");
     return false;
 }
 
@@ -445,9 +451,8 @@ bool SkipValue(RunCursor& c, Reader& read, uint32_t n) {
     c.PreserveInPageFields();
     const size_t remaining = n - (c.page_end - c.offset);
     const size_t last = c.next_page + RecordPageIndex(remaining - 1, c.metadata->page_format);
-    if (last >= c.readable_limit || !EnsurePage(c, read, last)) {
-        c.Fail("skip-value-eof"); return false;
-    }
+    if (last >= c.readable_limit) { c.Corrupt("skip-value-eof"); return false; }
+    if (!EnsurePage(c, read, last)) { c.Fail("skip-value-read"); return false; }
     ++c.pages_decoded;
     c.next_page = last + 1;
     c.offset = 3 + RecordPagePosition(remaining - 1, c.metadata->page_format);
@@ -476,20 +481,20 @@ bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws, bool value = true
         }
         const uint64_t key_len = internal_key_len -
             (c.metadata->record_format == kTypedRecordFormat ? 1 : 0);
-        if (key_len > UINT32_MAX) { c.Fail("key-overflow"); return false; }
+        if (key_len > UINT32_MAX) { c.Corrupt("key-overflow"); return false; }
         if (!ReadBytes(c, read, static_cast<uint32_t>(key_len), c.key_ref)) return false;
         c.sequence = c.recency;
         c.type = RecordType::kPut;
         if (c.metadata->record_format == kTypedRecordFormat) {
             uint64_t tag;
-            if (!ReadVarint(c, read, tag) ||
-                !DecodeRecordTag(tag, c.metadata->record_base_seq, c.sequence, c.type)) {
-                c.Fail("record-tag"); return false;
+            if (!ReadVarint(c, read, tag)) return false;
+            if (!DecodeRecordTag(tag, c.metadata->record_base_seq, c.sequence, c.type)) {
+                c.Corrupt("record-tag"); return false;
             }
         }
         uint32_t value_len = 0;
         if (!ReadVarint(c, read, value_len)) return false;
-        if (IsDeletion(c.type) && value_len != 0) { c.Fail("deletion-value"); return false; }
+        if (IsDeletion(c.type) && value_len != 0) { c.Corrupt("deletion-value"); return false; }
         bool read_value = value;
         if (point_key) {
             const auto k = c.Resolve(c.key_ref);
@@ -543,7 +548,7 @@ bool AdvanceReverseRun(RunCursor& c, Reader& read, ScanWorkspace& ws,
             // record starts we decode here, just as the forward path does.
             ++c.pages_decoded;
             const auto offset = RecordPageOffset(c.page, md.record_format);
-            if (offset < 2 || offset >= c.page_end) { c.Fail("reverse-page-header"); return false; }
+            if (offset < 2 || offset >= c.page_end) { c.Corrupt("reverse-page-header"); return false; }
             c.offset = offset;
             while (c.cur_page == page && c.offset < c.page_end && c.page[c.offset] != 0) {
                 if (!AdvanceRun(c, read, ws, false)) return false;
@@ -565,7 +570,10 @@ bool AdvanceReverseRun(RunCursor& c, Reader& read, ScanWorkspace& ws,
         if (md.has_multi_versions && !RewindVersionGroup(md, c.reverse_key.data(),
             c.reverse_key.size(), first_page, [&](size_t p, bool) -> const uint8_t* {
                 return EnsurePage(c, read, p) ? c.page : nullptr;
-            })) { c.Fail("reverse-version-rewind"); return false; }
+            })) {
+            if (!c.failed) c.Corrupt("reverse-version-rewind");
+            return false;
+        }
         // Ordinary runs have exactly one record per key, so the offset we
         // just selected is already the group boundary.
         size_t first_offset = *(it - 1);
@@ -593,8 +601,8 @@ bool AdvanceReverseRun(RunCursor& c, Reader& read, ScanWorkspace& ws,
             return PositionRun(c, read, selected_page, selected_offset) &&
                    AdvanceRun(c, read, ws);
         }
-        if (!boundary) { c.Fail("reverse-group-boundary"); return false; }
         if (c.failed) return false;
+        if (!boundary) { c.Corrupt("reverse-group-boundary"); return false; }
         c.exhausted = false;
         // Let the global merge encounter this invisible key in order. Eagerly
         // searching this source for a visible predecessor can scan its entire
@@ -841,6 +849,10 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
         pins[i].ent = fd_cache_->Acquire(
             pins[i].key, md.bucket_number,
             md.get_sstable_path(r.first_page, config_.data_directory).c_str());
+        // Leased immutable files cannot legitimately disappear. Preserve
+        // environmental open failures as I/O errors, but a missing required
+        // file is corruption, matching the scalar ReadBucketPage contract.
+        if (!pins[i].ent && errno == ENOENT) r.corrupt = true;
         reqs[i].fd = pins[i].ent ? pins[i].ent->fd : -1;
         // Preserve the existing open-failure contract. A partial prefix is
         // credited only after its remaining suffix has a valid descriptor.
@@ -864,6 +876,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
     absl::InlinedVector<UringRead::Request, 16> issue;
     absl::InlinedVector<size_t, 16> issue_index;
     size_t wave_bytes = 0;
+    bool completion_integrity_failure = false;
     for (size_t i = 0; i < n; ++i) {
         if (reqs[i].fd < 0) continue;
         issue.push_back(reqs[i]);
@@ -904,7 +917,8 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             AXIOM_READ_STAGE_SCOPE(read_stage, RawExtentMapping);
             const auto service_begin = std::chrono::steady_clock::now();
             UringRead::PreadBatchWithWork(issue.data(), issue.size(),
-                prepare ? Preparation::Run : nullptr, &preparation);
+                prepare ? Preparation::Run : nullptr, &preparation, &shutdown_io_.diagnostics(),
+                &completion_integrity_failure, &shutdown_io_);
             service_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - service_begin).count());
@@ -915,7 +929,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             if (scheduler.mode() == IoScheduler::Mode::kPressure) {
                 transfers = 0;
                 for (const auto& request : issue)
-                    transfers += scheduler.TransferUnits(request.len);
+                    transfers += scheduler.TransferUnits(request.len, shutdown_io_.max_transfer_bytes());
             }
             // The wave is admitted once, but its separate requests cannot
             // share rounding. A small request beside a large one still costs
@@ -928,7 +942,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
                         std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()));
                 }) : ScanCompactionPressure::Scan{};
             IoScope io(IoAccount::kScanRead, wave_bytes,
-                       static_cast<uint32_t>(transfers));
+                       static_cast<uint32_t>(transfers), shutdown_io_.max_transfer_bytes());
             issue_wave();
             for (size_t k = 0; k < issue.size(); ++k) {
                 reqs[issue_index[k]].result = issue[k].result;
@@ -968,6 +982,18 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             scan_stat_device_bytes_.fetch_add(static_cast<uint64_t>(moved),
                                              std::memory_order_relaxed);
     }
+    if (completion_integrity_failure) {
+        // Every accepted read has drained. Release all descriptor pins before
+        // throwing; cached prefixes and speculative pages cannot hide an
+        // unidentified completion or turn this wave into partial success.
+        for (size_t i = 0; i < n; ++i) {
+            if (pins[i].ent) fd_cache_->Release(pins[i].key, pins[i].ent);
+            reads[i].result = -1;
+            reads[i].corrupt = true;
+        }
+        scan_stat_waves_.fetch_add(1, std::memory_order_relaxed);
+        throw IoShutdownError(EILSEQ);
+    }
     // Fully cached/failed-open waves have no submitted group to run this work.
     Preparation::Run(&preparation);
     scan_stat_waves_.fetch_add(1, std::memory_order_relaxed);
@@ -981,10 +1007,14 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             // Populate the cache with pages the device just returned (full
             // cache hits set fd = -1 and are skipped here; a partial hit
             // inserts only the suffix that was read).
-            if (issued && r.result > 0) {
+            if (issued && r.result >= 0) {
                 const BucketMetadata& md = *r.metadata;
                 const uint64_t off0 =
                     md.get_page_offset_in_sstable(r.first_page) + prefix[i];
+                // A nonnegative short read (including zero or a whole-page
+                // prefix) cannot fulfill this metadata-advertised extent.
+                // Negative transport results retain their I/O classification.
+                r.corrupt |= static_cast<size_t>(r.result) < reqs[i].len;
                 const size_t got = static_cast<size_t>(r.result) / kPageBytes;
                 size_t verified = 0;
                 for (size_t p = 0; p < got; ++p) {
@@ -1129,6 +1159,8 @@ private:
     std::optional<RangeTombstoneView> CoveredInterval(Slice key, uint64_t maximum) const;
     size_t PagesFor(const RunCursor& c, size_t first) const;
     bool IssueWave(RunCursor* primary, size_t first);
+    template <bool FillExhausted>
+    bool IssueWaveImpl(RunCursor* primary, size_t first);
     void PrepareMemory();
     void InitialWave(bool overlap_memory);
     bool AdvanceSource(RunCursor& c);
@@ -1296,8 +1328,19 @@ size_t Database::ScanSession::PagesFor(const RunCursor& c, size_t first) const {
 
 // Issue one wave: the primary cursor's group at `first` into its standby
 // slab, plus a standby prefetch for every other live cursor already on
-// the last page of its buffer.
+// the last page of its buffer. A continuing forward walk can also refill the
+// primary's exhausted active slab in this same wave. Both slabs already exist;
+// their independent reads need not wait on successive device round trips.
 bool Database::ScanSession::IssueWave(RunCursor* primary, size_t first) {
+    // Bounded Scan calls retain their existing wave planning. Only a continuing
+    // iterator can refill its consumed slab speculatively; choose once outside
+    // the cursor loop so bounded scans do not execute the added planning work.
+    return persistent_ ? IssueWaveImpl<true>(primary, first)
+                       : IssueWaveImpl<false>(primary, first);
+}
+
+template <bool FillExhausted>
+bool Database::ScanSession::IssueWaveImpl(RunCursor* primary, size_t first) {
     AXIOM_READ_STAGE_SCOPE(wave_stage, ScanPagePlanning);
     wave.clear();
     wave_targets.clear();
@@ -1340,6 +1383,27 @@ bool Database::ScanSession::IssueWave(RunCursor* primary, size_t first) {
         r.buf = c.slab[target];
         wave.push_back(r);
         wave_targets.push_back({i, target});
+        if constexpr (FillExhausted) {
+            const size_t following = page_first + r.pages;
+            if (&c == primary && !reverse && has_last_emitted &&
+                c.slab_pages[c.active] == kMaxPagesPerRead &&
+                page_first == c.slab_first[c.active] + c.slab_pages[c.active] &&
+                (c.slab_pages[target] == 0 ||
+                 c.slab_first[target] + c.slab_pages[target] <= page_first) &&
+                r.pages == kMaxPagesPerRead && following < c.readable_limit) {
+                // The consumed heap head no longer borrows this slab. A record
+                // spanning a refill can still have fields in it: preserve those
+                // before submission, rather than after the new bytes arrive.
+                c.PreserveInPageFields();
+                ScanPageRead next;
+                next.metadata = c.metadata.get();
+                next.first_page = following;
+                next.pages = PagesFor(c, following);
+                next.buf = c.slab[c.active];
+                wave.push_back(next);
+                wave_targets.push_back({i, c.active});
+            }
+        }
     }
     db_.ReadScanPages(wave.data(), wave.size());
     bool primary_ok = primary == nullptr;
@@ -1347,17 +1411,18 @@ bool Database::ScanSession::IssueWave(RunCursor* primary, size_t first) {
         RunCursor& c = runs[wave_targets[k].first];
         const int target = wave_targets[k].second;
         const ScanPageRead& r = wave[k];
+        const bool demanded = &c == primary && (!FillExhausted || r.first_page == first);
         const size_t got = r.result > 0
             ? static_cast<size_t>(r.result) / kPageBytes : 0;
         if (got == 0) {
-            if (&c == primary) { c.corrupt = r.corrupt; c.Fail(r.corrupt ? "page-checksum" : "wave-read"); }
+            if (demanded) { c.corrupt = r.corrupt; c.Fail(r.corrupt ? "page-checksum" : "wave-read"); }
             c.slab_pages[target] = 0;
             continue;
         }
         c.slab_first[target] = r.first_page;
         c.slab_pages[target] = got;
         c.pages_read += got;
-        if (&c == primary) primary_ok = true;
+        if (demanded) primary_ok = true;
     }
     return primary_ok;
 }
@@ -2048,10 +2113,12 @@ bool Database::ScanSession::Finish(std::error_code& error) {
         // I/O error rather than returning a silently truncated result.
         const RunCursor* bad = nullptr;
         for (const RunCursor& c : runs) if (c.failed) { bad = &c; break; }
-        std::cerr << "[scan] read failure on leased run bucket="
-                  << (bad ? bad->metadata->bucket_id : std::string("?"))
-                  << " stage=" << (bad && bad->failure ? bad->failure : "?")
-                  << " next_page=" << (bad ? bad->next_page : 0) << '\n';
+        db_.LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[scan] read failure on leased run bucket="
+                      << (bad ? bad->metadata->bucket_id : std::string("?"))
+                      << " stage=" << (bad && bad->failure ? bad->failure : "?")
+                      << " next_page=" << (bad ? bad->next_page : 0) << '\n';
+        });
         db_.scan_stat_errors_.fetch_add(1, std::memory_order_relaxed);
         const bool corrupt = std::any_of(runs.begin(), runs.end(),
             [](const RunCursor& c) { return c.corrupt; });
@@ -2066,7 +2133,7 @@ bool Database::ScanSession::Finish(std::error_code& error) {
 }
 
 bool Database::ScanSession::Fill(size_t request_limit, size_t request_bytes, ScanBuffer& out,
-                                 std::error_code& error, ReadResolution* request_resolution) {
+                                 std::error_code& error, ReadResolution* request_resolution) try {
     AXIOM_READ_STAGE_SCOPE(scan_stage, ScanLeases);
     AXIOM_READ_STAGE_SCAN_CALL(request_limit);
     error = std::error_code{};
@@ -2089,6 +2156,23 @@ bool Database::ScanSession::Fill(size_t request_limit, size_t request_bytes, Sca
     AXIOM_READ_STAGE_SWITCH(scan_stage, ScanPositionAndMerge);
     Merge();
     return Finish(error);
+} catch (const IoShutdownError& failure) {
+    // ReadScanPages released its descriptor pins after authentic completion.
+    // A persistent iterator may otherwise retain its memtable/run credits and
+    // expose a prefix. Settle the whole call before notifying terminal work.
+    ReleaseSets();
+    ReleaseRunLeases();
+    failed = true;
+    finished_ = true;
+    out.Clear();
+    error = failure.code();
+    if (request_resolution) {
+        request_resolution->sequence = kNoRecordSequence;
+        request_resolution->status = Status::FromError(error);
+    }
+    db_.scan_stat_errors_.fetch_add(1, std::memory_order_relaxed);
+    db_.NotifyShutdownIoFailure();
+    return false;
 }
 
 class DatabaseIterator final : public Iterator {
@@ -2122,6 +2206,9 @@ public:
         return Valid() ? Slice(buffer_.Value(position_), buffer_.entries[position_].value_len) : Slice{};
     }
     Status status() const override {
+        // Terminal notification must not erase the read failure that caused
+        // this iterator to stop (including completion-integrity corruption).
+        if (!status_.ok()) return status_;
         return db_->shutdown_flag_.load(std::memory_order_acquire)
             ? Status::ShutdownInProgress("database is closed") : status_;
     }
@@ -2352,7 +2439,7 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
 
 Status Database::MultiGet(const ReadOptions& options, size_t count,
                           std::vector<uint8_t>* values, Status* statuses,
-                          const MultiGetSource& source) {
+                          const MultiGetSource& source) try {
     AXIOM_READ_STAGE_SCOPE(point_stage, ApiSetup);
     if (count == 0) return Status::OK();
     if (!source.prepare || !values || !statuses) return Status::InvalidArgument("null MultiGet array");
@@ -2585,8 +2672,7 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                     });
                 }
                 if (unresolved) {
-                    statuses[key.output] = Status::Corruption("unresolved authoritative route");
-                    continue;
+                    FailInvariant("multiget-unresolved-authoritative-route", &shutdown_io_);
                 }
                 for (const auto& entry : view->ranges)
                     include_range(key, entry.second->index().CoveringSequence(batch_keys[i], read_before));
@@ -2746,7 +2832,7 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                         cursor.offset == cursor.page_end || cursor.page[cursor.offset] == 0)) break;
                 }
                 if (cursor.failed) statuses[key.output] = cursor.corrupt
-                    ? Status::Corruption("MultiGet page checksum mismatch")
+                    ? Status::Corruption("MultiGet malformed record or page checksum mismatch")
                     : Status::IOError("MultiGet leased page read failed");
             }
         }
@@ -2785,6 +2871,17 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
         if (current->end == count) future = nullptr;
     }
     return Status::OK();
+} catch (const IoShutdownError& error) {
+    // ReadScanPages drains accepted requests and releases descriptor pins
+    // before rethrowing lookahead preparation failures. Both windows and
+    // their memory/metadata/cursor leases have now unwound as well.
+    NotifyShutdownIoFailure();
+    const auto failure = Status::FromError(error.code());
+    for (size_t i = 0; i < count; ++i) {
+        values[i].clear();
+        statuses[i] = failure;
+    }
+    return failure;
 }
 
 Status Database::ResolveMergeRead(uint64_t read_before, Slice key,

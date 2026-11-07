@@ -31,6 +31,7 @@
 #include "snapshot_mutation_gate.h"
 #include "axiom/status.h"
 #include "axiom/options.h"
+#include "axiom/logger.h"
 #include "axiom/iterator.h"
 #include "axiom/slice.h"
 #include "io_account.h"
@@ -55,6 +56,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <sstream>
 #include <condition_variable>
 #include <exception>
 #include "absl/container/btree_map.h"
@@ -96,6 +98,11 @@ inline uint64_t L0AdmissionDivisorMilli(
 
 // Configuration options for the database
 struct DatabaseConfig {
+    // Runtime-only sink ownership. No files are derived from data_directory.
+    std::shared_ptr<Logger> logger;
+    // Explicit diagnostic policy, immutable after open and never persisted.
+    // Normal invariant failures report corruption through terminal cleanup.
+    bool abort_on_invariant_violation = false;
     std::shared_ptr<MergeOperatorRegistry> merge_operators;
     std::shared_ptr<CompactionFilterRegistry> compaction_filters;
     std::map<std::string, uint64_t> ttl_seconds;
@@ -602,6 +609,10 @@ public:
     // framing and nondefault column families are not enabled yet.
     Status Write(const WriteBatch& batch);
     Status Write(const WriteOptions& options, const WriteBatch& batch);
+    // A recoverable background refusal stops new writes. Existing accepted
+    // work retains its owners and retry cadence until its ordered completion.
+    Status CheckWriteAdmission() const;
+    Status Resume();
     // Lock-free observations; concurrent progress may change them immediately.
     // Supported properties are documented in docs/production/write-stalls.md.
     bool GetIntProperty(Slice name, uint64_t* value) const;
@@ -1222,7 +1233,7 @@ public:
         double ingest_bps = 0;
     };
     ForegroundLoad SampleForegroundLoad();
-    uint32_t L0RoutingLevel(uint64_t generation_seq) const;
+    uint32_t L0RoutingLevelForBucket(uint32_t bucket_id) const;
     uint32_t RoutingLevelForTier(uint32_t tier) const;
     struct RollingResidentFold {
         uint16_t resident;
@@ -1328,8 +1339,16 @@ private:
                           bool key_owned = false, uint64_t* wal_mark = nullptr);
     Status WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
                               size_t bytes, bool has_merges, bool key_owned, uint64_t* wal_mark);
-    std::unique_lock<std::shared_mutex> LockBatchPreparation(bool no_wait = false);
-    std::shared_lock<std::shared_mutex> LockSharedBatchPreparation(bool no_wait);
+    using BatchPreparationLock = IoAdmissionLock<std::unique_lock<std::shared_mutex>>;
+    using SharedBatchPreparationLock = IoAdmissionLock<std::shared_lock<std::shared_mutex>>;
+    using ActiveSetLock = IoAdmissionLock<std::unique_lock<std::shared_mutex>>;
+    using SharedActiveSetLock = IoAdmissionLock<std::shared_lock<std::shared_mutex>>;
+    BatchPreparationLock LockBatchPreparation(bool no_wait = false,
+                                               bool cancellable = false);
+    SharedBatchPreparationLock LockSharedBatchPreparation(bool no_wait);
+    ActiveSetLock LockActiveSetForWrite(bool no_wait);
+    int WriteAdmissionError() const noexcept;
+    void ThrowIfWriteAdmissionRejected() const;
     bool GetOnce(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
                  uint64_t& sequence_out, std::error_code& error, uint64_t read_before,
                  RecordType* type_out = nullptr, uint64_t minimum_sequence = 0);
@@ -1383,6 +1402,16 @@ private:
 
     // Configuration
     DatabaseConfig config_;
+    mutable std::atomic<uint64_t> logger_failures_{0};
+    template<class Formatter>
+    void LogDiagnostic(LogLevel level, std::string_view component, Formatter&& format) const noexcept {
+        DiagnosticContext(config_.logger.get(), &logger_failures_)
+            .Log(level, component, std::forward<Formatter>(format));
+    }
+    bool RecordWalFailure(const std::error_code& error, const char* operation);
+    void CleanupFailedConstruction(int error) noexcept;
+    bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
+                                 const std::vector<std::string>& live_buckets);
     // Declared before every owner of a logical fd: destroyed after WAL, TRL,
     // compaction pipelines, and the descriptor cache have drained and closed.
     std::shared_ptr<storage::Mount> storage_mount_;
@@ -1391,6 +1420,8 @@ private:
         std::allocate_shared<PhysicalFileStats>(
             TrackedHeapAllocator<PhysicalFileStats, TrackedHeapTag::kPhysicalFiles>{});
     std::unique_ptr<MemtableBudgetController> memtable_budget_;
+    std::shared_ptr<MemtableRecyclers> memtable_recyclers_ =
+        std::make_shared<MemtableRecyclers>();
     std::unique_ptr<MemtableShardPolicy> memtable_shard_policy_;
     size_t memtable_shard_limit_ = 1;
     size_t memtable_min_resident_bytes_per_shard_ = 0;
@@ -1415,7 +1446,7 @@ private:
     // activated, so neither the memory ceiling nor generation order changes.
     std::thread memtable_prepare_thread_;
     mutable std::mutex memtable_prepare_mutex_;
-    std::condition_variable memtable_prepare_cv_;
+    std::condition_variable_any memtable_prepare_cv_;
     std::unique_ptr<MemtableSet> prepared_memtable_set_;
     // Fitting single-shard appends share admission. Capacity changes, spanning
     // appends, snapshot fallback and ingestion exclude preparation before
@@ -1453,6 +1484,10 @@ private:
     // Assigned at MemtableSet creation, before parallel flush completion can
     // reorder runs. Physical IDs are recyclable and are never an age source.
     std::atomic<uint64_t> next_l0_set_ordinal_{0};
+    // Ingest/manual compaction close predecessors without waiting for SSTs. Generations
+    // below this boundary cannot receive another memory owner; coflush tails
+    // may dispatch and close their logical holes once existing owners retire.
+    std::atomic<uint64_t> sealed_l0_before_{0};
     // Includes complete and in-flight physical L0 runs. Updated only at run
     // allocation/reopen boundaries, so it is off every per-record path.
     std::atomic<size_t> peak_l0_logical_runs_{0};
@@ -1648,7 +1683,7 @@ private:
     std::atomic<uint64_t> flush_bps_stamp_ns_{0}; // last successful retirement
     
     // Background flush threads
-    IoRetryContext shutdown_io_;
+    mutable IoRetryContext shutdown_io_;
     std::atomic<bool> shutdown_complete_{false};
     std::mutex terminal_compaction_memory_mutex_;
     std::vector<MemtableBudgetController::WorkspaceReservation> terminal_compaction_memory_;
@@ -1706,9 +1741,6 @@ private:
     // a pending flush bucket carries nothing a reader needs — resolution
     // SKIPS it at memory cost instead of treating it as a transition.
     std::set<uint16_t> pending_flush_buckets_;
-    // Transient-ENOSPC backoff counter (host backend refusals with fs space
-    // available; see the FATAL handler). Reset on any successful merge.
-    std::atomic<uint32_t> enospc_retries_{0};
     mutable std::mutex compacting_mutex_;  // mutable: TierHasRoomFor is a const query
     std::mutex manual_compaction_mutex_;
     std::atomic<bool> manual_compaction_active_{false};
@@ -1944,7 +1976,7 @@ private:
     std::atomic<uint64_t> cache_fill_bps_{0}, cache_drain_bps_{0};
     std::atomic<size_t> cache_target_bytes_{0}, cache_write_headroom_bytes_{0};
     void PageCacheThreadMain();
-    void StopPageCacheThread();
+    std::error_code StopPageCacheThread();
     bool SamplePipelineCache(PipelineCachePolicy::Sample& sample) const;
     bool TryReleaseIdleWritePipeline(uint64_t observed_write_sequence);
     bool TryRearmIdleWritePipeline();
@@ -2048,9 +2080,12 @@ private:
     // Pipeline completion mark the pending barrier must await before fsync.
     uint64_t wal_sync_mark_ = 0;
     uint64_t wal_sync_append_end_ = 0; // exact page-aligned prefix of the captured file
-    WalWritePipeline* wal_sync_pipeline_ = nullptr;
+    std::shared_ptr<WalWritePipeline> wal_sync_pipeline_;
     void WalRetireThreadMain();
-    void EnqueueWalRetire(std::unique_ptr<WAL> wal);
+    void EnqueueWalRetire(std::unique_ptr<WAL>& wal);
+    // A failed queue allocation cannot destroy a WAL still borrowed by jobs.
+    // Only the first failure can fill this slot; failed draining never rotates.
+    std::unique_ptr<WAL> wal_failed_retire_;
     void WaitWalRetired(const std::string& path);
     void StopWalRetireThread();
     std::mutex wal_sync_mutex_;
@@ -2073,6 +2108,7 @@ private:
     // older idle-time rate law. Avoid four clocks per call for an unused signal.
     CallerSlack caller_slack_{
         IoScheduler::Instance().mode() != IoScheduler::Mode::kPressure};
+    mutable IoScheduler::PressurePipeline pressure_pipeline_;
     std::mutex foreground_load_mutex_;
     ForegroundLoad foreground_load_;
     CallerSlack::Totals foreground_load_callers_{};
@@ -2091,7 +2127,7 @@ private:
     void WalDrainThreadMain();
     void WalSyncThreadMain();
     bool TryScheduleWalSync();
-    bool PrepareWalSync(int& fd, uint64_t& mark, uint64_t& append_end, WalWritePipeline*& pipeline,
+    bool PrepareWalSync(int& fd, uint64_t& mark, uint64_t& append_end, std::shared_ptr<WalWritePipeline>& pipeline,
                         uint64_t& before, std::string& retired_path);
     void StopWalSyncThread();
     // Rotation, async flavor: pre-generates the next WAL path (so callers pair
@@ -2515,9 +2551,10 @@ private:
     void ActivateMemtableSet(MemtableSet* set, const MemtableSet* reuse_empty = nullptr);
     MemtableSet* NewMemtableSet(size_t set_bytes, size_t shard_count);
     MemtableSet* AcquirePreparedMemtableSet(size_t set_bytes,
-                                            size_t shard_count, bool no_wait = false);
+                                            size_t shard_count, bool no_wait = false,
+                                            bool cancellable = false);
     MemtableSet* TakePreparedMemtableSet(size_t set_bytes, size_t shard_count,
-                                        bool no_wait = false);
+                                        bool no_wait = false, bool cancellable = false);
     void MemtablePrepareThreadMain();
     void StartMemtablePrepareThread();
     void StopMemtablePrepareThread();
@@ -2529,13 +2566,16 @@ private:
     uint64_t BeginFlushService();
     void FinishFlushService(uint64_t token, uint64_t successful_retired_bytes);
     void AccountImmutableMemtableSet();
-    void WaitForImmutableMemtableSlot();
+    void WaitForImmutableMemtableSlot(bool cancellable = false);
     void ObserveL0LogicalRuns();
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
     bool TryCompactOneTier(int manual_tier = -1, bool rewrite_cohort = false);
     void ForceFlushImpl(bool close_generation, uint64_t* closed_before,
                         bool terminal = false);
+    void MaybeCloseSealedL0Generation(uint64_t generation);
+    void MaybeCloseSealedL0Predecessors();
+    Status WaitForPreIngestFlushes(uint64_t generation);
     void NotifyShutdownIoFailure();
     void RetireTerminalRouting();
     // Verify that the structural boundary already established the requested
@@ -2545,7 +2585,7 @@ private:
     bool AppendRollingBottom(uint64_t expected_geometry_epoch);
     bool DeepenBeforeBottom(uint64_t expected_geometry_epoch);
     void RegradeEmptiedTier(uint32_t tier);
-    bool PersistTierLayout(uint32_t active_graded_tiers) const;
+    std::error_code PersistTierLayout(uint32_t active_graded_tiers) const;
     void CreateNewWAL();
     void LoadWALMetadata();
     void UpdateWALMetadata(const std::string& wal_file_path, uint64_t first_seq, uint64_t last_seq);

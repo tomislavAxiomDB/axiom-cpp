@@ -28,32 +28,40 @@ WALBuffer::WALBuffer(size_t /* num_memtables */)
 }
 
 // WAL implementation
-WAL::WAL(const WALConfig& config)
-    : config_(config),
+WAL::WAL(const WALConfig& config, DiagnosticContext diagnostics)
+    : diagnostics_(diagnostics), config_(config),
       buffer_(config.num_memtables),
       wal_fd_(-1),
+      max_transfer_bytes_(storage::MaxTransferBytesForPath(config.wal_file_path)),
       first_sequence_number_(0),
       last_sequence_number_(0),
       header_written_(false) {
     // Open WAL file
     std::error_code error = OpenWALFile();
-    if (error) pipeline_open_error_ = error;
+    if (error) { pipeline_open_error_ = error; RememberError(error); }
 }
 
 WAL::~WAL() {
     if (const auto error = Close())
-        std::fprintf(stderr, "[wal] close failed: %s\n", error.message().c_str());
+        diagnostics_.Log(LogLevel::Error, "wal", [&](std::ostream& log) {
+            log << "[wal] close failed: " << error.message() << '\n';
+        });
 }
 
 std::error_code WAL::Close() {
     if (closed_) return close_error_;
-    close_error_ = Flush();
-    // Never publish a success-looking range over a failed asynchronous write.
-    if (!config_.framed && !close_error_ && header_written_ && last_sequence_number_ > 0) {
-        close_error_ = WriteFooter();
-        if (!close_error_) close_error_ = SyncFile();
-    }
-    CloseWALFile(); // joins every worker even on the error path
+    try {
+        close_error_ = Flush();
+        // Never publish a success-looking range over a failed asynchronous write.
+        if (!config_.framed && !close_error_ && header_written_ && last_sequence_number_ > 0) {
+            close_error_ = WriteFooter();
+            if (!close_error_) close_error_ = SyncFile();
+        }
+    } catch (const std::system_error& error) { close_error_ = error.code(); }
+      catch (const std::bad_alloc&) { close_error_ = std::error_code(ENOMEM, std::system_category()); }
+    RememberError(close_error_);
+    RememberError(CloseWALFile()); // joins every borrowed job even on failure
+    close_error_ = RememberError({});
     closed_ = true;
     return close_error_;
 }
@@ -66,8 +74,8 @@ std::error_code WAL::Append(const uint8_t* key, size_t key_len,
     memtable_index = buffer_.next_memtable_counter.fetch_add(1) % config_.num_memtables;
     // Synchronous callers keep the historical durability behavior: flushes
     // triggered by this path fsync.
-    return AppendLocked(key, key_len, value, value_len, sequence_number,
-                        /*fsync_on_flush=*/true);
+    return RememberError(AppendLocked(key, key_len, value, value_len, sequence_number,
+                        /*fsync_on_flush=*/true));
 }
 
 std::error_code WAL::AppendRaw(const uint8_t* key, size_t key_len,
@@ -76,8 +84,8 @@ std::error_code WAL::AppendRaw(const uint8_t* key, size_t key_len,
     std::lock_guard<std::mutex> lock(buffer_.lock);
     // Drainer path: size-triggered flushes write() without fsync; the drainer
     // applies the group-fsync interval via FlushRaw(true).
-    return AppendLocked(key, key_len, value, value_len, sequence_number,
-                        /*fsync_on_flush=*/false);
+    return RememberError(AppendLocked(key, key_len, value, value_len, sequence_number,
+                        /*fsync_on_flush=*/false));
 }
 
 std::unique_lock<std::mutex> WAL::BeginBatch() {
@@ -88,18 +96,23 @@ std::error_code WAL::AppendRawBatched(const uint8_t* key, size_t key_len,
                                       const uint8_t* value, size_t value_len,
                                       uint64_t sequence_number) {
     // buffer_.lock is held by the caller's BeginBatch() guard for the whole run.
-    return AppendLocked(key, key_len, value, value_len, sequence_number,
-                        /*fsync_on_flush=*/false);
+    return RememberError(AppendLocked(key, key_len, value, value_len, sequence_number,
+                        /*fsync_on_flush=*/false));
 }
 
 std::error_code WAL::FlushRaw(bool fsync_now) {
     std::lock_guard<std::mutex> lock(buffer_.lock);
-    if (fsync_now) if (auto error = PadFramedBoundary()) return error;
-    return FlushFlatLocked(fsync_now);
+    if (RememberError({})) return FlushFlatLocked(fsync_now);
+    if (fsync_now) if (auto error = PadFramedBoundary()) return RememberError(error);
+    return RememberError(FlushFlatLocked(fsync_now));
 }
 
 int WAL::DuplicateFileDescriptor() const {
     std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (const int error = stream_error_.load(std::memory_order_acquire)) {
+        if (write_pipeline_) (void)write_pipeline_->Drain();
+        errno = error; return -1;
+    }
     if (pipeline_open_error_) { errno = pipeline_open_error_.value(); return -1; }
     if (wal_fd_ < 0) {
         errno = EBADF;
@@ -125,8 +138,7 @@ WAL::WritePipelineTotals WAL::GetWritePipelineTotals() {
 
 std::shared_ptr<WalWritePipeline> WAL::ReleasePipeline(std::error_code* error) {
     std::lock_guard<std::mutex> lock(buffer_.lock);
-    std::error_code ec;
-    if (pipeline_open_error_) ec = pipeline_open_error_;
+    std::error_code ec = RememberError(pipeline_open_error_);
     if (!ec && (dio_enabled_ || !storage::IsPoolFd(wal_fd_))) {
         // Non-pipelined backends keep their synchronous Close(); nothing to hand over.
         if (error) *error = ec;
@@ -165,6 +177,7 @@ std::shared_ptr<WalWritePipeline> WAL::ReleasePipeline(std::error_code* error) {
         released = std::move(spare_pipeline_);
     }
     if (!ec) pipeline_detached_ = true;
+    ec = RememberError(ec);
     if (error) *error = ec;
     return released;
 }
@@ -185,8 +198,8 @@ std::error_code WAL::PublishForBarrier(uint64_t* mark, uint64_t* append_end) {
     std::lock_guard<std::mutex> lock(buffer_.lock);
     if (mark) *mark = 0;
     if (append_end) *append_end = 0;
-    if (pipeline_open_error_) return pipeline_open_error_;
-    if (const auto error = PadFramedBoundary()) return error;
+    if (auto error = RememberError(pipeline_open_error_)) return error;
+    if (const auto error = PadFramedBoundary()) return RememberError(error);
     if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && !pipeline_detached_) {
         if (!buffer_.flat.empty()) {
             if (const auto error = FlushFlatLocked(/*fsync_now=*/false, /*defer_pool_drain=*/true))
@@ -194,9 +207,9 @@ std::error_code WAL::PublishForBarrier(uint64_t* mark, uint64_t* append_end) {
         }
         if (write_pipeline_) {
             if (config_.framed) {
-                if (const auto error = write_pipeline_->PublishAligned()) return error;
+                if (const auto error = write_pipeline_->PublishAligned()) return RememberError(error);
             } else if (write_pipeline_->Outstanding() == 0) {
-                if (const auto error = write_pipeline_->PublishStaged()) return error;
+                if (const auto error = write_pipeline_->PublishStaged()) return RememberError(error);
             }
             if (mark) *mark = write_pipeline_->Mark();
             if (append_end && config_.framed)
@@ -209,6 +222,7 @@ std::error_code WAL::PublishForBarrier(uint64_t* mark, uint64_t* append_end) {
 
 int WAL::DuplicateFileDescriptorNoDrain() const {
     std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (const int error = stream_error_.load(std::memory_order_acquire)) { errno = error; return -1; }
     if (pipeline_open_error_) { errno = pipeline_open_error_.value(); return -1; }
     if (wal_fd_ < 0) { errno = EBADF; return -1; }
     if (write_pipeline_) {
@@ -222,8 +236,9 @@ int WAL::DuplicateFileDescriptorNoDrain() const {
 
 std::error_code WAL::Flush() {
     std::lock_guard<std::mutex> lock(buffer_.lock);
-    if (auto error = PadFramedBoundary()) return error;
-    return FlushFlatLocked(/*fsync_now=*/true);
+    if (RememberError({})) return FlushFlatLocked(/*fsync_now=*/true);
+    if (auto error = PadFramedBoundary()) return RememberError(error);
+    return RememberError(FlushFlatLocked(/*fsync_now=*/true));
 }
 
 std::error_code WAL::PadFramedBoundary() {
@@ -239,9 +254,10 @@ std::error_code WAL::PadFramedBoundary() {
 
 std::error_code WAL::AppendFrameFragment(const uint8_t* bytes, size_t size,
                                          uint64_t first, uint64_t last, bool final) {
+    if (auto error = RememberError({})) return error;
     if (!config_.framed || closed_) return std::make_error_code(std::errc::invalid_argument);
     if (!header_written_) {
-        if (auto error = WriteHeader(first)) return error;
+        if (auto error = WriteHeader(first)) return RememberError(error);
         first_sequence_number_ = first; header_written_ = true;
     }
     const size_t old = buffer_.flat.size();
@@ -252,7 +268,7 @@ std::error_code WAL::AppendFrameFragment(const uint8_t* bytes, size_t size,
     if (final) { ++buffer_.num_entries; last_sequence_number_ = std::max(last_sequence_number_, last); }
     if (buffer_.total_bytes >= config_.max_bytes_threshold ||
         buffer_.num_entries >= config_.max_entries_threshold)
-        return FlushFlatLocked(false, true);
+        return RememberError(FlushFlatLocked(false, true));
     return {};
 }
 
@@ -269,6 +285,7 @@ size_t WAL::GetBufferedBytes() const {
 std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
                                   const uint8_t* value, size_t value_len,
                                   uint64_t sequence_number, bool fsync_on_flush) {
+    if (auto error = RememberError({})) return error;
     // Keep the existing 8-byte field and buffered pipeline. Typed records use
     // its high byte for kind; file range metadata always contains plain seqs.
     const uint64_t logical_sequence = RecordSequence(sequence_number);
@@ -388,7 +405,7 @@ std::error_code WAL::DioAppend(const uint8_t* data, size_t len) {
     while (off < need) {
         ssize_t w;
         {
-            IoScope io(IoAccount::kWalWrite, need - off);
+            IoScope io(IoAccount::kWalWrite, need - off, 1, max_transfer_bytes_);
             w = axiom::storage::pwrite(wal_fd_, dio_buf_ + off, need - off,
                        dio_pos_ + static_cast<off_t>(off));
             io.Settle(w);
@@ -433,20 +450,36 @@ std::error_code WAL::EnsureWritePipelineLocked() {
         // Reuse the previous file's buffers and workers: one pipeline exists
         // per drainer, never one per file. Its previous file's blocks may
         // still be in flight; they complete on their own descriptor.
-        if (const auto error = spare_pipeline_->AdoptFile(wal_fd_)) {
+        if (const auto error = spare_pipeline_->AdoptFile(wal_fd_, max_transfer_bytes_)) {
             pipeline_open_error_ = error;
             return error;
         }
         write_pipeline_ = std::move(spare_pipeline_);
         return write_pipeline_->Error();
     }
-    try { write_pipeline_ = std::make_shared<WalWritePipeline>(wal_fd_); }
+    try { write_pipeline_ = std::make_shared<WalWritePipeline>(wal_fd_, max_transfer_bytes_); }
     catch (const std::system_error& e) { pipeline_open_error_ = e.code(); }
     catch (const std::bad_alloc&) { pipeline_open_error_ = std::error_code(ENOMEM, std::system_category()); }
     return pipeline_open_error_;
 }
 
 std::error_code WAL::FlushFlatLocked(bool fsync_now, bool defer_pool_drain) {
+    if (const auto error = RememberError({})) {
+        // Preserve explicit-boundary lifetime drains without submitting or
+        // retrying any ambiguous serialization bytes. The drainer's deferred
+        // append path returns promptly so it can reclaim reserved ring cells.
+        if (!defer_pool_drain || fsync_now) {
+            if (write_pipeline_) (void)write_pipeline_->Drain();
+            if (retire_pipeline_ && wal_fd_ >= 0) (void)retire_pipeline_->WaitFdIdle(wal_fd_);
+        }
+        return error;
+    }
+    try { return RememberError(FlushFlatImpl(fsync_now, defer_pool_drain)); }
+    catch (const std::system_error& error) { return RememberError(error.code()); }
+    catch (const std::bad_alloc&) { return RememberError(std::error_code(ENOMEM, std::system_category())); }
+}
+
+std::error_code WAL::FlushFlatImpl(bool fsync_now, bool defer_pool_drain) {
     if (pipeline_open_error_) return pipeline_open_error_;
     if (write_pipeline_ && write_pipeline_->Error()) {
         return defer_pool_drain && !fsync_now ? write_pipeline_->Error() : write_pipeline_->Drain();
@@ -500,7 +533,7 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now, bool defer_pool_drain) {
     while (off < buffer_.flat.size()) {
         ssize_t written;
         {
-            IoScope io(IoAccount::kWalWrite, buffer_.flat.size() - off);
+            IoScope io(IoAccount::kWalWrite, buffer_.flat.size() - off, 1, max_transfer_bytes_);
             written = axiom::storage::write(wal_fd_, buffer_.flat.data() + off, buffer_.flat.size() - off);
             io.Settle(written);
         }
@@ -703,6 +736,7 @@ std::pair<uint64_t, uint64_t> WAL::GetSequenceNumberRange() const {
 
 std::error_code WAL::WriteFooter() {
     std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (const auto error = RememberError({})) return error;
     if (config_.framed) return {};
     if (pipeline_open_error_) return pipeline_open_error_;
     if (write_pipeline_) {
@@ -835,16 +869,18 @@ std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wa
     return {first_seq, last_seq};
 }
 
-void WAL::CloseWALFile() {
+std::error_code WAL::CloseWALFile() {
     // No worker may retain a buffer or descriptor after this point. Stop drains
     // every submitted job even when a sticky error suppressed the footer; a
     // shared (handed-off) pipeline must have finished this file's blocks.
+    if (write_pipeline_ && wal_fd_ >= 0) RememberError(write_pipeline_->WaitFdIdle(wal_fd_));
     write_pipeline_.reset();
-    if (retire_pipeline_ && wal_fd_ >= 0) (void)retire_pipeline_->WaitFdIdle(wal_fd_);
+    if (retire_pipeline_ && wal_fd_ >= 0) RememberError(retire_pipeline_->WaitFdIdle(wal_fd_));
     retire_pipeline_.reset();
     spare_pipeline_.reset();
     if (wal_fd_ >= 0) {
-        axiom::storage::close(wal_fd_);
+        if (axiom::storage::close(wal_fd_) != 0)
+            RememberError(std::error_code(errno ? errno : EIO, std::system_category()));
         wal_fd_ = -1;
     }
     // O_DIRECT mode allocates a second fd and an aligned bounce buffer. A NEW WAL
@@ -852,7 +888,8 @@ void WAL::CloseWALFile() {
     // release these here would leak one fd and one buffer PER ROTATION -- ~28 rotations
     // in a single 20M/60M churn run, and unbounded over a long-lived process.
     if (meta_fd_ >= 0) {
-        axiom::storage::close(meta_fd_);
+        if (axiom::storage::close(meta_fd_) != 0)
+            RememberError(std::error_code(errno ? errno : EIO, std::system_category()));
         meta_fd_ = -1;
     }
     if (dio_buf_ != nullptr) {
@@ -862,6 +899,7 @@ void WAL::CloseWALFile() {
     }
     dio_tail_.clear();
     dio_pos_ = 0;
+    return RememberError({});
 }
 
 } // namespace axiom

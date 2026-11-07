@@ -28,6 +28,7 @@ class CompactionRoutePipeline {
 public:
     struct Batch {
         IoRetryContext* retry_context = current_io_retry_context;
+        IoRetryJob* retry_job = current_io_retry_job;
         std::mutex mutex;
         std::condition_variable completed;
         uint64_t outstanding = 0;
@@ -96,6 +97,8 @@ public:
     // even a pool full of parent tasks cannot deadlock waiting for its pool.
     // Child callbacks must be independent; all submitted children drain before
     // an exception escapes. The caller retains and accounts their shared data.
+    // Dispatch allocation failure marks the executing batch's captured owner
+    // ENOMEM before that drain, even under an unrelated ambient retry scope.
     // Idle range workers may execute a child, but never the parent/join.
     // A borrowed child's nested cooperative call executes serially in place.
     void RunCooperatively(size_t task_count,

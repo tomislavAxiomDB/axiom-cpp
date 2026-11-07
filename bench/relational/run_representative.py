@@ -2,8 +2,9 @@
 """Run one sealed, tracked relational arm without changing the validated profile.
 
 Run under the recorded user systemd unit. The process group accounts for client,
-server, shared mappings and filesystem cache once. Scratch images are retained
-until results have been reviewed; this runner never formats or deletes a pool.
+server, shared mappings and filesystem cache once. An explicitly supplied
+raw_reset_formatter_manifest enables the established full-device reset before
+a fresh Axiom lifecycle; completed database images are retained for review.
 """
 import argparse
 import datetime
@@ -17,7 +18,9 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import time
+from types import SimpleNamespace
 
 from postgres_runtime import PostgresRuntime
 
@@ -78,6 +81,16 @@ def catalog(plan):
     finally:
         os.close(descriptor)
     return {'info': info, 'nodes': catalog_nodes(nodes), 'allocated_bytes': len(used) * (1 << 20)}
+
+
+def fresh_raw_pool(plan, packet, lock):
+    """Use the established full-device reset under the held benchmark lock."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import raw_pool_lifecycle
+    observer = SimpleNamespace(DEVICE=plan['raw_device'], SERIAL=plan['raw_serial'],
+                               CAPACITY=plan['raw_capacity_bytes'], catalog=lambda: catalog(plan))
+    return raw_pool_lifecycle.reset_pool(packet, 'pre-run', observer,
+                                         Path(plan['raw_reset_formatter_manifest']), lock)
 
 
 def cgroup_path():
@@ -235,6 +248,9 @@ def main():
                 postgres.start()
             else:
                 device = plan['raw_device']
+                empty = None
+                if 'raw_reset_formatter_manifest' in plan:
+                    empty = fresh_raw_pool(plan, packet, lock)
                 original = os.stat(device)
                 assert (original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode)) == (0, 6, 0o660)
                 assert not list(Path('/sys/class/block', Path(device).name, 'holders').iterdir())
@@ -243,7 +259,8 @@ def main():
                 changed_permissions = True
                 subprocess.run(['sudo', '-n', 'chmod', '600', device], check=True)
                 before = catalog(plan)
-                assert before['nodes'] == read(plan['retained_catalog'])['nodes'], 'Retained pool changed'
+                expected = empty if empty is not None else read(plan['retained_catalog'])
+                assert before['nodes'] == expected['nodes'], 'Pool changed before database creation'
                 namespace = Path(plan['axiom_path']).name
                 assert not any(name == namespace or name.startswith(namespace + '/') for name in before['nodes'])
                 free = plan['raw_capacity_bytes'] - before['info']['data_start_bytes'] - before['allocated_bytes']
@@ -251,7 +268,7 @@ def main():
                 save(packet / 'catalog-before.json', before)
             events = run_child(packet, command, environment, group, 'run', record)
             measurement = next(event for event in events if event.get('phase') == 'mixed-measurement' and event['event'] == 'phase')
-            assert measurement['seconds'] >= 1800 and measurement['committed'] > 0
+            assert measurement['seconds'] >= read(plan['mixed_profile'])['measurement_seconds'] and measurement['committed'] > 0
             assert measurement['attempts'] == measurement['committed'] + measurement['conflicts']
             assert all(measurement['by_type'][kind]['attempts'] > 0 for kind in
                        ('new-order', 'payment', 'order-status', 'delivery', 'stock-level'))

@@ -104,10 +104,14 @@ void Concurrent(const std::string& path) {
     auto filter = std::make_shared<PausedFilter>(); auto options = Fixture();
     options.compaction_filters.emplace("default", filter);
     std::unique_ptr<axiom::DB> db; Ok(axiom::DB::Open(options, path, &db));
+    uint64_t quiescent = 0;
+    Require(db->GetIntProperty("axiom.compaction-quiescent", &quiescent) && quiescent == 1,
+            "empty database did not report quiescence");
     Ok(db->Put({}, "hold", "value")); Ok(db->Put({}, "remove", "value"));
     auto compact = std::async(std::launch::async, [&] { return db->CompactRange(); });
     bool entered;
     { std::unique_lock<std::mutex> lock(filter->mutex); entered = filter->changed.wait_for(lock, 5s, [&] { return filter->entered; }); }
+    const bool reports_busy = db->GetIntProperty("axiom.compaction-quiescent", &quiescent) && quiescent == 0;
     auto get = std::async(std::launch::async, [&] { std::vector<uint8_t> value; return db->Get({}, "hold", &value); });
     const bool progress = get.wait_for(2s) == std::future_status::ready;
     auto write = std::async(std::launch::async, [&] {
@@ -118,6 +122,7 @@ void Concurrent(const std::string& path) {
     { std::lock_guard<std::mutex> lock(filter->mutex); filter->released = true; } filter->changed.notify_all();
     Ok(compact.get()); Ok(get.get()); Ok(write.get());
     Require(entered && progress && write_progress, "manual compaction blocked an ordinary read or write");
+    Require(reports_busy, "held compaction reported quiescence");
     Check(*db, {{"hold", "newer"}, {"later", "live"}}); Ok(db->CompactRange()); Ok(db->Close()); db.reset();
     Require(PhysicalRecords(path) == 2, "manual filter removal was not physically reclaimed");
 }

@@ -2,9 +2,11 @@
 
 #include "axiom/sst_file_writer.h"
 #include "bucket_metadata.h"
+#include <memory>
 #include <vector>
 
 namespace axiom {
+namespace detail { class ExternalHashPartitions; }
 struct ExternalRun {
     struct File { std::string name; uint64_t bytes = 0, checksum = 0; };
     uint32_t family = 0;
@@ -25,6 +27,11 @@ struct PreparedExternalRun {
     ExternalRun manifest;
     BucketMetadata metadata;
     uint64_t file_number = 0;
+    // Verified encoded key hull, [begin, end), including all point records
+    // and complete range tombstones. Empty only for an empty bundle.
+    std::string affected_begin, affected_end;
+    // Uncommitted hash-grouping scratch; no durable or caller-owned files.
+    std::unique_ptr<detail::ExternalHashPartitions> route_partitions;
     ~PreparedExternalRun();
 };
 } // namespace axiom

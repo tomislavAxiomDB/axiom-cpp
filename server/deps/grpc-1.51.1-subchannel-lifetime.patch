@@ -1,0 +1,61 @@
+--- a/src/core/ext/filters/client_channel/subchannel.h
++++ b/src/core/ext/filters/client_channel/subchannel.h
+@@ -58,6 +58,7 @@
+ #include "src/core/lib/iomgr/resolved_address.h"
+ #include "src/core/lib/resource_quota/arena.h"
+ #include "src/core/lib/slice/slice.h"
++#include "src/core/lib/surface/init_internally.h"
+ #include "src/core/lib/transport/connectivity_state.h"
+ #include "src/core/lib/transport/metadata_batch.h"
+ #include "src/core/lib/transport/transport.h"
+@@ -165,7 +166,11 @@
+ // different from the SubchannelInterface that is exposed to LB policy
+ // implementations.  The client channel provides an adaptor class
+ // (SubchannelWrapper) that "converts" between the two.
+-class Subchannel : public DualRefCounted<Subchannel> {
++// The runtime reference must outlive every member, especially the TLS security
++// connector in key_/args_. Releasing it in the destructor body permits global
++// cleanup to race SSL_CTX_free in a later member destructor.
++class Subchannel : public DualRefCounted<Subchannel>,
++                   private KeepsGrpcInitialized {
+  public:
+   class ConnectivityStateWatcherInterface
+       : public RefCounted<ConnectivityStateWatcherInterface> {
+--- a/src/core/ext/filters/client_channel/subchannel.cc
++++ b/src/core/ext/filters/client_channel/subchannel.cc
+@@ -64,6 +64,10 @@
+ #include "src/core/lib/surface/init_internally.h"
+ #include "src/core/lib/transport/connectivity_state.h"
+ #include "src/core/lib/transport/error_utils.h"
++
++// Capability checked by Axiom's optional server build. This marker belongs to
++// the runtime containing the Subchannel lifetime correction above.
++extern "C" GRPCAPI int axiom_grpc_subchannel_lifetime_v1() { return 1; }
+ 
+ // Backoff parameters.
+ #define GRPC_SUBCHANNEL_INITIAL_CONNECT_BACKOFF_SECONDS 1
+@@ -627,15 +631,6 @@
+       connector_(std::move(connector)),
+       backoff_(ParseArgsForBackoffValues(args_, &min_connect_timeout_)),
+       event_engine_(args_.GetObjectRef<EventEngine>()) {
+-  // A grpc_init is added here to ensure that grpc_shutdown does not happen
+-  // until the subchannel is destroyed. Subchannels can persist longer than
+-  // channels because they maybe reused/shared among multiple channels. As a
+-  // result the subchannel destruction happens asynchronously to channel
+-  // destruction. If the last channel destruction triggers a grpc_shutdown
+-  // before the last subchannel destruction, then there maybe race conditions
+-  // triggering segmentation faults. To prevent this issue, we call a grpc_init
+-  // here and a grpc_shutdown in the subchannel destructor.
+-  InitInternally();
+   global_stats().IncrementClientSubchannelsCreated();
+   GRPC_CLOSURE_INIT(&on_connecting_finished_, OnConnectingFinished, this,
+                     grpc_schedule_on_exec_ctx);
+@@ -672,8 +667,6 @@
+   }
+   connector_.reset();
+   grpc_pollset_set_destroy(pollset_set_);
+-  // grpc_shutdown is called here because grpc_init is called in the ctor.
+-  ShutdownInternally();
+ }
+ 
+ RefCountedPtr<Subchannel> Subchannel::Create(

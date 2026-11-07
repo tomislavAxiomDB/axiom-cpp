@@ -55,6 +55,50 @@ struct DatabaseBatchTestPeer {
         db.snapshot_cut_test_hook_ = std::move(hook);
 #endif
     }
+    static auto DelayedPoint(Database& db, WriteSequenceDomain::Lease& lease) {
+        return db.write_sequences_.Reserve(db.next_sequence_number_, lease);
+    }
+    static MemtableSet* Active(Database& db) {
+        return db.active_memtable_set_.load(std::memory_order_acquire);
+    }
+    static bool InstallDelayedPoint(Database& db, uint64_t sequence) {
+        auto lock = db.LockActiveSetForWrite(false);
+        auto* set = Active(db);
+        const std::string key = "rotation-key", value = "before";
+        const auto* bytes = reinterpret_cast<const uint8_t*>(key.data());
+        auto* table = MemtableSet::KeyShardEnabled()
+            ? set->SelectMemtableForKey(MemSpanHash{}({bytes, static_cast<uint32_t>(key.size())}), 0)
+            : set->SelectMemtable(0);
+        return table && table->Put(bytes, key.size(), reinterpret_cast<const uint8_t*>(value.data()),
+                                  value.size(), sequence) == Memtable::PutResult::kInserted;
+    }
+    static bool CanFlushSnapshot(Database& db, const Snapshot& snapshot) {
+        auto lock = db.LockActiveSetForWrite(false);
+        try {
+            for (auto* table : Active(db)->GetMemtables())
+                (void)table->SnapshotSortedWithHistory(VersionRetention({snapshot.read_before()}));
+            return true;
+        } catch (const std::logic_error&) { return false; }
+    }
+    static auto HoldActive(Database& db) { return db.LockActiveSetForWrite(false); }
+    static uint64_t GcBefore(Database& db) { return db.TombstoneGcBefore({}); }
+    static uint64_t CloseGeneration(Database& db) {
+        uint64_t before = 0;
+        db.ForceFlushImpl(true, &before);
+        return before;
+    }
+    static uint64_t SealedBefore(Database& db) { return db.sealed_l0_before_.load(); }
+    static void ClosePredecessor(Database& db, uint64_t before) {
+        db.MaybeCloseSealedL0Generation(before - 1);
+    }
+    static bool ClosedCohortsComplete(Database& db, uint64_t before) {
+        std::map<uint64_t, uint32_t> spans;
+        for (const auto& run : db.bucket_id_allocator_->GetCompleteRunsInTier(0))
+            if (run.generation_seq && *run.generation_seq < before)
+                spans[*run.generation_seq] += run.generation_span;
+        for (const auto& entry : spans) if (entry.second != db.config_.k_l0) return false;
+        return true;
+    }
     static void ExhaustSoon(Database& db) { db.next_sequence_number_.store(kMaxRecordSequence - 2); }
     static void Hook(Database& db, std::function<void(uint64_t)> hook) {
         db.point_batch_publication_test_hook_ = std::move(hook);
@@ -126,6 +170,39 @@ axiom::DatabaseConfig Config(const std::string& path) {
     c.l0_max_generations = 4; c.trlmap_bit_space_power = 12;
     c.trlmap_lookahead_bits = 8; c.malloc_trim_interval_ms = 0;
     return c;
+}
+void ManualGenerationClosure(const std::string& path, bool absent, bool wal) {
+    using Peer = axiom::DatabaseBatchTestPeer;
+    auto config = Config(path); config.disable_wal = !wal;
+    {
+        axiom::Database db(config);
+        axiom::WriteBatch seed; Ok(seed.Put("keep", "value")); Ok(db.Write(seed));
+        db.ForceFlush();
+        if (absent) {
+            axiom::WriteBatch range; Ok(range.DeleteRange("z", "zz")); Ok(db.Write(range));
+            db.ForceFlush();
+            Require(Peer::Active(db) == nullptr, "range fixture retained an active successor");
+        } else {
+            Require(Peer::Active(db) && Peer::Active(db)->L0GenerationSlot() != 0,
+                    "empty fixture did not retain a partial generation");
+        }
+        const uint64_t before = Peer::CloseGeneration(db);
+        Require(before > 0 && Peer::SealedBefore(db) >= before &&
+                Peer::ClosedCohortsComplete(db, before),
+                "manual flush left a closed generation waiting for absent slots");
+        // Closing completed predecessors must not depend on a writer that
+        // owns admission while waiting for the flush pipeline to free memory.
+        auto admission = Peer::HoldActive(db);
+        auto close = std::async(std::launch::async, [&] { Peer::ClosePredecessor(db, before); });
+        const bool independent = close.wait_for(250ms) == std::future_status::ready;
+        admission.unlock(); close.get();
+        Require(independent, "generation closure waited for writer admission ownership");
+        Ok(db.CompactRange());
+        Require(Read(db, "keep") == "value" && Peer::WithinBudget(db),
+                "generation closure lost data or exceeded the existing memory budget");
+    }
+    axiom::Database reopened(config);
+    Require(Read(reopened, "keep") == "value", "closed generation did not survive reopen");
 }
 bool GroupJoined(axiom::Database& db, long owners) {
 #ifdef AXIOM_TEST_SNAPSHOT_GROUP_BASELINE
@@ -332,6 +409,78 @@ void SnapshotGroupTime(const std::string& path) {
     Require(later.read_time_micros() == 300000000 && Peer::Snapshots(db) == 2,
             "later TTL snapshot reused a completed group timestamp");
 }
+void TombstoneGcProgress(const std::string& path) {
+    using Peer = axiom::DatabaseBatchTestPeer;
+    axiom::Database db(Config(path));
+    Ok(db.Put({}, "gc-anchor", "before"));
+    uint64_t oldest = UINT64_MAX;
+    for (const auto* table : Peer::Active(db)->GetMemtables())
+        if (auto range = table->GetSequenceRange()) oldest = std::min(oldest, range->first);
+    auto admission = Peer::HoldActive(db);
+    std::promise<void> entered;
+    auto started = entered.get_future();
+    auto collector = std::async(std::launch::async, [&] { entered.set_value(); return Peer::GcBefore(db); });
+    started.wait();
+    const bool independent = collector.wait_for(250ms) == std::future_status::ready;
+    // A writer can hold this lock while waiting for memory that only flush
+    // and compaction can free. Never retain the test lock after the assertion.
+    admission.unlock();
+    const uint64_t before = collector.get();
+    Require(independent, "tombstone collection waited for writer admission ownership");
+    Require(before == oldest, "nonblocking tombstone census lost the active table's oldest record");
+    db.ForceFlush();
+    Require(Peer::GcBefore(db) == oldest && Read(db, "gc-anchor") == "before" && Peer::WithinBudget(db),
+            "tombstone census lost coverage across flush or exceeded memory budget");
+}
+
+void SnapshotAcrossRotation(const std::string& path) {
+    using Peer = axiom::DatabaseBatchTestPeer;
+    axiom::Database db(Config(path));
+    Ok(db.Put({}, "rotation-anchor", "seed"));
+    { const auto initial = db.GetSnapshot(); }
+    auto* original = Peer::Active(db);
+    axiom::WriteSequenceDomain::Lease lease;
+    auto earlier = Peer::DelayedPoint(db, lease);
+    std::promise<uint64_t> entered;
+    std::promise<void> release;
+    auto reached = entered.get_future();
+    auto released = release.get_future().share();
+    Peer::CutHook(db, [&](uint64_t boundary) { entered.set_value(boundary); released.wait(); });
+    auto reader = std::async(std::launch::async, [&] { return db.GetSnapshot(); });
+    const bool captured = reached.wait_for(5s) == std::future_status::ready;
+    uint64_t first_cut = captured ? reached.get() : 0;
+    std::future<void> flushing;
+    bool rotated = false, installed = false;
+    axiom::Status marker, update;
+    if (captured) {
+        flushing = std::async(std::launch::async, [&] { db.ForceFlush(); });
+        const auto until = std::chrono::steady_clock::now() + 5s;
+        while (Peer::Active(db) == original && std::chrono::steady_clock::now() < until)
+            std::this_thread::yield();
+        rotated = Peer::Active(db) != original;
+        if (rotated) {
+            marker = db.Put({}, "rotation-marker", "new owner");
+            if (marker.ok()) installed = Peer::InstallDelayedPoint(db, earlier.first());
+            if (installed) update = db.Put({}, "rotation-key", "after");
+        }
+    }
+    // The ordinary point path reserves its sequence before selecting a set.
+    // The peer performs that same delayed installation without a production
+    // hot-path hook. Release every test-owned dependency before any assertion.
+    earlier.Complete(); release.set_value();
+    auto snapshot = reader.get(); Peer::CutHook(db, {});
+    if (flushing.valid()) flushing.get();
+    const bool flushable = rotated && installed && Peer::CanFlushSnapshot(db, snapshot);
+    const bool retried = snapshot.read_before() > first_cut;
+    const auto visible = Read(db, "rotation-key", snapshot);
+    snapshot = {};
+    Require(captured && rotated && installed && marker.ok() && update.ok(), "rotation fixture did not reach the delayed writer schedule");
+    Require(flushable, "snapshot kept a cut whose successor has no protected history");
+    Require(retried && visible == "after", "rotated snapshot did not acquire a fresh complete cut");
+    db.ForceFlush();
+    Require(Read(db, "rotation-key") == "after" && Peer::WithinBudget(db), "rotation retry lost data or exceeded memory budget");
+}
+
 void IndependentPublication(const std::string& path, bool rollback) {
     using Peer = axiom::DatabaseBatchTestPeer;
     axiom::Database db(Config(path));
@@ -589,6 +738,22 @@ int main(int argc, char** argv) {
         ("axiom-owned-publication-" + std::to_string(getpid()));
     try {
         std::filesystem::create_directory(root);
+        if (argc == 2 && std::string(argv[1]) == "--manual-generation-closure-only") {
+            for (bool absent : {false, true}) for (bool wal : {false, true})
+                ManualGenerationClosure((root / (std::to_string(absent) + std::to_string(wal))).string(), absent, wal);
+            std::cout << "PASS manual closure of empty/absent generations, writer independence and reopen\n";
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--tombstone-gc-progress-only") {
+            TombstoneGcProgress((root / "gc-progress").string());
+            std::cout << "PASS tombstone collection progresses without writer admission ownership\n";
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--snapshot-rotation-only") {
+            SnapshotAcrossRotation((root / "rotation").string());
+            std::cout << "PASS snapshot rotation revalidates the protected owner after earlier writes finish\n";
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--snapshot-delivery-only") {
             SnapshotDeliveryProgress((root / "delivery").string());
             std::cout << "PASS registered snapshot delivery is independent of publication\n";
@@ -614,6 +779,10 @@ int main(int argc, char** argv) {
             std::cout << "PASS snapshot readers progress independently with retained history\n";
             return 0;
         }
+        for (bool absent : {false, true}) for (bool wal : {false, true})
+            ManualGenerationClosure((root / ("closure-" + std::to_string(absent) + std::to_string(wal))).string(), absent, wal);
+        SnapshotAcrossRotation((root / "rotation").string());
+        TombstoneGcProgress((root / "gc-progress").string());
         IndependentSnapshotReaders((root / "readers").string());
         IndependentPublication((root / "progress").string(), false);
         IndependentPublication((root / "rollback").string(), true);

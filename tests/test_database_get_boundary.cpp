@@ -214,8 +214,9 @@ void RunCase(const std::string& path, bool routed, bool fallback) {
     std::cout << "get-boundary case passed routed=" << routed << " fallback=" << fallback << '\n';
 }
 void CheckIncompleteRecord(const std::string& path) {
-    // A matching record with a missing continuation must still abort. Start
-    // the subprocess before opening a database or creating worker threads.
+    // A matching record with a missing continuation must report corruption
+    // and release its partial output and leases. Start the isolated process
+    // before opening a database or creating worker threads.
     const pid_t child = ::fork();
     Require(child >= 0, "fork failed");
     if (!child) {
@@ -236,6 +237,23 @@ void CheckIncompleteRecord(const std::string& path) {
                     "fixture record no longer crosses the checksummed page");
             axiom::GetBoundaryTestPeer::CheckCandidate(db, bucket, key);
             axiom::GetBoundaryTestPeer::Extent(db, bucket, 1, false);
+            Bytes actual{0xff};
+            std::error_code error;
+            Require(!db.Get(key.data(), key.size(), actual, error) &&
+                        error == std::errc::illegal_byte_sequence && actual.empty(),
+                    "incomplete matching Get did not clear output and report EILSEQ");
+            Require(axiom::GetBoundaryTestPeer::LeasesReleased(db),
+                    "incomplete matching Get retained a candidate lease");
+            uint64_t sequence = 42;
+            actual = {0xff};
+            error.clear();
+            Require(!db.GetWithSeq(key.data(), key.size(), actual, sequence, error) &&
+                        error == std::errc::illegal_byte_sequence && actual.empty() &&
+                        sequence == axiom::Database::kNoRecordSequence,
+                    "incomplete matching GetWithSeq exposed a partial value or sequence");
+            Require(axiom::GetBoundaryTestPeer::LeasesReleased(db),
+                    "incomplete matching GetWithSeq retained a candidate lease");
+            axiom::GetBoundaryTestPeer::Extent(db, bucket, 2, false);
             Check(db, key, &model.at(key));
         } catch (const std::exception& error) {
             std::cerr << "incomplete-record child: " << error.what() << '\n';
@@ -245,10 +263,10 @@ void CheckIncompleteRecord(const std::string& path) {
     }
     int status = 0;
     Require(::waitpid(child, &status, 0) == child, "waitpid failed");
-    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT)
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         std::cerr << "incomplete-record child wait status=" << status << '\n';
-    Require(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT,
-            "incomplete matching record did not retain fatal handling");
+    Require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            "incomplete matching record did not report corruption without aborting");
     std::cout << "incomplete matching-record check passed\n";
 }
 void CheckNegativeMetadataIndependence(const std::string& path) {

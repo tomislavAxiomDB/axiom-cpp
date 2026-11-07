@@ -147,8 +147,10 @@ void CheckPartialRecovery() {
     const std::string second = allocator.AllocateForL0(310, 319, 6, 1, 1, 8, 4, ec);
     Require(!second.empty() && !ec && first != second,
             "same-generation pending publication was blocked");
-    // Generation8 wraps to generation4's range. Individual free IDs do not
-    // authorize mixing the ages while any old physical run still exists.
+    // Occupy the final range. Generation8 can use neither its preferred
+    // generation4 range nor any other range until a whole cohort retires.
+    Require(!allocator.AllocateForL0(320, 329, 7, 0, 1, 8, 4, ec).empty() && !ec,
+            "last free physical generation refused");
     Require(allocator.AllocateForL0(400, 409, 8, 0, 1, 8, 4, ec).empty() &&
             ec == std::errc::resource_unavailable_try_again,
             "wrap admission mixed two generations");
@@ -160,6 +162,79 @@ void CheckPartialRecovery() {
             "remove old cohort failed");
     Require(!allocator.AllocateForL0(400, 409, 8, 0, 1, 8, 4, ec).empty() && !ec,
             "fully retired physical range did not reopen");
+}
+
+void CheckFreeRangeBinding() {
+    TempDirectory directory;
+    auto allocator = Allocator(directory.path);
+    std::error_code ec;
+    Require(allocator.Load(ec) && !ec, "load binding fixture failed");
+    const auto allocate = [&](uint64_t generation, uint32_t slot) {
+        const auto name = allocator.AllocateForL0(100 + generation * 10 + slot,
+            100 + generation * 10 + slot, generation, slot, 1, 8, 4, ec);
+        Require(!name.empty() && !ec, "free physical range was not admitted");
+        return allocator.ParseBucketId(name);
+    };
+    const uint32_t held = allocate(0, 0); // Unpublished import owns physical0.
+    Require(held < 8, "preferred placement changed without contention");
+    const uint32_t first = allocate(4, 0), sibling = allocate(4, 1);
+    Require(first >= 8 && first < 16 && sibling >= 8 && sibling < 16 && first != sibling,
+            "fallback or incomplete sibling binding is incorrect");
+    const uint32_t displaced = allocate(5, 0);
+    Require(displaced >= 16 && displaced < 24,
+            "another age entered a partially occupied fallback range");
+    Require(!allocator.CloseSealedL0Cohort(4, 8, 4, ec) && !ec,
+            "pending fallback cohort closed before publication");
+    allocator.NotifyL0Complete(first); allocator.NotifyL0Complete(sibling);
+    Require(allocator.CloseSealedL0Cohort(4, 8, 4, ec) && !ec,
+            "fallback cohort did not close using its actual physical range");
+    CheckClosed(allocator.GetCompleteRunsInTier(0), 4);
+    Require(allocator.RemoveRun(first, ec) && !ec, "partial fallback retirement failed");
+    const uint32_t last_range = allocate(9, 0);
+    Require(last_range >= 24 && last_range < 32,
+            "partially retired fallback range admitted a different age");
+    Require(allocator.AllocateForL0(300, 300, 12, 0, 1, 8, 4, ec).empty() &&
+            ec == std::errc::resource_unavailable_try_again,
+            "full physical geometry admitted an extra generation");
+    Require(allocator.RemoveRun(sibling, ec) && !ec, "final fallback retirement failed");
+    const uint32_t recycled = allocate(12, 0);
+    Require(recycled >= 8 && recycled < 16,
+            "independent writes could not recycle a range around the held import");
+    Require(allocator.GetPhysicalRunCountInTier(0) == 4,
+            "fallback added physical capacity");
+}
+
+void CheckNonModuloRecovery(bool split) {
+    TempDirectory directory;
+    AddRun(directory.path, 3, 12, 2, 1, 100);
+    AddRun(directory.path, 8, split ? 12 : 16, 4, 1, 200);
+    AddRun(directory.path, 15, split ? 12 : 16, 7, 1, 220);
+    const Files durable = SnapshotFiles(directory.path);
+    auto allocator = Allocator(directory.path);
+    std::error_code ec;
+    Require(allocator.Load(ec) && !ec, "load non-modulo fixture failed");
+    const auto original = allocator.GetCompleteRunsInTier(0);
+    const bool closed = allocator.CloseRecoveredL0Cohorts(8, 4, ec);
+    if (split) {
+        Require(!closed && ec == std::errc::state_not_recoverable &&
+                SameRuns(original, allocator.GetCompleteRunsInTier(0)),
+                "one logical age split across physical ranges was accepted or mutated");
+        Require(!allocator.CloseSealedL0Cohort(12, 8, 4, ec) &&
+                ec == std::errc::state_not_recoverable,
+                "runtime closure accepted a split logical age");
+    } else {
+        Require(closed && !ec, "valid non-modulo binding was refused on recovery");
+        const auto runs = allocator.GetCompleteRunsInTier(0);
+        CheckClosed(runs, 12); CheckClosed(runs, 16);
+        Require(allocator.NextL0SetOrdinal(8) == 136,
+                "next age followed physical placement instead of logical identity");
+        auto reopened = Allocator(directory.path);
+        Require(reopened.Load(ec) && reopened.CloseRecoveredL0Cohorts(8, 4, ec) &&
+                !ec && SameRuns(runs, reopened.GetCompleteRunsInTier(0)),
+                "non-modulo recovery is not repeatable");
+    }
+    Require(SnapshotFiles(directory.path) == durable,
+            "binding recovery changed durable identities");
 }
 
 void CheckRefusal(bool mixed) {
@@ -208,6 +283,9 @@ void CheckLimits() {
 int main() {
     try {
         CheckPartialRecovery();
+        CheckFreeRangeBinding();
+        CheckNonModuloRecovery(false);
+        CheckNonModuloRecovery(true);
         CheckRefusal(true);
         CheckRefusal(false);
         CheckLimits();

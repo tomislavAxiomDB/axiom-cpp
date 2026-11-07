@@ -132,20 +132,24 @@ void Crash(const io::Options& options, const std::string& root) {
         const pid_t child = ::fork(); CHECK(child >= 0);
         if (child == 0) {
             io::Mount mount(root, options); const int fd = io::open(path.c_str(), O_RDWR);
+            CHECK(fd >= 0);
             struct Write {
-                std::atomic<bool> begin{false}, done{false}; int error = 0;
+                int fd;
                 static int Run(void* p) noexcept {
-                    auto& w = *static_cast<Write*>(p); w.begin = true;
-                    while (!w.done.load()) std::this_thread::yield();
-                    return w.error;
+                    const auto& w = *static_cast<Write*>(p);
+                    int error = 0;
+                    std::thread data([&] {
+                        alignas(page) char bytes[page]; std::memset(bytes, 'N', sizeof(bytes));
+                        error = io::pwrite(w.fd, bytes, page, page) == ssize_t(page) ? 0 : EIO;
+                    });
+                    data.join();
+                    return error;
                 }
-            } write;
-            std::thread data([&] {
-                while (!write.begin.load()) std::this_thread::yield();
-                alignas(page) char bytes[page]; std::memset(bytes, 'N', sizeof(bytes));
-                write.error = io::pwrite(fd, bytes, page, page) == ssize_t(page) ? 0 : EIO;
-                write.done = true;
-            });
+            } write{fd};
+            // Data begins only when completion is requested. Join its worker
+            // before returning so the later crash boundaries leave no finished
+            // joinable fixture thread. A separate writer thread is required:
+            // fsync_after_append already holds this thread's shared file gate.
             ::setenv("AXIOM_TEST_STORAGE_CRASH", point, 1);
             (void)io::fsync_after_append(fd, 2 * page, Write::Run, &write); ::_exit(3);
         }

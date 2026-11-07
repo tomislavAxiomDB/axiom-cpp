@@ -53,7 +53,10 @@ std::pair<uint32_t, size_t> DecodeVarint(const uint8_t* buf, size_t bufSize) {
     if (size > bufSize) {
         return {0, 0}; // Underflow
     }
-    if (size > VARINT_MAX_BYTES) {
+    // Five groups contain 35 payload bits; only four bits of the first group
+    // fit uint32_t. Reject overflow before the shifts can discard high bits.
+    if (size > VARINT_MAX_BYTES ||
+        (size == VARINT_MAX_BYTES && (buf[0] & 0x70) != 0)) {
         return {0, 0}; // Overflow
     }
 

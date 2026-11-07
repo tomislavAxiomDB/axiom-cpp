@@ -5,6 +5,7 @@
 // log would own durability). usage: range_move_bench DIR KEYS [VALUE_BYTES]
 #include "axiom/db.h"
 #include "axiom/sst_file_writer.h"
+#include "range_move_live.h"
 
 #include <chrono>
 #include <cstdio>
@@ -36,6 +37,7 @@ void Report(const char* step, double seconds, uint64_t keys) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--live-destination") return range_move_live::Run(argc, argv);
     if (argc < 3) { std::cerr << "usage: range_move_bench DIR KEYS [VALUE_BYTES]\n"; return 2; }
     const std::filesystem::path root(argv[1]);
     const uint64_t keys = std::strtoull(argv[2], nullptr, 10);

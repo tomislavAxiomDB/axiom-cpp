@@ -1,5 +1,7 @@
 #include "trl_map.h"
+#include "io_retry.h"
 #include "storage_io.h"
+#include "storage_fd_guard.h"
 #include "bucket_metadata.h"
 #include "run_generation.h"
 #include "compaction_route_pipeline.h"
@@ -263,28 +265,32 @@ static inline void ReleaseEntries(axiom::TrlEntriesHandle handle) {
 // end of a mutation, while its chunk lock is still held. Aborts on the first
 // violation, naming the mutating operation; the corrupting op is unambiguous
 // because the check runs inside the same critical section as the mutation.
-static bool TrlValidateEnabled() {
-    static const bool enabled = [] {
+static bool TrlValidateEnabled(const axiom::DiagnosticContext& diagnostics) {
+    static const bool enabled = [&] {
         const char* v = std::getenv("AXIOM_TRLMAP_VALIDATE");
         const bool on = v != nullptr && v[0] == '1';
         // ANNOUNCE IT. A clean run with validation on and a clean run with validation
         // silently off are byte-identical in the log, so without this line "validated
         // clean" is an unfalsifiable claim -- exactly the trap that let the six existing
         // check sites sit disabled through the failure they were written to catch.
-        std::fprintf(stderr, "[trl-validate] structural validation %s\n",
-                     on ? "ENABLED (popcount(bitmap) == continuation-ones, per mutation)"
-                        : "disabled (set AXIOM_TRLMAP_VALIDATE=1)");
+        diagnostics.Log(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log, "[trl-validate] structural validation %s\n",
+                         on ? "ENABLED (popcount(bitmap) == continuation-ones, per mutation)"
+                            : "disabled (set AXIOM_TRLMAP_VALIDATE=1)");
+        });
         return on;
     }();
     return enabled;
 }
 
-static bool ParallelExactRetirementEnabled() {
-    static const bool enabled = [] {
+static bool ParallelExactRetirementEnabled(const axiom::DiagnosticContext& diagnostics) {
+    static const bool enabled = [&] {
         const char* v = std::getenv("AXIOM_TRLMAP_PARALLEL_REMOVE");
         const bool on = v == nullptr || v[0] != '0';
-        std::fprintf(stderr, "[trl-retire] parallel exact retirement %s\n",
-                     on ? "enabled" : "disabled");
+        diagnostics.Log(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log, "[trl-retire] parallel exact retirement %s\n",
+                         on ? "enabled" : "disabled");
+        });
         return on;
     }();
     return enabled;
@@ -292,8 +298,9 @@ static bool ParallelExactRetirementEnabled() {
 
 // Returns true when consistent. On violation, prints and returns false so the
 // call site can add operation-specific forensics before aborting.
-static bool ValidateChunkLocked(const axiom::Chunk& chunk, uint32_t bpe, const char* op, uint64_t chunkIdx) {
-    if (!TrlValidateEnabled()) return true;
+static bool ValidateChunkLocked(const axiom::Chunk& chunk, uint32_t bpe, const char* op, uint64_t chunkIdx,
+                                const axiom::DiagnosticContext& diagnostics) {
+    if (!TrlValidateEnabled(diagnostics)) return true;
     uint32_t bitmapOnes = 0;
     for (size_t i = 0; i < axiom::kTrlChunkBitmapBytes; i++)
         bitmapOnes += static_cast<uint32_t>(__builtin_popcount(chunk.bitmap[i]));
@@ -307,11 +314,13 @@ static bool ValidateChunkLocked(const axiom::Chunk& chunk, uint32_t bpe, const c
         ReleaseEntries(chunk.entries_handle);
     }
     if (bitmapOnes != contOnes) {
-        std::fprintf(stderr,
-                     "[trl-validate] STRUCTURE VIOLATION at %s: chunk %llu elementCount %u "
-                     "bitmapOnes %u contOnes %u\n",
-                     op, static_cast<unsigned long long>(chunkIdx), chunk.elementCount,
-                     bitmapOnes, contOnes);
+        diagnostics.Log(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trl-validate] STRUCTURE VIOLATION at %s: chunk %llu elementCount %u "
+                         "bitmapOnes %u contOnes %u\n",
+                         op, static_cast<unsigned long long>(chunkIdx), chunk.elementCount,
+                         bitmapOnes, contOnes);
+        });
         return false;
     }
     return true;
@@ -320,6 +329,25 @@ static bool ValidateChunkLocked(const axiom::Chunk& chunk, uint32_t bpe, const c
 // RAII pin for a locked access window in which the handle does NOT change
 // (reads and in-place mutations only — no hrealloc while in scope).
 namespace {
+class ChunkReadLock {
+public:
+    ~ChunkReadLock() { Reset(); }
+    ChunkReadLock() = default;
+    ChunkReadLock(const ChunkReadLock&) = delete;
+    ChunkReadLock& operator=(const ChunkReadLock&) = delete;
+    void Lock(std::atomic<uint8_t>* locks, uint64_t index) {
+        LockChunkAt(locks, index);
+        locks_ = locks;
+        index_ = index;
+    }
+    void Reset() noexcept {
+        if (locks_) UnlockChunkAt(locks_, index_);
+        locks_ = nullptr;
+    }
+private:
+    std::atomic<uint8_t>* locks_ = nullptr;
+    uint64_t index_ = 0;
+};
 struct EntriesPin {
     axiom::TrlEntriesHandle h;
     uint8_t* ptr;
@@ -612,8 +640,9 @@ static inline uint64_t ExtractLookahead(uint64_t hash, uint8_t bitSpacePower, ui
 TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
                size_t persistenceWriterCount, const std::string& trlmapDir,
                bool enableCheckpointWorker, double replayTargetFpr,
-               uint32_t regenerationKeffFloor, size_t replayPipelineBytes)
-    : lookaheadConsumed_(0),
+               uint32_t regenerationKeffFloor, size_t replayPipelineBytes,
+               DiagnosticContext diagnostics, IoRetryContext* owner)
+    : diagnostics_(diagnostics), io_retry_owner_(owner), lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
       replay_target_fpr_(replayTargetFpr),
       replay_pipeline_bytes_(replayPipelineBytes),
@@ -621,6 +650,7 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
       persistence_sem_count_(persistenceWriterCount) {
+    DiagnosticScope constructor_diagnostics(diagnostics_.context());
     regeneration_keff_floor_.store(
         std::min<uint32_t>(regenerationKeffFloor, 64u),
         std::memory_order_relaxed);
@@ -658,7 +688,14 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
     if (!trlmap_dir_.empty()) {
         // Only persist layout when we did not reconstruct from the log (first run / no log).
         if (!loaded_from_log) {
-            (void)AppendLayoutLogRecord();
+            try { AppendLayoutLogRecord(); }
+            catch (...) {
+                // Replay has not started: this newly built layout is empty,
+                // and constructor failure does not invoke ~TRLMap.
+                Layout* failed = layout_; layout_ = nullptr;
+                FreeLayoutTables(failed); delete failed;
+                throw;
+            }
         }
         replay_ok_ = Replay();
     }
@@ -668,8 +705,9 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
                size_t persistenceWriterCount,
                const std::string& trlmapDir,
                bool enableCheckpointWorker, double replayTargetFpr,
-               uint32_t regenerationKeffFloor, size_t replayPipelineBytes)
-    : lookaheadConsumed_(0),
+               uint32_t regenerationKeffFloor, size_t replayPipelineBytes,
+               DiagnosticContext diagnostics, IoRetryContext* owner)
+    : diagnostics_(diagnostics), io_retry_owner_(owner), lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
       replay_target_fpr_(replayTargetFpr),
       replay_pipeline_bytes_(replayPipelineBytes),
@@ -677,6 +715,7 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
       persistence_sem_count_(persistenceWriterCount) {
+    DiagnosticScope constructor_diagnostics(diagnostics_.context());
     regeneration_keff_floor_.store(
         std::min<uint32_t>(regenerationKeffFloor, 64u),
         std::memory_order_relaxed);
@@ -693,7 +732,14 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
 
     if (!trlmap_dir_.empty()) {
         if (!loaded_from_log) {
-            (void)AppendLayoutLogRecord();
+            try { AppendLayoutLogRecord(); }
+            catch (...) {
+                // Replay has not started: this newly built layout is empty,
+                // and constructor failure does not invoke ~TRLMap.
+                Layout* failed = layout_; layout_ = nullptr;
+                FreeLayoutTables(failed); delete failed;
+                throw;
+            }
         }
         replay_ok_ = Replay();
     }
@@ -1046,8 +1092,10 @@ void TRLMap::AdjustRetiringLevel(uint32_t level_idx, int delta) {
     const uint32_t old = retiring_level_refs_[level_idx].fetch_sub(
         amount, std::memory_order_relaxed);
     if (old < amount) {
-        std::cerr << "[TRLMap] FATAL: retiring-level ref underflow level="
-                  << level_idx << " old=" << old << " delta=" << delta << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "[TRLMap] FATAL: retiring-level ref underflow level="
+                      << level_idx << " old=" << old << " delta=" << delta << std::endl;
+        });
         std::abort();
     }
 }
@@ -1077,12 +1125,16 @@ TRLMap::~TRLMap() {
     try {
         StopLevelLoadWorkers();
     } catch (const std::exception& e) {
-        std::cerr << "EXCEPTION in StopLevelLoadWorkers: " << e.what() << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "EXCEPTION in StopLevelLoadWorkers: " << e.what() << std::endl;
+        });
     }
     try {
         StopCheckpointWorker();
     } catch (const std::exception& e) {
-        std::cerr << "EXCEPTION in StopCheckpointWorker: " << e.what() << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "EXCEPTION in StopCheckpointWorker: " << e.what() << std::endl;
+        });
     }
     try {
         if (!trlmap_dir_.empty() && !l0_log_buffer_.empty()) {
@@ -1092,7 +1144,9 @@ TRLMap::~TRLMap() {
             }
         }
     } catch (const std::exception& e) {
-        std::cerr << "EXCEPTION in L0 flush: " << e.what() << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "EXCEPTION in L0 flush: " << e.what() << std::endl;
+        });
     }
     try {
         if (current_l0_log_fd_ >= 0) {
@@ -1102,7 +1156,9 @@ TRLMap::~TRLMap() {
             axiom::storage::close(current_chk_fd_);
         }
     } catch (const std::exception& e) {
-        std::cerr << "EXCEPTION closing fds: " << e.what() << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "EXCEPTION closing fds: " << e.what() << std::endl;
+        });
     }
     try {
         // Destruction contract: no reader threads exist (workers are joined
@@ -1110,7 +1166,8 @@ TRLMap::~TRLMap() {
         Layout* lay = layout_;
         layout_ = nullptr;
         if (lay != nullptr) {
-            if (!HasMigrations(*lay)) FreeLayoutEntriesInAllocationOrder(lay);
+            if (!HasMigrations(*lay))
+                FreeLayoutEntriesInAllocationOrder(lay, diagnostics_.context());
             for (auto& level : lay->levels) {
                 if (level.migration == nullptr) continue;
                 UnregisterMigrationTransient(*level.migration);
@@ -1122,7 +1179,9 @@ TRLMap::~TRLMap() {
             delete lay;
         }
     } catch (const std::exception& e) {
-        std::cerr << "EXCEPTION freeing layout snapshot: " << e.what() << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "EXCEPTION freeing layout snapshot: " << e.what() << std::endl;
+        });
     }
 }
 
@@ -1677,8 +1736,10 @@ Chunk& TRLMap::StagingChunkForWrite(const MigrationState& mig, uint64_t cidx) {
     if (EnsureStagingSegment(mig, cidx) == nullptr) {
         // A silent drop here is permanent route loss with no invariant to catch it, which is
         // precisely how the v1 release race hid. Fail loudly instead.
-        std::fprintf(stderr, "[trlmap] FATAL: cannot attach staging segment for chunk %llu\n",
-                     static_cast<unsigned long long>(cidx));
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log, "[trlmap] FATAL: cannot attach staging segment for chunk %llu\n",
+                         static_cast<unsigned long long>(cidx));
+        });
         std::abort();
     }
     return StagingChunkAt(mig, cidx);
@@ -1772,7 +1833,16 @@ void TRLMap::CollectCompletedMigrationSegments(
 
 size_t TRLMap::ReclaimCompletedMigrationSegments() {
     std::vector<Chunk*> victims;
-    {
+    const auto reclaim = [&] {
+        if (victims.empty()) return;
+        // A reader may have retained an old segment before its exchange.
+        // Both ordinary completion and failed collection leave their RCU
+        // read-side section before waiting for these detached owners.
+        TrlSynchronizeRcu();
+        g_seg_frees.fetch_add(victims.size(), std::memory_order_relaxed);
+        for (Chunk* segment : victims) FreeChunkSegment(segment);
+    };
+    try {
         // Keep both the currently published snapshot and its MigrationState
         // alive while zero-count segments are detached. The directory uses an
         // atomic exchange, so concurrent reclaimers cannot own the same map.
@@ -1781,19 +1851,20 @@ size_t TRLMap::ReclaimCompletedMigrationSegments() {
         if (lay == nullptr) return 0;
         for (const auto& level : lay->levels)
             CollectCompletedMigrationSegments(level.migration, &victims);
+    } catch (...) {
+        // A later level's bookkeeping allocation can fail after earlier
+        // levels transferred segments into victims. The RCU guard above has
+        // unwound: free exactly those owners, preserving attached segments
+        // and the caller's existing retry/terminal policy.
+        reclaim();
+        throw;
     }
-    if (victims.empty()) return 0;
-
-    // A reader may have retained the old segment pointer before the exchange.
-    // No chunk lock is held here, and this thread has left its own read-side
-    // section, so the grace period cannot self-deadlock.
-    TrlSynchronizeRcu();
-    g_seg_frees.fetch_add(victims.size(), std::memory_order_relaxed);
-    for (Chunk* segment : victims) FreeChunkSegment(segment);
+    reclaim();
     return victims.size();
 }
 
-void TRLMap::FreeLayoutEntriesInAllocationOrder(Layout* lay) noexcept {
+void TRLMap::FreeLayoutEntriesInAllocationOrder(
+    Layout* lay, const DiagnosticContext& diagnostics) noexcept {
 #ifndef AXIOM_TRLMAP_MALLOC_ENTRIES
     // Terminal-only: the destructor has joined workers and has no readers.
     // Shared physical stores and unfinished migration retain ordinary frees.
@@ -1845,11 +1916,14 @@ void TRLMap::FreeLayoutEntriesInAllocationOrder(Layout* lay) noexcept {
     }
     (void)::munmap(memory, bytes);
     if (PhaseTrace::Enabled())
-        std::fprintf(stderr, "[trlmap-retirement] handles=%zu entries=%llu scratch_bytes=%zu budget_bytes=%llu\n",
-                     handles, static_cast<unsigned long long>(entries), bytes,
-                     static_cast<unsigned long long>(budget));
+        diagnostics.Log(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log, "[trlmap-retirement] handles=%zu entries=%llu scratch_bytes=%zu budget_bytes=%llu\n",
+                         handles, static_cast<unsigned long long>(entries), bytes,
+                         static_cast<unsigned long long>(budget));
+        });
 #else
     (void)lay;
+    (void)diagnostics;
 #endif
 }
 
@@ -1879,100 +1953,134 @@ void TRLMap::FreeMigrationState(MigrationState* mig) noexcept {
 }
 
 bool TRLMap::LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels) {
-    if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
+    if (trlmap_dir_.empty()) return false;
+    if (trlmap_dir_.size() > 4096)
+        FailIoTerminal(ENAMETOOLONG, "trl-layout-path", io_retry_owner_);
     std::error_code ec;
-    axiom::storage::fs::create_directories(trlmap_dir_, ec);
+    storage::fs::create_directories(trlmap_dir_, ec);
+    if (ec) FailIoTerminal(ec.value(), "trl-layout-directory", io_retry_owner_);
     const std::string path = trlmap_dir_ + "/trlmap_layout.log";
-    axiom::storage::ifstream in(path, std::ios::binary);
-    if (!in.is_open()) return false;
-
-    bool found = false;
-    uint64_t best_epoch = 0;
-    uint64_t best_lookahead_consumed = 0;
+    int fd = storage::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        const int error = errno;
+        if (error == ENOENT) return false;
+        FailIoTerminal(error, "trl-layout-open", io_retry_owner_);
+    }
+    detail::StorageFdGuard file(fd);
+    // Short reads are not evidence of EOF; only an actual zero read permits
+    // incomplete-tail repair. A transport error must preserve every byte.
+    const auto read_exact = [&](void* destination, size_t size) {
+        size_t done = 0;
+        while (done != size) {
+            const ssize_t n = storage::read(fd, static_cast<char*>(destination) + done, size - done);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) FailIoTerminal(errno, "trl-layout-read", io_retry_owner_);
+            if (n == 0) break;
+            done += static_cast<size_t>(n);
+        }
+        return done;
+    };
+    bool found = false, truncated = false;
+    uint64_t best_epoch = 0, best_lookahead_consumed = 0;
+    off_t valid_end = 0;
     std::vector<LevelConfig> best_cfgs;
-
     while (true) {
-        uint8_t hdr[8 + 4 + 4 + 8 + 8 + 4];  // magic, version, rec_len, epoch, lookaheadConsumed, level_count
-        in.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-        if (in.gcount() == 0) break;
-        if (static_cast<size_t>(in.gcount()) != sizeof(hdr)) break;
-
+        uint8_t hdr[8 + 4 + 4 + 8 + 8 + 4];
+        const size_t header_bytes = read_exact(hdr, sizeof(hdr));
+        if (header_bytes == 0) break;
+        if (header_bytes != sizeof(hdr)) { truncated = true; break; }
         const uint64_t magic = ReadUint64LE(hdr);
         const uint32_t ver = ReadUint32LE(hdr + 8);
         const uint32_t rec_len = ReadUint32LE(hdr + 12);
         const uint64_t epoch = ReadUint64LE(hdr + 16);
         const uint64_t la_consumed = ReadUint64LE(hdr + 24);
         const uint32_t level_count = ReadUint32LE(hdr + 32);
-
-        if (magic != TRLMETA_MAGIC || ver != TRLMETA_VERSION) break;
-        if (rec_len < sizeof(hdr) + 4) break;
-        if (level_count == 0 || level_count > 1024) break;
-
-        const size_t payload_len = static_cast<size_t>(rec_len) - sizeof(hdr) - 4;
-        std::vector<uint8_t> payload(payload_len);
-        in.read(reinterpret_cast<char*>(payload.data()), payload_len);
-        if (static_cast<size_t>(in.gcount()) != payload_len) break;
-
-        uint8_t chk_bytes[4];
-        in.read(reinterpret_cast<char*>(chk_bytes), 4);
-        if (static_cast<size_t>(in.gcount()) != 4) break;
-        const uint32_t chk = ReadUint32LE(chk_bytes);
-
-        std::vector<uint8_t> chk_buf(sizeof(hdr) + payload_len);
-        std::memcpy(chk_buf.data(), hdr, sizeof(hdr));
-        if (payload_len) std::memcpy(chk_buf.data() + sizeof(hdr), payload.data(), payload_len);
-        if (Fnv1a32(chk_buf.data(), chk_buf.size()) != chk) break;
-
-        // Decode configs from payload.
-        const size_t per = 1 + 1 + 1 + 2 + 2;
-        if (payload_len != static_cast<size_t>(level_count) * per) break;
+        constexpr size_t per = 1 + 1 + 1 + 2 + 2;
+        // Validate the complete fixed header before allocating its bounded
+        // payload. Invalid complete records are corruption, never torn tails.
+        if (magic != TRLMETA_MAGIC || ver != TRLMETA_VERSION ||
+            level_count == 0 || level_count > 1024 ||
+            rec_len != sizeof(hdr) + size_t{level_count} * per + 4)
+            FailIoTerminal(EILSEQ, "trl-layout-header", io_retry_owner_);
+        const size_t payload_len = size_t{level_count} * per;
+        std::vector<uint8_t> record(sizeof(hdr) + payload_len);
+        std::memcpy(record.data(), hdr, sizeof(hdr));
+        if (read_exact(record.data() + sizeof(hdr), payload_len) != payload_len) {
+            truncated = true; break;
+        }
+        uint8_t checksum[4];
+        if (read_exact(checksum, sizeof(checksum)) != sizeof(checksum)) { truncated = true; break; }
+        if (Fnv1a32(record.data(), record.size()) != ReadUint32LE(checksum))
+            FailIoTerminal(EILSEQ, "trl-layout-checksum", io_retry_owner_);
         std::vector<LevelConfig> decoded;
         decoded.reserve(level_count);
-        size_t off = 0;
-        for (uint32_t i = 0; i < level_count; i++) {
+        for (uint32_t i = 0; i < level_count; ++i) {
+            const auto* encoded = record.data() + sizeof(hdr) + size_t{i} * per;
             LevelConfig c;
-            c.bitSpacePower = payload[off + 0];
-            c.lookaheadBits = payload[off + 1];
-            c.valueBits = payload[off + 2];
-            c.valueMin = ReadUint16LE(payload.data() + off + 3);
-            c.valueMax = ReadUint16LE(payload.data() + off + 5);
+            c.bitSpacePower = encoded[0]; c.lookaheadBits = encoded[1]; c.valueBits = encoded[2];
+            c.valueMin = ReadUint16LE(encoded + 3); c.valueMax = ReadUint16LE(encoded + 5);
             decoded.push_back(c);
-            off += per;
         }
-
+        if (valid_end > std::numeric_limits<off_t>::max() - static_cast<off_t>(rec_len))
+            FailIoTerminal(EOVERFLOW, "trl-layout-offset", io_retry_owner_);
+        valid_end += static_cast<off_t>(rec_len);
         if (!found || epoch >= best_epoch) {
-            found = true;
-            best_epoch = epoch;
-            best_lookahead_consumed = la_consumed;
+            found = true; best_epoch = epoch; best_lookahead_consumed = la_consumed;
             best_cfgs = std::move(decoded);
         }
     }
-
+    const int read_fd = fd; fd = -1;
+    if (storage::close(read_fd) != 0)
+        FailIoTerminal(errno, "trl-layout-read-close", io_retry_owner_);
+    if (found) {
+        // A checksum-valid prefix must also describe constructible geometry
+        // before a later EOF tail can be removed. Reuse the existing config
+        // validator; these temporary states own no chunk mappings or routes.
+        std::vector<LevelState> checked;
+        uint64_t slots = 0;
+        try { BuildLevelStatesFromConfigs(best_cfgs, &checked, &slots, false); }
+        catch (const std::invalid_argument&) {
+            FailIoTerminal(EILSEQ, "trl-layout-config", io_retry_owner_);
+        }
+        if (slots == 0 || best_cfgs.size() > kTrlMaxLevels)
+            FailIoTerminal(EILSEQ, "trl-layout-config", io_retry_owner_);
+    }
+    if (truncated) {
+        // Only a validated prefix followed by proved EOF can be repaired. A
+        // failed first record supplies no geometry authority to recover from.
+        if (!found) FailIoTerminal(EILSEQ, "trl-layout-missing-prefix", io_retry_owner_);
+        fd = storage::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+        if (fd < 0) FailIoTerminal(errno, "trl-layout-repair-open", io_retry_owner_);
+        if (storage::ftruncate(fd, valid_end) != 0)
+            FailIoTerminal(errno, "trl-layout-repair-truncate", io_retry_owner_);
+        // The filename is unchanged; fsync persists both truncation and inode
+        // length. Do not retry a possibly consumed writeback error in place.
+        if (storage::fsync(fd) != 0)
+            FailIoTerminal(errno, "trl-layout-repair-sync", io_retry_owner_);
+        const int repaired_fd = fd; fd = -1;
+        if (storage::close(repaired_fd) != 0)
+            FailIoTerminal(errno, "trl-layout-repair-close", io_retry_owner_);
+    }
     if (!found) return false;
     layout_epoch_ = best_epoch;
     lookaheadConsumed_ = best_lookahead_consumed;
-    if (!best_cfgs.empty()) {
-        durable_tail_level_keff_ = static_cast<uint32_t>(
-            best_cfgs.back().bitSpacePower) + static_cast<uint32_t>(
-                best_cfgs.back().lookaheadBits);
-    }
+    durable_tail_level_keff_ = static_cast<uint32_t>(best_cfgs.back().bitSpacePower) +
+        static_cast<uint32_t>(best_cfgs.back().lookaheadBits);
     if (out_levels) *out_levels = std::move(best_cfgs);
     return true;
 }
 
-std::vector<uint8_t> TRLMap::EncodeLayoutLogRecord(uint64_t epoch) const {
+std::vector<uint8_t> TRLMap::EncodeLayoutLogRecord(uint64_t epoch, const Layout& layout) const {
     const size_t per = 1 + 1 + 1 + 2 + 2; // bsp, la, vb, vmin, vmax
     std::vector<uint8_t> payload;
     uint32_t level_count = 0;
     {
-        RcuReadGuard rcu;
-        const Layout* lay = rcu_dereference(layout_);
-        level_count = static_cast<uint32_t>(lay->levels.size());
+        level_count = static_cast<uint32_t>(layout.levels.size());
         if (level_count == 0) return {};
         payload.resize(static_cast<size_t>(level_count) * per);
         size_t off = 0;
         for (uint32_t i = 0; i < level_count; i++) {
-            const auto& c = lay->levels[i].cfg;
+            const auto& c = layout.levels[i].cfg;
             payload[off + 0] = c.bitSpacePower;
             payload[off + 1] = c.lookaheadBits;
             payload[off + 2] = c.valueBits;
@@ -2002,38 +2110,47 @@ std::vector<uint8_t> TRLMap::EncodeLayoutLogRecord(uint64_t epoch) const {
 
 std::vector<uint8_t> TRLMap::CaptureLayoutRecord() {
     std::lock_guard<std::mutex> writer(widen_mutex_);
-    return EncodeLayoutLogRecord(std::max<uint64_t>(1, layout_epoch_));
+    return EncodeLayoutLogRecord(std::max<uint64_t>(1, layout_epoch_), *layout_);
 }
 
-bool TRLMap::AppendLayoutLogRecord() {
-    if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
-    std::error_code ec;
-    axiom::storage::fs::create_directories(trlmap_dir_, ec);
-    const std::string path = trlmap_dir_ + "/trlmap_layout.log";
+void TRLMap::AppendLayoutLogRecord(const Layout* prepared) try {
+    const auto fail = [&](int error, const char* site) -> void {
+        if (layout_log_error_ == 0) layout_log_error_ = error ? error : EIO;
+        FailIoTerminal(layout_log_error_, site, io_retry_owner_);
+    };
+    if (layout_log_error_) fail(layout_log_error_, "trl-layout-prior-failure");
+    if (trlmap_dir_.empty()) fail(EINVAL, "trl-layout-empty-directory");
+    if (trlmap_dir_.size() > 4096) fail(ENAMETOOLONG, "trl-layout-path");
+    if (layout_epoch_ == UINT64_MAX) fail(EOVERFLOW, "trl-layout-epoch");
     const uint64_t epoch = layout_epoch_ + 1;
-    const auto record = EncodeLayoutLogRecord(epoch);
-    if (record.empty()) return false;
-
-    axiom::storage::ofstream out(path, std::ios::binary | std::ios::app);
-    if (!out.is_open()) return false;
-    out.write(reinterpret_cast<const char*>(record.data()), static_cast<std::streamsize>(record.size()));
-    out.flush();
-    if (!out.good()) return false;
-    out.close();
-    const int fd = axiom::storage::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    const bool durable = axiom::storage::fsync(fd) == 0;
-    axiom::storage::close(fd);
-    if (!durable) return false;
-    const int dir_fd = axiom::storage::open(trlmap_dir_.c_str(),
-                              O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd < 0) return false;
-    const bool dir_durable = axiom::storage::fsync(dir_fd) == 0;
-    axiom::storage::close(dir_fd);
-    if (!dir_durable) return false;
-
+    const auto record = EncodeLayoutLogRecord(epoch, prepared ? *prepared : *layout_);
+    if (record.empty()) fail(EILSEQ, "trl-layout-empty-record");
+    std::error_code ec;
+    storage::fs::create_directories(trlmap_dir_, ec);
+    if (ec) fail(ec.value(), "trl-layout-directory");
+    const std::string path = trlmap_dir_ + "/trlmap_layout.log";
+    int fd = storage::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd < 0) fail(errno, "trl-layout-append-open");
+    detail::StorageFdGuard file(fd);
+    size_t done = 0;
+    while (done != record.size()) {
+        const ssize_t n = storage::write(fd, record.data() + done, record.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) fail(n < 0 ? errno : EIO, "trl-layout-append-write");
+        done += static_cast<size_t>(n);
+    }
+    if (storage::fsync(fd) != 0) fail(errno, "trl-layout-append-sync");
+    const int written_fd = fd; fd = -1;
+    if (storage::close(written_fd) != 0) fail(errno, "trl-layout-append-close");
+    fd = storage::open(trlmap_dir_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) fail(errno, "trl-layout-directory-open");
+    if (storage::fsync(fd) != 0) fail(errno, "trl-layout-directory-sync");
+    const int directory_fd = fd; fd = -1;
+    if (storage::close(directory_fd) != 0) fail(errno, "trl-layout-directory-close");
     layout_epoch_ = epoch;
-    return true;
+} catch (const std::bad_alloc&) {
+    if (layout_log_error_ == 0) layout_log_error_ = ENOMEM;
+    FailIoTerminal(layout_log_error_, "trl-layout-record-allocation", io_retry_owner_);
 }
 
 std::vector<TRLMap::LevelLayout> TRLMap::GetLevelLayout() const {
@@ -2371,6 +2488,7 @@ void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
 void TRLMap::StartCheckpointWorker() {
     checkpoint_worker_stop_.store(false, std::memory_order_relaxed);
     checkpoint_worker_ = std::thread([this]() {
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
         // Named for per-class scheduler attribution: 5 unnamed threads were measured
         // burning 1.2-1.46 cores in windows with no merge running -- as much CPU as the
         // entire write path -- and "axiom-cpp" (the process name) could not tell them
@@ -2440,6 +2558,10 @@ bool TRLMap::ReplayLegacyCheckpointLog(
     };
 
     int chk_fd = -1;
+    struct ReplayCheckpointFd {
+        int& fd;
+        ~ReplayCheckpointFd() { if (fd >= 0) axiom::storage::close(fd); }
+    } checkpoint_fd_owner{chk_fd};
     uint64_t chk_batch_seq = UINT64_MAX;
     uint32_t chk_batch_k = 0;
     std::vector<uint8_t> chk_batch_data;
@@ -2509,8 +2631,10 @@ bool TRLMap::ReplayLegacyCheckpointLog(
                 header[18] != lay.levels[0].cfg.bitSpacePower ||
                 header[19] != lay.levels[0].cfg.lookaheadBits ||
                 header[20] != lay.levels[0].cfg.valueBits) {
-                std::cerr << "[trl-replay-legacy] checkpoint layout mismatch"
-                          << std::endl;
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    log << "[trl-replay-legacy] checkpoint layout mismatch"
+                              << std::endl;
+                });
                 ok = false;
             } else {
                 chk_load_next_batch();
@@ -2605,7 +2729,7 @@ bool TRLMap::ReplayLegacyCheckpointLog(
             log_load_next();
         }
     }
-    if (chk_fd >= 0) axiom::storage::close(chk_fd);
+    if (chk_fd >= 0) axiom::storage::close(std::exchange(chk_fd, -1));
 
     uint64_t total_chunks = 0;
     {
@@ -2622,9 +2746,11 @@ bool TRLMap::ReplayLegacyCheckpointLog(
     }
     if (max_seq != 0) SetPersistenceSequence(max_seq);
 
-    std::cerr << "[trl-replay-legacy] checkpoints=" << chk_paths.size()
-              << " logs=" << log_paths.size()
-              << " status=" << (ok ? "complete" : "incomplete") << std::endl;
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        log << "[trl-replay-legacy] checkpoints=" << chk_paths.size()
+                  << " logs=" << log_paths.size()
+                  << " status=" << (ok ? "complete" : "incomplete") << std::endl;
+    });
     if (ok && enable_checkpoint_worker_) StartCheckpointWorker();
     return ok;
 }
@@ -2657,14 +2783,18 @@ bool TRLMap::Replay() {
         std::error_code ec;
         axiom::storage::fs::create_directories(trlmap_dir_, ec);
         if (ec) {
-            std::cerr << "[trl-replay] cannot access " << trlmap_dir_ << ": "
-                      << ec.message() << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] cannot access " << trlmap_dir_ << ": "
+                          << ec.message() << std::endl;
+            });
             return false;
         }
         for (const auto& entry : axiom::storage::fs::directory_iterator(trlmap_dir_, ec)) {
             if (ec) {
-                std::cerr << "[trl-replay] directory iteration failed: "
-                          << ec.message() << std::endl;
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    log << "[trl-replay] directory iteration failed: "
+                              << ec.message() << std::endl;
+                });
                 ok = false;
                 break;
             }
@@ -2675,7 +2805,9 @@ bool TRLMap::Replay() {
             try {
                 const std::string name = entry.path().filename().string();
                 if (name.size() > 4096) {
-                    std::cerr << "[trl-replay] overlong directory entry" << std::endl;
+                    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                        log << "[trl-replay] overlong directory entry" << std::endl;
+                    });
                     ok = false;
                     continue;
                 }
@@ -2714,9 +2846,11 @@ bool TRLMap::Replay() {
                     const bool removed = axiom::storage::fs::remove(
                         entry.path(), remove_ec);
                     if (remove_ec) {
-                        std::cerr << "[trl-replay] cannot reclaim scratch "
-                                  << entry.path() << ": "
-                                  << remove_ec.message() << std::endl;
+                        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                            log << "[trl-replay] cannot reclaim scratch "
+                                      << entry.path() << ": "
+                                      << remove_ec.message() << std::endl;
+                        });
                     } else if (removed) {
                         ++reclaimed_scratch_files;
                         if (!size_ec) reclaimed_scratch_bytes += bytes;
@@ -2734,14 +2868,18 @@ bool TRLMap::Replay() {
                     const auto marker = ParseRunMarker(name);
                     if (!marker || marker->bucket > UINT16_MAX ||
                         marker->file_number == UINT64_MAX) {
-                        std::cerr << "[trl-replay] malformed marker name: " << name << std::endl;
+                        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                            log << "[trl-replay] malformed marker name: " << name << std::endl;
+                        });
                         ok = false;
                         continue;
                     }
                     const uint16_t bucket = static_cast<uint16_t>(marker->bucket);
                     const uint64_t max_seq = marker->max_seq;
                     if (!marker_file_numbers.emplace(bucket, marker->file_number).second) {
-                        std::cerr << "[trl-replay] duplicate marker for bucket " << bucket << std::endl;
+                        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                            log << "[trl-replay] duplicate marker for bucket " << bucket << std::endl;
+                        });
                         ok = false;
                         continue;
                     }
@@ -2760,8 +2898,10 @@ bool TRLMap::Replay() {
                     if (vp_ec == std::errc::no_such_file_or_directory)
                         vp_ec.clear();
                     if (vp_ec) {
-                        std::cerr << "[trl-replay] cannot inspect metadata for bucket "
-                                  << bucket << ": " << vp_ec.message() << std::endl;
+                        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                            log << "[trl-replay] cannot inspect metadata for bucket "
+                                      << bucket << ": " << vp_ec.message() << std::endl;
+                        });
                         ok = false;
                     } else if (have_vpmeta) {
                         live_buckets.insert(bucket);
@@ -2772,8 +2912,10 @@ bool TRLMap::Replay() {
                         if (vp_ec == std::errc::no_such_file_or_directory)
                             vp_ec.clear();
                         if (vp_ec) {
-                            std::cerr << "[trl-replay] cannot inspect run metadata for bucket "
-                                      << bucket << ": " << vp_ec.message() << std::endl;
+                            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                                log << "[trl-replay] cannot inspect run metadata for bucket "
+                                          << bucket << ": " << vp_ec.message() << std::endl;
+                            });
                             ok = false;
                         } else if (have_runmeta) {
                             live_buckets.insert(bucket);
@@ -2785,9 +2927,11 @@ bool TRLMap::Replay() {
                             if (vp_ec == std::errc::no_such_file_or_directory)
                                 vp_ec.clear();
                             if (vp_ec) {
-                                std::cerr << "[trl-replay] cannot inspect fragment manifest for bucket "
-                                          << bucket << ": " << vp_ec.message()
-                                          << std::endl;
+                                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                                    log << "[trl-replay] cannot inspect fragment manifest for bucket "
+                                              << bucket << ": " << vp_ec.message()
+                                              << std::endl;
+                                });
                                 ok = false;
                             } else if (have_manifest) {
                                 live_buckets.insert(bucket);
@@ -2805,10 +2949,14 @@ bool TRLMap::Replay() {
                     legacy_log_paths.push_back(entry.path().string());
                 }
             } catch (const std::length_error&) {
-                std::cerr << "[trl-replay] overlong numeric directory entry" << std::endl;
+                LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                    log << "[trl-replay] overlong numeric directory entry" << std::endl;
+                });
                 ok = false;
             } catch (...) {
-                std::cerr << "[trl-replay] malformed marker directory entry" << std::endl;
+                LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                    log << "[trl-replay] malformed marker directory entry" << std::endl;
+                });
                 ok = false;
             }
         }
@@ -2843,13 +2991,17 @@ bool TRLMap::Replay() {
         const std::string id = "bucket-" + std::to_string(bucket);
         std::error_code mec = md.load_from_disk(trlmap_dir_, id);
         if (mec) {
-            std::cerr << "[trl-replay] cannot load authoritative metadata for "
-                      << id << ": " << mec.message() << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] cannot load authoritative metadata for "
+                          << id << ": " << mec.message() << std::endl;
+            });
             ok = false;
             continue;
         }
         if (md.file_number != marker_file_numbers.at(bucket)) {
-            std::cerr << "[trl-replay] marker/metadata file number mismatch for " << id << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] marker/metadata file number mismatch for " << id << std::endl;
+            });
             ok = false;
             continue;
         }
@@ -2936,7 +3088,9 @@ bool TRLMap::Replay() {
         const int synced = storage::fsync(directory);
         const int closed = storage::close(directory);
         if (synced != 0 || closed != 0) {
-            std::cerr << "[trl-replay] cannot synchronize recovery cleanup" << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] cannot synchronize recovery cleanup" << std::endl;
+            });
             return false;
         }
     }
@@ -3009,7 +3163,9 @@ bool TRLMap::Replay() {
     for (const std::string& path : trl_paths) {
         uint16_t bucket = 0;
         if (!ParseTrlFilenameBucket(path, &bucket)) {
-            std::cerr << "[trl-replay] malformed sidecar name: " << path << std::endl;
+            LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] malformed sidecar name: " << path << std::endl;
+            });
             ok = false;
             continue;
         }
@@ -3044,22 +3200,28 @@ bool TRLMap::Replay() {
         file.path = path;
         const auto seq = live_bucket_max_seq.find(bucket);
         if (seq == live_bucket_max_seq.end()) {
-            std::cerr << "[trl-replay] live bucket lacks marker recency: "
-                      << bucket << std::endl;
+            LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] live bucket lacks marker recency: "
+                          << bucket << std::endl;
+            });
             ok = false;
             continue;
         }
         file.max_seq = seq->second;
         if (!route_value_for_physical_bucket(bucket, &file.route_value)) {
-            std::cerr << "[trl-replay] live bucket " << bucket
-                      << " is outside the persisted routing layout" << std::endl;
+            LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] live bucket " << bucket
+                          << " is outside the persisted routing layout" << std::endl;
+            });
             ok = false;
             continue;
         }
         std::error_code ec;
         const auto file_sz = axiom::storage::fs::file_size(path, ec);
         if (ec || file_sz == 0 || file_sz > kMaxTrlFileSize) {
-            std::cerr << "[trl-replay] invalid sidecar size: " << path << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] invalid sidecar size: " << path << std::endl;
+            });
             ok = false;
             continue;
         }
@@ -3122,11 +3284,13 @@ bool TRLMap::Replay() {
     for (size_t index = 0; index < candidates.size(); ++index) {
         auto& file = candidates[index];
         if (validation_errors[index]) {
-            std::cerr << "[trl-replay] invalid sidecar: " << file.path;
-            try { std::rethrow_exception(validation_errors[index]); }
-            catch (const std::exception& error) { std::cerr << ": " << error.what(); }
-            catch (...) { std::cerr << ": unknown validation failure"; }
-            std::cerr << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trl-replay] invalid sidecar: " << file.path;
+                try { std::rethrow_exception(validation_errors[index]); }
+                catch (const std::exception& error) { log << ": " << error.what(); }
+                catch (...) { log << ": unknown validation failure"; }
+                log << std::endl;
+            });
             ok = false;
             continue;
         }
@@ -3139,11 +3303,13 @@ bool TRLMap::Replay() {
         }
         valid_files.push_back(std::move(file));
     }
-    std::cerr << "[trl-replay-validation] files=" << candidates.size()
-              << " validation-lanes=" << validation_lanes
-              << " workspace-ceiling=" << workspace.memory_ceiling()
-              << " seconds=" << std::chrono::duration<double>(
-                     std::chrono::steady_clock::now() - validation_started).count() << std::endl;
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        log << "[trl-replay-validation] files=" << candidates.size()
+                  << " validation-lanes=" << validation_lanes
+                  << " workspace-ceiling=" << workspace.memory_ceiling()
+                  << " seconds=" << std::chrono::duration<double>(
+                         std::chrono::steady_clock::now() - validation_started).count() << std::endl;
+    });
 
     // PutHashBatchDirect prepends each replayed witness. Replay durable runs
     // oldest-to-newest so the materialized alias runs remain newest-first.
@@ -3203,16 +3369,18 @@ bool TRLMap::Replay() {
             NotifyBucketCreatedCapped(value, known_bits,
                                       /*count_replenishment=*/false);
 
-        std::cerr << "[trl-replay] derived-layout distinct=" << distinct_estimate
-                  << " query-pop-upper=" << query_population
-                  << " unified-k=" << replay_global_k << " levels=[";
-        for (size_t i = 0; i < level_cfgs.size(); ++i) {
-            if (i) std::cerr << " ";
-            std::cerr << static_cast<unsigned>(level_cfgs[i].bitSpacePower)
-                      << "+"
-                      << static_cast<unsigned>(level_cfgs[i].lookaheadBits);
-        }
-        std::cerr << "]" << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << "[trl-replay] derived-layout distinct=" << distinct_estimate
+                      << " query-pop-upper=" << query_population
+                      << " unified-k=" << replay_global_k << " levels=[";
+            for (size_t i = 0; i < level_cfgs.size(); ++i) {
+                if (i) log << " ";
+                log << static_cast<unsigned>(level_cfgs[i].bitSpacePower)
+                          << "+"
+                          << static_cast<unsigned>(level_cfgs[i].lookaheadBits);
+            }
+            log << "]" << std::endl;
+        });
     }
 
     // Pass 2 fills CPU batches across witness-file boundaries. Only disjoint
@@ -3281,13 +3449,15 @@ bool TRLMap::Replay() {
             if (average != 0 && average <= UINT32_MAX / level.bitsPerEntry - 3)
                 average_heap[index] = HeapAllocationSize(static_cast<uint32_t>(average), level.bitsPerEntry);
         }
-        std::cerr << "[trl-replay-budget] pipeline-loan=" << replay_pipeline_bytes_
-                  << " route-allowance=" << (replayed_hashes / 8 + (replayed_hashes % 8 != 0))
-                  << " workspace-ceiling=" << workspace.memory_ceiling()
-                  << " batch-records=" << workspace.capacity()
-                  << " record-bytes=" << workspace.record_bytes()
-                  << " record-encoding=" << (direct_slots ? "slot" : compact ? "hash" : "wide")
-                  << " workers=" << workers.lanes() << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << "[trl-replay-budget] pipeline-loan=" << replay_pipeline_bytes_
+                      << " route-allowance=" << (replayed_hashes / 8 + (replayed_hashes % 8 != 0))
+                      << " workspace-ceiling=" << workspace.memory_ceiling()
+                      << " batch-records=" << workspace.capacity()
+                      << " record-bytes=" << workspace.record_bytes()
+                      << " record-encoding=" << (direct_slots ? "slot" : compact ? "hash" : "wide")
+                      << " workers=" << workers.lanes() << std::endl;
+        });
         const auto build = [&](auto* record_type, auto direct_tag) {
         using Record = std::remove_pointer_t<decltype(record_type)>;
         constexpr bool direct = decltype(direct_tag)::value;
@@ -3451,7 +3621,7 @@ bool TRLMap::Replay() {
             }
             TrlStoreElementCount(chunk, elements);
             chunk.bitmap = bitmap;
-            if (!ValidateChunkLocked(chunk, bits, "replay-batch", chunk_index))
+            if (!ValidateChunkLocked(chunk, bits, "replay-batch", chunk_index, diagnostics_.context()))
                 throw std::runtime_error("replay produced an invalid chunk");
             level_packed_entry_counts_[level_index].fetch_add(count, std::memory_order_relaxed);
             return reuse;
@@ -3505,9 +3675,11 @@ bool TRLMap::Replay() {
             merge_seconds += std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - sort_finished).count();
             if (batches % 8 == 0)
-                std::cerr << "[trl-replay-progress] batches=" << batches
-                          << " records=" << batches * workspace.capacity()
-                          << " total=" << replayed_hashes << std::endl;
+                LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                    log << "[trl-replay-progress] batches=" << batches
+                              << " records=" << batches * workspace.capacity()
+                              << " total=" << replayed_hashes << std::endl;
+                });
         };
         const auto encode = [&](uint64_t hash, size_t index, const auto& level) -> Record {
             if constexpr (direct) {
@@ -3627,36 +3799,46 @@ bool TRLMap::Replay() {
             std::chrono::steady_clock::now() - trim_started).count();
     } catch (const std::exception& error) {
         ok = false;
-        std::cerr << "[trl-replay] construction failed: " << error.what() << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "[trl-replay] construction failed: " << error.what() << std::endl;
+        });
     }
-    std::cerr << "[trl-replay-timing] input-seconds=" << input_seconds
-              << " sort-seconds=" << sort_seconds << " merge-seconds=" << merge_seconds
-              << " trim-seconds=" << trim_seconds << std::endl;
-    std::cerr << "[trl-replay-input] input-lanes=" << input_lanes
-              << " parallel-files=" << parallel_files << " parallel-records=" << parallel_records
-              << " boundary-files=" << boundary_files << std::endl;
-    std::cerr << "[trl-replay-build] chunk-merges="
-              << total(&ReplayStats::merges)
-              << " batches=" << batches << " batch-records=" << workspace.capacity()
-              << " workspace-ceiling=" << workspace.memory_ceiling()
-              << " record-bytes=" << workspace.record_bytes()
-              << " reused-chunks=" << total(&ReplayStats::reuses)
-              << " entry-allocations=" << total(&ReplayStats::allocations)
-              << " grown-chunks=" << total(&ReplayStats::grows)
-              << " presized-chunks=" << total(&ReplayStats::presizes)
-              << " trimmed-chunks=" << total(&ReplayStats::trims)
-              << " trimmed-bytes=" << total(&ReplayStats::trimmed_bytes)
-              << " workers=" << workers.lanes()
-              << " scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0" << std::endl;
-    std::cerr << "[trl-replay] files=" << replayed_files
-              << " hashes=" << replayed_hashes
-              << " skipped-uncommitted=" << skipped_uncommitted_files
-              << " skipped-retired=" << skipped_retired_files
-              << " reclaimed-scratch-files=" << reclaimed_scratch_files
-              << " reclaimed-scratch-bytes=" << reclaimed_scratch_bytes
-              << " reclaimed-orphan-files=" << reclaimed_orphan_files
-              << " reclaimed-orphan-bytes=" << reclaimed_orphan_bytes
-              << " status=" << (ok ? "complete" : "incomplete") << std::endl;
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        log << "[trl-replay-timing] input-seconds=" << input_seconds
+                  << " sort-seconds=" << sort_seconds << " merge-seconds=" << merge_seconds
+                  << " trim-seconds=" << trim_seconds << std::endl;
+    });
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        log << "[trl-replay-input] input-lanes=" << input_lanes
+                  << " parallel-files=" << parallel_files << " parallel-records=" << parallel_records
+                  << " boundary-files=" << boundary_files << std::endl;
+    });
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        log << "[trl-replay-build] chunk-merges="
+                  << total(&ReplayStats::merges)
+                  << " batches=" << batches << " batch-records=" << workspace.capacity()
+                  << " workspace-ceiling=" << workspace.memory_ceiling()
+                  << " record-bytes=" << workspace.record_bytes()
+                  << " reused-chunks=" << total(&ReplayStats::reuses)
+                  << " entry-allocations=" << total(&ReplayStats::allocations)
+                  << " grown-chunks=" << total(&ReplayStats::grows)
+                  << " presized-chunks=" << total(&ReplayStats::presizes)
+                  << " trimmed-chunks=" << total(&ReplayStats::trims)
+                  << " trimmed-bytes=" << total(&ReplayStats::trimmed_bytes)
+                  << " workers=" << workers.lanes()
+                  << " scratch-written=0 scratch-read=0 scratch-peak-logical-bytes=0" << std::endl;
+    });
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        log << "[trl-replay] files=" << replayed_files
+                  << " hashes=" << replayed_hashes
+                  << " skipped-uncommitted=" << skipped_uncommitted_files
+                  << " skipped-retired=" << skipped_retired_files
+                  << " reclaimed-scratch-files=" << reclaimed_scratch_files
+                  << " reclaimed-scratch-bytes=" << reclaimed_scratch_bytes
+                  << " reclaimed-orphan-files=" << reclaimed_orphan_files
+                  << " reclaimed-orphan-bytes=" << reclaimed_orphan_bytes
+                  << " status=" << (ok ? "complete" : "incomplete") << std::endl;
+    });
 
     if (ok && enable_checkpoint_worker_) {
         StartCheckpointWorker();
@@ -4130,9 +4312,11 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         max_run = std::max(max_run, run_size);
     }
     if (entry_idx != ec) {
-        std::cerr << "[trlmap] FATAL widen-split parent stream mismatch: parent="
-                  << cidx << " decoded=" << entry_idx << " ec=" << ec
-                  << " level=" << level_index << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "[trlmap] FATAL widen-split parent stream mismatch: parent="
+                      << cidx << " decoded=" << entry_idx << " ec=" << ec
+                      << " level=" << level_index << std::endl;
+        });
         std::abort();
     }
 
@@ -4221,9 +4405,14 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     try {
         for (ChildOutput& output : children) {
             const uint64_t gc = gc0 + output.local;
+            // A failed attachment owns no child lock or Chunk. Keep it out
+            // of the partial-child cleanup, which visits attached children
+            // only. The unretired parent keeps this staging store alive.
+            if (EnsureStagingSegment(mig, gc) == nullptr)
+                throw std::bad_alloc();
             LockStagingChunk(mig, gc);
             output.locked = true;
-            Chunk& child = StagingChunkForWrite(mig, gc);
+            Chunk& child = StagingChunkAt(mig, gc);
             if (child.entries_handle != 0 || child.elementCount != 0)
                 std::abort();
             child.bitmap = {};
@@ -4467,15 +4656,17 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         const uint64_t gc = gc0 + output.local;
         Chunk& child = StagingChunkForWrite(mig, gc);
         TrlStoreElementCount(child, output.out);
-        if (!ValidateChunkLocked(child, bpe_new, "widen-split-child", gc))
+        if (!ValidateChunkLocked(child, bpe_new, "widen-split-child", gc, diagnostics_.context()))
             std::abort();
     }
     if (total_out != uint64_t{ec} + (insertion == nullptr ? 0u : insertion->count) ||
         (insertion != nullptr && incoming_pos != insertion->count)) {
-        std::cerr << "[trlmap] FATAL widen-split dropped entries: parent="
-                  << cidx << " ec=" << ec << " output=" << total_out
-                  << " promoted_bits=" << promoted_bits
-                  << " level=" << level_index << std::endl;
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            log << "[trlmap] FATAL widen-split dropped entries: parent="
+                      << cidx << " ec=" << ec << " output=" << total_out
+                      << " promoted_bits=" << promoted_bits
+                      << " level=" << level_index << std::endl;
+        });
         std::abort();
     }
     if (insertion != nullptr && insertion->stats != nullptr) {
@@ -4901,12 +5092,14 @@ void TRLMap::CompleteLazyWidenMigrationLocked(
                     published->levels.size(), total_flips,
                     committed.bitSpacePower, committed.lookaheadBits,
                     committed.valueMin, committed.valueMax});
-    std::cerr << "[trl-lazy-widen-complete] level=" << level_idx
-              << " parents=" << total_flips
-              << " demand=" << demand_flips
-              << " tail=" << tail
-              << " demand_s=" << demand_ns / 1e9
-              << " tail_s=" << tail_ns / 1e9 << std::endl;
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        log << "[trl-lazy-widen-complete] level=" << level_idx
+                  << " parents=" << total_flips
+                  << " demand=" << demand_flips
+                  << " tail=" << tail
+                  << " demand_s=" << demand_ns / 1e9
+                  << " tail_s=" << tail_ns / 1e9 << std::endl;
+    });
 }
 
 bool TRLMap::DrainLazyWidenMigration() {
@@ -5053,16 +5246,18 @@ bool TRLMap::DrainLazyWidenMigrationUnlocked(
         const uint64_t elapsed = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - begin).count());
-        std::cerr << "[trl-lazy-widen-drain] level=" << level_idx
-                  << " worker_parents=" << drained.load(std::memory_order_relaxed)
-                  << " workers=" << tasks << " tasks=" << tasks
-                  << " transient-limit=" << transient_limit
-                  << " transient-peak=" << transient_peak
-                  << " transient-max-parent=" << max_parent
-                  << " transient-deferrals=" << deferrals
-                  << " worker_s=" << elapsed / 1e9
-                  << " worker_sum_s=" << worker_sum_ns.load(std::memory_order_relaxed) / 1e9
-                  << " completion_tail=0 completion_tail_s=0" << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << "[trl-lazy-widen-drain] level=" << level_idx
+                      << " worker_parents=" << drained.load(std::memory_order_relaxed)
+                      << " workers=" << tasks << " tasks=" << tasks
+                      << " transient-limit=" << transient_limit
+                      << " transient-peak=" << transient_peak
+                      << " transient-max-parent=" << max_parent
+                      << " transient-deferrals=" << deferrals
+                      << " worker_s=" << elapsed / 1e9
+                      << " worker_sum_s=" << worker_sum_ns.load(std::memory_order_relaxed) / 1e9
+                      << " completion_tail=0 completion_tail_s=0" << std::endl;
+        });
     }
     return true;
 }
@@ -5208,15 +5403,17 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
     {
         const uint32_t ec_sum = ChunkAt(snap, oc0).elementCount + ChunkAt(snap, oc1).elementCount;
         if (out_idx != ec_sum) {
-            std::cerr << "[trlmap] FATAL narrow-merge dropped entries: parents=" << oc0
-                      << "," << oc1 << " sum=" << ec_sum << " child=" << out_idx
-                      << " level=" << level_index << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trlmap] FATAL narrow-merge dropped entries: parents=" << oc0
+                          << "," << oc1 << " sum=" << ec_sum << " child=" << out_idx
+                          << " level=" << level_index << std::endl;
+            });
             std::abort();
         }
     }
     TrlStoreElementCount(child, out_idx);
     // Same coverage gap as widen-split: entry counts were checked, structure was not.
-    if (!ValidateChunkLocked(child, bpe_new, "narrow-merge-child", gc)) std::abort();
+    if (!ValidateChunkLocked(child, bpe_new, "narrow-merge-child", gc, diagnostics_.context())) std::abort();
     ReleaseEntries(child.entries_handle);
     UnlockStagingChunk(mig, gc);
 }
@@ -5230,12 +5427,12 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
 
     // Identity mapping: the child sits at the same chunk index, same slots, same
     // bitmap, same element count. Only the entry stream changes width.
-    LockStagingChunk(mig, cidx);
+    ChunkReadLock child_lock;
+    child_lock.Lock(new_lv.storage->lock_bitmap, cidx - new_lv.baseChunk);
     Chunk& child = StagingChunkForWrite(mig, cidx);
-    child.bitmap = parent.bitmap;
     if (ec == 0) {
+        child.bitmap = parent.bitmap;
         TrlStoreElementCount(child, 0);
-        UnlockStagingChunk(mig, cidx);
         return;
     }
 
@@ -5254,32 +5451,45 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     const size_t heap = HeapAllocationSize(ec, bpe_new);
     TrlStoreEntriesHandle(child, TrlEntriesAlloc(heap));
     if (child.entries_handle == 0) {
-        UnlockStagingChunk(mig, cidx);
         throw std::bad_alloc();
     }
     TrlChunkSetEntriesCapacity(child, heap);
-    uint8_t* dst = PinEntries(child.entries_handle);
+    struct UnpublishedChild {
+        Chunk& chunk;
+        bool complete = false;
+        ~UnpublishedChild() {
+            if (complete) return;
+            TrlEntriesFree(chunk.entries_handle);
+            TrlStoreEntriesHandle(chunk, 0);
+            TrlChunkSetEntriesCapacity(chunk, 0);
+            TrlStoreElementCount(chunk, 0);
+            chunk.bitmap = {};
+        }
+    } unpublished{child};
+    EntriesPin child_pin(child.entries_handle);
+    uint8_t* dst = child_pin.ptr;
     std::memset(dst, 0, heap);
 
     EntriesPin parentPin(parent.entries_handle);
     const uint8_t* src = parentPin.ptr;
     if (src == nullptr) {
-        // ec > 0 with no buffer would be structural skew; leave child empty
-        // rather than fabricate entries (validated elsewhere).
-        TrlStoreElementCount(child, 0);
-        ReleaseEntries(child.entries_handle);
-        UnlockStagingChunk(mig, cidx);
-        return;
+        // The old authority is still intact. Never publish an empty child for
+        // a parent that promises entries; both stores remain owned on unwind.
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
+        FailInvariant("trl-rela-parent-without-entries", io_retry_owner_);
     }
 
     detail::RepackRouteEntryWidths(src, dst, ec, la_old, la_new,
                                   vb_old, vb_new, old_lv.value_widths.data());
 
+    child.bitmap = parent.bitmap;
     TrlStoreElementCount(child, ec);
     // Third migration path, same gap.
-    if (!ValidateChunkLocked(child, bpe_new, "rela-repack-child", cidx)) std::abort();
-    ReleaseEntries(child.entries_handle);
-    UnlockStagingChunk(mig, cidx);
+    if (!ValidateChunkLocked(child, bpe_new, "rela-repack-child", cidx, diagnostics_.context())) {
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
+        FailInvariant("trl-rela-child-validation", io_retry_owner_);
+    }
+    unpublished.complete = true;
 }
 
 void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
@@ -5313,6 +5523,22 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
     uint64_t tasks = 0;
     uint64_t admission_ns = 0, deferrals = 0, reclaim_ns = 0;
     std::atomic<uint64_t> worker_cpu_ns{0}, worker_wall_ns{0};
+    std::atomic<int> first_error{0};
+    IoRetryContext* const retry_context = io_retry_owner_
+        ? io_retry_owner_ : current_io_retry_context;
+    IoRetryJob* const retry_job = retry_context == current_io_retry_context
+        ? current_io_retry_job : nullptr;
+    const auto remember_failure = [&](int failure) {
+        int expected = 0;
+        first_error.compare_exchange_strong(expected, failure, std::memory_order_acq_rel);
+        // Publish the terminal cause before waking retained admission. A bound
+        // map never inherits a different database's ambient owner or job.
+        if (retry_context) retry_context->BeginFailure(first_error.load(std::memory_order_acquire));
+        {
+            std::lock_guard<std::mutex> lock(admission_mutex);
+            admission_cv.notify_all();
+        }
+    };
     auto cpu_now = [] {
         timespec time{};
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
@@ -5321,6 +5547,13 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
 
     auto migrate = [&](uint64_t cidx) {
         LockLayoutChunk(snap, cidx);
+        struct ParentLock {
+            const Layout& layout;
+            uint64_t index;
+            bool held = true;
+            ~ParentLock() { if (held) TRLMap::UnlockLayoutChunk(layout, index); }
+            void Release() { TRLMap::UnlockLayoutChunk(layout, index); held = false; }
+        } parent_lock{snap, cidx};
         Chunk* parent = LoadLayoutChunk(snap, cidx);
         // Reserve under the parent lock: ordinary point writers cannot grow
         // the source after its replacement allocation has been bounded.
@@ -5337,7 +5570,9 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
                 return live == 0 || (reserve <= limit && live <= limit - reserve);
             };
             if (!fits()) ++deferrals;
-            admission_cv.wait(lock, fits);
+            admission_cv.wait(lock, [&] { return first_error.load(std::memory_order_acquire) || fits(); });
+            if (const int failure = first_error.load(std::memory_order_acquire))
+                throw IoShutdownError(failure);
             admission_ns += static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - requested).count());
@@ -5345,6 +5580,22 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
             peak = std::max(peak, live);
             largest_parent = std::max(largest_parent, reserve);
         }
+        struct Credit {
+            CompactionRoutePipeline* pipeline;
+            std::mutex& mutex;
+            std::condition_variable& changed;
+            uint64_t& live;
+            uint64_t bytes;
+            ~Credit() {
+                if (pipeline) pipeline->ReleaseRouteMemory(0, 0, bytes);
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (live < bytes) std::abort();
+                    live -= bytes;
+                }
+                changed.notify_all();
+            }
+        } credit{pipeline, admission_mutex, admission_cv, live, reserve};
         if (pipeline != nullptr) pipeline->AccountRouteMemory(0, 0, reserve);
         if (parent != nullptr) ReLaRepackChunk(snap, mig, level_index, cidx);
         // Identical publication/retirement ordering to the serial migration:
@@ -5358,37 +5609,40 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
             TrlStoreElementCount(*parent, 0);
             parent->bitmap = {};
         }
-        UnlockLayoutChunk(snap, cidx);
+        parent_lock.Release();
         (void)CompleteMigrationChunkStorageRelease(snap, &mig, cidx);
-        if (pipeline != nullptr) pipeline->ReleaseRouteMemory(0, 0, reserve);
-        {
-            std::lock_guard<std::mutex> lock(admission_mutex);
-            if (live < reserve) std::abort();
-            live -= reserve;
-        }
-        admission_cv.notify_all();
     };
 
     for (uint64_t batch = 0; batch < count; batch += kReclaimSegments * kChunksPerSeg) {
         const uint64_t end = std::min(count, batch + kReclaimSegments * kChunksPerSeg);
         std::atomic<uint64_t> next_segment{batch};
         auto work = [&] {
+            IoRetryScope retry_scope(retry_context, retry_job);
             const auto wall_begin = std::chrono::steady_clock::now();
             const uint64_t cpu_begin = cpu_now();
             try {
                 for (;;) {
+                    if (first_error.load(std::memory_order_acquire)) break;
                     const uint64_t segment = next_segment.fetch_add(
                         kChunksPerSeg, std::memory_order_relaxed);
                     if (segment >= end) break;
                     const uint64_t segment_end = std::min(end, segment + kChunksPerSeg);
-                    for (uint64_t local = segment; local < segment_end; ++local)
+                    for (uint64_t local = segment; local < segment_end; ++local) {
+                        if (first_error.load(std::memory_order_acquire)) break;
                         migrate(first + local);
+                    }
                 }
+            } catch (const IoShutdownError& failure) {
+                remember_failure(failure.code().value());
+            } catch (const std::bad_alloc&) {
+                remember_failure(ENOMEM);
             } catch (...) {
                 // Once source authority has moved, reverting the old snapshot
                 // would discard migrated routes. Fail closed and let durable
                 // database recovery rebuild; never publish a partial rollback.
-                std::fprintf(stderr, "[trlmap] FATAL width migration failed level=%zu\n", level_index);
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log, "[trlmap] FATAL width migration failed level=%zu\n", level_index);
+                });
                 std::abort();
             }
             worker_cpu_ns.fetch_add(cpu_now() - cpu_begin, std::memory_order_relaxed);
@@ -5402,6 +5656,7 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
         for (size_t lane = 1; lane < workers; ++lane) {
             try {
                 lanes[created] = std::thread([&] {
+                    DiagnosticScope diagnostic_scope(diagnostics_.context());
                     pthread_setname_np(pthread_self(), "axiom-rela");
                     work();
                 });
@@ -5410,12 +5665,21 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
                 // Thread creation is optional; existing lanes plus the caller
                 // still consume the complete segment queue and join normally.
                 break;
+            } catch (const std::bad_alloc&) {
+                // The optional lane's allocation was not accepted. Existing
+                // lanes and the caller still own the complete work queue.
+                break;
             }
         }
         tasks += created + 1;
         work();
         for (size_t lane = 0; lane < created; ++lane) lanes[lane].join();
         if (live != 0 || peak > std::max(limit, largest_parent)) std::abort();
+        if (const int failure = first_error.load(std::memory_order_acquire)) {
+            DiagnosticScope diagnostic_scope(diagnostics_.context());
+            FailIoTerminal(retry_context && retry_context->error()
+                ? retry_context->error() : failure, "trl-rela-allocation-or-terminal", retry_context);
+        }
         // No migration worker holds a parent pointer past this join. Readers
         // retain the unchanged RCU grace-period protection during reclamation.
         const auto reclaim_begin = std::chrono::steady_clock::now();
@@ -5426,16 +5690,18 @@ void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
     }
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - started).count();
-    std::fprintf(stderr,
-        "[trl-rela-parallel] level=%zu entries=%llu chunks=%llu workers=%zu tasks=%llu "
-        "transient-limit=%llu transient-peak=%llu transient-max-parent=%llu seconds=%.6f "
-        "worker_cpu_s=%.6f worker_wall_s=%.6f admission_s=%.6f deferrals=%llu reclaim_s=%.6f\n",
-        level_index, static_cast<unsigned long long>(population),
-        static_cast<unsigned long long>(count), workers,
-        static_cast<unsigned long long>(tasks), static_cast<unsigned long long>(limit),
-        static_cast<unsigned long long>(peak), static_cast<unsigned long long>(largest_parent), seconds,
-        worker_cpu_ns.load() / 1e9, worker_wall_ns.load() / 1e9, admission_ns / 1e9,
-        static_cast<unsigned long long>(deferrals), reclaim_ns / 1e9);
+    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+        axiom::DiagnosticPrintf(log,
+            "[trl-rela-parallel] level=%zu entries=%llu chunks=%llu workers=%zu tasks=%llu "
+            "transient-limit=%llu transient-peak=%llu transient-max-parent=%llu seconds=%.6f "
+            "worker_cpu_s=%.6f worker_wall_s=%.6f admission_s=%.6f deferrals=%llu reclaim_s=%.6f\n",
+            level_index, static_cast<unsigned long long>(population),
+            static_cast<unsigned long long>(count), workers,
+            static_cast<unsigned long long>(tasks), static_cast<unsigned long long>(limit),
+            static_cast<unsigned long long>(peak), static_cast<unsigned long long>(largest_parent), seconds,
+            worker_cpu_ns.load() / 1e9, worker_wall_ns.load() / 1e9, admission_ns / 1e9,
+            static_cast<unsigned long long>(deferrals), reclaim_ns / 1e9);
+    });
     trace.Mark("trl.rela.complete");
 }
 
@@ -5470,10 +5736,12 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
         if (live != 0) {
             struct timespec ts_nc{};
             clock_gettime(CLOCK_MONOTONIC, &ts_nc);
-            fprintf(stderr,
-                    "[replenish-contract] mono=%.3f value=%u level=%u live_entries=%llu\n",
-                    ts_nc.tv_sec + ts_nc.tv_nsec / 1e9, (unsigned)value, li,
-                    (unsigned long long)live);
+            LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                        "[replenish-contract] mono=%.3f value=%u level=%u live_entries=%llu\n",
+                        ts_nc.tv_sec + ts_nc.tv_nsec / 1e9, (unsigned)value, li,
+                        (unsigned long long)live);
+            });
         }
         value_entries_[value].store(0, std::memory_order_relaxed);
     }
@@ -5489,9 +5757,11 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
         trace != nullptr && trace[0] == '1') {
         struct timespec ts_rp{};
         clock_gettime(CLOCK_MONOTONIC, &ts_rp);
-        fprintf(stderr, "[width-replenish] mono=%.3f value=%u level=%u w %u -> %u\n",
-                ts_rp.tv_sec + ts_rp.tv_nsec / 1e9, (unsigned)value, li,
-                (unsigned)lv.value_widths[idx], (unsigned)full);
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log, "[width-replenish] mono=%.3f value=%u level=%u w %u -> %u\n",
+                    ts_rp.tv_sec + ts_rp.tv_nsec / 1e9, (unsigned)value, li,
+                    (unsigned)lv.value_widths[idx], (unsigned)full);
+        });
     }
 
     auto next = std::make_unique<Layout>();
@@ -5525,12 +5795,14 @@ void TRLMap::NotifyBucketCreatedCapped(uint16_t value,
         lv.cfg.lookaheadBits,
         max_known_bits > bsp ? max_known_bits - bsp : 0u));
     if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
-        std::cerr << "[transfer-width-birth] value=" << value
-                  << " level=" << li << " bsp=" << bsp
-                  << " field=" << static_cast<unsigned>(lv.cfg.lookaheadBits)
-                  << " source_known=" << max_known_bits
-                  << " old=" << static_cast<unsigned>(lv.value_widths[idx])
-                  << " new=" << static_cast<unsigned>(capped) << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << "[transfer-width-birth] value=" << value
+                      << " level=" << li << " bsp=" << bsp
+                      << " field=" << static_cast<unsigned>(lv.cfg.lookaheadBits)
+                      << " source_known=" << max_known_bits
+                      << " old=" << static_cast<unsigned>(lv.value_widths[idx])
+                      << " new=" << static_cast<unsigned>(capped) << std::endl;
+        });
     }
     if (value < kTrlMaxValueId)
         value_entries_[value].store(0, std::memory_order_relaxed);
@@ -5961,14 +6233,16 @@ TRLMap::PrepareLevelForActiveIncoming(
             }
             *drain_hold_token = MigrationForLevel(lay, level_idx)->ownership_epoch;
         }
-        std::cerr << "[trl-active-incoming] level=" << level_idx
-                  << " bound=" << active_population_bound
-                  << " k=" << desired_keff
-                  << " target-bsp=" << target_bsp
-                  << " owner=" << *drain_hold_token
-                  << " fresh-value="
-                  << (fresh_output_value ? int(*fresh_output_value) : -1)
-                  << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << "[trl-active-incoming] level=" << level_idx
+                      << " bound=" << active_population_bound
+                      << " k=" << desired_keff
+                      << " target-bsp=" << target_bsp
+                      << " owner=" << *drain_hold_token
+                      << " fresh-value="
+                      << (fresh_output_value ? int(*fresh_output_value) : -1)
+                      << std::endl;
+        });
         return RegenerationCapacityResult::kReady;
     }
     return observe();
@@ -6313,10 +6587,7 @@ bool TRLMap::WidenLevelValueSpace(size_t level_index, uint32_t k_new) {
     // order matches layout order, but release the map-wide sweep freeze first.
     // fsync latency is not a reason to convoy unrelated route-transfer work.
     freeze.unlock();
-    if (!trlmap_dir_.empty() && !AppendLayoutLogRecord()) {
-        throw std::runtime_error(
-            "TRLMap: could not durably persist widened value space");
-    }
+    if (!trlmap_dir_.empty()) AppendLayoutLogRecord();
     return true;
 }
 
@@ -6375,12 +6646,14 @@ bool TRLMap::PublishIndependentEmptyLevelMutationLocked(
         if (chunk->elementCount != 0 ||
             std::any_of(chunk->bitmap.begin(), chunk->bitmap.end(),
                         [](uint8_t byte) { return byte != 0; })) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL empty-level mutation found routes "
-                         "level=%zu chunk=%llu entries=%u\n",
-                         level_index,
-                         static_cast<unsigned long long>(local),
-                         chunk->elementCount);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL empty-level mutation found routes "
+                             "level=%zu chunk=%llu entries=%u\n",
+                             level_index,
+                             static_cast<unsigned long long>(local),
+                             chunk->elementCount);
+            });
             std::abort();
         }
     }
@@ -6427,7 +6700,7 @@ bool TRLMap::PublishIndependentEmptyLevelMutationLocked(
     return true;
 }
 
-bool TRLMap::AddLevel(const LevelConfig& level) {
+bool TRLMap::AddLevel(const LevelConfig& level) try {
     // An append changes no existing level's coordinates or physical store, so
     // it does not belong in the geometry migration namespace. Publish a new
     // immutable levels vector under the ordinary layout-writer mutex. If a
@@ -6480,6 +6753,11 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
     next->num_chunks = static_cast<size_t>(
         (bit_space_new + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
 
+    // All successor allocations are complete. Its exact record becomes
+    // durable before readers or allocator callers can observe the new range.
+    // A failed barrier may still leave a valid durable-ahead record; retain
+    // the old runtime image and let reopen reconstruct that authority.
+    if (!trlmap_dir_.empty()) AppendLayoutLogRecord(next.get());
     Layout* published = next.release();
     multi_level_enabled_.store(true, std::memory_order_release);
     // Only the new, validated level's explicit initial bits are seeded. Do
@@ -6498,14 +6776,14 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
                                          std::memory_order_release);
     g_layout_rebuilds.fetch_add(1, std::memory_order_relaxed);
 
-    // Keep layout-log ordering under the same writer mutex. The record names
-    // the valid currently published geometry; a live quotient migration need
-    // not be durable because replay regenerates routes from full hashes.
-    if (!trlmap_dir_.empty() && !AppendLayoutLogRecord()) return false;
     RecordTrlEvent(DebugFlightKind::kTrlLevelBirth,
                    {new_cfgs.size() - 1, level.bitSpacePower,
                     level.lookaheadBits, level.valueMin, level.valueMax});
     return true;
+} catch (const std::bad_alloc&) {
+    // The successor is still locally owned at every allocating operation;
+    // none of those refusals may expose a partially prepared level.
+    FailIoTerminal(ENOMEM, "trl-layout-successor-allocation", io_retry_owner_);
 }
 
 // ─── Arch v2 4e: level ping-pong reset ──────────────────────────────────────
@@ -6549,9 +6827,11 @@ bool TRLMap::ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la) {
         level_writers_[level_idx].load(std::memory_order_acquire) != 0) {
         struct timespec ts_rz{};
         clock_gettime(CLOCK_MONOTONIC, &ts_rz);
-        fprintf(stderr,
-                "[resize-refused] mono=%.3f level=%u writers in flight\n",
-                ts_rz.tv_sec + ts_rz.tv_nsec / 1e9, level_idx);
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                    "[resize-refused] mono=%.3f level=%u writers in flight\n",
+                    ts_rz.tv_sec + ts_rz.tv_nsec / 1e9, level_idx);
+        });
         return false;
     }
     const LevelConfig& c = cur->levels[level_idx].cfg;
@@ -6914,9 +7194,11 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     {
         struct timespec ts_rl{};
         clock_gettime(CLOCK_MONOTONIC, &ts_rl);
-        fprintf(stderr, "[relabel] mono=%.3f value %u -> %u\n",
-                ts_rl.tv_sec + ts_rl.tv_nsec / 1e9, (unsigned)old_value,
-                (unsigned)new_value);
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log, "[relabel] mono=%.3f value %u -> %u\n",
+                    ts_rl.tv_sec + ts_rl.tv_nsec / 1e9, (unsigned)old_value,
+                    (unsigned)new_value);
+        });
     }
     return true;
 }
@@ -6988,10 +7270,12 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
     if (level_idx >= cur->levels.size()) return;
     if (published_source_retirement_refs_[level_idx].load(
             std::memory_order_acquire) != 0) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL level reset raced published source "
-                     "retirement level=%u\n",
-                     level_idx);
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL level reset raced published source "
+                         "retirement level=%u\n",
+                         level_idx);
+        });
         std::abort();
     }
     const LevelState& st = cur->levels[level_idx];
@@ -7023,7 +7307,7 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
         // an insert touched, this fires here instead of surfacing minutes later inside an
         // unrelated PutHashBatch.
         if (!ValidateChunkLocked(ch, cur->levels[level_idx].bitsPerEntry,
-                                 "reset-level-slot-post", c)) {
+                                 "reset-level-slot-post", c, diagnostics_.context())) {
             std::abort();
         }
         UnlockLayoutChunk(*cur, c);
@@ -7197,10 +7481,12 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         // mono timestamp, so reader-side HOME-NOLA windows can be correlated.
         struct timespec ts_mg{};
         clock_gettime(CLOCK_MONOTONIC, &ts_mg);
-        fprintf(stderr,
-                "[layout-mig] mono=%.3f widened=%d narrowed=%d relad=%d resized=%d\n",
-                ts_mg.tv_sec + ts_mg.tv_nsec / 1e9, widened_level, narrowed_level,
-                relad_level, resized_empty_level);
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                    "[layout-mig] mono=%.3f widened=%d narrowed=%d relad=%d resized=%d\n",
+                    ts_mg.tv_sec + ts_mg.tv_nsec / 1e9, widened_level, narrowed_level,
+                    relad_level, resized_empty_level);
+        });
     }
     // widen_mutex_ held by the caller (single layout writer). At most one of
     // widened_level / narrowed_level / relad_level / resized_empty_level may
@@ -7214,14 +7500,16 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                           : (relad_level >= 0)    ? relad_level
                                                   : resized_empty_level;
     if (mod_level >= 0 && MigrationForLevel(*cur, static_cast<size_t>(mod_level)) != nullptr) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL nested geometry migration kind=%llu level=%d\n",
-                     static_cast<unsigned long long>(
-                         widened_level >= 0 ? 0 : narrowed_level >= 0 ? 1 :
-                         relad_level >= 0 ? 2 : resized_empty_level >= 0 ? 3 : 4),
-                     widened_level >= 0 ? widened_level :
-                         narrowed_level >= 0 ? narrowed_level :
-                         relad_level >= 0 ? relad_level : resized_empty_level);
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL nested geometry migration kind=%llu level=%d\n",
+                         static_cast<unsigned long long>(
+                             widened_level >= 0 ? 0 : narrowed_level >= 0 ? 1 :
+                             relad_level >= 0 ? 2 : resized_empty_level >= 0 ? 3 : 4),
+                         widened_level >= 0 ? widened_level :
+                             narrowed_level >= 0 ? narrowed_level :
+                             relad_level >= 0 ? relad_level : resized_empty_level);
+        });
         std::abort();
     }
     // Logical bases after the modified level may shift, but physical storage
@@ -7517,12 +7805,14 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         // full-hash refresh boundary. Candidate snapshot structs below simply
         // drop their shared_ptr references on return; mig retains the
         // successor stores.
-        std::cerr << (mig->lazy_narrow ? "[trl-lazy-narrow-begin] level="
-                                     : "[trl-lazy-widen-begin] level=")
-                  << mod_level
-                  << " parents=" << mig->old_num_chunks
-                  << " from=" << old_bsp << '/' << old_la
-                  << " to=" << new_bsp << '/' << new_la << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << (mig->lazy_narrow ? "[trl-lazy-narrow-begin] level="
+                                         : "[trl-lazy-widen-begin] level=")
+                      << mod_level
+                      << " parents=" << mig->old_num_chunks
+                      << " from=" << old_bsp << '/' << old_la
+                      << " to=" << new_bsp << '/' << new_la << std::endl;
+        });
         return;
     }
 
@@ -7533,8 +7823,19 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     constexpr size_t kMigrationReclaimParentBatch =
         16 * kChunksPerSeg;
     auto reclaim_periodically = [&](size_t step) {
-        if ((step + 1) % kMigrationReclaimParentBatch == 0)
-            (void)ReclaimCompletedMigrationSegments();
+        if ((step + 1) % kMigrationReclaimParentBatch == 0) {
+            try {
+                (void)ReclaimCompletedMigrationSegments();
+            } catch (const std::bad_alloc&) {
+                // Parent owners have released their locks. Reclaim has also
+                // grace-freed any segments detached from earlier levels;
+                // retain the remaining mixed authority instead of restoring
+                // old parents whose entries have already moved to staging.
+                DiagnosticScope diagnostic_scope(diagnostics_.context());
+                FailIoTerminal(ENOMEM, "trl-eager-retirement-allocation",
+                               io_retry_owner_);
+            }
+        }
     };
 
     try {
@@ -7550,7 +7851,17 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             ? static_cast<size_t>(snap2->levels[static_cast<size_t>(mod_level)].chunkCount)
             : 0;
         if (relad_level >= 0) {
-            RepackWidthMigrationChunks(*snap2, *mig, static_cast<size_t>(relad_level));
+            try {
+                RepackWidthMigrationChunks(*snap2, *mig, static_cast<size_t>(relad_level));
+            } catch (const std::bad_alloc&) {
+                // Replacement workers already join internally. Post-join
+                // retirement bookkeeping may also allocate after flips; the
+                // collector retains/frees any detached owners before throw.
+                // Neither failure can restore the partly retired old layout.
+                DiagnosticScope diagnostic_scope(diagnostics_.context());
+                FailIoTerminal(ENOMEM, "trl-rela-retirement-allocation",
+                               io_retry_owner_ ? io_retry_owner_ : current_io_retry_context);
+            }
         } else for (size_t step = 0; step < migrate_count; ++step) {
             const size_t cidx = widened_level >= 0
                 ? migrate_begin + migrate_count - 1 - step : migrate_begin + step;
@@ -7595,11 +7906,13 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 }
                 const uint32_t ec_resized = ChunkAt(*snap2, cidx).elementCount;
                 if (ec_resized != 0) {
-                    std::fprintf(stderr,
-                                 "[trlmap] FATAL resize-empty would discard %u entries: "
-                                 "chunk %llu level %d (insert raced ResizeEmptyLevel)\n",
-                                 ec_resized, static_cast<unsigned long long>(cidx),
-                                 resized_empty_level);
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] FATAL resize-empty would discard %u entries: "
+                                     "chunk %llu level %d (insert raced ResizeEmptyLevel)\n",
+                                     ec_resized, static_cast<unsigned long long>(cidx),
+                                     resized_empty_level);
+                    });
                     std::abort();
                 }
                 RetireMigrationChunk(*snap2, mig, cidx);
@@ -7638,11 +7951,13 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 const int64_t frontier = mig->widen_frontier.load(
                     std::memory_order_acquire);
                 if (frontier != static_cast<int64_t>(local_i)) {
-                    std::fprintf(stderr,
-                                 "[trlmap] FATAL unordered widen frontier: "
-                                 "local=%llu frontier=%lld\n",
-                                 static_cast<unsigned long long>(local_i),
-                                 static_cast<long long>(frontier));
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] FATAL unordered widen frontier: "
+                                     "local=%llu frontier=%lld\n",
+                                     static_cast<unsigned long long>(local_i),
+                                     static_cast<long long>(frontier));
+                    });
                     std::abort();
                 }
             }
@@ -7672,8 +7987,21 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 // Sequential stream split into the two exclusive children;
                 // exact-size allocation, append-only writes (no positional
                 // scans, no shifts). Pins its own handles; throw-safe.
-                if (ch.elementCount > 0)
-                    SplitRepackWidenedChunk(*snap2, *mig, static_cast<size_t>(widened_level), cidx);
+                if (ch.elementCount > 0) {
+                    try {
+                        SplitRepackWidenedChunk(*snap2, *mig,
+                            static_cast<size_t>(widened_level), cidx);
+                    } catch (const std::bad_alloc&) {
+                        // Split has released its pins and rolled back only
+                        // this parent's unpublished children. Earlier parents
+                        // have already transferred authority to staging, so
+                        // the generic old-layout rollback would lose routes.
+                        UnlockLayoutChunk(*snap2, cidx);
+                        DiagnosticScope diagnostic_scope(diagnostics_.context());
+                        FailIoTerminal(ENOMEM, "trl-eager-widen-allocation",
+                                       io_retry_owner_);
+                    }
+                }
             } else if (is_relad_level) {
                 // ── La-repack ────────────────────────────────────────────
                 // Same slots/bitmap/count; entries repacked to the new bpe.
@@ -7715,7 +8043,16 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         // writers (snap3 readers) serialize on the SAME lock array, which
         // transfers ownership to snap3 and stays valid throughout.
         std::vector<Chunk*> final_old_segments;
-        CollectCompletedMigrationSegments(mig, &final_old_segments);
+        try {
+            CollectCompletedMigrationSegments(mig, &final_old_segments);
+        } catch (const std::bad_alloc&) {
+            // The empty vector reserves before the first detach. Every
+            // parent has already flipped, so its attached old skeleton and
+            // authoritative successor must stay owned by the mixed snapshot.
+            DiagnosticScope diagnostic_scope(diagnostics_.context());
+            FailIoTerminal(ENOMEM, "trl-final-retirement-allocation",
+                           io_retry_owner_);
+        }
         Layout* snap3 = snap3_owner.release();
         rcu_assign_pointer(layout_, snap3);
         TrlSynchronizeRcu();
@@ -7763,6 +8100,15 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                        {static_cast<uint64_t>(mod_level + 1), new_cfgs.size(),
                         completed_flips, committed_bsp, committed_la,
                         committed_min, committed_max});
+    } catch (const IoShutdownError&) {
+        // Width-repack lanes have all joined and released their pins, locks
+        // and transient credit. A serial eager split has released its current
+        // parent lock and unpublished child owners before reaching this catch.
+        // Keep the published mixed snapshot: flipped
+        // parents are already gone and their successors are authoritative.
+        // The owner is terminal; joined shutdown destroys both stores through
+        // the existing MigrationState lifetime. Never fabricate a rollback.
+        throw;
     } catch (...) {
         // Restore a steady snapshot with the (pre-allocated) live tables and
         // no migration state, wait out readers of the migration snapshot,
@@ -7924,12 +8270,14 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
         }
     }
     if (stable_value_level && diagnostics) {
-        std::cerr << "[trl-contract] level=" << level_index << " p=" << p
-                  << " counts=[";
-        for (uint64_t c : counts) std::cerr << " " << c;
-        std::cerr << " ] distinct-hll=" << distinct_estimate
-                  << " query-pop-upper=" << query_population
-                  << " global-k=" << global_k << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << "[trl-contract] level=" << level_index << " p=" << p
+                      << " counts=[";
+            for (uint64_t c : counts) log << " " << c;
+            log << " ] distinct-hll=" << distinct_estimate
+                      << " query-pop-upper=" << query_population
+                      << " global-k=" << global_k << std::endl;
+        });
     }
     return std::max(
         static_cast<uint32_t>(std::max(1, global_k)),
@@ -7967,12 +8315,14 @@ void TRLMap::SetLevelEffectiveK(uint32_t level_index, uint32_t keff) {
             // attempted to change the contract between preparation and the
             // regeneration it causally belongs to.  Do not mutate an
             // RCU-visible staging LevelState in place.
-            std::fprintf(stderr,
-                         "[trlmap] FATAL lazy-widen K changed after preparation "
-                         "level=%u prepared=%u/%u requested-k=%u requested-la=%u\n",
-                         level_index, static_cast<unsigned>(bsp),
-                         static_cast<unsigned>(staged.cfg.lookaheadBits),
-                         keff, static_cast<unsigned>(la));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL lazy-widen K changed after preparation "
+                             "level=%u prepared=%u/%u requested-k=%u requested-la=%u\n",
+                             level_index, static_cast<unsigned>(bsp),
+                             static_cast<unsigned>(staged.cfg.lookaheadBits),
+                             keff, static_cast<unsigned>(la));
+            });
             std::abort();
         }
     }
@@ -8011,6 +8361,10 @@ void TRLMap::LevelLoadWorkerMain() {
     while (!level_load_stop_.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(level_load_poll_period_);
         if (level_load_stop_.load(std::memory_order_relaxed)) break;
+        // Cold, owner-local fixture hook. Production leaves it null; a test
+        // can hold a real foreground waiter before exercising terminal wake.
+        if (io_retry_owner_ && io_retry_owner_->InjectForTesting("trl-governor-invariant"))
+            FailReadInvariant("trl-governor-invariant");
 
         // A published quotient migration is valid for ordinary readers and route
         // writers. Finish its remaining parents here under shared admission,
@@ -8026,8 +8380,10 @@ void TRLMap::LevelLoadWorkerMain() {
             // Authority flips happen only after a complete successor exists.
             // Preserve the mixed layout and retry at the existing poll period.
             governor_settled_.store(false, std::memory_order_relaxed);
-            std::cerr << "TRLMap migration allocation failed; retrying"
-                      << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "TRLMap migration allocation failed; retrying"
+                          << std::endl;
+            });
             continue;
         }
 
@@ -8453,8 +8809,12 @@ void TRLMap::LevelLoadWorkerMain() {
                             migrated |= rela_changed;
                         }
                     }
+                } catch (const IoShutdownError&) {
+                    throw; // terminal routing state must reach the joined worker boundary
                 } catch (const std::exception& e) {
-                    std::cerr << "TRLMap::governor step: " << e.what() << std::endl;
+                    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                        log << "TRLMap::governor step: " << e.what() << std::endl;
+                    });
                 }
                 if (migrated) {
                     governor_last_migrate_[level_index] = governor_poll_;
@@ -8477,19 +8837,6 @@ void TRLMap::LevelLoadWorkerMain() {
                     const bool compaction_quiescent =
                         !level_load_compaction_ok_ ||
                         level_load_compaction_ok_();
-                    std::ostringstream action;
-                    action << "level=" << level_index
-                           << " entries=" << n
-                           << " from=" << bsp_cur << '/' << la_cur
-                           << " target=" << bsp_eff << '/' << la_t
-                           << " k_target=" << level_k_target
-                           << " to=" << bsp_after << '/' << la_after
-                           << " widen_steps=" << widen_steps
-                           << " narrow_steps=" << narrow_steps
-                           << " rela=" << (rela_changed ? 1 : 0)
-                           << " duration_ms=" << duration_ms
-                           << " compaction_quiescent="
-                           << (compaction_quiescent ? 1 : 0);
                     RecordTrlEvent(DebugFlightKind::kTrlGovernorAction,
                         {level_index, n, bsp_cur, la_cur,
                          static_cast<uint64_t>(bsp_eff),
@@ -8500,8 +8847,22 @@ void TRLMap::LevelLoadWorkerMain() {
                          rela_changed ? 1u : 0u,
                          static_cast<uint64_t>(duration_ms),
                          compaction_quiescent ? 1u : 0u});
-                    std::cerr << "[trl-governor-action] " << action.str()
-                              << std::endl;
+                    LogDiagnostic(LogLevel::Info, "routing", [&](std::ostream& log) {
+                        log << "[trl-governor-action] ";
+                        log << "level=" << level_index
+                               << " entries=" << n
+                               << " from=" << bsp_cur << '/' << la_cur
+                               << " target=" << bsp_eff << '/' << la_t
+                               << " k_target=" << level_k_target
+                               << " to=" << bsp_after << '/' << la_after
+                               << " widen_steps=" << widen_steps
+                               << " narrow_steps=" << narrow_steps
+                               << " rela=" << (rela_changed ? 1 : 0)
+                               << " duration_ms=" << duration_ms
+                               << " compaction_quiescent="
+                               << (compaction_quiescent ? 1 : 0);
+                        log << std::endl;
+                    });
                 }
                 continue;
             }
@@ -8525,8 +8886,12 @@ void TRLMap::LevelLoadWorkerMain() {
             if (should_widen) {
                 try {
                     WidenLevelBitspace(level_index);
+                } catch (const IoShutdownError&) {
+                    throw;
                 } catch (const std::exception& e) {
-                    std::cerr << "TRLMap::WidenLevelBitspace: " << e.what() << std::endl;
+                    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                        log << "TRLMap::WidenLevelBitspace: " << e.what() << std::endl;
+                    });
                 }
                 continue;
             }
@@ -8542,8 +8907,12 @@ void TRLMap::LevelLoadWorkerMain() {
                 if (avg < narrow_thresh) {
                     try {
                         NarrowLevelBitspace(level_index);
+                    } catch (const IoShutdownError&) {
+                        throw;
                     } catch (const std::exception& e) {
-                        std::cerr << "TRLMap::NarrowLevelBitspace: " << e.what() << std::endl;
+                        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                            log << "TRLMap::NarrowLevelBitspace: " << e.what() << std::endl;
+                        });
                     }
                 }
             }
@@ -8558,7 +8927,8 @@ void TRLMap::LevelLoadWorkerMain() {
 
 void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
                                    double narrow_fill_threshold, double governor_fpr,
-                                   std::function<bool()> compaction_ok) {
+                                   std::function<bool()> compaction_ok,
+                                   std::function<void()> terminal_failure) {
     StopLevelLoadWorkers();
     {
         RcuReadGuard rcu;
@@ -8568,6 +8938,7 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     level_load_narrow_threshold_ = narrow_fill_threshold;
     level_load_governor_fpr_ = governor_fpr;
     level_load_compaction_ok_ = std::move(compaction_ok);
+    level_load_terminal_failure_ = std::move(terminal_failure);
     governor_prev_target_.clear();
     governor_stable_.clear();
     governor_rela_deferrals_.store(0, std::memory_order_relaxed);
@@ -8578,9 +8949,26 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     level_load_poll_period_ = poll_period;
     level_load_stop_.store(false, std::memory_order_relaxed);
     level_load_thread_ = std::thread([this]() {
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
         pthread_setname_np(pthread_self(), "axiom-lvload");
         NameCurrentThreadStack();
-        LevelLoadWorkerMain();
+        try {
+            LevelLoadWorkerMain();
+        } catch (const IoShutdownError& error) {
+            // All operation-local chunk/RCU owners have unwound. Retain the
+            // current routing authority for terminal cleanup; never continue
+            // geometry decisions after a terminal failure.
+            if (io_retry_owner_) {
+                io_retry_owner_->BeginFailure(error.code().value());
+            }
+            governor_settled_.store(false, std::memory_order_relaxed);
+            level_load_stop_.store(true, std::memory_order_release);
+            if (level_load_terminal_failure_) level_load_terminal_failure_();
+            LogDiagnostic(LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "TRLMap governor stopped after terminal failure: "
+                    << error.what() << '\n';
+            });
+        }
     });
 }
 
@@ -8680,6 +9068,11 @@ void TRLMap::GetBatch(const Slice* keys, size_t count, std::vector<uint16_t>* re
             reinterpret_cast<const uint8_t*>(keys[i].data()), keys[i].size()), kAllLevels, results[i]);
 }
 
+[[noreturn]] void TRLMap::FailReadInvariant(const char* site) const {
+    DiagnosticScope diagnostic_scope(diagnostics_.context());
+    FailInvariant(site, io_retry_owner_);
+}
+
 void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t onlyLevel,
                                    std::vector<uint16_t>& result) {
     result.clear();
@@ -8710,13 +9103,17 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
         bool use_staging_chunk = MigrationTracks(lay, mig, chunkIdxOld) &&
                                  MigrationAuthority(lay, mig, chunkIdxOld) == 0;
 
+        ChunkReadLock chunk_lock;
         if (!use_staging_chunk) {
-            LockLayoutChunk(lay, chunkIdxOld);
+            // Preserve LockLayoutChunk's exact global-chunk selection; retain
+            // that array/index in the guard even if migration redirects below.
+            const auto& lock_level = lay.levels[LevelForChunkIdxStatic(lay.levels, chunkIdxOld)];
+            chunk_lock.Lock(lock_level.storage->lock_bitmap, chunkIdxOld - lock_level.baseChunk);
             // The migration loop flips valid 1→0 under this same chunk lock;
             // recheck once now that we hold it. Monotonic, so no loop.
             if (MigrationTracks(lay, mig, chunkIdxOld) &&
                 MigrationAuthority(lay, mig, chunkIdxOld) == 0) {
-                UnlockLayoutChunk(lay, chunkIdxOld);
+                chunk_lock.Reset();
                 use_staging_chunk = true;
             }
         }
@@ -8737,7 +9134,7 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
             chunk_segs = st_st.storage->chunk_segs;
             lock_table = st_st.storage->lock_bitmap;
             physicalChunkIdx = chunkIdx - st_st.baseChunk;
-            LockChunkAt(lock_table, physicalChunkIdx);
+            chunk_lock.Lock(lock_table, physicalChunkIdx);
         } else {
             slot = slotOld;
             chunkIdx = chunkIdxOld;
@@ -8750,7 +9147,6 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
         // Released spare slot (arch v2 4e): no storage attached == empty.
         Chunk* chunk = LoadChunkAt(chunk_segs, physicalChunkIdx);
         if (chunk == nullptr) {
-            UnlockChunkAt(lock_table, physicalChunkIdx);
             return;
         }
 
@@ -8766,16 +9162,14 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
         const uint64_t slotBit = bitOffset % 8;
         const bool bitmapSet = (chunk->bitmap[slotByte] & (1U << slotBit)) != 0;
         if (!bitmapSet) {
-            UnlockChunkAt(lock_table, physicalChunkIdx);
             return;
         }
 
-        uint8_t* targetArray = PinEntries(chunk->entries_handle);
+        EntriesPin entries(chunk->entries_handle);
+        const uint8_t* targetArray = entries.ptr;
         const uint32_t elementCount = chunk->elementCount;
         if (targetArray == nullptr || elementCount == 0) {
-            ReleaseEntries(chunk->entries_handle);
-            UnlockChunkAt(lock_table, physicalChunkIdx);
-            return;
+            FailReadInvariant("trl-read-occupied-slot-without-entries");
         }
 
         // Bitmap rank identifies the preceding occupied slots; the whole-chunk
@@ -8804,13 +9198,19 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
         const uint32_t run_start = detail::FindPackedRouteRunEndNearest(
             targetArray, elementCount, bitsPerEntry, slotCount, occupied,
             st.continuationBitMask.data(), st.continuationBitMask.size());
+        // A set bitmap bit promises a nonempty run. A missing predecessor
+        // boundary must not become a false negative for a committed route.
+        if (run_start >= elementCount)
+            FailReadInvariant("trl-read-missing-packed-run");
 #ifdef AXIOM_TRL_NEAREST_VERIFY
         if (run_start != detail::FindPackedRouteRunEnd(
                 targetArray, elementCount, bitsPerEntry, slotCount,
                 st.continuationBitMask.data(), st.continuationBitMask.size())) {
-            std::fprintf(stderr, "[trl-nearest-verify] mismatch slot=%llu rank=%u occupied=%u elements=%u\n",
-                         static_cast<unsigned long long>(bitOffset), slotCount, occupied, elementCount);
-            std::abort();
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log, "[trl-nearest-verify] mismatch slot=%llu rank=%u occupied=%u elements=%u\n",
+                             static_cast<unsigned long long>(bitOffset), slotCount, occupied, elementCount);
+            });
+            FailReadInvariant("trl-read-nearest-run-mismatch");
         }
 #endif
 
@@ -8826,6 +9226,8 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
                 // query lookahead bits, right-aligned (see LevelState::value_widths).
                 const uint64_t entryValueLocal = UnpackBits(
                     targetArray, lookaheadBitOffset + laBits, vBits);
+                if (entryValueLocal >= st.value_widths.size())
+                    FailReadInvariant("trl-read-value-out-of-range");
                 const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
                 if (LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width,
                               st.cfg.alt_width_active)) {
@@ -8843,8 +9245,6 @@ void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t on
         };
 
         scan_run(run_start);
-        ReleaseEntries(chunk->entries_handle);
-        UnlockChunkAt(lock_table, physicalChunkIdx);
     };
 
     // DELTA FIRST. Routes waiting in the insert delta are NEWER than anything in
@@ -9375,11 +9775,13 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
         this, static_cast<uint64_t>(insert_count),
         deferred_source_level < 0};
     if (deferred_source_level >= 0 && insert_count > deferred_routes) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL destination insertion lacks deferred "
-                     "source coverage inserted=%zu deferred=%llu\n",
-                     insert_count,
-                     static_cast<unsigned long long>(deferred_routes));
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL destination insertion lacks deferred "
+                         "source coverage inserted=%zu deferred=%llu\n",
+                         insert_count,
+                         static_cast<unsigned long long>(deferred_routes));
+        });
         std::abort();
     }
     const uint64_t remaining_removed_routes =
@@ -9621,15 +10023,21 @@ uint64_t TRLMap::RetirePublishedRouteSourceDomain(
         UnlockLevelChunk(st, cidx);
     }
     if (removed != expected_routes) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL source-domain population mismatch "
-                     "level=%u bits=%u domain=%llu resident=%llu "
-                     "expected=%llu\n",
-                     impl->source_level, domain_bits,
-                     static_cast<unsigned long long>(domain),
-                     static_cast<unsigned long long>(removed),
-                     static_cast<unsigned long long>(expected_routes));
-        std::abort();
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL source-domain population mismatch "
+                         "level=%u bits=%u domain=%llu resident=%llu "
+                         "expected=%llu\n",
+                         impl->source_level, domain_bits,
+                         static_cast<unsigned long long>(domain),
+                         static_cast<unsigned long long>(removed),
+                         static_cast<unsigned long long>(expected_routes));
+        });
+        // The complete domain was checked with every chunk lock released.
+        // Keep all source payloads and counts intact when provenance does not
+        // authorize retirement; the caller must drain its accepted siblings.
+        DiagnosticScope diagnostics(diagnostics_.context());
+        FailInvariant("trl-source-domain-population", io_retry_owner_);
     }
 
     for (uint64_t local = local_begin; local < local_end; ++local) {
@@ -9645,7 +10053,7 @@ uint64_t TRLMap::RetirePublishedRouteSourceDomain(
             TrlChunkSetEntriesCapacity(*chunk, 0);
             chunk->bitmap.fill(0);
             if (!ValidateChunkLocked(*chunk, st.bitsPerEntry,
-                                     "retire-source-domain-post", cidx)) {
+                                     "retire-source-domain-post", cidx, diagnostics_.context())) {
                 std::abort();
             }
         }
@@ -9774,23 +10182,27 @@ uint64_t TRLMap::RetirePublishedRouteSourceLevel(
     }
     const uint64_t resident = GetLevelPackedEntryCount(source_level);
     if (resident != expected_routes) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL bulk source population mismatch "
-                     "level=%u resident=%llu expected=%llu\n",
-                     source_level,
-                     static_cast<unsigned long long>(resident),
-                     static_cast<unsigned long long>(expected_routes));
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL bulk source population mismatch "
+                         "level=%u resident=%llu expected=%llu\n",
+                         source_level,
+                         static_cast<unsigned long long>(resident),
+                         static_cast<unsigned long long>(expected_routes));
+        });
         std::abort();
     }
 
     ResetLevelSlot(source_level);
     const uint64_t remaining = GetLevelPackedEntryCount(source_level);
     if (remaining != 0) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL bulk source retirement incomplete "
-                     "level=%u remaining=%llu\n",
-                     source_level,
-                     static_cast<unsigned long long>(remaining));
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL bulk source retirement incomplete "
+                         "level=%u remaining=%llu\n",
+                         source_level,
+                         static_cast<unsigned long long>(remaining));
+        });
         std::abort();
     }
     if (transient_duplicate_routes != 0) {
@@ -10112,6 +10524,30 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                           const std::string& sstable_id, bool replace,
                           bool append_to_run, bool presorted, bool width_frozen,
                           bool observe_cardinality) {
+    PutHashBatchDirectImpl(hashes, n, value, sstable_id, replace, append_to_run,
+                          presorted, width_frozen, observe_cardinality, true);
+}
+
+void TRLMap::ObserveExternalHashBatch(const uint64_t* hashes, size_t n, uint16_t value) {
+    if (!CanGroupExternalHashInsertion())
+        throw std::logic_error("external grouping cannot bypass insert delta");
+    ObserveDistinctHashes(hashes, n);
+    ObserveDuplication(hashes, n, value);
+}
+
+void TRLMap::PutObservedExternalHashBatch(uint64_t* hashes, size_t n, uint16_t value) {
+    if (!CanGroupExternalHashInsertion())
+        throw std::logic_error("external grouping cannot bypass insert delta");
+    if (n && value < kTrlMaxValueId)
+        value_entries_[value].fetch_add(n, std::memory_order_relaxed);
+    PutHashBatchDirectImpl(hashes, n, value, {}, false, false, false, false,
+                          false, false);
+}
+
+void TRLMap::PutHashBatchDirectImpl(uint64_t* hashes, size_t n, uint16_t value,
+                          const std::string& sstable_id, bool replace,
+                          bool append_to_run, bool presorted, bool width_frozen,
+                          bool observe_cardinality, bool observe_duplication) {
     if (n == 0) return;
 
     if (observe_cardinality) ObserveDistinctHashes(hashes, n);
@@ -10119,7 +10555,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // Duplication observation FIRST: before the in-place radix sort (so the
     // stride walks arrival order) and outside every lock this function takes.
     // Read-only — it probes a DIFFERENT level and mutates nothing here.
-    ObserveDuplication(hashes, n, value);
+    if (observe_duplication) ObserveDuplication(hashes, n, value);
 
     // Segment appends up front (batch order, same bytes as per-key Puts); the
     // per-key fallback in the section passes an empty sstable_id so nothing
@@ -10289,14 +10725,47 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     }
     std::vector<std::thread> ws;
     ws.reserve(3);
-    for (size_t q = 1; q < 4; ++q) {
-        if (cuts[q + 1] == cuts[q]) continue;
-        ws.emplace_back([&run_slices, hashes, &cuts, q]() {
+    std::array<std::exception_ptr, 4> failures{};
+    // An explicit map owner takes precedence over an unrelated caller scope.
+    // Standalone invocations may borrow their caller's owner; matching native
+    // jobs remain pinned by this mandatory join.
+    IoRetryContext* const retry_context = io_retry_owner_
+        ? io_retry_owner_ : current_io_retry_context;
+    IoRetryJob* const retry_job = retry_context == current_io_retry_context
+        ? current_io_retry_job : nullptr;
+    const auto run_lane = [&](size_t q) {
+        IoRetryScope retry_scope(retry_context, retry_job);
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
+        try {
             run_slices(hashes + cuts[q], cuts[q + 1] - cuts[q]);
-        });
+        } catch (const IoShutdownError& error) {
+            // Scalar fallback has released its exact chunk lock and entries
+            // pin. Keep all accepted siblings and the borrowed caller array
+            // alive until they join. Generic mutation exceptions remain fatal.
+            if (retry_context) retry_context->BeginFailure(error.code().value());
+            failures[q] = std::current_exception();
+        }
+    };
+    int start_error = 0;
+    try {
+        for (size_t q = 1; q < 4; ++q) {
+            if (cuts[q + 1] == cuts[q]) continue;
+            ws.emplace_back(run_lane, q);
+        }
+    } catch (const std::system_error& error) {
+        start_error = error.code().value();
+    } catch (const std::bad_alloc&) {
+        start_error = ENOMEM;
     }
-    if (cuts[1] > 0) run_slices(hashes, cuts[1]);
+    if (start_error && retry_context) retry_context->BeginFailure(start_error);
+    if (!start_error && cuts[1] > 0) run_lane(0);
     for (auto& t : ws) t.join();
+    if (start_error) {
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
+        FailIoTerminal(start_error, "trl-insert-worker-start", retry_context);
+    }
+    for (const auto& failure : failures)
+        if (failure) std::rethrow_exception(failure);
 }
 
 // One slice: the snapshot is immutable within the section (only
@@ -10310,17 +10779,19 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
                            width_frozen, &stats);
     if (PhaseTrace::Enabled() &&
         (stats.dense_records != 0 || stats.legacy_deferred_records != 0)) {
-        std::fprintf(stderr,
-            "[axiom-flush-lazy-batch] value=%u records=%zu dense_chunks=%llu "
-            "dense_records=%llu budget_refused_records=%llu legacy_deferred_records=%llu "
-            "max_replacement_bytes=%llu max_credit_bytes=%llu\n",
-            static_cast<unsigned>(value), n,
-            static_cast<unsigned long long>(stats.dense_chunks),
-            static_cast<unsigned long long>(stats.dense_records),
-            static_cast<unsigned long long>(stats.budget_refused_records),
-            static_cast<unsigned long long>(stats.legacy_deferred_records),
-            static_cast<unsigned long long>(stats.max_replacement_bytes),
-            static_cast<unsigned long long>(stats.max_credit_bytes));
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                "[axiom-flush-lazy-batch] value=%u records=%zu dense_chunks=%llu "
+                "dense_records=%llu budget_refused_records=%llu legacy_deferred_records=%llu "
+                "max_replacement_bytes=%llu max_credit_bytes=%llu\n",
+                static_cast<unsigned>(value), n,
+                static_cast<unsigned long long>(stats.dense_chunks),
+                static_cast<unsigned long long>(stats.dense_records),
+                static_cast<unsigned long long>(stats.budget_refused_records),
+                static_cast<unsigned long long>(stats.legacy_deferred_records),
+                static_cast<unsigned long long>(stats.max_replacement_bytes),
+                static_cast<unsigned long long>(stats.max_credit_bytes));
+        });
     }
 }
 
@@ -10371,27 +10842,32 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
     // Registration preceded this snapshot and every chunk_segs load. A
     // releaser therefore sees the writer or completed its detach before entry.
     if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
-        std::fprintf(stderr,
-                     "[trlmap] PutHashBatch unroutable value=%u routed-level=%u "
-                     "range=%u..%u levels=%zu migrating=%d modified=%u\n",
-                     static_cast<unsigned>(value), levelIdx,
-                     static_cast<unsigned>(st.cfg.valueMin),
-                     static_cast<unsigned>(st.cfg.valueMax), lay.levels.size(),
-                     mig != nullptr ? 1 : 0,
-                     mig != nullptr ? mig->modified_level : UINT32_MAX);
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] PutHashBatch unroutable value=%u routed-level=%u "
+                         "range=%u..%u levels=%zu migrating=%d modified=%u\n",
+                         static_cast<unsigned>(value), levelIdx,
+                         static_cast<unsigned>(st.cfg.valueMin),
+                         static_cast<unsigned>(st.cfg.valueMax), lay.levels.size(),
+                         mig != nullptr ? 1 : 0,
+                         mig != nullptr ? mig->modified_level : UINT32_MAX);
+        });
         for (size_t debug_li = 0; debug_li < lay.levels.size(); ++debug_li) {
-            std::fprintf(stderr, "[trlmap]   level=%zu range=%u..%u bsp=%u\n",
-                         debug_li,
-                         static_cast<unsigned>(lay.levels[debug_li].cfg.valueMin),
-                         static_cast<unsigned>(lay.levels[debug_li].cfg.valueMax),
-                         static_cast<unsigned>(
-                             lay.levels[debug_li].cfg.bitSpacePower));
+            LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log, "[trlmap]   level=%zu range=%u..%u bsp=%u\n",
+                             debug_li,
+                             static_cast<unsigned>(lay.levels[debug_li].cfg.valueMin),
+                             static_cast<unsigned>(lay.levels[debug_li].cfg.valueMax),
+                             static_cast<unsigned>(
+                                 lay.levels[debug_li].cfg.bitSpacePower));
+            });
         }
         throw std::invalid_argument("TRLMap: PutHashBatch value out of routed level range");
     }
     // One common locked rebuild for live and already-authoritative staged
     // chunks. The caller owns routing, attachment and the exact physical lock.
     // A nonzero budget is used only for ordinary staged prepend insertion.
+    int rebuild_error = 0;
     auto rebuild_chunk = [&](const LevelState& st, uint64_t cidx,
                              size_t g, size_t ge, uint64_t budget) {
     const size_t m = ge - g;
@@ -10458,10 +10934,11 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
         // FIRST TOUCH ONLY -- see BeginReplaceEpoch. Later batches in the same merge merge
         // into what this one rebuilt.
         const bool do_replace = replace && ClaimChunkForReplace(cidx);
-        if (do_replace) chunk.bitmap.fill(0);
         const uint32_t ec = do_replace ? 0u : chunk.elementCount;
         if (m > UINT32_MAX - ec) {
-            std::fprintf(stderr, "[trlmap] FATAL batch chunk population overflow\n");
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log, "[trlmap] FATAL batch chunk population overflow\n");
+            });
             std::abort();
         }
         const uint32_t newCount = ec + static_cast<uint32_t>(m);
@@ -10479,10 +10956,13 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
         }
         const uint64_t newHandle = TrlEntriesAlloc(newHeap);
         if (newHandle == 0) {
-            // Keep the chunk untouched and fall back per-key (which has its own
-            // loud failure handling) rather than dropping the group silently.
+            // Ordinary insertion can fall back to scalar allocation with the
+            // old chunk intact. A claimed replacement cannot replay as scalar
+            // insertion: retain its old authority and fail after unlocking.
+            if (do_replace) rebuild_error = ENOMEM;
             return false;
         }
+        if (do_replace) chunk.bitmap.fill(0);
         uint8_t* dst = PinEntries(newHandle);
         // No full-buffer memset: the emit below overwrites every bit of
         // [0, newCount*bpe) via PackBits / CopyBitsAcross (both bit-overwriting,
@@ -10594,11 +11074,13 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
                     }
                 }
                 if (completed != run_count) {
-                    std::fprintf(stderr,
-                        "[trlmap] FATAL batch insertion interval underrun "
-                        "chunk=%llu slot=%u wanted-runs=%u found=%u old=%u\n",
-                        static_cast<unsigned long long>(cidx), slot_bit,
-                        run_count, completed, ec);
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                            "[trlmap] FATAL batch insertion interval underrun "
+                            "chunk=%llu slot=%u wanted-runs=%u found=%u old=%u\n",
+                            static_cast<unsigned long long>(cidx), slot_bit,
+                            run_count, completed, ec);
+                    });
                     std::abort();
                 }
                 const uint32_t copied = srcEntry - run_begin;
@@ -10690,10 +11172,12 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
                         if (cont == 1) { runDone = true; break; }
                     }
                     if (!runDone) {
-                        std::fprintf(stderr,
-                                     "[trlmap] FATAL append insert old-stream underrun "
-                                     "chunk=%llu slot=%u ec=%u\n",
-                                     static_cast<unsigned long long>(cidx), slotBit, ec);
+                        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                            axiom::DiagnosticPrintf(log,
+                                         "[trlmap] FATAL append insert old-stream underrun "
+                                         "chunk=%llu slot=%u ec=%u\n",
+                                         static_cast<unsigned long long>(cidx), slotBit, ec);
+                        });
                         std::abort();
                     }
                     const uint32_t nOld = srcEntry - runStartSrc;
@@ -10784,18 +11268,22 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
                     for (uint32_t j = 0; j < ec; ++j)
                         contOnes += static_cast<uint32_t>(
                             UnpackBits(src, static_cast<size_t>(j) * bitsPerEntry, 1));
-                    std::fprintf(stderr,
-                                 "[trlmap] FATAL PutHashBatch old-stream underrun: chunk=%llu "
-                                 "level=%zu slot=%u srcEntry=%u runStart=%u ec=%u batch=%zu "
-                                 "bitmapOnes=%u contOnes=%u skew=%d emittedSoFar=%u\n",
-                                 static_cast<unsigned long long>(cidx),
-                                 static_cast<size_t>(levelIdx), slotBit, srcEntry,
-                                 runStartSrc, ec, m, bitmapOnes, contOnes,
-                                 static_cast<int>(bitmapOnes) - static_cast<int>(contOnes),
-                                 dstEntry);
-                    std::fprintf(stderr,
-                                 "[trlmap] rerun with AXIOM_TRLMAP_VALIDATE=1 to name the "
-                                 "mutation that created the skew\n");
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] FATAL PutHashBatch old-stream underrun: chunk=%llu "
+                                     "level=%zu slot=%u srcEntry=%u runStart=%u ec=%u batch=%zu "
+                                     "bitmapOnes=%u contOnes=%u skew=%d emittedSoFar=%u\n",
+                                     static_cast<unsigned long long>(cidx),
+                                     static_cast<size_t>(levelIdx), slotBit, srcEntry,
+                                     runStartSrc, ec, m, bitmapOnes, contOnes,
+                                     static_cast<int>(bitmapOnes) - static_cast<int>(contOnes),
+                                     dstEntry);
+                    });
+                    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] rerun with AXIOM_TRLMAP_VALIDATE=1 to name the "
+                                     "mutation that created the skew\n");
+                    });
                     std::abort();
                 } else {
                     const uint32_t nOld = srcEntry - runStartSrc;
@@ -10835,9 +11323,11 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
         // plus the batch — a silent drop here is permanent route loss (reads
         // miss forever). Abort loudly with forensics instead.
         if (dstEntry != newCount) {
-            std::cerr << "[trlmap] FATAL insert-rebuild dropped entries: chunk=" << cidx
-                      << " old=" << ec << " batch=" << m << " emitted=" << dstEntry
-                      << " level=" << levelIdx << std::endl;
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trlmap] FATAL insert-rebuild dropped entries: chunk=" << cidx
+                          << " old=" << ec << " batch=" << m << " emitted=" << dstEntry
+                          << " level=" << levelIdx << std::endl;
+            });
             std::abort();
         }
         const uint64_t oldHandle = chunk.entries_handle;
@@ -10848,7 +11338,7 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
         // Structure check: runends must equal set bitmap bits, or run
         // location (popcount-indexed) shifts for every later slot in the
         // chunk and reads permanently miss (measured: the ft4 route-loss).
-        if (!ValidateChunkLocked(chunk, bitsPerEntry, "put-batch-post", cidx)) {
+        if (!ValidateChunkLocked(chunk, bitsPerEntry, "put-batch-post", cidx, diagnostics_.context())) {
             std::abort();
         }
         return true;
@@ -10861,6 +11351,7 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
     };
     size_t g = 0;
     uint64_t inserted = 0;
+    try {
     while (g < n) {
         size_t ge = g + 1;
         const uint64_t cidx = chunk_for(g);
@@ -10942,18 +11433,32 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
         }
         if (!LayoutChunkSegmentAttached(lay, cidx) &&
             EnsureSegment(lay, cidx) == nullptr) {
-            std::fprintf(stderr, "[trlmap] FATAL: cannot attach segment for chunk %llu\n",
-                         static_cast<unsigned long long>(cidx));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log, "[trlmap] FATAL: cannot attach segment for chunk %llu\n",
+                             static_cast<unsigned long long>(cidx));
+            });
             std::abort();
         }
         const bool done = rebuild_chunk(st, cidx, g, ge, 0);
         UnlockLayoutChunk(lay, cidx);
+        if (rebuild_error) {
+            DiagnosticScope diagnostic_scope(diagnostics_.context());
+            FailIoTerminal(rebuild_error, "trl-replace-allocation", io_retry_owner_);
+        }
         if (done) inserted += ge - g;
         else {
             for (size_t i = g; i < ge; ++i)
                 InsertFromHash(hashes[i], value, /*appendToLog=*/false);
         }
         g = ge;
+    }
+    } catch (const IoShutdownError&) {
+        // Earlier dense groups already published their packed routes. Scalar
+        // fallbacks self-count only successful inserts; settle just the dense
+        // groups before propagating their later allocation failure.
+        if (inserted > 0)
+            level_packed_entry_counts_[levelIdx].fetch_add(inserted, std::memory_order_relaxed);
+        throw;
     }
     if (inserted > 0) {
         level_packed_entry_counts_[levelIdx].fetch_add(inserted, std::memory_order_relaxed);
@@ -10980,14 +11485,18 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     PublishedChunkLockStats* lock_stats, bool allow_fused_lazy_split) {
     if (insert_count == 0) return;
     if (hashes == nullptr || n == 0 || insert_count > n) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL invalid published destination insertion\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL invalid published destination insertion\n");
+        });
         std::abort();
     }
 #ifndef NDEBUG
     if (!std::is_sorted(hashes, hashes + n)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL unsorted published destination stream\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL unsorted published destination stream\n");
+        });
         std::abort();
     }
 #endif
@@ -10999,8 +11508,10 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     if (HasEagerMigrations(lay)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL published destination insertion saw migration\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL published destination insertion saw migration\n");
+        });
         std::abort();
     }
 
@@ -11026,8 +11537,10 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
             "TRLMap: published destination value out of routed level range");
     }
     if (append_to_run && !st.cfg.alt_width_active) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL published suffix insertion lacks width epoch\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL published suffix insertion lacks width epoch\n");
+        });
         std::abort();
     }
 
@@ -11125,20 +11638,24 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         };
         if (!LevelChunkSegmentAttached(st, chunk_idx) &&
             EnsureLevelSegment(st, chunk_idx) == nullptr) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL cannot attach published destination "
-                         "segment chunk=%llu\n",
-                         static_cast<unsigned long long>(chunk_idx));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL cannot attach published destination "
+                             "segment chunk=%llu\n",
+                             static_cast<unsigned long long>(chunk_idx));
+            });
             std::abort();
         }
         Chunk& chunk = LevelChunkAt(st, chunk_idx);
         const uint32_t old_count = chunk.elementCount;
         if (group_inserts > UINT32_MAX - old_count) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL published destination chunk overflow "
-                         "chunk=%llu old=%u add=%zu\n",
-                         static_cast<unsigned long long>(chunk_idx), old_count,
-                         group_inserts);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL published destination chunk overflow "
+                             "chunk=%llu old=%u add=%zu\n",
+                             static_cast<unsigned long long>(chunk_idx), old_count,
+                             group_inserts);
+            });
             std::abort();
         }
         const uint32_t new_count =
@@ -11166,11 +11683,13 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                         : local_value << (1u + la_bits));
                 }, is_selected);
             if (!merged.complete || merged.inserted != group_inserts) {
-                std::fprintf(stderr,
-                    "[trlmap] FATAL in-place published insertion conservation "
-                    "chunk=%llu old=%u add=%zu inserted=%u\n",
-                    static_cast<unsigned long long>(chunk_idx), old_count,
-                    group_inserts, merged.inserted);
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log,
+                        "[trlmap] FATAL in-place published insertion conservation "
+                        "chunk=%llu old=%u add=%zu inserted=%u\n",
+                        static_cast<unsigned long long>(chunk_idx), old_count,
+                        group_inserts, merged.inserted);
+                });
                 std::abort();
             }
             // Exactly the original read extent, including rounded-four
@@ -11185,7 +11704,7 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                 std::memset(data + used_bytes, 0, read_bytes - used_bytes);
             ReleaseEntries(chunk.entries_handle);
             TrlStoreElementCount(chunk, new_count);
-            if (!ValidateChunkLocked(chunk, bpe, "published-inplace-post", chunk_idx))
+            if (!ValidateChunkLocked(chunk, bpe, "published-inplace-post", chunk_idx, diagnostics_.context()))
                 std::abort();
             if (lock_stats != nullptr) {
                 lock_stats->resident_entries_read += merged.resident_entries_examined;
@@ -11211,10 +11730,12 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
             // point insert: during a mixed-width epoch it prepends a full-width
             // witness ahead of old-width residents and destroys [old][full].
             unlock_chunk();
-            std::fprintf(stderr,
-                         "[trlmap] FATAL published destination allocation "
-                         "failed chunk=%llu entries=%u\n",
-                         static_cast<unsigned long long>(chunk_idx), new_count);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL published destination allocation "
+                             "failed chunk=%llu entries=%u\n",
+                             static_cast<unsigned long long>(chunk_idx), new_count);
+            });
             std::abort();
         }
         uint8_t* dst = PinEntries(new_handle);
@@ -11478,11 +11999,13 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                         }
                     }
                     if (!run_done) {
-                        std::fprintf(stderr,
-                                     "[trlmap] FATAL published append old-stream "
-                                     "underrun chunk=%llu slot=%u old=%u\n",
-                                     static_cast<unsigned long long>(chunk_idx),
-                                     slot_bit, old_count);
+                        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                            axiom::DiagnosticPrintf(log,
+                                         "[trlmap] FATAL published append old-stream "
+                                         "underrun chunk=%llu slot=%u old=%u\n",
+                                         static_cast<unsigned long long>(chunk_idx),
+                                         slot_bit, old_count);
+                        });
                         std::abort();
                     }
                     const uint32_t run_count = src_entry - run_begin;
@@ -11549,11 +12072,13 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                     }
                 }
                 if (!run_done) {
-                    std::fprintf(stderr,
-                                 "[trlmap] FATAL published insertion old-stream "
-                                 "underrun chunk=%llu slot=%u old=%u\n",
-                                 static_cast<unsigned long long>(chunk_idx),
-                                 slot_bit, old_count);
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] FATAL published insertion old-stream "
+                                     "underrun chunk=%llu slot=%u old=%u\n",
+                                     static_cast<unsigned long long>(chunk_idx),
+                                     slot_bit, old_count);
+                    });
                     std::abort();
                 }
                 const uint32_t run_count = src_entry - run_begin;
@@ -11586,13 +12111,15 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         ReleaseEntries(new_handle);
         if (src_entry != old_count || dst_entry != new_count ||
             next_new != group_end) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL published insertion conservation "
-                         "chunk=%llu old=%u read=%u add=%zu emitted=%u "
-                         "stream=%zu/%zu\n",
-                         static_cast<unsigned long long>(chunk_idx), old_count,
-                         src_entry, group_inserts, dst_entry, next_new,
-                         group_end);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL published insertion conservation "
+                             "chunk=%llu old=%u read=%u add=%zu emitted=%u "
+                             "stream=%zu/%zu\n",
+                             static_cast<unsigned long long>(chunk_idx), old_count,
+                             src_entry, group_inserts, dst_entry, next_new,
+                             group_end);
+            });
             std::abort();
         }
         const uint64_t old_handle = chunk.entries_handle;
@@ -11601,7 +12128,7 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         TrlStoreElementCount(chunk, dst_entry);
         if (old_handle != 0) TrlEntriesFree(old_handle);
         if (!ValidateChunkLocked(chunk, bpe, "published-insert-post",
-                                 chunk_idx)) {
+                                 chunk_idx, diagnostics_.context())) {
             std::abort();
         }
         unlock_chunk();
@@ -11611,10 +12138,12 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     }
 
     if (inserted != insert_count) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL published insertion total mismatch "
-                     "inserted=%llu expected=%zu\n",
-                     static_cast<unsigned long long>(inserted), insert_count);
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL published insertion total mismatch "
+                         "inserted=%llu expected=%zu\n",
+                         static_cast<unsigned long long>(inserted), insert_count);
+        });
         std::abort();
     }
     if (level_packed_entry_counts_ && level_idx < level_packed_entry_counts_len_)
@@ -11681,14 +12210,14 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
     const uint64_t chunkIdx = TrlSlotChunkIndex(slot);
     const uint64_t physicalChunkIdx = chunkIdx - st.baseChunk;
 
-    LockChunkAt(lock_table, physicalChunkIdx);
+    ChunkReadLock chunk_lock;
+    chunk_lock.Lock(lock_table, physicalChunkIdx);
     // Live-side authority recheck: the migration loop flips old_chunk_valid
     // under this same lock, so holding it and seeing valid==1 makes this chunk
     // authoritative for the whole operation. If it flipped before we locked,
     // the entries now live in staging — the caller retries there.
     if (MigrationTracks(st, recheck_mig, chunkIdx) &&
         MigrationAuthority(st, recheck_mig, chunkIdx) == 0) {
-        UnlockChunkAt(lock_table, physicalChunkIdx);
         return false;
     }
     // Retain the one RCU-protected load.  Re-reading through SegAt() after a
@@ -11697,22 +12226,28 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
     // alive until the grace period ends.
     Chunk* chunk_ptr = LoadChunkAt(chunk_segs, physicalChunkIdx);
     if (chunk_ptr == nullptr) {
-        UnlockChunkAt(lock_table, physicalChunkIdx);
         return true;   // released slot: nothing to remove
     }
     Chunk& chunk = *chunk_ptr;
     const size_t bmByte = static_cast<size_t>(bitOffset / 8);
     const size_t bmBit = bitOffset % 8;
-    if ((chunk.bitmap[bmByte] & (1u << bmBit)) == 0 || chunk.elementCount == 0 ||
-        chunk.entries_handle == 0) {
-        UnlockChunkAt(lock_table, physicalChunkIdx);
+    if ((chunk.bitmap[bmByte] & (1u << bmBit)) == 0) {
         return true;
     }
-    if (!ValidateChunkLocked(chunk, bpe, "remove-pre", chunkIdx)) {
-        std::abort();  // corrupted by an earlier operation, not this remove
-    }
-    uint8_t* targetArray = PinEntries(chunk.entries_handle);
+    const auto fail_invariant = [&](const char* site) {
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
+        FailInvariant(site, io_retry_owner_);
+    };
+    std::optional<EntriesPin> entries(std::in_place, chunk.entries_handle);
+    uint8_t* targetArray = entries->ptr;
     const uint32_t elementCount = chunk.elementCount;
+    if (!targetArray || elementCount == 0)
+        fail_invariant("trl-remove-occupied-slot-without-entries");
+    if (bpe == 0 || maskVectorSize == 0 ||
+        (static_cast<size_t>(elementCount) * bpe + 7) / 8 > TrlChunkEntriesCapacity(chunk))
+        fail_invariant("trl-remove-invalid-packed-extent");
+    if (!ValidateChunkLocked(chunk, bpe, "remove-pre", chunkIdx, diagnostics_.context()))
+        fail_invariant("trl-remove-pre-validation");
 
     // Locate the run for this slot (same fast-scan as Get/Compact).
     int slotCount = 0;
@@ -11766,42 +12301,71 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
             runStart = i + 1;
         }
     }
+    if (runStart >= elementCount)
+        fail_invariant("trl-remove-missing-packed-run");
     uint32_t runEnd = runStart;
+    bool terminated = false;
     for (uint32_t j = runStart; j < elementCount; j++) {
         size_t ebo = j * bpe;
         uint8_t jContinuation = (targetArray[ebo / 8] >> (ebo % 8)) & 1;
         runEnd = j + 1;
-        if (jContinuation == 1) break;
+        if (jContinuation == 1) { terminated = true; break; }
     }
 
-    // Collect matches at each candidate's own valid width.
+    if (!terminated) fail_invariant("trl-remove-unterminated-packed-run");
+
+    // Every allocation completes before packed mutation. Restore only this
+    // run's tentative request consumption if selection or scratch refuses;
+    // previously completed chunks retain their exact removal/count boundary.
     std::vector<uint32_t> indices;
-    for (uint32_t j = runStart; j < runEnd; j++) {
-        size_t lbo = j * bpe + 1;
-        uint64_t entryLookahead = UnpackBits(targetArray, lbo, laBits);
-        uint64_t entryValueLocal = UnpackBits(targetArray, lbo + laBits, vBits);
-        const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
-        if (!LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width,
-                       st.cfg.alt_width_active)) continue;
-        const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + entryValueLocal);
-        auto it = to_remove.find(v);
-        if (it != to_remove.end() && it->second > 0) {
-            indices.push_back(j);
-            it->second--;
+    std::unordered_set<uint32_t> remove_set;
+    std::vector<uint8_t> temp;
+    uint32_t K = 0, keptCount = 0;
+    const auto restore_requests = [&]() noexcept {
+        for (uint32_t j : indices) {
+            const uint64_t local_value = UnpackBits(targetArray,
+                static_cast<size_t>(j) * bpe + 1 + laBits, vBits);
+            auto found = to_remove.find(static_cast<uint16_t>(st.cfg.valueMin + local_value));
+            ++found->second; // exactly the existing entry decremented below
         }
-    }
-    const uint32_t K = static_cast<uint32_t>(indices.size());
-    if (K == 0) {
-        ReleaseEntries(chunk.entries_handle);
-        UnlockChunkAt(lock_table, physicalChunkIdx);
-        return true;
-    }
-    const uint32_t keptCount = (runEnd - runStart) - K;
-    std::unordered_set<uint32_t> remove_set(indices.begin(), indices.end());
+    };
+    try {
+        // Collect matches at each candidate's own valid width.
+        for (uint32_t j = runStart; j < runEnd; j++) {
+            size_t lbo = j * bpe + 1;
+            uint64_t entryLookahead = UnpackBits(targetArray, lbo, laBits);
+            uint64_t entryValueLocal = UnpackBits(targetArray, lbo + laBits, vBits);
+            if (entryValueLocal >= st.value_widths.size() ||
+                static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal > st.cfg.valueMax)
+                fail_invariant("trl-remove-value-out-of-range");
+            const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
+            if (!LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width,
+                           st.cfg.alt_width_active)) continue;
+            const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + entryValueLocal);
+            auto it = to_remove.find(v);
+            if (it != to_remove.end() && it->second > 0) {
+                indices.push_back(j);
+                it->second--;
+            }
+        }
+        K = static_cast<uint32_t>(indices.size());
+        if (K == 0) {
+            return true;
+        }
+        keptCount = (runEnd - runStart) - K;
+        remove_set.insert(indices.begin(), indices.end());
 
-    // Repack kept run entries (order preserved).
-    const size_t tempBytes = (static_cast<size_t>(keptCount) * bpe + 7) / 8;
-    std::vector<uint8_t> temp(tempBytes);
+        // Repack kept run entries (order preserved).
+        const size_t tempBytes = (static_cast<size_t>(keptCount) * bpe + 7) / 8;
+        temp.resize(tempBytes);
+    } catch (const std::bad_alloc&) {
+        restore_requests();
+        DiagnosticScope diagnostic_scope(diagnostics_.context());
+        FailIoTerminal(ENOMEM, "trl-remove-preparation-allocation", io_retry_owner_);
+    } catch (const IoShutdownError&) {
+        restore_requests();
+        throw;
+    }
     size_t tempBitOff = 0;
     for (uint32_t j = runStart; j < runEnd; j++) {
         if (remove_set.count(j)) continue;
@@ -11837,17 +12401,20 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
         level_packed_entry_counts_[level_idx].fetch_sub(K, std::memory_order_relaxed);
     }
 
-    ReleaseEntries(chunk.entries_handle);
+    entries.reset();
     MaybeShrinkChunkEntries(chunk, bpe);
-    if (!ValidateChunkLocked(chunk, bpe, "remove-post", chunkIdx)) {
-        std::fprintf(stderr,
-                     "[trl-validate] remove forensics: slot %llu runStart %u runEnd %u K %u "
-                     "keptCount %u elementCount(before) %u slotCount %d bpe %u\n",
-                     static_cast<unsigned long long>(slot), runStart, runEnd, K, keptCount,
-                     elementCount, slotCount, bpe);
+    if (!ValidateChunkLocked(chunk, bpe, "remove-post", chunkIdx, diagnostics_.context())) {
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trl-validate] remove forensics: slot %llu runStart %u runEnd %u K %u "
+                         "keptCount %u elementCount(before) %u slotCount %d bpe %u\n",
+                         static_cast<unsigned long long>(slot), runStart, runEnd, K, keptCount,
+                         elementCount, slotCount, bpe);
+        });
         // Localize the skew: segment boundary counts (entries) vs bitmap populations.
         {
-            uint8_t* arr = PinEntries(chunk.entries_handle);
+            EntriesPin forensic_entries(chunk.entries_handle);
+            const uint8_t* arr = forensic_entries.ptr;
             const uint32_t n = chunk.elementCount;
             const uint32_t runNewEnd = runStart + keptCount;
             uint32_t contBefore = 0, contRun = 0, contAfter = 0;
@@ -11865,15 +12432,15 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
                 else if (b == bitOffset) bmSelf = bit;
                 else bmAfter += bit;
             }
-            std::fprintf(stderr,
-                         "[trl-validate] segments: contBefore %u (bmBefore %u), contRun %u (bmSelf %u), "
-                         "contAfter %u (bmAfter %u)\n",
-                         contBefore, bmBefore, contRun, bmSelf, contAfter, bmAfter);
-            ReleaseEntries(chunk.entries_handle);
+            LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trl-validate] segments: contBefore %u (bmBefore %u), contRun %u (bmSelf %u), "
+                             "contAfter %u (bmAfter %u)\n",
+                             contBefore, bmBefore, contRun, bmSelf, contAfter, bmAfter);
+            });
         }
-        std::abort();
+        fail_invariant("trl-remove-post-validation");
     }
-    UnlockChunkAt(lock_table, physicalChunkIdx);
     return true;
 }
 
@@ -12155,6 +12722,10 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     const uint8_t vBits = st.cfg.valueBits;
     const uint32_t bpe = st.bitsPerEntry;
     const MigrationState* mig = forced_side == nullptr ? MigrationForLevel(lay, level_idx) : nullptr;
+    const auto fail_invariant = [&](const char* site) {
+        DiagnosticScope diagnostics(diagnostics_.context());
+        FailInvariant(site, io_retry_owner_);
+    };
     const auto item_slot = [&](const RemoveBatchItem& item) {
         const uint64_t local = st.cfg.bitSpacePower == 0
             ? 0 : (item.hash >> (64 - st.cfg.bitSpacePower));
@@ -12176,12 +12747,14 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     // uint8_t silently constrained a configuration-driven run fanout to eight;
     // retain a loud bound at the actual representation limit.
     if (values.size() > 64) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL RemoveMatchingBatchFromLevel: %zu remove-values "
-                     "exceeds the 64 that consumed_mask can track; routes for the extras "
-                     "would be silently retained against deleted buckets (level=%u)\n",
-                     values.size(), level_idx);
-        std::abort();
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL RemoveMatchingBatchFromLevel: %zu remove-values "
+                         "exceeds the 64 that consumed_mask can track; routes for the extras "
+                         "would be silently retained against deleted buckets (level=%u)\n",
+                         values.size(), level_idx);
+        });
+        fail_invariant("trl-dense-remove-value-mask-overflow");
     }
     bool any_here = false;
     for (size_t i = 0; i < values.size(); ++i) {
@@ -12211,6 +12784,7 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
 
         // Per-hash redirect-aware fallback (staging routing/locking, retries).
         auto fallback = [&]() {
+          try {
             for (size_t i = g; i < ge; ++i) {
                 std::unordered_map<uint16_t, int> m;
                 for (size_t vi = 0; vi < values.size(); ++vi) {
@@ -12220,6 +12794,12 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 }
                 if (!m.empty()) RemoveMatchingFromLevel(lay, level_idx, items[i].hash, m);
             }
+          } catch (const std::bad_alloc&) {
+            // No dense chunk owner remains here. Each scalar call either
+            // completed or unwound its own pins/lock before propagation.
+            DiagnosticScope diagnostics(diagnostics_.context());
+            FailIoTerminal(ENOMEM, "trl-dense-remove-fallback-allocation", io_retry_owner_);
+          }
         };
         if (!refresh_full_width && ge - g < kDenseRemoveThreshold) {
             fallback();
@@ -12229,10 +12809,11 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
 
         bool redirected = MigrationTracks(lay, mig, cidx) &&
                           MigrationAuthority(lay, mig, cidx) == 0;
+        ChunkReadLock chunk_lock;
         if (!redirected) {
-            LockLevelChunk(st, cidx);
+            chunk_lock.Lock(st.storage->lock_bitmap, cidx - st.baseChunk);
             if (MigrationTracks(lay, mig, cidx) && MigrationAuthority(lay, mig, cidx) == 0) {
-                UnlockLevelChunk(st, cidx);
+                chunk_lock.Reset();
                 redirected = true;
             }
         }
@@ -12243,23 +12824,30 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
         }
         Chunk* loaded_chunk = LoadLevelChunk(st, cidx);
         if (loaded_chunk == nullptr) {
-            UnlockLevelChunk(st, cidx);   // detached slot: nothing here
             g = ge;
             continue;
         }
         Chunk& chunk = *loaded_chunk;
-        if (chunk.elementCount == 0 || chunk.entries_handle == 0) {
-            UnlockLevelChunk(st, cidx);
+        if (chunk.elementCount == 0) {
+            if (std::any_of(chunk.bitmap.begin(), chunk.bitmap.end(), [](uint8_t byte) { return byte != 0; }))
+                fail_invariant("trl-dense-remove-occupied-slot-without-entries");
             g = ge;
             continue;
         }
-        if (!ValidateChunkLocked(chunk, bpe, "remove-batch-pre", cidx)) {
-            std::abort();  // corrupted by an earlier operation, not this remove
+        if (chunk.entries_handle == 0 || bpe == 0 || laBits > 56 || vBits > 16 ||
+            (static_cast<size_t>(chunk.elementCount) * bpe + 7) / 8 > TrlChunkEntriesCapacity(chunk))
+            fail_invariant("trl-dense-remove-invalid-packed-extent");
+        std::optional<EntriesPin> entries(std::in_place, chunk.entries_handle);
+        uint8_t* arr = entries->ptr;
+        if (!arr) fail_invariant("trl-dense-remove-missing-packed-storage");
+        if (!ValidateChunkLocked(chunk, bpe, "remove-batch-pre", cidx, diagnostics_.context())) {
+            fail_invariant("trl-dense-remove-pre-validation");
         }
-        uint8_t* arr = PinEntries(chunk.entries_handle);
         const uint32_t ec = chunk.elementCount;
 
         if (refresh_full_width) {
+            if (!st.cfg.alt_width_active || st.cfg.alt_width > laBits)
+                fail_invariant("trl-dense-refresh-invalid-width-epoch");
             // Point refresh. Readers already take this chunk lock (GetByHashWithLayout),
             // so moving one entry inside its run is atomic with respect to lookup and
             // needs neither a successor chunk buffer nor a whole-chunk repack.
@@ -12292,7 +12880,8 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                     ++seen;
                     begin = ei + 1;
                 }
-                return false;
+                fail_invariant("trl-dense-refresh-missing-packed-run");
+                return false; // FailInvariant always throws or aborts.
             };
 
             size_t req = g;
@@ -12314,13 +12903,14 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                 ? UnpackBits(arr, ebo + 1, laBits) : 0;
                             const uint64_t vLocal =
                                 UnpackBits(arr, ebo + 1 + laBits, vBits);
+                            if (vLocal >= st.value_widths.size() ||
+                                static_cast<uint64_t>(st.cfg.valueMin) + vLocal > st.cfg.valueMax)
+                                fail_invariant("trl-dense-refresh-value-out-of-range");
                             const uint16_t v =
                                 static_cast<uint16_t>(st.cfg.valueMin + vLocal);
                             bool wanted = false;
                             for (uint16_t want : values) wanted = wanted || want == v;
                             const uint8_t oldWidth = st.cfg.alt_width;
-                            if (!st.cfg.alt_width_active || oldWidth > laBits)
-                                std::abort();
                             const uint64_t oldPrefix = oldWidth == 0
                                 ? 0 : requestLa >> (laBits - oldWidth);
                             if (wanted && laE == oldPrefix) {
@@ -12350,9 +12940,9 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 }
                 req = reqEnd;
             }
-            ReleaseEntries(chunk.entries_handle);
-            if (!ValidateChunkLocked(chunk, bpe, "refresh-point-post", cidx)) std::abort();
-            UnlockLevelChunk(st, cidx);
+            entries.reset();
+            if (!ValidateChunkLocked(chunk, bpe, "refresh-point-post", cidx, diagnostics_.context()))
+                fail_invariant("trl-dense-refresh-post-validation");
             g = ge;
             continue;
         }
@@ -12394,12 +12984,14 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 // continuation=0 and the runend=1 are carried verbatim by the
                 // shift, so no runend fixup is needed.
                 const uint32_t runStart = srcEntry;
+                bool terminated = false;
                 while (srcEntry < ec) {
                     const size_t ebo = static_cast<size_t>(srcEntry) * bpe;
                     const uint8_t cont = (arr[ebo / 8] >> (ebo % 8)) & 1u;
                     ++srcEntry;
-                    if (cont) break;
+                    if (cont) { terminated = true; break; }
                 }
+                if (!terminated) fail_invariant("trl-dense-remove-unterminated-untouched-run");
                 if (dstEntry != runStart) {
                     ShiftBitsLeft(arr, static_cast<size_t>(runStart) * bpe,
                                   static_cast<size_t>(dstEntry) * bpe,
@@ -12426,22 +13018,30 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                     for (uint32_t j = 0; j < ec; ++j)
                         contOnes += static_cast<uint32_t>(
                             UnpackBits(arr, static_cast<size_t>(j) * bpe, 1));
-                    std::fprintf(stderr,
-                                 "[trlmap] FATAL RemoveRoutesBatch stream underrun: chunk=%llu "
-                                 "slot=%u srcEntry=%u ec=%u keptInRun=%u dstEntry=%u "
-                                 "bitmapOnes=%u contOnes=%u skew=%d\n",
-                                 static_cast<unsigned long long>(cidx), slotBit, srcEntry, ec,
-                                 keptInRun, dstEntry, bitmapOnes, contOnes,
-                                 static_cast<int>(bitmapOnes) - static_cast<int>(contOnes));
-                    std::fprintf(stderr,
-                                 "[trlmap] rerun with AXIOM_TRLMAP_VALIDATE=1 to name the "
-                                 "mutation that created the skew\n");
-                    std::abort();
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] FATAL RemoveRoutesBatch stream underrun: chunk=%llu "
+                                     "slot=%u srcEntry=%u ec=%u keptInRun=%u dstEntry=%u "
+                                     "bitmapOnes=%u contOnes=%u skew=%d\n",
+                                     static_cast<unsigned long long>(cidx), slotBit, srcEntry, ec,
+                                     keptInRun, dstEntry, bitmapOnes, contOnes,
+                                     static_cast<int>(bitmapOnes) - static_cast<int>(contOnes));
+                    });
+                    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] rerun with AXIOM_TRLMAP_VALIDATE=1 to name the "
+                                     "mutation that created the skew\n");
+                    });
+                    fail_invariant("trl-dense-remove-stream-underrun");
                 }
                 const size_t sbo = static_cast<size_t>(srcEntry) * bpe;
                 const uint64_t cont = UnpackBits(arr, sbo, 1);
                 uint64_t laE = laBits > 0 ? UnpackBits(arr, sbo + 1, laBits) : 0;
                 const uint64_t vLocal = UnpackBits(arr, sbo + 1 + laBits, vBits);
+                if (vLocal >= st.value_widths.size() ||
+                    static_cast<uint64_t>(st.cfg.valueMin) + vLocal > st.cfg.valueMax ||
+                    st.value_widths[static_cast<size_t>(vLocal)] > laBits)
+                    fail_invariant("trl-dense-remove-value-out-of-range");
                 ++srcEntry;
                 if (cont == 1) runDone = true;
                 bool drop = false;
@@ -12520,21 +13120,22 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
         // Conservation: survivors + drops must equal what was here. A repack
         // that loses more than it dropped is permanent route loss.
         if (dstEntry + drops != ec) {
-            std::cerr << "[trlmap] FATAL remove-repack lost entries: chunk=" << cidx
-                      << " old=" << ec << " drops=" << drops << " kept=" << dstEntry
-                      << " level=" << level_idx << std::endl;
-            std::abort();
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                log << "[trlmap] FATAL remove-repack lost entries: chunk=" << cidx
+                          << " old=" << ec << " drops=" << drops << " kept=" << dstEntry
+                          << " level=" << level_idx << std::endl;
+            });
+            fail_invariant("trl-dense-remove-conservation");
         }
         TrlStoreElementCount(chunk, dstEntry);
         if (drops > 0 && level_packed_entry_counts_ && level_idx < level_packed_entry_counts_len_) {
             level_packed_entry_counts_[level_idx].fetch_sub(drops, std::memory_order_relaxed);
         }
-        ReleaseEntries(chunk.entries_handle);
+        entries.reset(); // Optional shrink may replace/free the old handle.
         if (drops > 0) MaybeShrinkChunkEntries(chunk, bpe, exact_shrink);
-        if (!ValidateChunkLocked(chunk, bpe, "remove-batch-post", cidx)) {
-            std::abort();
+        if (!ValidateChunkLocked(chunk, bpe, "remove-batch-post", cidx, diagnostics_.context())) {
+            fail_invariant("trl-dense-remove-post-validation");
         }
-        UnlockLevelChunk(st, cidx);
         g = ge;
     }
 }
@@ -12603,24 +13204,28 @@ bool TRLMap::RefreshRoutesBySortedHashBatchWidthFrozen(
                 const uint64_t local = st.cfg.bitSpacePower == 0
                     ? 0 : (item.hash >> (64 - st.cfg.bitSpacePower));
                 const uint64_t slot = st.baseSlot + local;
-                std::cerr << "[trl-refresh] unconsumed hash=" << item.hash
-                          << " chunk=" << TrlSlotChunkIndex(slot)
-                          << " slotbit=" << TrlSlotBitOffsetInChunk(slot)
-                          << " la="
-                          << ExtractLookahead(
-                                 item.hash, st.cfg.bitSpacePower,
-                                 st.cfg.lookaheadBits, lookaheadConsumed_)
-                          << " alt=" << static_cast<unsigned>(st.cfg.alt_width)
-                          << " full="
-                          << static_cast<unsigned>(st.cfg.lookaheadBits)
-                          << " group=" << (end - begin) << std::endl;
+                LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                    log << "[trl-refresh] unconsumed hash=" << item.hash
+                              << " chunk=" << TrlSlotChunkIndex(slot)
+                              << " slotbit=" << TrlSlotBitOffsetInChunk(slot)
+                              << " la="
+                              << ExtractLookahead(
+                                     item.hash, st.cfg.bitSpacePower,
+                                     st.cfg.lookaheadBits, lookaheadConsumed_)
+                              << " alt=" << static_cast<unsigned>(st.cfg.alt_width)
+                              << " full="
+                              << static_cast<unsigned>(st.cfg.lookaheadBits)
+                              << " group=" << (end - begin) << std::endl;
+                });
                 return false;
             }
-            if (TrlValidateEnabled()) {
+            if (TrlValidateEnabled(diagnostics_.context())) {
                 const auto cands = GetByHash(item.hash);
                 if (std::find(cands.begin(), cands.end(), value) == cands.end()) {
-                    std::cerr << "[trl-refresh] rewritten route does not match full hash="
-                              << item.hash << " value=" << value << std::endl;
+                    LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                        log << "[trl-refresh] rewritten route does not match full hash="
+                                  << item.hash << " value=" << value << std::endl;
+                    });
                     std::abort();
                 }
             }
@@ -12682,7 +13287,7 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
     std::vector<uint64_t> fingerprints;
     std::vector<uint64_t> source_witnesses;
     uint64_t destination_entries_added = 0;
-    const bool validate_transfer = TrlValidateEnabled();
+    const bool validate_transfer = TrlValidateEnabled(diagnostics_.context());
     for (uint64_t lc = 0; lc < src_chunk_count; ++lc) {
         uint64_t cidx = 0;
         uint32_t source_count = 0;
@@ -12713,8 +13318,10 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
                         cidx * kTrlSlotsPerChunk + slot_bit;
                     if (global_slot < src.baseSlot ||
                         global_slot >= src.baseSlot + src.slotCount) {
-                        std::cerr << "[trl-transfer] FATAL occupied slot outside source level"
-                                  << std::endl;
+                        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                            log << "[trl-transfer] FATAL occupied slot outside source level"
+                                      << std::endl;
+                        });
                         std::abort();
                     }
                     const uint64_t local_slot = global_slot - src.baseSlot;
@@ -12787,9 +13394,11 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
                     }
                 }
                 if (!source_match) {
-                    std::cerr << "[trl-transfer] FATAL reconstructed fingerprint "
-                                 "does not match its source fp=" << fp
-                              << " source_chunk=" << cidx << std::endl;
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        log << "[trl-transfer] FATAL reconstructed fingerprint "
+                                     "does not match its source fp=" << fp
+                                  << " source_chunk=" << cidx << std::endl;
+                    });
                     std::abort();
                 }
             }
@@ -12818,8 +13427,10 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
                 const auto cands = GetByHash(fp);
                 if (std::find(cands.begin(), cands.end(), destination_value) ==
                     cands.end()) {
-                    std::cerr << "[trl-transfer] FATAL destination publication lost fp="
-                              << fp << " source_chunk=" << cidx << std::endl;
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        log << "[trl-transfer] FATAL destination publication lost fp="
+                                  << fp << " source_chunk=" << cidx << std::endl;
+                    });
                     std::abort();
                 }
             }
@@ -12877,16 +13488,18 @@ bool TRLMap::CanTransferLevelFingerprints(uint32_t source_level,
         static_cast<uint32_t>(dst.cfg.bitSpacePower) + dst.value_widths[dv];
     for (uint8_t w : src.value_widths) {
         if (static_cast<uint32_t>(src.cfg.bitSpacePower) + w < dst_known) {
-            std::cerr << "[trl-transfer-preflight] source=" << source_level
-                      << " destination=" << destination_level
-                      << " src_bsp="
-                      << static_cast<unsigned>(src.cfg.bitSpacePower)
-                      << " src_width=" << static_cast<unsigned>(w)
-                      << " dst_bsp="
-                      << static_cast<unsigned>(dst.cfg.bitSpacePower)
-                      << " dst_width=" << static_cast<unsigned>(dst.value_widths[dv])
-                      << " dst_known=" << dst_known << " value="
-                      << destination_value << std::endl;
+            LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+                log << "[trl-transfer-preflight] source=" << source_level
+                          << " destination=" << destination_level
+                          << " src_bsp="
+                          << static_cast<unsigned>(src.cfg.bitSpacePower)
+                          << " src_width=" << static_cast<unsigned>(w)
+                          << " dst_bsp="
+                          << static_cast<unsigned>(dst.cfg.bitSpacePower)
+                          << " dst_width=" << static_cast<unsigned>(dst.value_widths[dv])
+                          << " dst_known=" << dst_known << " value="
+                          << destination_value << std::endl;
+            });
             return false;
         }
     }
@@ -13066,16 +13679,19 @@ uint64_t TRLMap::IncrementalRemovalScratchUpperBound(
     return radix > UINT64_MAX - items ? UINT64_MAX : items + radix;
 }
 
-uint8_t TRLMap::PublishedSourceWidth(const LevelState& level, uint16_t value) {
+uint8_t TRLMap::PublishedSourceWidth(const LevelState& level, uint16_t value,
+                                    const DiagnosticContext& diagnostics) {
     if (value < level.cfg.valueMin || value > level.cfg.valueMax) std::abort();
     const size_t local = static_cast<size_t>(value - level.cfg.valueMin);
     if (local >= level.value_widths.size()) std::abort();
     const uint8_t width = level.cfg.RefreshesValue(value)
         ? level.cfg.alt_width : level.value_widths[local];
     if (width > level.cfg.lookaheadBits) {
-        std::fprintf(stderr, "[trlmap] FATAL invalid published source width value=%u width=%u full=%u\n",
-                     static_cast<unsigned>(value), static_cast<unsigned>(width),
-                     static_cast<unsigned>(level.cfg.lookaheadBits));
+        diagnostics.Log(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log, "[trlmap] FATAL invalid published source width value=%u width=%u full=%u\n",
+                         static_cast<unsigned>(value), static_cast<unsigned>(width),
+                         static_cast<unsigned>(level.cfg.lookaheadBits));
+        });
         std::abort();
     }
     return width;
@@ -13090,14 +13706,18 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         retained_actions == nullptr ||
         mask_bytes < (values.size() + 7u) / 8u ||
         mask_bytes > (values.size() + 8u) / 8u || insert_count > n) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL invalid fused stable destination stream\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL invalid fused stable destination stream\n");
+        });
         std::abort();
     }
 #ifndef NDEBUG
     if (!std::is_sorted(hashes, hashes + n)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL unsorted fused stable destination stream\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL unsorted fused stable destination stream\n");
+        });
         std::abort();
     }
 #endif
@@ -13115,8 +13735,10 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     if (HasEagerMigrations(lay)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL fused stable destination saw migration\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL fused stable destination saw migration\n");
+        });
         std::abort();
     }
     const uint32_t output_level = LevelForValue(lay.levels, output_value);
@@ -13134,10 +13756,12 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
     if (output_value < st.cfg.valueMin || output_value > st.cfg.valueMax ||
         !st.cfg.RefreshesValue(output_value) ||
         st.cfg.alt_width > st.cfg.lookaheadBits) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL fused stable destination lacks width epoch "
-                     "level=%u value=%u\n",
-                     output_level, static_cast<unsigned>(output_value));
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL fused stable destination lacks width epoch "
+                         "level=%u value=%u\n",
+                         output_level, static_cast<unsigned>(output_value));
+        });
         std::abort();
     }
 
@@ -13151,7 +13775,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         if (level >= kTrlMaxLevels) std::abort();
         sources[vi].level = static_cast<uint16_t>(level);
         if (level != output_level) continue;
-        sources[vi].width = PublishedSourceWidth(st, values[vi]);
+        sources[vi].width = PublishedSourceWidth(st, values[vi], diagnostics_.context());
         output_inputs.push_back(vi);
         for (size_t hi = 0; hi < n; ++hi) {
             if (!contributes(hi, vi)) continue;
@@ -13236,45 +13860,58 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         if (!LevelChunkSegmentAttached(st, group_chunk) &&
             EnsureLevelSegment(st, group_chunk) == nullptr) {
             unlock_chunk();
-            std::fprintf(stderr,
-                         "[trlmap] FATAL cannot attach fused destination "
-                         "chunk=%llu\n",
-                         static_cast<unsigned long long>(group_chunk));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL cannot attach fused destination "
+                             "chunk=%llu\n",
+                             static_cast<unsigned long long>(group_chunk));
+            });
             std::abort();
         }
         Chunk& chunk = LevelChunkAt(st, group_chunk);
         if (!ValidateChunkLocked(chunk, bpe, "published-fused-pre",
-                                 group_chunk)) {
+                                 group_chunk, diagnostics_.context())) {
             std::abort();
         }
         const uint32_t old_count = chunk.elementCount;
         if (group_inserts > UINT32_MAX - old_count) {
             unlock_chunk();
-            std::fprintf(stderr,
-                         "[trlmap] FATAL fused destination chunk overflow "
-                         "chunk=%llu old=%u add=%zu\n",
-                         static_cast<unsigned long long>(group_chunk),
-                         old_count, group_inserts);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL fused destination chunk overflow "
+                             "chunk=%llu old=%u add=%zu\n",
+                             static_cast<unsigned long long>(group_chunk),
+                             old_count, group_inserts);
+            });
             std::abort();
         }
         const uint32_t upper_count =
             old_count + static_cast<uint32_t>(group_inserts);
         if (upper_count == 0) {
             unlock_chunk();
-            std::fprintf(stderr,
-                         "[trlmap] FATAL empty fused destination chunk\n");
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL empty fused destination chunk\n");
+            });
             std::abort();
         }
         const size_t new_heap = HeapAllocationSize(upper_count, bpe);
         const uint64_t new_handle = TrlEntriesAlloc(new_heap);
         if (new_handle == 0) {
             unlock_chunk();
-            std::fprintf(stderr,
-                         "[trlmap] FATAL fused destination allocation failed "
-                         "chunk=%llu entries=%u\n",
-                         static_cast<unsigned long long>(group_chunk),
-                         upper_count);
-            std::abort();
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] fused destination allocation failed "
+                             "chunk=%llu entries=%u\n",
+                             static_cast<unsigned long long>(group_chunk),
+                             upper_count);
+            });
+            // Earlier chunks are already published and their packed counts
+            // settled. This chunk still owns its original entries/bitmap and
+            // has no borrowed pin. Keep the conservative value precharge and
+            // caller's destination debt until terminal routing retirement;
+            // neither retrying the batch nor rolling it back is safe.
+            FailIoTerminal(ENOMEM, "trl-fused-destination-allocation", io_retry_owner_);
         }
         uint8_t* dst = PinEntries(new_handle);
         const uint8_t* src = chunk.entries_handle == 0
@@ -13408,11 +14045,13 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                 bool run_done = false;
                 while (!run_done) {
                     if (src_entry >= old_count) {
-                        std::fprintf(stderr,
-                                     "[trlmap] FATAL fused route underrun "
-                                     "chunk=%llu slot=%u old=%u\n",
-                                     static_cast<unsigned long long>(group_chunk),
-                                     slot_bit, old_count);
+                        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                            axiom::DiagnosticPrintf(log,
+                                         "[trlmap] FATAL fused route underrun "
+                                         "chunk=%llu slot=%u old=%u\n",
+                                         static_cast<unsigned long long>(group_chunk),
+                                         slot_bit, old_count);
+                        });
                         std::abort();
                     }
                     const size_t src_bit =
@@ -13552,14 +14191,16 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         ReleaseEntries(new_handle);
         if (src_entry != old_count || request_pos != group_end ||
             dst_entry + drops != upper_count) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL fused destination conservation "
-                         "chunk=%llu old=%u read=%u add=%zu emitted=%u "
-                         "drops=%llu stream=%zu/%zu\n",
-                         static_cast<unsigned long long>(group_chunk),
-                         old_count, src_entry, group_inserts, dst_entry,
-                         static_cast<unsigned long long>(drops), request_pos,
-                         group_end);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL fused destination conservation "
+                             "chunk=%llu old=%u read=%u add=%zu emitted=%u "
+                             "drops=%llu stream=%zu/%zu\n",
+                             static_cast<unsigned long long>(group_chunk),
+                             old_count, src_entry, group_inserts, dst_entry,
+                             static_cast<unsigned long long>(drops), request_pos,
+                             group_end);
+            });
             std::abort();
         }
         const uint64_t old_handle = chunk.entries_handle;
@@ -13574,7 +14215,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             lock_stats->allocated_bytes += new_heap;
         }
         if (!ValidateChunkLocked(chunk, bpe, "published-fused-post",
-                                 group_chunk)) {
+                                 group_chunk, diagnostics_.context())) {
             std::abort();
         }
         unlock_chunk();
@@ -13601,21 +14242,25 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
 
     if (inserted != insert_count ||
         (all_sources_in_main && level_drops != total_sources)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL fused destination totals "
-                     "inserted=%llu/%zu dropped=%llu/%llu\n",
-                     static_cast<unsigned long long>(inserted), insert_count,
-                     static_cast<unsigned long long>(level_drops),
-                     static_cast<unsigned long long>(total_sources));
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL fused destination totals "
+                         "inserted=%llu/%zu dropped=%llu/%llu\n",
+                         static_cast<unsigned long long>(inserted), insert_count,
+                         static_cast<unsigned long long>(level_drops),
+                         static_cast<unsigned long long>(total_sources));
+        });
         std::abort();
     }
     for (size_t hi = 0; hi < n; ++hi) {
         if (retained_actions[hi] != 0 && retained_actions[hi] != 3) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL unconsumed fused refresh hash=%llu "
-                         "state=%u\n",
-                         static_cast<unsigned long long>(hashes[hi]),
-                         static_cast<unsigned>(retained_actions[hi]));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL unconsumed fused refresh hash=%llu "
+                             "state=%u\n",
+                             static_cast<unsigned long long>(hashes[hi]),
+                             static_cast<unsigned>(retained_actions[hi]));
+            });
             std::abort();
         }
         for (size_t vi : output_inputs) {
@@ -13623,11 +14268,13 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                 continue;
             }
             if (all_sources_in_main) {
-                std::fprintf(stderr,
-                             "[trlmap] FATAL unconsumed fused provenance "
-                             "hash=%llu input=%zu value=%u\n",
-                             static_cast<unsigned long long>(hashes[hi]), vi,
-                             static_cast<unsigned>(values[vi]));
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log,
+                                 "[trlmap] FATAL unconsumed fused provenance "
+                                 "hash=%llu input=%zu value=%u\n",
+                                 static_cast<unsigned long long>(hashes[hi]), vi,
+                                 static_cast<unsigned>(values[vi]));
+                });
                 std::abort();
             }
             consume(hi, vi);
@@ -13641,12 +14288,14 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         const uint64_t old = value_entries_[value].fetch_sub(
             removed, std::memory_order_relaxed);
         if (old < removed) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL fused value-entry underflow value=%u "
-                         "old=%llu remove=%llu\n",
-                         static_cast<unsigned>(value),
-                         static_cast<unsigned long long>(old),
-                         static_cast<unsigned long long>(removed));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL fused value-entry underflow value=%u "
+                             "old=%llu remove=%llu\n",
+                             static_cast<unsigned>(value),
+                             static_cast<unsigned long long>(old),
+                             static_cast<unsigned long long>(removed));
+            });
             std::abort();
         }
     }
@@ -13664,14 +14313,18 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         mask_bytes < (values.size() + 7u) / 8u ||
         mask_bytes > (values.size() + 8u) / 8u ||
         (refresh_stable && retained_actions == nullptr)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL invalid direct published-route mutation\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL invalid direct published-route mutation\n");
+        });
         std::abort();
     }
 #ifndef NDEBUG
     if (!std::is_sorted(hashes, hashes + n)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL unsorted direct published-route stream\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL unsorted direct published-route stream\n");
+        });
         std::abort();
     }
 #endif
@@ -13692,8 +14345,10 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
     // migration snapshot while this task claims only the old parents named by
     // its hashes and then mutates their successor children.
     if (HasEagerMigrations(lay)) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL direct published-route mutation saw migration\n");
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL direct published-route mutation saw migration\n");
+        });
         std::abort();
     }
 
@@ -13725,10 +14380,12 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 remaining = static_cast<uint8_t>(remaining & (remaining - 1));
                 const size_t vi = byte * 8u + bit;
                 if (vi >= values.size()) {
-                    std::fprintf(stderr,
-                                 "[trlmap] FATAL provenance padding bit set "
-                                 "hash=%llu input=%zu\n",
-                                 static_cast<unsigned long long>(hashes[hi]), vi);
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                     "[trlmap] FATAL provenance padding bit set "
+                                     "hash=%llu input=%zu\n",
+                                     static_cast<unsigned long long>(hashes[hi]), vi);
+                    });
                     std::abort();
                 }
                 const uint32_t li = sources[vi].level;
@@ -13843,7 +14500,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         uint64_t byte_value_inputs = 0;
         std::array<uint8_t, 8> byte_value_widths{};
         for (size_t vi : level_inputs) {
-            sources[vi].width = PublishedSourceWidth(st, values[vi]);
+            sources[vi].width = PublishedSourceWidth(st, values[vi], diagnostics_.context());
             if (byte_value_projection) {
                 const uint32_t local = values[vi] - st.cfg.valueMin;
                 if (local >= 8) std::abort();
@@ -13853,11 +14510,13 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         }
         if (refresh_here &&
             (!st.cfg.RefreshesValue(output_value) || old_width > la_bits)) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL direct refresh lacks a valid width epoch "
-                         "level=%u old=%u full=%u\n",
-                         li, static_cast<unsigned>(old_width),
-                         static_cast<unsigned>(la_bits));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL direct refresh lacks a valid width epoch "
+                             "level=%u old=%u full=%u\n",
+                             li, static_cast<unsigned>(old_width),
+                             static_cast<unsigned>(la_bits));
+            });
             std::abort();
         }
 
@@ -13936,7 +14595,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 continue;
             }
             if (!ValidateChunkLocked(chunk, bpe, "published-direct-pre",
-                                     group_chunk)) {
+                                     group_chunk, diagnostics_.context())) {
                 std::abort();
             }
 
@@ -13956,11 +14615,13 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             uint8_t* replacement = nullptr;
             if (exact_size_known) {
                 if (group_sources > old_count) {
-                    std::fprintf(stderr,
-                        "[trlmap] FATAL source chunk provenance exceeds population "
-                        "chunk=%llu old=%u sources=%zu\n",
-                        static_cast<unsigned long long>(group_chunk),
-                        old_count, group_sources);
+                    LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                            "[trlmap] FATAL source chunk provenance exceeds population "
+                            "chunk=%llu old=%u sources=%zu\n",
+                            static_cast<unsigned long long>(group_chunk),
+                            old_count, group_sources);
+                    });
                     std::abort();
                 }
                 expected_count = old_count - static_cast<uint32_t>(group_sources);
@@ -14114,11 +14775,13 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 bool run_done = false;
                 while (!run_done) {
                     if (src_entry >= old_count) {
-                        std::fprintf(stderr,
-                                     "[trlmap] FATAL direct route stream underrun "
-                                     "chunk=%llu slot=%u old=%u kept=%u\n",
-                                     static_cast<unsigned long long>(group_chunk),
-                                     slot_bit, old_count, kept_in_run);
+                        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                            axiom::DiagnosticPrintf(log,
+                                         "[trlmap] FATAL direct route stream underrun "
+                                         "chunk=%llu slot=%u old=%u kept=%u\n",
+                                         static_cast<unsigned long long>(group_chunk),
+                                         slot_bit, old_count, kept_in_run);
+                        });
                         std::abort();
                     }
                     const size_t src_bit =
@@ -14287,12 +14950,14 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             copy_old_runs(old_runs_before(kTrlSlotsPerChunk));
             if (src_entry != old_count || dst_entry + drops != old_count ||
                 (exact_size_known && drops != group_sources)) {
-                std::fprintf(stderr,
-                             "[trlmap] FATAL direct route conservation failure "
-                             "chunk=%llu old=%u read=%u kept=%u drops=%llu\n",
-                             static_cast<unsigned long long>(group_chunk),
-                             old_count, src_entry, dst_entry,
-                             static_cast<unsigned long long>(drops));
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log,
+                                 "[trlmap] FATAL direct route conservation failure "
+                                 "chunk=%llu old=%u read=%u kept=%u drops=%llu\n",
+                                 static_cast<unsigned long long>(group_chunk),
+                                 old_count, src_entry, dst_entry,
+                                 static_cast<unsigned long long>(drops));
+                });
                 std::abort();
             }
             if (stream_shrink) {
@@ -14333,7 +14998,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 lock_stats->result_entries_written += written_entries;
             }
             if (!ValidateChunkLocked(chunk, bpe, "published-direct-post",
-                                     group_chunk)) {
+                                     group_chunk, diagnostics_.context())) {
                 std::abort();
             }
             unlock_chunk();
@@ -14343,11 +15008,13 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         }
 
         if (all_sources_in_main && level_drops != level_source_count) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL direct route multiplicity mismatch "
-                         "level=%u expected=%zu dropped=%llu\n",
-                         li, level_source_count,
-                         static_cast<unsigned long long>(level_drops));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL direct route multiplicity mismatch "
+                             "level=%u expected=%zu dropped=%llu\n",
+                             li, level_source_count,
+                             static_cast<unsigned long long>(level_drops));
+            });
             std::abort();
         }
         for (size_t vi : level_inputs) {
@@ -14360,12 +15027,14 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             const uint64_t old = value_entries_[value].fetch_sub(
                 removed, std::memory_order_relaxed);
             if (old < removed) {
-                std::fprintf(stderr,
-                             "[trlmap] FATAL value-entry underflow value=%u "
-                             "old=%llu remove=%llu\n",
-                             static_cast<unsigned>(value),
-                             static_cast<unsigned long long>(old),
-                             static_cast<unsigned long long>(removed));
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log,
+                                 "[trlmap] FATAL value-entry underflow value=%u "
+                                 "old=%llu remove=%llu\n",
+                                 static_cast<unsigned>(value),
+                                 static_cast<unsigned long long>(old),
+                                 static_cast<unsigned long long>(removed));
+                });
                 std::abort();
             }
         }
@@ -14379,12 +15048,14 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 const size_t vi = byte * 8u +
                     static_cast<size_t>(__builtin_ctz(
                         static_cast<unsigned>(remaining)));
-                std::fprintf(stderr,
-                             "[trlmap] FATAL unconsumed direct provenance "
-                             "hash=%llu input=%zu value=%u\n",
-                             static_cast<unsigned long long>(hashes[hi]), vi,
-                             vi < values.size()
-                                 ? static_cast<unsigned>(values[vi]) : 0u);
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log,
+                                 "[trlmap] FATAL unconsumed direct provenance "
+                                 "hash=%llu input=%zu value=%u\n",
+                                 static_cast<unsigned long long>(hashes[hi]), vi,
+                                 vi < values.size()
+                                     ? static_cast<unsigned>(values[vi]) : 0u);
+                });
                 std::abort();
             }
         }
@@ -14392,11 +15063,13 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
     if (refresh_stable) {
         for (size_t hi = 0; hi < n; ++hi) {
             if (retained_actions[hi] == 0 || retained_actions[hi] == 3) continue;
-            std::fprintf(stderr,
-                         "[trlmap] FATAL unconsumed direct refresh hash=%llu "
-                         "state=%u\n",
-                         static_cast<unsigned long long>(hashes[hi]),
-                         static_cast<unsigned>(retained_actions[hi]));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL unconsumed direct refresh hash=%llu "
+                             "state=%u\n",
+                             static_cast<unsigned long long>(hashes[hi]),
+                             static_cast<unsigned>(retained_actions[hi]));
+            });
             std::abort();
         }
     }
@@ -14407,9 +15080,11 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
     std::vector<std::vector<uint64_t>>& hashes_by_value,
     const std::vector<uint16_t>& values) {
     if (hashes_by_value.size() != values.size()) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL provenance removal shape mismatch: hashes=%zu values=%zu\n",
-                     hashes_by_value.size(), values.size());
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL provenance removal shape mismatch: hashes=%zu values=%zu\n",
+                         hashes_by_value.size(), values.size());
+        });
         std::abort();
     }
     if (values.empty()) return;
@@ -14444,9 +15119,11 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
             }
         }
         if (level_values.size() > 64) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL provenance removal has %zu values in level %u\n",
-                         level_values.size(), li);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                             "[trlmap] FATAL provenance removal has %zu values in level %u\n",
+                             level_values.size(), li);
+            });
             std::abort();
         }
 
@@ -14504,7 +15181,7 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
         constexpr size_t kParallelRemoveMinItems = 1u << 15;
         static std::atomic<int> parallel_remove_inflight{0};
         bool take_parallel = false;
-        if (ParallelExactRetirementEnabled() &&
+        if (ParallelExactRetirementEnabled(diagnostics_.context()) &&
             items.size() >= kParallelRemoveMinItems) {
             int expected = 0;
             take_parallel = parallel_remove_inflight.compare_exchange_strong(
@@ -14539,26 +15216,52 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
                 cuts[q] = cut;
             }
             std::vector<std::thread> workers;
-            workers.reserve(3);
-            for (size_t q = 1; q < 4; ++q) {
-                if (cuts[q] == cuts[q + 1]) continue;
-                workers.emplace_back([this, &lay, li, &level_values, &items,
-                                      &cuts, q]() {
+            std::array<std::exception_ptr, 4> failures{};
+            // The immutable map owner wins over an unrelated ambient owner.
+            // Every accepted lane joins before its borrowed layout/items/job
+            // leave this invocation, including a partial thread-start refusal.
+            IoRetryContext* const retry_context = io_retry_owner_
+                ? io_retry_owner_ : current_io_retry_context;
+            IoRetryJob* const retry_job = retry_context == current_io_retry_context
+                ? current_io_retry_job : nullptr;
+            const auto run_lane = [&](size_t q) {
+                IoRetryScope retry_scope(retry_context, retry_job);
+                DiagnosticScope diagnostic_scope(diagnostics_.context());
+                try {
                     RemoveMatchingBatchFromLevel(
                         lay, li, level_values, items,
                         /*exact_shrink=*/true,
                         /*refresh_full_width=*/false,
                         cuts[q], cuts[q + 1], /*presorted=*/true);
-                });
+                } catch (const IoShutdownError& error) {
+                    // Audited scalar fallback releases its exact chunk/pin
+                    // before this boundary. Generic dense mutation failures
+                    // retain their existing fatal contract.
+                    if (retry_context) retry_context->BeginFailure(error.code().value());
+                    failures[q] = std::current_exception();
+                }
+            };
+            int start_error = 0;
+            try {
+                workers.reserve(3);
+                for (size_t q = 1; q < 4; ++q) {
+                    if (cuts[q] == cuts[q + 1]) continue;
+                    workers.emplace_back(run_lane, q);
+                }
+            } catch (const std::system_error& error) {
+                start_error = error.code().value();
+            } catch (const std::bad_alloc&) {
+                start_error = ENOMEM;
             }
-            if (cuts[0] != cuts[1]) {
-                RemoveMatchingBatchFromLevel(
-                    lay, li, level_values, items,
-                    /*exact_shrink=*/true,
-                    /*refresh_full_width=*/false,
-                    cuts[0], cuts[1], /*presorted=*/true);
-            }
+            if (start_error && retry_context) retry_context->BeginFailure(start_error);
+            if (!start_error && cuts[0] != cuts[1]) run_lane(0);
             for (auto& worker : workers) worker.join();
+            if (start_error) {
+                DiagnosticScope diagnostic_scope(diagnostics_.context());
+                FailIoTerminal(start_error, "trl-remove-worker-start", retry_context);
+            }
+            for (const auto& failure : failures)
+                if (failure) std::rethrow_exception(failure);
         }
         // Provenance batches contain exactly one source record per physical
         // route and disallow cross-value consumption above. Keep FC_NOW's
@@ -14573,11 +15276,13 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
             const uint64_t old = value_entries_[value].fetch_sub(
                 removed, std::memory_order_relaxed);
             if (old < removed) {
-                std::fprintf(stderr,
-                             "[trlmap] FATAL value-entry underflow value=%u old=%llu remove=%llu\n",
-                             static_cast<unsigned>(value),
-                             static_cast<unsigned long long>(old),
-                             static_cast<unsigned long long>(removed));
+                LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                    axiom::DiagnosticPrintf(log,
+                                 "[trlmap] FATAL value-entry underflow value=%u old=%llu remove=%llu\n",
+                                 static_cast<unsigned>(value),
+                                 static_cast<unsigned long long>(old),
+                                 static_cast<unsigned long long>(removed));
+                });
                 std::abort();
             }
         }
@@ -14595,9 +15300,11 @@ void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
     // value's bit means the same thing in every level pass.
     std::vector<uint32_t> levels_seen;
     if (values.size() > 64) {
-        std::fprintf(stderr,
-                     "[trlmap] FATAL RemoveRoutesByHashBatch: %zu remove-values "
-                     "exceeds the 64-bit consumed mask\n", values.size());
+        LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trlmap] FATAL RemoveRoutesByHashBatch: %zu remove-values "
+                         "exceeds the 64-bit consumed mask\n", values.size());
+        });
         std::abort();
     }
     for (size_t vi = 0; vi < values.size(); ++vi) {
@@ -14932,11 +15639,13 @@ void TRLMap::CheckSegmentHashWidth(uint32_t stored_bits) const {
     if (stored_bits >= maxK) return;
     const uint64_t seen = trl_narrow_segment_events_.fetch_add(1, std::memory_order_relaxed);
     if (seen < 16 || (seen & 0xFFFULL) == 0) {
-        std::cerr << "[trlmap] WARNING: .trl segment carries " << stored_bits
-                  << " hash bits but K is now " << maxK
-                  << " -- removal matches on a shorter lookahead than the index stores,"
-                     " widening the alias net past what the sweep's insert pass covered"
-                     " (route loss possible). events=" << (seen + 1) << std::endl;
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            log << "[trlmap] WARNING: .trl segment carries " << stored_bits
+                      << " hash bits but K is now " << maxK
+                      << " -- removal matches on a shorter lookahead than the index stores,"
+                         " widening the alias net past what the sweep's insert pass covered"
+                         " (route loss possible). events=" << (seen + 1) << std::endl;
+        });
     }
 }
 
@@ -14973,16 +15682,15 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     bool use_staging_chunk = MigrationTracks(lay, mig, chunkIdxOld) &&
                              MigrationAuthority(lay, mig, chunkIdxOld) == 0;
 
-    bool live_lock_held = false;
+    ChunkReadLock chunk_lock;
     if (acquire_lock && !use_staging_chunk) {
-        LockLayoutChunk(lay, chunkIdxOld);
-        live_lock_held = true;
+        const auto& lock_level = lay.levels[LevelForChunkIdxStatic(lay.levels, chunkIdxOld)];
+        chunk_lock.Lock(lock_level.storage->lock_bitmap, chunkIdxOld - lock_level.baseChunk);
         // The migration loop flips valid 1→0 under this same chunk lock;
         // recheck once now that we hold it. Monotonic, so no loop.
         if (MigrationTracks(lay, mig, chunkIdxOld) &&
             MigrationAuthority(lay, mig, chunkIdxOld) == 0) {
-            UnlockLayoutChunk(lay, chunkIdxOld);
-            live_lock_held = false;
+            chunk_lock.Reset();
             use_staging_chunk = true;
         }
     }
@@ -14998,7 +15706,6 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     const size_t maskVectorSize = st.continuationBitMask.size();
 
     if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
-        if (live_lock_held) UnlockLayoutChunk(lay, chunkIdxOld);
         throw std::invalid_argument("TRLMap: Put value out of routed level range");
     }
     const uint64_t lookahead = ExtractLookahead(hash, bitSpacePower, lookaheadBits, lookaheadConsumed_);
@@ -15009,7 +15716,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     std::atomic<uint8_t>* lock_table = st.storage->lock_bitmap;
     const uint64_t physicalChunkIdx = chunkIdx - st.baseChunk;
     if (acquire_lock && use_staging_chunk) {
-        LockChunkAt(lock_table, physicalChunkIdx);
+        chunk_lock.Lock(lock_table, physicalChunkIdx);
     }
 
     if (appendToLog) {
@@ -15034,9 +15741,11 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         Chunk* attached = use_staging_chunk ? EnsureStagingSegment(*mig, chunkIdx)
                                             : EnsureSegment(lay, chunkIdx);
         if (attached == nullptr) {
-            std::fprintf(stderr, "[trlmap] FATAL: cannot attach %s segment for chunk %llu\n",
-                         use_staging_chunk ? "staging" : "live",
-                         static_cast<unsigned long long>(chunkIdx));
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log, "[trlmap] FATAL: cannot attach %s segment for chunk %llu\n",
+                             use_staging_chunk ? "staging" : "live",
+                             static_cast<unsigned long long>(chunkIdx));
+            });
             std::abort();
         }
         chunk_ptr = &attached[physicalChunkIdx & (kChunksPerSeg - 1)];
@@ -15046,9 +15755,9 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     const size_t bitmapByte = bitOffsetInChunk / 8;
     const size_t bitmapBit = bitOffsetInChunk % 8;
 
-    // Get continuation bit before setting bitmap
+    // Keep the old bitmap authoritative until allocation has succeeded and
+    // the nonthrowing packed-byte commit is ready to begin.
     uint8_t continuationBit = static_cast<uint8_t>((chunk.bitmap[bitmapByte] >> bitmapBit) & 1U);
-    chunk.bitmap[bitmapByte] |= static_cast<uint8_t>(1U << bitmapBit);
     
     // Entry format: [continuation_bit][lookahead_bits][value_bits]
     uint32_t* elementCount = &chunk.elementCount;
@@ -15059,18 +15768,13 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         size_t initialHeap = InitialChunkEntriesHeapSize(bitsPerEntry);
         TrlStoreEntriesHandle(chunk, TrlEntriesAlloc(initialHeap));
         if (chunk.entries_handle == 0) {
-            // The bitmap bit was already set above; returning here strands it
-            // (structure skew) and silently drops the insert. Must be loud.
-            std::fprintf(stderr, "[trlmap] insert DROPPED: initial alloc failed, chunk %llu\n",
-                         static_cast<unsigned long long>(chunkIdx));
-            if (acquire_lock) {
-                UnlockChunkAt(lock_table, physicalChunkIdx);
-            }
-            return; // Allocation failure
+            DiagnosticScope diagnostic_scope(diagnostics_.context());
+            FailIoTerminal(ENOMEM, "trl-insert-initial-allocation", io_retry_owner_);
         }
-        uint8_t* init = PinEntries(chunk.entries_handle);
-        std::memset(init, 0, initialHeap);
-        ReleaseEntries(chunk.entries_handle);
+        {
+            EntriesPin initial(chunk.entries_handle);
+            std::memset(initial.ptr, 0, initialHeap);
+        }
         TrlChunkSetEntriesCapacity(chunk, initialHeap);
         *elementCount = 0;
     }
@@ -15078,7 +15782,8 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // Pin the entries buffer for the scan/shift window below. Released before
     // every exit; dropped and re-taken across the realloc, which changes both
     // the handle value and the backing address.
-    uint8_t* base = PinEntries(chunk.entries_handle);
+    std::optional<EntriesPin> entries_pin(std::in_place, chunk.entries_handle);
+    uint8_t* base = entries_pin->ptr;
 
     // Count bits set to 1 in chunk-local bitmap up to bit offset
     // This tells us how many slots come before this slot
@@ -15086,7 +15791,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     uint64_t endBitPos = bitOffset % 8;
     
     // Count slots BEFORE the current slot
-    // We set the bitmap bit for the current slot on line 750, so we need to exclude it from the count
+    // The current bit is excluded whether this is an existing run or a new slot.
     int slotCount = 0;
     
     // Count full bytes before the byte containing the current slot's bit
@@ -15264,22 +15969,18 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     if (newHeapSize > physicalHeapCap) {
         // Release the pin before realloc: Reallocate mints a new handle and
         // inline-frees the old one, so a pin on the old handle would strand.
-        ReleaseEntries(chunk.entries_handle);
+        entries_pin.reset();
         uint64_t newHandle = TrlEntriesRealloc(chunk.entries_handle, newHeapSize);
         if (newHandle == 0) {
             // Realloc failed: the old handle is untouched and still stored in
             // chunk.entries_handle (freed later by the destructor). No pin held.
-            // The bitmap bit set above may now be stranded (structure skew) and
-            // the insert is silently dropped. Must be loud.
-            std::fprintf(stderr, "[trlmap] insert DROPPED: realloc failed, chunk %llu heap %zu\n",
-                         static_cast<unsigned long long>(chunkIdx), newHeapSize);
-            if (acquire_lock) {
-                UnlockChunkAt(lock_table, physicalChunkIdx);
-            }
-            return; // Allocation failure
+            // No packed bytes, bitmap, capacity or entry count have changed.
+            DiagnosticScope diagnostic_scope(diagnostics_.context());
+            FailIoTerminal(ENOMEM, "trl-insert-growth-allocation", io_retry_owner_);
         }
         TrlStoreEntriesHandle(chunk, newHandle);
-        base = PinEntries(chunk.entries_handle);
+        entries_pin.emplace(chunk.entries_handle);
+        base = entries_pin->ptr;
         TrlChunkSetEntriesCapacity(chunk, newHeapSize);
         std::memset(base + logicalCurrentHeap, 0, newHeapSize - logicalCurrentHeap);
     }
@@ -15291,14 +15992,21 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
             contAfter += static_cast<uint32_t>((base[ebo / 8] >> (ebo % 8)) & 1u);
         }
         if (contAfter != contBefore) {
-            std::fprintf(stderr,
-                "[trlmap] FATAL REALLOC LOST DATA: chunk=%llu elementCount=%u bpe=%u "
-                "oldHeap=%zu newHeap=%zu physCap=%zu contBefore=%u contAfter=%u\n",
-                static_cast<unsigned long long>(chunkIdx), *elementCount, bitsPerEntry,
-                logicalCurrentHeap, newHeapSize, physicalHeapCap, contBefore, contAfter);
+            LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                    "[trlmap] FATAL REALLOC LOST DATA: chunk=%llu elementCount=%u bpe=%u "
+                    "oldHeap=%zu newHeap=%zu physCap=%zu contBefore=%u contAfter=%u\n",
+                    static_cast<unsigned long long>(chunkIdx), *elementCount, bitsPerEntry,
+                    logicalCurrentHeap, newHeapSize, physicalHeapCap, contBefore, contAfter);
+            });
             std::abort();
         }
     }
+
+    // The allocation window is complete. The remaining shift/pack/count
+    // update cannot environmentally fail; publish its bitmap under this same
+    // chunk lock. An earlier log/witness append is deliberately not rolled back.
+    chunk.bitmap[bitmapByte] |= static_cast<uint8_t>(1U << bitmapBit);
 
     // Shift entries after insertion point to the right by one entry
     if (insertPosition < *elementCount) {
@@ -15363,13 +16071,15 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // Update element count
     *elementCount = newElementCount;
 
-    ReleaseEntries(chunk.entries_handle);
-    if (!ValidateChunkLocked(chunk, bitsPerEntry, "insert-post", chunkIdx)) {
-        std::fprintf(stderr,
-                     "[trl-validate] insert forensics: slot %llu insertPosition %u "
-                     "newElementCount %u continuationBit %u value %u\n",
-                     static_cast<unsigned long long>(slot), insertPosition, newElementCount,
-                     static_cast<unsigned>(continuationBit), static_cast<unsigned>(value));
+    entries_pin.reset();
+    if (!ValidateChunkLocked(chunk, bitsPerEntry, "insert-post", chunkIdx, diagnostics_.context())) {
+        LogDiagnostic(axiom::LogLevel::Info, "routing", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                         "[trl-validate] insert forensics: slot %llu insertPosition %u "
+                         "newElementCount %u continuationBit %u value %u\n",
+                         static_cast<unsigned long long>(slot), insertPosition, newElementCount,
+                         static_cast<unsigned>(continuationBit), static_cast<unsigned>(value));
+        });
         std::abort();
     }
 
@@ -15387,9 +16097,6 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // std::cerr << "  - newElementCount=" << newElementCount << std::endl;
     // std::cerr << std::flush;
 
-    if (acquire_lock) {
-        UnlockChunkAt(lock_table, physicalChunkIdx);
-    }
 }
 
 void TRLMap::RemoveOneEntryAt(const Layout& lay, uint64_t chunkIdx, uint32_t entryIndex,

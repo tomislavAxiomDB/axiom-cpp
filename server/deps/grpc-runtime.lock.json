@@ -1,0 +1,64 @@
+{
+  "schema": "axiom-grpc-runtime-source-v1",
+  "source_package": "grpc",
+  "source_version": "1.51.1-8ubuntu1",
+  "grpc_cpp_version": "1.51.1",
+  "grpc_pkg_version": "29.0.0",
+  "soname": "libgrpc.so.29",
+  "capability": "axiom_grpc_subchannel_lifetime_v1",
+  "archives": [
+    {
+      "name": "grpc_1.51.1.orig.tar.gz",
+      "size": 8550112,
+      "sha256": "b55696fb249669744de3e71acc54a9382bea0dce7cd5ba379b356b12b82d4229",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/grpc/grpc_1.51.1.orig.tar.gz"
+    },
+    {
+      "name": "grpc_1.51.1-8ubuntu1.debian.tar.xz",
+      "size": 30256,
+      "sha256": "acb239e1c1572cbff805a7249bafde5dc8625173b3e1ddc26e10e581a1722a2e",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/grpc/grpc_1.51.1-8ubuntu1.debian.tar.xz"
+    },
+    {
+      "name": "grpc_1.51.1-8ubuntu1.dsc",
+      "size": 2881,
+      "sha256": "b16e08f040bfd1b0cda97fda15bf8f1ec783fc8182768defb7840b09035823a8",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/grpc/grpc_1.51.1-8ubuntu1.dsc"
+    }
+  ],
+  "patch": {
+    "name": "grpc-1.51.1-subchannel-lifetime.patch",
+    "sha256": "c1eb8f57a543c7b2da178af9493d22ade58940b16dfa4e87342700d2a09fb1ae"
+  },
+  "system_packages": {
+    "g++-15": "15.2.0-16ubuntu1",
+    "gcc-15": "15.2.0-16ubuntu1",
+    "libabsl-dev": "20260107.0-4",
+    "libc-ares-dev": "1.34.6-1ubuntu0.2",
+    "libgrpc++-dev": "1.51.1-8ubuntu1",
+    "libgrpc-dev": "1.51.1-8ubuntu1",
+    "libprotobuf-dev": "3.21.12-15ubuntu1.1",
+    "libre2-dev": "20250805-1build3",
+    "libssl-dev": "3.5.5-1ubuntu3.7",
+    "protobuf-compiler": "3.21.12-15ubuntu1.1",
+    "protobuf-compiler-grpc": "1.51.1-8ubuntu1",
+    "zlib1g-dev": "1:1.3.dfsg+really1.3.1-1ubuntu3.2"
+  },
+  "target": {
+    "machine": "x86_64",
+    "cpu_profile": "x86-64-v3",
+    "cc": "/usr/bin/x86_64-linux-gnu-gcc-15",
+    "cxx": "/usr/bin/x86_64-linux-gnu-g++-15",
+    "cxx_standard": 17,
+    "abseil_namespace": "debian9",
+    "build_type": "None",
+    "ndebug": false
+  },
+  "archive_authentication": {
+    "method": "Ubuntu signed InRelease -> APT-authenticated Sources -> SHA256 of these source archives, independently checked during acquisition. The committed lock pins those authenticated bytes for offline reproducible use.",
+    "release": "resolute/universe",
+    "inrelease_sha256": "45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c",
+    "signing_key_fingerprint": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+    "source_directory": "pool/universe/g/grpc"
+  }
+}

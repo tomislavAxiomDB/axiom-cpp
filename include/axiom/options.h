@@ -11,11 +11,19 @@
 #include <optional>
 
 namespace axiom {
+class Logger;
 
 // Public engine options. Families share these budgets and compaction policy.
 // Default geometry follows the validated configuration; WAL remains enabled
 // by default. Synchronous writes acknowledge after their complete WAL image is durable.
 struct Options {
+    // Runtime-only diagnostic sink. Null creates a per-database stderr sink
+    // at INFO. Never serialized into OPTIONS or used to change engine geometry.
+    std::shared_ptr<Logger> logger;
+    // Runtime-only policy for internal invariant boundaries with safe unwind.
+    // False reports Corruption and requires reopen; true emits the diagnostic
+    // and aborts. Never changes checked input/I/O errors or persisted options.
+    bool abort_on_invariant_violation = false;
     // Registered by column-family name (including "default"). Reopen requires
     // the same stable operator Name for every family with a persisted binding.
     std::map<std::string, std::shared_ptr<const MergeOperator>> merge_operators;
@@ -48,7 +56,8 @@ struct Options {
 };
 
 // Load the recorded public options, preserving runtime callbacks/Clock already
-// present in *options. Required merge/filter implementations must still be
+// present in *options, including its Logger and invariant-abort policy.
+// Required merge/filter implementations must still be
 // supplied by name. Does not open, repair, or change the database.
 Status LoadOptions(const std::string& directory, Options* options);
 

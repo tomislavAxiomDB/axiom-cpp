@@ -1,4 +1,5 @@
 #include "bucket_metadata.h"
+#include "metadata_sst_fixture.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -42,9 +43,7 @@ int main() {
         std::cerr << "cannot create test directory: " << ec.message() << '\n';
         return 1;
     }
-    // Run-metadata load verifies every named SST exists. Its contents are not
-    // consulted by this metadata-only boundary test.
-    std::ofstream(data_dir / "bucket-7-0000.sst", std::ios::binary).put('\0');
+    WriteMetadataFixtureSst((data_dir / "bucket-7-0000.sst").string(), 2);
 
     axiom::BucketMetadata metadata;
     metadata.bucket_id = "bucket-7";

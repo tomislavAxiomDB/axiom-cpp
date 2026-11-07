@@ -258,12 +258,14 @@ private:
             SnapshotEngine::CheckStorage(settings.resolved, fresh); return;
         }
         axiom::storage::Mount mount(settings.storage_root, settings.storage);
-        Require(mount.stats().capacity_bytes == settings.pool_capacity, "raw pool capacity differs from recorded profile");
-        // Keep the retained root database intact and allocate only a new child
-        // namespace. Never format or demand that the entire shared pool is empty.
-        for (const auto* name : {"layout.meta", "trlmap_layout.log"})
-            Require(axiom::storage::fs::is_regular_file(settings.storage_root + "/" + name), "retained root metadata missing");
-        if (fresh) Require(!axiom::storage::fs::exists(settings.resolved.data_directory), "workload namespace already exists");
+        const auto stats = mount.stats();
+        Require(stats.capacity_bytes == settings.pool_capacity, "raw pool capacity differs from recorded profile");
+        // The runner clears the entire device before a new lifecycle. Reopen
+        // preserves that lifecycle's child namespace; no root database exists.
+        if (fresh) {
+            Require(stats.logical_bytes == 0 && stats.allocated_bytes == 0, "fresh workload requires an empty pool");
+            Require(!axiom::storage::fs::exists(settings.resolved.data_directory), "workload namespace already exists");
+        }
         else Require(axiom::storage::fs::is_regular_file(settings.resolved.data_directory + "/CFREGISTRY"), "workload namespace missing");
     }
     static void RequireExisting(Settings& settings) { settings.options.create_if_missing = false; }

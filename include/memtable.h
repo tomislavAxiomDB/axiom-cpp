@@ -132,7 +132,7 @@ static_assert(sizeof(MemtableRecord) == sizeof(void*),
 // Bump arena: key/value bytes live here, allocated once per Put and freed
 // wholesale with the memtable. No per-entry malloc, no node churn; spans into
 // the arena are stable for the memtable's lifetime (slabs never move).
-// Global slab recycler for memtable arenas. 1MB slabs cross glibc's mmap
+// Owner-scoped slab recycler for memtable arenas. 1MB slabs cross glibc's mmap
 // threshold, so allocating/freeing them per memtable generation costs an
 // mmap/munmap pair each — and every munmap fires TLB-shootdown IPIs on all
 // cores (measured ~18% of process cycles at 8 shards / 500k puts/s) while
@@ -143,6 +143,9 @@ static_assert(sizeof(MemtableRecord) == sizeof(void*),
 // and must stay inside the memory story, not hide from it.
 class SlabPool {
 public:
+    SlabPool() = default;
+    // Standalone memtables retain the historical default recycler. Database
+    // generations always supply their own owner's pool explicitly.
     static SlabPool& Instance() {
         static SlabPool pool;
         return pool;
@@ -183,7 +186,7 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         return held_bytes_;
     }
-    // Retained slabs are owned here: free them when the process-wide pool goes
+    // Retained slabs are owned here: free them when their owner's pool goes
     // away instead of leaving them for exit (LeakSanitizer reported each one).
     ~SlabPool() {
         for (auto& [sz, slabs] : pool_) {
@@ -192,7 +195,6 @@ public:
         }
     }
 private:
-    SlabPool() = default;
     mutable std::mutex m_;
     std::unordered_map<size_t, std::vector<uint8_t*>> pool_;
     size_t held_bytes_ = 0;
@@ -202,9 +204,11 @@ private:
 class MemtableArena {
 public:
     explicit MemtableArena(size_t slab_size = 1u << 20,
-                           size_t extent_size = 0)
-        : slab_size_(slab_size), extent_size_(extent_size) {}
+                           size_t extent_size = 0, SlabPool* recycler = nullptr)
+        : slab_size_(slab_size), extent_size_(extent_size),
+          recycler_(recycler ? recycler : &SlabPool::Instance()) {}
     ~MemtableArena() { ReleaseSlabs(); }
+    SlabPool* Recycler() const { return recycler_; }
 
     // Return all slabs (standard ones recycle via SlabPool) and reset to
     // empty — the arena is reusable afterward. Used by Memtable::Reset for
@@ -218,7 +222,7 @@ public:
         }
         for (auto& [p, sz] : slabs_) {
             // Standard slabs recycle; oversized (and over-cap) slabs free.
-            if (sz != slab_size_ || !SlabPool::Instance().Put(p, sz)) {
+            if (sz != slab_size_ || !recycler_->Put(p, sz)) {
                 delete[] p;
             }
         }
@@ -347,7 +351,7 @@ private:
             return slabs_.back().first;
         }
         if (cur_ == nullptr || cur_used_ + n > slab_size_) {
-            uint8_t* slab = SlabPool::Instance().Get(slab_size_);
+            uint8_t* slab = recycler_->Get(slab_size_);
             if (slab == nullptr) slab = new uint8_t[slab_size_];
             std::unique_ptr<uint8_t[]> owner(slab);
             slabs_.emplace_back(slab, slab_size_);
@@ -366,6 +370,7 @@ private:
     size_t slab_size_;
     size_t used_ = 0;
     size_t extent_size_ = 0;
+    SlabPool* const recycler_; // borrowed; the set/bundle outlives this arena
     uint8_t* extent_base_ = nullptr;
     size_t extent_mapping_size_ = 0;
     size_t extent_committed_ = 0;
@@ -379,6 +384,7 @@ class Memtable;
 // set's count (Database wires it from config).
 class MemtablePool {
 public:
+    explicit MemtablePool(SlabPool& slabs = SlabPool::Instance()) : slabs_(&slabs) {}
     struct MemoryStats {
         size_t objects = 0;
         size_t arena_used = 0;
@@ -405,23 +411,25 @@ public:
         pool_.pop_back();
         return m;
     }
-    bool Put(Memtable* m) {
-        std::lock_guard<std::mutex> lock(m_);
-        if (pool_.size() >= cap_) return false;
-        pool_.push_back(m);
-        return true;
-    }
+    bool Put(Memtable* m);
     MemoryStats GetMemoryStats() const;
 
     // Pooled memtables are owned here and deleted with the pool. Their arenas
     // hand standard slabs back to SlabPool, so that pool must outlive this one.
     ~MemtablePool();
 private:
-    // Constructing SlabPool first orders its destruction after this pool's.
-    MemtablePool() { (void)SlabPool::Instance(); }
+    SlabPool* const slabs_;
     mutable std::mutex m_;
     std::vector<Memtable*> pool_;
     size_t cap_ = 8;
+};
+
+// Sets retain this bundle while readers/writers can still borrow their arenas.
+// Pooled tables borrow only slabs, avoiding a bundle -> table -> bundle cycle.
+// Member order keeps slabs alive while pooled Memtable destructors run.
+struct MemtableRecyclers {
+    SlabPool slabs;
+    MemtablePool tables{slabs};
 };
 
 class Memtable {
@@ -966,10 +974,12 @@ private:
     // the global writer-rotation critical section. Standalone/recycled
     // memtables retain their independent storage.
     friend class MemtableSet;
+    friend class MemtablePool;
     friend struct MemtableSlotStorageTestPeer;
     friend struct DatabaseSnapshotTestPeer;
     Memtable(size_t max_size, size_t expected_entry_bytes,
-             size_t max_resident_bytes, std::atomic<SlotId>* set_slots);
+             size_t max_resident_bytes, std::atomic<SlotId>* set_slots,
+             SlabPool* recycler);
     struct SlotView {
         std::atomic<SlotId>* pointer = nullptr;
         size_t count = 0;
@@ -1427,7 +1437,8 @@ public:
                 size_t expected_entry_bytes = 32,
                 size_t max_resident_bytes = 0,
                 MemtableBudgetController::Reservation reservation = {},
-                size_t flush_workspace_bytes = 0);
+                size_t flush_workspace_bytes = 0,
+                std::shared_ptr<MemtableRecyclers> recyclers = {});
 
     ~MemtableSet();
 
@@ -1640,6 +1651,7 @@ private:
     // remain charged until every shard below has released generation-owned
     // arena, record and lookup memory.
     MemtableBudgetController::Reservation resident_reservation_;
+    std::shared_ptr<MemtableRecyclers> recyclers_;
     // A slice of that SAME reservation, unavailable to shard allocations.
     // The flush borrows it; it cannot outlive source publication/reader drain.
     const size_t flush_workspace_bytes_;

@@ -17,10 +17,12 @@ int main() {
                                          int write_count,
                                          int expected_class) {
         axiom::IoScheduler scheduler(1);
+        axiom::IoScheduler::PressurePipeline pipeline;
+        scheduler.RegisterPressurePipeline(pipeline, nullptr, 0, nullptr);
         const auto held = scheduler.Acquire(axiom::IoAccount::kWalWrite,
                                             kWriteBytes);
         // Opposing telemetry must not override actual queue depth.
-        scheduler.SetPipelinePressure(/*tier_pressure=*/0,
+        pipeline.SetPipelinePressure(/*tier_pressure=*/0,
                                       /*flush_pressure=*/200);
         std::atomic<int> first_class{-1};
         std::vector<std::thread> workers;

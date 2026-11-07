@@ -48,7 +48,10 @@ Status Database::EnqueueWalBatch(const WriteOptions& options, const WriteBatch& 
         cell.seq.store(pos + 1, std::memory_order_release);
     }
     *mark = position + cells;
-    return {};
+    // Every reserved position was published even if the consumer failed while
+    // this frame streamed through the bounded ring. Do not publish memory on
+    // an already-known WAL failure; recovery may still see an uncertain frame.
+    return Status::FromError(std::error_code(wal_error_.load(std::memory_order_acquire), std::system_category()));
 }
 
 Status Database::WaitForWal(uint64_t mark) {
@@ -75,12 +78,18 @@ Status Database::WaitForWal(uint64_t mark) {
 }
 
 void Database::RememberWalError(int error) {
+    bool first = false;
+    const int failure = error ? error : EIO;
     {
         std::lock_guard<std::mutex> lock(wal_sync_mutex_);
         int expected = 0;
-        wal_error_.compare_exchange_strong(expected, error ? error : EIO, std::memory_order_release);
+        first = wal_error_.compare_exchange_strong(expected, failure, std::memory_order_release);
     }
     wal_durable_cv_.notify_all();
+    shutdown_io_.NotifyAdmissionWaiters();
+    if (first) LogDiagnostic(LogLevel::Error, "wal", [&](std::ostream& log) {
+        log << "[wal] sticky error errno=" << failure << "; reopen required\n";
+    });
 }
 
 size_t Database::MaximumWalPayload() const {
@@ -99,6 +108,7 @@ size_t Database::MaximumWalPayload() const {
 
 void Database::AdvanceWalCoverage() {
     if (config_.disable_wal || wal_replaying_.load(std::memory_order_acquire)) return;
+    if (wal_error_.load(std::memory_order_acquire)) return;
     std::lock_guard<std::mutex> serial(wal_coverage_mutex_);
     uint64_t before = write_sequences_.CompletedBefore(next_sequence_number_);
     {
@@ -184,7 +194,7 @@ void Database::ReplayWal(const std::vector<std::string>& paths) {
                 const auto status = WriteBatchImpl({}, *image);
                 next_sequence_number_.store(next, std::memory_order_relaxed);
                 if (!status.ok()) throw std::runtime_error("WAL replay: " + status.ToString());
-            });
+            }, false, config_.wal_max_bytes_threshold);
         }
         next_sequence_number_.store(next, std::memory_order_relaxed);
         ForceFlush();
@@ -193,11 +203,11 @@ void Database::ReplayWal(const std::vector<std::string>& paths) {
         wal_flush_coverage_->RetireCoveredLogs(paths);
         wal_replaying_.store(false, std::memory_order_release);
     } catch (...) {
-        // Constructor failure must join started workers. Keep the old durable
-        // replay boundary: partial replay outputs are exact-sequence copies,
-        // and all original logs remain authoritative for the next open.
+        // The constructor owns terminal drain of every actually started
+        // worker. Normal Shutdown would flush partial replay and could replace
+        // the original exception. Keep the old boundary; already committed
+        // outputs are exact-sequence copies and uncovered logs stay authority.
         next_sequence_number_.store(covered, std::memory_order_relaxed);
-        Shutdown();
         throw;
     }
 }

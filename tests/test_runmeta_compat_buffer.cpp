@@ -1,6 +1,7 @@
 #include "run_metadata_io.h"
 #include "fence_restart.h"
 #include "storage_io.h"
+#include "metadata_sst_fixture.h"
 
 #include <array>
 #include <cerrno>
@@ -184,7 +185,7 @@ bool Publish(const std::string& root, const axiom::BucketMetadata& metadata,
 }
 void Exercise(const std::string& root, bool watch) {
     CHECK(io::fs::create_directories(root));
-    { io::ofstream sst(root + "/bucket-23-0000.sst", std::ios::binary); sst.put('\0'); CHECK(sst.good()); }
+    WriteMetadataFixtureSst(root + "/bucket-23-0000.sst", 8193);
     auto metadata = Metadata();
     const auto expected = Reference(metadata);
     for (size_t i = 0; i < expected.size(); ++i) expected_sizes[i] = expected[i].size();

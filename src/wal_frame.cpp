@@ -33,11 +33,21 @@ namespace {
 }
 struct File {
     int fd;
+    std::vector<uint8_t> buffer;
+    uint64_t file_bytes = 0, begin = 0;
+    size_t buffered = 0;
     explicit File(const std::string& path) : fd(storage::open(path.c_str(), O_RDONLY)) {
         if (fd < 0) throw std::system_error(errno, std::system_category(), path);
     }
     ~File() { storage::close(fd); }
-    void ReadAt(uint8_t* out, size_t bytes, uint64_t offset) const {
+    void Buffer(uint64_t size, size_t allowance) {
+        file_bytes = size;
+        // Page-aligned windows avoid rereading physical pages for every tiny
+        // frame header/payload on the raw backend. Round down, never increase
+        // the caller's existing workspace budget.
+        buffer.resize((std::min<uint64_t>(size, allowance) / kPage) * kPage);
+    }
+    void Exact(uint8_t* out, size_t bytes, uint64_t offset) const {
         while (bytes) {
             const auto got = storage::pread(fd, out, bytes, offset);
             if (got < 0 && errno == EINTR) continue;
@@ -46,12 +56,28 @@ struct File {
             out += got; bytes -= got; offset += got;
         }
     }
+    void ReadAt(uint8_t* out, size_t bytes, uint64_t offset) {
+        if (buffer.empty()) { Exact(out, bytes, offset); return; }
+        while (bytes) {
+            if (offset < begin || offset - begin >= buffered) {
+                if (offset >= file_bytes)
+                    throw std::system_error(EIO, std::system_category(), "read WAL");
+                begin = offset - offset % kPage;
+                buffered = std::min<uint64_t>(buffer.size(), file_bytes - begin);
+                Exact(buffer.data(), buffered, begin);
+            }
+            const size_t at = offset - begin;
+            const size_t count = std::min(bytes, buffered - at);
+            std::memcpy(out, buffer.data() + at, count);
+            out += count; offset += count; bytes -= count;
+        }
+    }
 };
 // A damaged length cannot be trusted to locate the next frame. On the error
 // path only, scan the suffix with a fixed workspace and overlapping reads.
 // Even a header embedded in a value causes conservative refusal: never discard
 // a later recognizable frame in order to make Open succeed.
-bool HasLaterFrame(const File& file, uint64_t offset, uint64_t size) {
+bool HasLaterFrame(File& file, uint64_t offset, uint64_t size) {
     std::array<uint8_t, kPage + kHeader - 1> bytes{};
     while (size - offset >= kHeader) {
         const size_t count = std::min<uint64_t>(bytes.size(), size - offset);
@@ -89,12 +115,18 @@ bool IsFramed(const std::string& path) {
 Result Read(const std::string& path, size_t maximum_payload,
             const std::function<void(uint64_t, const WriteBatch&)>& apply,
             bool tolerate_corrupted_tail) {
+    return Read(path, maximum_payload, apply, tolerate_corrupted_tail, 0);
+}
+Result Read(const std::string& path, size_t maximum_payload,
+            const std::function<void(uint64_t, const WriteBatch&)>& apply,
+            bool tolerate_corrupted_tail, size_t read_buffer_bytes) {
     File file(path);
     struct stat info{};
     if (storage::fstat(file.fd, &info) != 0)
         throw std::system_error(errno, std::system_category(), path);
     if (info.st_size < 0) Corrupt(path, "negative WAL file length");
     const uint64_t size = info.st_size;
+    file.Buffer(size, read_buffer_bytes);
     Result result;
     result.file_bytes = size;
     if (size < kPage) {

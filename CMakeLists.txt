@@ -130,6 +130,8 @@ add_library(axiom_core STATIC
     src/file_number_allocator.cpp
     src/physical_run_lifetime.cpp
     src/process_memory.cpp
+    src/statistics.cpp
+    src/logger.cpp
 )
 
 # Add source files
@@ -197,6 +199,16 @@ target_link_libraries(axiom-tool PRIVATE axiom_core)
 add_library(axiom_relational STATIC src/relational.cpp src/relational_codec.cpp)
 target_link_libraries(axiom_relational PUBLIC axiom_core)
 
+add_executable(test_semantic_storage EXCLUDE_FROM_ALL bench/tests/test_semantic_storage.cpp)
+target_link_libraries(test_semantic_storage PRIVATE axiom_core)
+
+# Embedded C ABI; the engine's established compilation/configuration is shared.
+add_library(axiom_c STATIC src/c_api.cpp)
+target_link_libraries(axiom_c PUBLIC axiom_core)
+add_library(axiom_rocksdb_c STATIC src/rocksdb_c.cpp)
+target_include_directories(axiom_rocksdb_c PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include/compat)
+target_link_libraries(axiom_rocksdb_c PUBLIC axiom_core)
+
 option(AXIOM_BUILD_RELATIONAL_COMPARISON "Build native relational comparison driver (requires libpq)" OFF)
 if(AXIOM_BUILD_RELATIONAL_COMPARISON)
     find_path(AXIOM_RELATIONAL_POSTGRES_INCLUDE_DIR libpq-fe.h PATH_SUFFIXES postgresql)
@@ -233,7 +245,313 @@ add_executable(audit_fence_formats EXCLUDE_FROM_ALL
 target_link_libraries(audit_fence_formats PRIVATE axiom_core)
 
 include(CTest)
+option(AXIOM_BUILD_FUZZERS "Build focused Clang/libFuzzer parser tests" OFF)
+if(AXIOM_BUILD_FUZZERS)
+    add_subdirectory(tests/fuzz)
+endif()
+option(AXIOM_BUILD_SERVER "Build the authenticated single-node gRPC daemon" OFF)
+if(AXIOM_BUILD_SERVER)
+    add_subdirectory(server)
+endif()
 if(BUILD_TESTING)
+    add_executable(test_wal_read_buffer tests/test_wal_read_buffer.cpp)
+    target_link_libraries(test_wal_read_buffer PRIVATE axiom_core)
+    add_test(NAME wal_read_buffer COMMAND test_wal_read_buffer)
+    set_tests_properties(wal_read_buffer PROPERTIES TIMEOUT 30)
+    add_executable(test_varint_bounds tests/test_varint_bounds.cpp)
+    target_link_libraries(test_varint_bounds PRIVATE axiom_core)
+    add_test(NAME varint_bounds COMMAND test_varint_bounds)
+    set_tests_properties(varint_bounds PROPERTIES TIMEOUT 30)
+    add_executable(test_logger tests/test_logger.cpp)
+    target_link_libraries(test_logger PRIVATE axiom_core)
+    target_link_options(test_logger PRIVATE "-Wl,--wrap=write" "-Wl,--wrap=writev" "-Wl,--wrap=fdatasync")
+    add_test(NAME logger COMMAND test_logger)
+    set_tests_properties(logger PROPERTIES TIMEOUT 120)
+    add_executable(test_ingest_concurrency tests/test_ingest_concurrency.cpp)
+    target_link_libraries(test_ingest_concurrency PRIVATE axiom_core)
+    add_test(NAME ingest_concurrency COMMAND test_ingest_concurrency)
+    set_tests_properties(ingest_concurrency PROPERTIES TIMEOUT 180)
+    add_executable(test_ingest_copy tests/test_ingest_copy.cpp)
+    target_link_libraries(test_ingest_copy PRIVATE axiom_core)
+    target_link_options(test_ingest_copy PRIVATE "-Wl,--wrap=read")
+    add_test(NAME ingest_copy COMMAND test_ingest_copy)
+    set_tests_properties(ingest_copy PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    add_executable(test_ingest_empty_compaction tests/test_ingest_empty_compaction.cpp)
+    target_link_libraries(test_ingest_empty_compaction PRIVATE axiom_core)
+    add_test(NAME ingest_empty_compaction COMMAND test_ingest_empty_compaction)
+    set_tests_properties(ingest_empty_compaction PROPERTIES TIMEOUT 180)
+    add_executable(test_ingest_flush_barrier tests/test_ingest_flush_barrier.cpp)
+    target_link_libraries(test_ingest_flush_barrier PRIVATE axiom_core)
+    target_link_options(test_ingest_flush_barrier PRIVATE "-Wl,--wrap=fsync")
+    add_test(NAME ingest_flush_barrier COMMAND test_ingest_flush_barrier)
+    set_tests_properties(ingest_flush_barrier PROPERTIES TIMEOUT 180)
+    add_executable(test_ingest_cohort_closure tests/test_ingest_cohort_closure.cpp)
+    target_link_libraries(test_ingest_cohort_closure PRIVATE axiom_core)
+    add_test(NAME ingest_cohort_closure COMMAND test_ingest_cohort_closure)
+    set_tests_properties(ingest_cohort_closure PROPERTIES TIMEOUT 180)
+    add_executable(test_uring_unavailable tests/test_uring_unavailable.cpp)
+    target_link_libraries(test_uring_unavailable PRIVATE axiom_core)
+    add_test(NAME uring_unavailable COMMAND test_uring_unavailable)
+    set_tests_properties(uring_unavailable PROPERTIES TIMEOUT 300)
+    add_executable(test_uring_partial_submit tests/test_uring_partial_submit.cpp)
+    target_link_libraries(test_uring_partial_submit PRIVATE axiom_core)
+    target_link_options(test_uring_partial_submit PRIVATE "-Wl,--wrap=io_uring_submit"
+        "-Wl,--wrap=io_uring_submit_and_wait" "-Wl,--wrap=io_uring_queue_init" "-Wl,--wrap=io_uring_queue_exit")
+    add_test(NAME uring_partial_submit COMMAND test_uring_partial_submit)
+    add_test(NAME uring_partial_submit_sqpoll COMMAND test_uring_partial_submit --sqpoll)
+    set_tests_properties(uring_partial_submit uring_partial_submit_sqpoll PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    add_executable(test_uring_completion_identity tests/test_uring_completion_identity.cpp)
+    target_link_libraries(test_uring_completion_identity PRIVATE axiom_core)
+    target_link_options(test_uring_completion_identity PRIVATE "-Wl,--wrap=io_uring_submit"
+        "-Wl,--wrap=io_uring_submit_and_wait" "-Wl,--wrap=io_uring_queue_exit"
+        "-Wl,--wrap=_ZN5axiom7storage8IsPoolFdEi"
+        "-Wl,--wrap=_ZN5axiom7storage7MapReadEilmRNS0_10ReadExtentE")
+    add_test(NAME uring_completion_identity COMMAND test_uring_completion_identity)
+    set_tests_properties(uring_completion_identity PROPERTIES TIMEOUT 120)
+    add_executable(test_uring_completion_retry tests/test_uring_completion_retry.cpp)
+    target_link_libraries(test_uring_completion_retry PRIVATE axiom_core)
+    target_link_options(test_uring_completion_retry PRIVATE "-Wl,--wrap=io_uring_submit"
+        "-Wl,--wrap=io_uring_submit_and_wait" "-Wl,--wrap=__io_uring_get_cqe" "-Wl,--wrap=io_uring_queue_exit")
+    add_test(NAME uring_completion_retry COMMAND test_uring_completion_retry)
+    add_test(NAME uring_completion_retry_sqpoll COMMAND test_uring_completion_retry --sqpoll)
+    set_tests_properties(uring_completion_retry uring_completion_retry_sqpoll PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    add_executable(test_compaction_read_failure tests/test_compaction_read_failure.cpp)
+    target_link_libraries(test_compaction_read_failure PRIVATE axiom_core)
+    target_link_options(test_compaction_read_failure PRIVATE "-Wl,--wrap=io_uring_submit"
+        "-Wl,--wrap=__io_uring_get_cqe" "-Wl,--wrap=poll" "-Wl,--wrap=io_uring_queue_exit")
+    add_test(NAME compaction_read_failure COMMAND test_compaction_read_failure)
+    set_tests_properties(compaction_read_failure PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77)
+    add_executable(test_compaction_error_boundary tests/test_compaction_error_boundary.cpp)
+    target_link_libraries(test_compaction_error_boundary PRIVATE axiom_core)
+    target_link_options(test_compaction_error_boundary PRIVATE "-Wl,--wrap=read" "-Wl,--wrap=write")
+    add_test(NAME compaction_error_boundary COMMAND test_compaction_error_boundary)
+    set_tests_properties(compaction_error_boundary PROPERTIES TIMEOUT 180)
+    add_executable(test_layout_publication_failure tests/test_layout_publication_failure.cpp)
+    target_link_libraries(test_layout_publication_failure PRIVATE axiom_core)
+    target_link_options(test_layout_publication_failure PRIVATE
+        "-Wl,--wrap=open"
+        "-Wl,--wrap=write"
+        "-Wl,--wrap=read"
+        "-Wl,--wrap=fsync"
+        "-Wl,--wrap=close"
+        "-Wl,--wrap=ftruncate"
+        "-Wl,--wrap=rename"
+        "-Wl,--wrap=_Znwm"
+        "-Wl,--wrap=_ZN5axiom6TRLMap8AddLevelERKNS0_11LevelConfigE")
+    add_test(NAME layout_publication_failure COMMAND test_layout_publication_failure)
+    set_tests_properties(layout_publication_failure PROPERTIES TIMEOUT 180)
+    add_executable(test_layout_corruption tests/test_layout_corruption.cpp)
+    target_link_libraries(test_layout_corruption PRIVATE axiom_core)
+    add_test(NAME layout_corruption COMMAND test_layout_corruption)
+    set_tests_properties(layout_corruption PROPERTIES TIMEOUT 45)
+    add_executable(test_get_record_corruption tests/test_get_record_corruption.cpp)
+    target_link_libraries(test_get_record_corruption PRIVATE axiom_core)
+    target_link_options(test_get_record_corruption PRIVATE "-Wl,--wrap=pread")
+    add_test(NAME get_record_corruption COMMAND test_get_record_corruption)
+    set_tests_properties(get_record_corruption PROPERTIES TIMEOUT 60)
+    add_executable(test_io_pressure_lifetime tests/test_io_pressure_lifetime.cpp)
+    target_link_libraries(test_io_pressure_lifetime PRIVATE axiom_core)
+    add_test(NAME io_pressure_lifetime COMMAND test_io_pressure_lifetime)
+    set_tests_properties(io_pressure_lifetime PROPERTIES TIMEOUT 45)
+    add_executable(test_pressure_io_gate_handoff tests/test_pressure_io_gate_handoff.cpp)
+    target_link_libraries(test_pressure_io_gate_handoff PRIVATE axiom_core)
+    add_test(NAME pressure_io_gate_handoff COMMAND test_pressure_io_gate_handoff)
+    set_tests_properties(pressure_io_gate_handoff PROPERTIES TIMEOUT 30)
+    add_executable(test_background_error tests/test_background_error.cpp)
+    target_link_libraries(test_background_error PRIVATE axiom_c)
+    target_link_options(test_background_error PRIVATE "-Wl,--wrap=pwrite" "-Wl,--wrap=write")
+    add_test(NAME background_error COMMAND test_background_error)
+    set_tests_properties(background_error PROPERTIES TIMEOUT 90)
+    add_executable(test_background_admission tests/test_background_admission.cpp)
+    target_link_libraries(test_background_admission PRIVATE axiom_core)
+    add_test(NAME background_admission COMMAND test_background_admission)
+    set_tests_properties(background_admission PROPERTIES TIMEOUT 60)
+    add_executable(test_background_family_admission tests/test_background_family_admission.cpp)
+    target_link_libraries(test_background_family_admission PRIVATE axiom_core)
+    target_link_options(test_background_family_admission PRIVATE "-Wl,--wrap=write" "-Wl,--wrap=pwrite")
+    add_test(NAME background_family_admission COMMAND test_background_family_admission)
+    set_tests_properties(background_family_admission PROPERTIES TIMEOUT 120)
+    add_executable(test_first_transaction_barrier tests/test_first_transaction_barrier.cpp)
+    target_link_libraries(test_first_transaction_barrier PRIVATE axiom_core)
+    target_link_options(test_first_transaction_barrier PRIVATE "-Wl,--wrap=write" "-Wl,--wrap=pwrite")
+    add_test(NAME first_transaction_barrier COMMAND test_first_transaction_barrier)
+    set_tests_properties(first_transaction_barrier PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_segment_failure tests/test_trl_segment_failure.cpp)
+    target_link_libraries(test_trl_segment_failure PRIVATE axiom_core)
+    target_link_options(test_trl_segment_failure PRIVATE "-Wl,--wrap=ZSTD_compressBound"
+        "-Wl,--wrap=ZSTD_compress" "-Wl,--wrap=write" "-Wl,--wrap=pwrite"
+        "-Wl,--wrap=fsync" "-Wl,--wrap=close")
+    add_test(NAME trl_segment_failure COMMAND test_trl_segment_failure)
+    set_tests_properties(trl_segment_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_remove_failure tests/test_trl_remove_failure.cpp)
+    target_link_libraries(test_trl_remove_failure PRIVATE axiom_core ${CMAKE_DL_LIBS})
+    target_link_options(test_trl_remove_failure PRIVATE "-Wl,--wrap=_Znwm"
+        "-Wl,--wrap=rinne_pin_and_translate_v14" "-Wl,--wrap=rinne_release_v14")
+    add_test(NAME trl_remove_failure COMMAND test_trl_remove_failure)
+    set_tests_properties(trl_remove_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_dense_remove_failure tests/test_trl_dense_remove_failure.cpp)
+    target_link_libraries(test_trl_dense_remove_failure PRIVATE axiom_core)
+    target_link_options(test_trl_dense_remove_failure PRIVATE "-Wl,--wrap=_Znwm"
+        "-Wl,--wrap=rinne_pin_and_translate_v14" "-Wl,--wrap=rinne_release_v14"
+        "-Wl,--wrap=rinne_hrealloc")
+    add_test(NAME trl_dense_remove_failure COMMAND test_trl_dense_remove_failure)
+    set_tests_properties(trl_dense_remove_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_source_retirement_failure tests/test_trl_source_retirement_failure.cpp)
+    target_link_libraries(test_trl_source_retirement_failure PRIVATE axiom_core)
+    target_link_options(test_trl_source_retirement_failure PRIVATE
+        "-Wl,--wrap=_ZN5axiom6TRLMap32RetirePublishedRouteSourceDomainERNS0_30PublishedSourceRetirementEpochEjmmm")
+    add_test(NAME trl_source_retirement_failure COMMAND test_trl_source_retirement_failure)
+    set_tests_properties(trl_source_retirement_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_fused_allocation_failure tests/test_trl_fused_allocation_failure.cpp)
+    target_link_libraries(test_trl_fused_allocation_failure PRIVATE axiom_core)
+    target_link_options(test_trl_fused_allocation_failure PRIVATE
+        "-Wl,--wrap=pthread_rwlock_rdlock" "-Wl,--wrap=pthread_rwlock_unlock"
+        "-Wl,--wrap=rinne_halloc" "-Wl,--wrap=rinne_pin_and_translate_v14"
+        "-Wl,--wrap=rinne_release_v14"
+        "-Wl,--wrap=_ZN5axiom6TRLMap37RelocatePublishedHashBatchWidthFrozenEPmPhmmtRKSt6vectorItSaItEEibjb")
+    add_test(NAME trl_fused_allocation_failure COMMAND test_trl_fused_allocation_failure)
+    set_tests_properties(trl_fused_allocation_failure PROPERTIES TIMEOUT 180)
+    add_executable(test_compaction_read_tokens tests/test_compaction_read_tokens.cpp)
+    target_link_libraries(test_compaction_read_tokens PRIVATE axiom_core)
+    target_link_options(test_compaction_read_tokens PRIVATE "-Wl,--wrap=_Znwm")
+    add_test(NAME compaction_read_tokens COMMAND test_compaction_read_tokens)
+    set_tests_properties(compaction_read_tokens PROPERTIES TIMEOUT 90)
+    add_executable(test_compaction_read_completions tests/test_compaction_read_completions.cpp)
+    target_link_libraries(test_compaction_read_completions PRIVATE axiom_core ${CMAKE_DL_LIBS})
+    target_link_options(test_compaction_read_completions PRIVATE "-Wl,--wrap=io_uring_submit"
+        "-Wl,--wrap=_ZN5axiom7storage7MapReadEilmRNS0_10ReadExtentE"
+        "-Wl,--export-dynamic-symbol=pthread_join")
+    add_test(NAME compaction_read_completions COMMAND test_compaction_read_completions)
+    set_tests_properties(compaction_read_completions PROPERTIES TIMEOUT 90)
+    add_executable(test_trl_rela_failure tests/test_trl_rela_failure.cpp)
+    target_link_libraries(test_trl_rela_failure PRIVATE axiom_core)
+    target_link_options(test_trl_rela_failure PRIVATE "-Wl,--wrap=rinne_halloc"
+        "-Wl,--wrap=rinne_pin_and_translate_v14" "-Wl,--wrap=rinne_release_v14"
+        "-Wl,--wrap=_Znwm" "-Wl,--wrap=munmap")
+    add_test(NAME trl_rela_failure COMMAND test_trl_rela_failure)
+    set_tests_properties(trl_rela_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_eager_widen_failure tests/test_trl_eager_widen_failure.cpp)
+    target_link_libraries(test_trl_eager_widen_failure PRIVATE axiom_core)
+    target_link_options(test_trl_eager_widen_failure PRIVATE
+        "-Wl,--wrap=rinne_halloc" "-Wl,--wrap=rinne_hfree"
+        "-Wl,--wrap=rinne_pin_and_translate_v14" "-Wl,--wrap=rinne_release_v14")
+    add_test(NAME trl_eager_widen_failure COMMAND test_trl_eager_widen_failure)
+    set_tests_properties(trl_eager_widen_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_retirement_allocation_failure tests/test_trl_retirement_allocation_failure.cpp)
+    target_link_libraries(test_trl_retirement_allocation_failure PRIVATE axiom_core)
+    target_link_options(test_trl_retirement_allocation_failure PRIVATE "-Wl,--wrap=_Znwm"
+        "-Wl,--wrap=munmap" "-Wl,--wrap=urcu_memb_synchronize_rcu"
+        "-Wl,--wrap=rinne_pin_and_translate_v14" "-Wl,--wrap=rinne_release_v14")
+    add_test(NAME trl_retirement_allocation_failure COMMAND test_trl_retirement_allocation_failure)
+    set_tests_properties(trl_retirement_allocation_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_trl_staging_mmap_failure tests/test_trl_staging_mmap_failure.cpp)
+    target_link_libraries(test_trl_staging_mmap_failure PRIVATE axiom_core)
+    target_link_options(test_trl_staging_mmap_failure PRIVATE "-Wl,--wrap=mmap"
+        "-Wl,--wrap=munmap" "-Wl,--wrap=rinne_pin_and_translate_v14"
+        "-Wl,--wrap=rinne_release_v14")
+    add_test(NAME trl_staging_mmap_failure COMMAND test_trl_staging_mmap_failure)
+    set_tests_properties(trl_staging_mmap_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_metadata_incarnation_failure tests/test_metadata_incarnation_failure.cpp)
+    target_link_libraries(test_metadata_incarnation_failure PRIVATE axiom_core)
+    add_test(NAME metadata_incarnation_failure COMMAND test_metadata_incarnation_failure)
+    set_tests_properties(metadata_incarnation_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_invariant_policy tests/test_invariant_policy.cpp)
+    target_link_libraries(test_invariant_policy PRIVATE axiom_core)
+    target_link_options(test_invariant_policy PRIVATE "-Wl,--wrap=pread")
+    add_test(NAME invariant_policy COMMAND test_invariant_policy)
+    set_tests_properties(invariant_policy PROPERTIES TIMEOUT 90)
+    add_executable(test_trl_read_failure tests/test_trl_read_failure.cpp)
+    target_link_libraries(test_trl_read_failure PRIVATE axiom_core)
+    target_link_options(test_trl_read_failure PRIVATE "-Wl,--wrap=rinne_pin_and_translate_v14"
+        "-Wl,--wrap=rinne_release_v14")
+    add_test(NAME trl_read_failure COMMAND test_trl_read_failure)
+    set_tests_properties(trl_read_failure PROPERTIES TIMEOUT 60)
+    add_executable(test_trl_insert_failure tests/test_trl_insert_failure.cpp)
+    target_link_libraries(test_trl_insert_failure PRIVATE axiom_core ${CMAKE_DL_LIBS})
+    target_link_options(test_trl_insert_failure PRIVATE "-Wl,--wrap=rinne_halloc"
+        "-Wl,--wrap=rinne_hrealloc" "-Wl,--wrap=rinne_pin_and_translate_v14"
+        "-Wl,--wrap=rinne_release_v14" "-Wl,--export-dynamic-symbol=pthread_create")
+    add_test(NAME trl_insert_failure COMMAND test_trl_insert_failure)
+    set_tests_properties(trl_insert_failure PROPERTIES TIMEOUT 120)
+    add_executable(test_database_start_failure tests/test_database_start_failure.cpp)
+    target_link_libraries(test_database_start_failure PRIVATE axiom_core ${CMAKE_DL_LIBS})
+    target_link_options(test_database_start_failure PRIVATE "-Wl,--wrap=pread"
+        "-Wl,--wrap=mmap" "-Wl,--wrap=munmap" "-Wl,--wrap=_Znwm"
+        "-Wl,--export-dynamic-symbol=pthread_create" "-Wl,--export-dynamic-symbol=pthread_join")
+    add_test(NAME database_start_failure COMMAND test_database_start_failure)
+    set_tests_properties(database_start_failure PROPERTIES TIMEOUT 180)
+    add_executable(test_database_result_error tests/test_database_result_error.cpp)
+    target_link_libraries(test_database_result_error PRIVATE axiom_core)
+    target_link_options(test_database_result_error PRIVATE "-Wl,--wrap=malloc")
+    add_test(NAME database_result_error COMMAND test_database_result_error)
+    set_tests_properties(database_result_error PROPERTIES TIMEOUT 90)
+    add_executable(test_wal_failure_drain tests/test_wal_failure_drain.cpp)
+    target_link_libraries(test_wal_failure_drain PRIVATE axiom_core)
+    target_link_options(test_wal_failure_drain PRIVATE "-Wl,--wrap=write"
+        "-Wl,--wrap=pwrite" "-Wl,--wrap=close")
+    add_test(NAME wal_failure_drain COMMAND test_wal_failure_drain)
+    set_tests_properties(wal_failure_drain PROPERTIES TIMEOUT 120)
+    add_executable(test_wal_rotation_path_failure tests/test_wal_rotation_path_failure.cpp)
+    target_link_libraries(test_wal_rotation_path_failure PRIVATE axiom_core)
+    add_test(NAME wal_rotation_path_failure COMMAND test_wal_rotation_path_failure)
+    set_tests_properties(wal_rotation_path_failure PROPERTIES TIMEOUT 90)
+    add_executable(test_rocksdb_c tests/test_rocksdb_c.c)
+    set_target_properties(test_rocksdb_c PROPERTIES LINKER_LANGUAGE CXX C_STANDARD 11 C_STANDARD_REQUIRED YES)
+    target_link_libraries(test_rocksdb_c PRIVATE axiom_rocksdb_c axiom_c)
+    add_test(NAME rocksdb_c COMMAND test_rocksdb_c)
+    set_tests_properties(rocksdb_c PROPERTIES TIMEOUT 120)
+    find_program(AXIOM_GO go)
+    if(AXIOM_GO)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/.cmake/api/v1/query/codemodel-v2 "")
+        add_test(NAME rocksdb_c_go COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/compat/run_grocksdb.py
+            --go ${AXIOM_GO} --source ${CMAKE_CURRENT_SOURCE_DIR} --build ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(rocksdb_c_go PROPERTIES TIMEOUT 300)
+    endif()
+    find_program(AXIOM_RUSTC rustc)
+    if(AXIOM_RUSTC)
+        set(_rust_fixture ${CMAKE_CURRENT_BINARY_DIR}/libaxiom_rust_compat_fixture.a)
+        add_custom_command(OUTPUT ${_rust_fixture}
+            COMMAND ${AXIOM_RUSTC} --edition=2021 --crate-type=staticlib
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/compat/rust/lib.rs -o ${_rust_fixture}
+            DEPENDS tests/compat/rust/lib.rs tests/compat/rust/upstream_internal.rs VERBATIM)
+        add_custom_target(axiom_rust_compat_fixture_build DEPENDS ${_rust_fixture})
+        add_library(axiom_rust_compat_fixture STATIC IMPORTED)
+        set_target_properties(axiom_rust_compat_fixture PROPERTIES IMPORTED_LOCATION ${_rust_fixture})
+        add_dependencies(axiom_rust_compat_fixture axiom_rust_compat_fixture_build)
+        add_executable(test_rocksdb_c_rust tests/test_rocksdb_c_rust.c)
+        set_target_properties(test_rocksdb_c_rust PROPERTIES LINKER_LANGUAGE CXX C_STANDARD 11 C_STANDARD_REQUIRED YES)
+        target_link_libraries(test_rocksdb_c_rust PRIVATE axiom_rust_compat_fixture axiom_rocksdb_c axiom_c ${CMAKE_DL_LIBS})
+        add_test(NAME rocksdb_c_rust COMMAND test_rocksdb_c_rust)
+        set_tests_properties(rocksdb_c_rust PROPERTIES TIMEOUT 120)
+    endif()
+    add_executable(test_sync_wal tests/test_sync_wal.cpp)
+    target_link_libraries(test_sync_wal PRIVATE axiom_core)
+    target_link_options(test_sync_wal PRIVATE "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
+    add_test(NAME sync_wal COMMAND test_sync_wal)
+    set_tests_properties(sync_wal PROPERTIES TIMEOUT 90)
+    add_executable(test_server_metadata_checkpoint tests/test_server_metadata_checkpoint.cpp)
+    target_link_libraries(test_server_metadata_checkpoint PRIVATE axiom_core)
+    add_test(NAME server_metadata_checkpoint COMMAND test_server_metadata_checkpoint)
+    set_tests_properties(server_metadata_checkpoint PROPERTIES TIMEOUT 90)
+    add_executable(test_c_api tests/test_c_api.c)
+    set_target_properties(test_c_api PROPERTIES LINKER_LANGUAGE CXX C_STANDARD 11 C_STANDARD_REQUIRED YES)
+    target_link_libraries(test_c_api PRIVATE axiom_c)
+    add_test(NAME c_api COMMAND test_c_api)
+    set_tests_properties(c_api PROPERTIES TIMEOUT 120)
+    foreach(c_api_extension transactions admin callbacks)
+        add_executable(test_c_api_${c_api_extension} tests/test_c_api_${c_api_extension}.c)
+        set_target_properties(test_c_api_${c_api_extension} PROPERTIES
+            LINKER_LANGUAGE CXX C_STANDARD 11 C_STANDARD_REQUIRED YES)
+        target_link_libraries(test_c_api_${c_api_extension} PRIVATE axiom_c)
+        add_test(NAME c_api_${c_api_extension} COMMAND test_c_api_${c_api_extension})
+        set_tests_properties(c_api_${c_api_extension} PROPERTIES TIMEOUT 120)
+    endforeach()
+    add_executable(test_statistics tests/test_statistics.cpp)
+    target_link_libraries(test_statistics PRIVATE axiom_core)
+    add_test(NAME statistics COMMAND test_statistics)
+    set_tests_properties(statistics PROPERTIES TIMEOUT 120)
     add_executable(test_relational_layer tests/test_relational_layer.cpp)
     target_link_libraries(test_relational_layer PRIVATE axiom_relational)
     add_executable(test_relational_foreign_keys tests/test_relational_foreign_keys.cpp)
@@ -294,6 +612,19 @@ if(BUILD_TESTING)
     add_test(NAME ingest COMMAND test_ingest)
     add_test(NAME ingest_streaming COMMAND test_ingest)
     set_tests_properties(ingest ingest_streaming PROPERTIES TIMEOUT 120)
+    add_executable(test_external_hash_partitions tests/test_external_hash_partitions.cpp)
+    target_link_libraries(test_external_hash_partitions PRIVATE axiom_core)
+    target_link_options(test_external_hash_partitions PRIVATE "-Wl,--wrap=mmap" "-Wl,--wrap=munmap")
+    add_test(NAME external_hash_partitions COMMAND test_external_hash_partitions)
+    set_tests_properties(external_hash_partitions PROPERTIES TIMEOUT 120)
+    add_executable(test_ingest_grouped_routes tests/test_ingest_grouped_routes.cpp)
+    target_link_libraries(test_ingest_grouped_routes PRIVATE axiom_core)
+    add_test(NAME ingest_grouped_routes COMMAND test_ingest_grouped_routes)
+    set_tests_properties(ingest_grouped_routes PROPERTIES TIMEOUT 300)
+    add_executable(test_ingest_generation_progress tests/test_ingest_generation_progress.cpp)
+    target_link_libraries(test_ingest_generation_progress PRIVATE axiom_core)
+    add_test(NAME ingest_generation_progress COMMAND test_ingest_generation_progress)
+    set_tests_properties(ingest_generation_progress PROPERTIES TIMEOUT 180)
     add_executable(test_range_export tests/test_range_export.cpp)
     target_link_libraries(test_range_export PRIVATE axiom_core)
     add_test(NAME range_export COMMAND test_range_export)
@@ -312,6 +643,139 @@ if(BUILD_TESTING)
     add_test(NAME column_families COMMAND test_column_families)
     add_test(NAME column_families_streaming COMMAND test_column_families)
     add_executable(test_transactions tests/test_transactions.cpp)
+    add_executable(test_model_random tests/test_model_random.cpp)
+    target_link_libraries(test_model_random PRIVATE axiom_core)
+    add_executable(test_model_concurrent tests/test_model_concurrent.cpp)
+    target_link_libraries(test_model_concurrent PRIVATE axiom_core)
+    add_executable(test_stress_mixed tests/test_stress_mixed.cpp)
+    target_link_libraries(test_stress_mixed PRIVATE axiom_core)
+    add_executable(test_file_input_model tests/test_file_input_model.cpp)
+    target_link_libraries(test_file_input_model PRIVATE axiom_core)
+    add_executable(test_model_soak tests/test_model_soak.cpp)
+    target_link_libraries(test_model_soak PRIVATE axiom_core)
+    add_executable(test_crash_model tests/test_crash_model.cpp)
+    target_link_libraries(test_crash_model PRIVATE axiom_core)
+    add_executable(legacy_upgrade_current tests/legacy_upgrade_probe.cpp)
+    target_compile_definitions(legacy_upgrade_current PRIVATE AXIOM_UPGRADE_READER=1)
+    target_link_libraries(legacy_upgrade_current PRIVATE axiom_core)
+    add_executable(test_power_loss_model tests/test_power_loss_model.cpp tests/support/power_loss_overlay.cpp)
+    target_link_libraries(test_power_loss_model PRIVATE axiom_core)
+    target_link_options(test_power_loss_model PRIVATE
+        "-Wl,--wrap=pwrite" "-Wl,--wrap=write" "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
+    add_executable(test_registry_power_loss tests/test_registry_power_loss.cpp tests/support/power_loss_overlay.cpp)
+    target_link_libraries(test_registry_power_loss PRIVATE axiom_core)
+    target_link_options(test_registry_power_loss PRIVATE
+        "-Wl,--wrap=pwrite" "-Wl,--wrap=write" "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
+    add_executable(test_flush_power_loss tests/test_flush_power_loss.cpp
+        tests/support/power_loss_overlay.cpp tests/support/flush_loss_scope.cpp)
+    target_link_libraries(test_flush_power_loss PRIVATE axiom_core)
+    target_link_options(test_flush_power_loss PRIVATE
+        "-Wl,--wrap=pwrite" "-Wl,--wrap=write" "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync"
+        "-Wl,--wrap=_ZN5axiom7storage4openEPKcij" "-Wl,--wrap=_ZN5axiom7storage5closeEi"
+        "-Wl,--wrap=_ZN5axiom7storage5writeEiPKvm" "-Wl,--wrap=_ZN5axiom7storage6pwriteEiPKvml")
+    add_executable(test_registry_directory_loss tests/test_registry_directory_loss.cpp)
+    target_link_libraries(test_registry_directory_loss PRIVATE axiom_core)
+    target_link_options(test_registry_directory_loss PRIVATE "-Wl,--wrap=fsync" "-Wl,--wrap=rename")
+    add_executable(test_power_loss_overlay tests/test_power_loss_overlay.cpp tests/support/power_loss_overlay.cpp)
+    target_link_options(test_power_loss_overlay PRIVATE
+        "-Wl,--wrap=pwrite" "-Wl,--wrap=write" "-Wl,--wrap=fsync" "-Wl,--wrap=fdatasync")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    foreach(flush_loss_mode drop subset tear)
+        add_test(NAME power_loss_flush_${flush_loss_mode}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_flush_power_loss.py
+            --binary $<TARGET_FILE:test_flush_power_loss> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+            --mode ${flush_loss_mode})
+        set_tests_properties(power_loss_flush_${flush_loss_mode} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+        foreach(compaction_loss_boundary 1 2)
+            add_test(NAME power_loss_compaction_${flush_loss_mode}_${compaction_loss_boundary}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_flush_power_loss.py
+                --binary $<TARGET_FILE:test_flush_power_loss> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+                --mode ${flush_loss_mode} --operation compaction --boundary ${compaction_loss_boundary})
+            set_tests_properties(power_loss_compaction_${flush_loss_mode}_${compaction_loss_boundary}
+                PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+        endforeach()
+    endforeach()
+    add_test(NAME power_loss_overlay_contract
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_power_loss_overlay.py
+        --binary $<TARGET_FILE:test_power_loss_overlay> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures)
+    set_tests_properties(power_loss_overlay_contract PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+    foreach(registry_program create drop)
+        foreach(registry_phase temp-lost temp-partial rename-lost rename-kept)
+            set(registry_directory_name registry_directory_${registry_program}_${registry_phase})
+            add_test(NAME ${registry_directory_name}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_registry_directory_loss.py
+                --binary $<TARGET_FILE:test_registry_directory_loss> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+                --program ${registry_program} --phase ${registry_phase})
+            set_tests_properties(${registry_directory_name} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+        endforeach()
+        foreach(registry_mode drop subset tear)
+            foreach(registry_boundary 1 2 3)
+                set(registry_loss_name power_loss_registry_${registry_program}_${registry_mode}_${registry_boundary})
+                add_test(NAME ${registry_loss_name}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_registry_power_loss.py
+                    --binary $<TARGET_FILE:test_registry_power_loss> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+                    --program ${registry_program} --mode ${registry_mode} --boundary ${registry_boundary} --seed 1)
+                set_tests_properties(${registry_loss_name} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+            endforeach()
+        endforeach()
+    endforeach()
+    foreach(model_backend directory pool)
+        add_test(NAME stress_mixed_${model_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_stress_mixed.py
+            --binary $<TARGET_FILE:test_stress_mixed> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+            --backend ${model_backend} --seed 17 --seconds 15 --threads 32 --keys 16
+            --value-bytes 12000 --timeout-seconds 90)
+        set_tests_properties(stress_mixed_${model_backend} PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        add_test(NAME file_input_model_${model_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_file_input_model.py
+            --binary $<TARGET_FILE:test_file_input_model> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+            --backend ${model_backend} --seed 17 --cases 200 --value-bytes 12000 --timeout-seconds 120)
+        set_tests_properties(file_input_model_${model_backend} PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
+        foreach(model_routing normal streaming)
+            set(concurrent_model_name model_concurrent_${model_backend}_${model_routing})
+            add_test(NAME ${concurrent_model_name}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_concurrent_model.py
+                --binary $<TARGET_FILE:test_model_concurrent> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+                --backend ${model_backend} --seed 17 --rounds 16 --keys 16 --value-bytes 12000
+                --timeout-seconds 120)
+            set_tests_properties(${concurrent_model_name} PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
+            if(model_routing STREQUAL "streaming")
+                set_tests_properties(${concurrent_model_name} PROPERTIES ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")
+            endif()
+        endforeach()
+        set(power_loss_boundaries 1)
+        if(model_backend STREQUAL "pool")
+            list(APPEND power_loss_boundaries 2)
+        endif()
+        foreach(power_loss_boundary IN LISTS power_loss_boundaries)
+            foreach(power_loss_program batch transaction)
+                foreach(power_loss_mode drop subset tear)
+                    set(power_loss_name power_loss_${model_backend}_${power_loss_program}_${power_loss_mode}_${power_loss_boundary})
+                    add_test(NAME ${power_loss_name}
+                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_power_loss_fixture.py
+                        --binary $<TARGET_FILE:test_power_loss_model> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+                        --backend ${model_backend} --program ${power_loss_program} --mode ${power_loss_mode}
+                        --boundary ${power_loss_boundary} --seed 1)
+                    set_tests_properties(${power_loss_name} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+                endforeach()
+            endforeach()
+        endforeach()
+        add_test(NAME crash_model_${model_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_model_fixture.py
+            --binary $<TARGET_FILE:test_crash_model> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+            --backend ${model_backend} --durability wal --seed 5 --operations 200
+            --keys 16 --snapshots 1 --value-bytes 12000 --crash-after-acks 7 --timeout-ms 30000)
+        set_tests_properties(crash_model_${model_backend} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+        foreach(model_durability wal nowal)
+            add_test(NAME model_random_${model_backend}_${model_durability}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_model_fixture.py
+                --binary $<TARGET_FILE:test_model_random> --parent ${CMAKE_CURRENT_BINARY_DIR}/model-fixtures
+                --backend ${model_backend} --durability ${model_durability}
+                --seed 1 --operations 200 --keys 16 --snapshots 2 --value-bytes 12000)
+            set_tests_properties(model_random_${model_backend}_${model_durability}
+                PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+        endforeach()
+    endforeach()
     add_executable(test_transaction_multiget tests/test_transaction_multiget.cpp)
     target_link_libraries(test_transaction_multiget PRIVATE axiom_core)
     add_test(NAME transaction_multiget COMMAND test_transaction_multiget)
@@ -381,6 +845,15 @@ if(BUILD_TESTING)
     target_link_libraries(test_scan_session PRIVATE axiom_core)
     add_test(NAME scan_session COMMAND test_scan_session)
     set_tests_properties(scan_session PROPERTIES TIMEOUT 120)
+    add_executable(test_scan_buffer_fill tests/test_scan_buffer_fill.cpp)
+    target_link_libraries(test_scan_buffer_fill PRIVATE axiom_core)
+    target_link_options(test_scan_buffer_fill PRIVATE "-Wl,--wrap=io_uring_submit")
+    add_test(NAME scan_buffer_fill COMMAND test_scan_buffer_fill)
+    set_tests_properties(scan_buffer_fill PROPERTIES TIMEOUT 120)
+    add_executable(test_parallel_model_verify tests/test_parallel_model_verify.cpp)
+    target_link_libraries(test_parallel_model_verify PRIVATE axiom_core)
+    add_test(NAME parallel_model_verify COMMAND test_parallel_model_verify)
+    set_tests_properties(parallel_model_verify PROPERTIES TIMEOUT 120)
     add_executable(test_database_io_close tests/test_database_io_close.cpp)
     add_executable(test_database_governor_shutdown tests/test_database_governor_shutdown.cpp)
     target_link_libraries(test_database_governor_shutdown PRIVATE axiom_core)
@@ -422,6 +895,8 @@ if(BUILD_TESTING)
     target_link_libraries(test_database_io_close PRIVATE axiom_core)
     add_test(NAME database_io_close COMMAND test_database_io_close)
     set_tests_properties(database_io_close PROPERTIES TIMEOUT 90)
+    add_test(NAME database_io_close_sst_extent COMMAND test_database_io_close --truncated-sst)
+    set_tests_properties(database_io_close_sst_extent PROPERTIES TIMEOUT 90)
     add_test(NAME database_io_close_compaction_data COMMAND test_database_io_close async-pwrite)
     add_test(NAME database_io_close_compaction_journal COMMAND test_database_io_close stream-route-write)
     add_test(NAME database_io_close_compaction_fragment COMMAND test_database_io_close async-pwrite --durable-fragments)
@@ -529,6 +1004,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_owned_batch_publication PRIVATE axiom_core)
     add_test(NAME owned_batch_publication COMMAND test_owned_batch_publication)
     set_tests_properties(owned_batch_publication PROPERTIES TIMEOUT 60)
+    add_test(NAME snapshot_rotation COMMAND test_owned_batch_publication --snapshot-rotation-only)
+    set_tests_properties(snapshot_rotation PROPERTIES TIMEOUT 30)
+    add_test(NAME tombstone_gc_progress COMMAND test_owned_batch_publication --tombstone-gc-progress-only)
+    set_tests_properties(tombstone_gc_progress PROPERTIES TIMEOUT 30)
+    add_test(NAME manual_generation_closure COMMAND test_owned_batch_publication --manual-generation-closure-only)
+    set_tests_properties(manual_generation_closure PROPERTIES TIMEOUT 30)
     target_link_libraries(test_database_batch PRIVATE axiom_core)
     add_test(NAME database_batch COMMAND test_database_batch)
     add_test(NAME database_batch_keyshard COMMAND test_database_batch --parallel-keyshard)
@@ -595,6 +1076,11 @@ if(BUILD_TESTING)
     add_test(NAME bucket_metadata_read_extent
              COMMAND test_bucket_metadata_read_extent)
 
+    add_executable(test_sst_read_extents tests/test_sst_read_extents.cpp)
+    target_link_libraries(test_sst_read_extents PRIVATE axiom_core)
+    add_test(NAME sst_read_extents COMMAND test_sst_read_extents)
+    set_tests_properties(sst_read_extents PROPERTIES TIMEOUT 90)
+
     add_executable(test_database_get_boundary tests/test_database_get_boundary.cpp)
     target_link_libraries(test_database_get_boundary PRIVATE axiom_core)
     add_test(NAME database_get_boundary COMMAND test_database_get_boundary)
@@ -626,6 +1112,18 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_runmeta_streaming PRIVATE axiom_core)
     add_test(NAME runmeta_streaming COMMAND test_runmeta_streaming)
+
+    add_executable(test_runmeta_input_bounds tests/test_runmeta_input_bounds.cpp)
+    target_link_libraries(test_runmeta_input_bounds PRIVATE axiom_core)
+    target_link_options(test_runmeta_input_bounds PRIVATE "-Wl,--wrap=_Znwm")
+    add_test(NAME runmeta_input_bounds COMMAND test_runmeta_input_bounds)
+    set_tests_properties(runmeta_input_bounds PROPERTIES TIMEOUT 30)
+
+    add_executable(test_record_input_bounds tests/test_record_input_bounds.cpp)
+    target_link_libraries(test_record_input_bounds PRIVATE axiom_core)
+    target_link_options(test_record_input_bounds PRIVATE "-Wl,--wrap=_Znwm")
+    add_test(NAME record_input_bounds COMMAND test_record_input_bounds)
+    set_tests_properties(record_input_bounds PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 
     add_executable(test_runmeta_compat_buffer tests/test_runmeta_compat_buffer.cpp)
     target_link_libraries(test_runmeta_compat_buffer PRIVATE axiom_core)
@@ -763,6 +1261,10 @@ if(BUILD_TESTING)
     target_include_directories(test_published_route_sort PRIVATE include)
     add_test(NAME published_route_sort COMMAND test_published_route_sort)
 
+    add_executable(test_route_extent_reader tests/test_route_extent_reader.cpp)
+    target_link_libraries(test_route_extent_reader PRIVATE axiom_core)
+    add_test(NAME route_extent_reader COMMAND test_route_extent_reader)
+
     add_executable(test_published_sort_cycles tests/test_published_sort_cycles.cpp)
     target_include_directories(test_published_sort_cycles PRIVATE include)
     target_link_libraries(test_published_sort_cycles PRIVATE pthread)
@@ -820,6 +1322,16 @@ if(BUILD_TESTING)
         target_link_options(test_caller_slack PRIVATE "LINKER:--wrap=clock_gettime")
     endif()
     add_test(NAME caller_slack COMMAND test_caller_slack)
+
+    add_executable(test_database_owner_isolation tests/test_database_owner_isolation.cpp)
+    target_link_libraries(test_database_owner_isolation PRIVATE axiom_core)
+    add_test(NAME database_owner_isolation COMMAND test_database_owner_isolation)
+
+    add_executable(test_io_transfer_ownership tests/test_io_transfer_ownership.cpp)
+    target_link_libraries(test_io_transfer_ownership PRIVATE axiom_core)
+    target_link_options(test_io_transfer_ownership PRIVATE "-Wl,--wrap=pwrite" "-Wl,--wrap=write")
+    add_test(NAME io_transfer_ownership COMMAND test_io_transfer_ownership)
+    set_tests_properties(io_transfer_ownership PROPERTIES TIMEOUT 60)
 
     add_executable(test_trl_staging_independence
         tests/test_trl_staging_independence.cpp
@@ -1033,6 +1545,12 @@ if(BUILD_TESTING)
     target_link_options(test_file_number_allocator PRIVATE "-Wl,--wrap=fsync")
     add_test(NAME file_number_allocator COMMAND test_file_number_allocator)
     set_tests_properties(file_number_allocator PROPERTIES TIMEOUT 60)
+
+    add_executable(test_file_number_failure tests/test_file_number_failure.cpp)
+    target_link_libraries(test_file_number_failure PRIVATE axiom_core)
+    target_link_options(test_file_number_failure PRIVATE "-Wl,--wrap=fsync" "-Wl,--wrap=rename")
+    add_test(NAME file_number_failure COMMAND test_file_number_failure)
+    set_tests_properties(file_number_failure PROPERTIES TIMEOUT 120)
 
     add_executable(test_database_file_identity tests/test_database_file_identity.cpp)
     target_link_libraries(test_database_file_identity PRIVATE axiom_core)
@@ -1251,6 +1769,19 @@ if(BUILD_TESTING)
     add_test(NAME shared_page_cache COMMAND test_shared_page_cache)
     set_tests_properties(shared_page_cache PROPERTIES TIMEOUT 60)
 
+    add_executable(test_cache_close_failure tests/test_cache_close_failure.cpp)
+    target_link_libraries(test_cache_close_failure PRIVATE axiom_core ${CMAKE_DL_LIBS})
+    target_link_options(test_cache_close_failure PRIVATE
+        "-Wl,--wrap=madvise"
+        "-Wl,--wrap=munmap"
+        "-Wl,--wrap=write"
+        "-Wl,--wrap=pwrite"
+        "-Wl,--wrap=pread"
+        "-Wl,--wrap=_ZN5axiom8Database19StopPageCacheThreadEv"
+        "-Wl,--export-dynamic-symbol=pthread_create"
+        "-Wl,--export-dynamic-symbol=pthread_join")
+    add_test(NAME cache_close_failure COMMAND test_cache_close_failure)
+    set_tests_properties(cache_close_failure PROPERTIES TIMEOUT 150)
     add_executable(test_shared_pipeline_cache tests/test_shared_pipeline_cache.cpp)
     target_link_libraries(test_shared_pipeline_cache PRIVATE axiom_core)
     add_test(NAME shared_pipeline_cache COMMAND test_shared_pipeline_cache)
@@ -1279,6 +1810,11 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_compaction_executor PRIVATE axiom_core)
     add_test(NAME compaction_executor COMMAND test_compaction_executor)
+    add_executable(test_compaction_dispatch_failure tests/test_compaction_dispatch_failure.cpp)
+    target_link_libraries(test_compaction_dispatch_failure PRIVATE axiom_core)
+    target_link_options(test_compaction_dispatch_failure PRIVATE "-Wl,--wrap=_Znwm")
+    add_test(NAME compaction_dispatch_failure COMMAND test_compaction_dispatch_failure)
+    set_tests_properties(compaction_dispatch_failure PROPERTIES TIMEOUT 90)
 
     add_executable(test_staging_migration_progress tests/test_staging_migration_progress.cpp)
     target_link_libraries(test_staging_migration_progress PRIVATE axiom_core)
@@ -1298,6 +1834,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_compaction_route_pipeline PRIVATE axiom_core)
     add_test(NAME compaction_route_pipeline
              COMMAND test_compaction_route_pipeline)
+    add_executable(test_route_cooperative_dispatch_failure
+        tests/test_route_cooperative_dispatch_failure.cpp)
+    target_link_libraries(test_route_cooperative_dispatch_failure PRIVATE axiom_core)
+    target_link_options(test_route_cooperative_dispatch_failure PRIVATE "-Wl,--wrap=_Znwm")
+    add_test(NAME route_cooperative_dispatch_failure
+             COMMAND test_route_cooperative_dispatch_failure)
+    set_tests_properties(route_cooperative_dispatch_failure PROPERTIES TIMEOUT 90)
 
     add_executable(test_inline_route_journal
         tests/test_inline_route_journal.cpp)
@@ -1412,6 +1955,10 @@ if(BUILD_TESTING)
     set_tests_properties(idle_fold PROPERTIES TIMEOUT 300)
     set_tests_properties(database_scan PROPERTIES TIMEOUT 120)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
+        # The complete replay/model matrix passed alone in 165.61s under its
+        # existing 180s deadline after timing out beside seven ASan tests.
+        # Preserve the full workload and deadline; schedule it in isolation.
+        set_tests_properties(replay_bulk PROPERTIES RUN_SERIAL TRUE)
         # These complete the full scan matrix / 12M-key recovery verification.
         # Measured Debug ASan+UBSan times: 138s and 325s respectively. Retain the
         # tests' internal fault-window and shutdown deadlines and all assertions.

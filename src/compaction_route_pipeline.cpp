@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <new>
 #include <stdexcept>
 #include <utility>
 
@@ -15,17 +16,22 @@ namespace {
 
 thread_local CompactionRoutePipeline* current_route_worker = nullptr;
 thread_local bool current_route_helper = false;
+thread_local const CompactionRoutePipeline::Batch* current_route_batch = nullptr;
 
 struct RouteWorkerScope {
-    RouteWorkerScope(CompactionRoutePipeline* pipeline, bool helper)
+    RouteWorkerScope(CompactionRoutePipeline* pipeline, bool helper,
+                     const CompactionRoutePipeline::Batch* batch)
         : prior(std::exchange(current_route_worker, pipeline)),
-          prior_helper(std::exchange(current_route_helper, helper)) {}
+          prior_helper(std::exchange(current_route_helper, helper)),
+          prior_batch(std::exchange(current_route_batch, batch)) {}
     ~RouteWorkerScope() {
         current_route_worker = prior;
         current_route_helper = prior_helper;
+        current_route_batch = prior_batch;
     }
     CompactionRoutePipeline* prior;
     bool prior_helper;
+    const CompactionRoutePipeline::Batch* prior_batch;
 };
 
 void UpdateMax(std::atomic<uint64_t>& target, uint64_t value) {
@@ -148,11 +154,25 @@ void CompactionRoutePipeline::RunCooperatively(
         if (error) std::rethrow_exception(error);
         return;
     }
-    const auto batch = CreateBatch();
+    // Execute retains this captured batch through its complete task. A
+    // callback may have installed an unrelated ambient retry scope: children
+    // and dispatch failures still belong to the captured invocation, including
+    // an ownerless invocation. Restore that ambient scope after the full join.
+    IoRetryContext* const owner = current_route_batch->retry_context;
+    IoRetryScope retry_scope(owner, current_route_batch->retry_job);
+    BatchHandle batch;
     std::exception_ptr error;
     try {
+        batch = CreateBatch();
         for (size_t ordinal = 0; ordinal < task_count; ++ordinal)
             SubmitImpl(batch, [&task, ordinal] { task(ordinal); }, true);
+    } catch (const std::bad_alloc&) {
+        // SubmitImpl releases its locks before this boundary and increments
+        // outstanding only after enqueue succeeds. Wake accepted retries with
+        // the initiating cause BEFORE draining; their buffers still require
+        // the complete join below. Child callback errors are handled later.
+        try { FailIoTerminal(ENOMEM, "compaction-route-child-dispatch", owner); }
+        catch (...) { error = std::current_exception(); }
     } catch (...) {
         error = std::current_exception();
     }
@@ -376,10 +396,10 @@ void CompactionRoutePipeline::WorkerMain() {
 }
 
 void CompactionRoutePipeline::Execute(const WorkItem& item, bool helper) {
-    IoRetryScope retry_scope(item.batch->retry_context);
+    IoRetryScope retry_scope(item.batch->retry_context, item.batch->retry_job);
     // Borrowed children own one physical CPU/wall/occupancy interval. Nested
     // cooperative calls, if any, remain serial inside that same interval.
-    RouteWorkerScope worker_scope(this, helper);
+    RouteWorkerScope worker_scope(this, helper, item.batch.get());
     const auto work_begin = std::chrono::steady_clock::now();
     const uint64_t queue_wait_ns = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(

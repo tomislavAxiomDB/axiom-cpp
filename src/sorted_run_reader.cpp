@@ -27,10 +27,10 @@ namespace {
 
 constexpr int kODirectFlags = O_RDONLY | O_DIRECT;
 
-static void LogVarintHex(const uint8_t* p, size_t n) {
+static void LogVarintHex(std::ostream& log, const uint8_t* p, size_t n) {
     for (size_t i = 0; i < n; i++)
-        std::cerr << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(p[i]);
-    std::cerr << std::dec;
+        log << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(p[i]);
+    log << std::dec;
 }
 
 bool IsCanonicalStreamVarint(const uint8_t* encoded, size_t bytes) {
@@ -54,30 +54,98 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
                            CompactionReadPipeline* read_pipeline,
                            size_t read_chunk_bytes, OptionalCompactionIo* optional_io,
                            uint32_t record_format, uint64_t record_base_seq,
-                           uint64_t legacy_sequence, uint32_t page_format, uint32_t checksum_kind) {
+                           uint64_t legacy_sequence, uint32_t page_format, uint32_t checksum_kind,
+                           DiagnosticContext diagnostics,
+                           const SstableReadExtents* committed_extents,
+                           size_t source_sst_begin,
+                           IoRetryContext* completion_owner) {
     Close();
+    diagnostics_.emplace(diagnostics);
+    DiagnosticScope open_diagnostics(diagnostics_->context());
     status_.clear();
-    if (record_format == 0 || page_format == 0) {
-        if (record_format == 0) record_format = kLegacyRecordFormat;
-        if (page_format == 0) page_format = kLegacyPageFormat;
+    const bool discover_codec = record_format == 0 || page_format == 0;
+    SstableReadExtents discovered_extents;
+    if (committed_extents == nullptr || discover_codec) {
         const std::filesystem::path path(vpmeta_path);
-        const std::string directory = path.parent_path().string();
+        const std::string directory = path.has_parent_path() ? path.parent_path().string() : ".";
         const std::string bucket = path.stem().string();
-        std::error_code ec;
-        const bool image = axiom::storage::fs::is_regular_file(
-            directory + "/" + bucket + ".rmeta", ec);
-        const bool manifest = axiom::storage::fs::is_regular_file(
-            directory + "/" + bucket + ".rmanifest", ec);
-        if (image || manifest) {
+        bool have_metadata = false;
+        if (!vpmeta_path.empty()) {
+            for (const char* suffix : {".rmeta", ".rmanifest", ".bmeta"}) {
+                const std::string metadata_path = directory + "/" + bucket + suffix;
+                struct stat info{};
+                if (!InjectIoFailure("cmp-metadata-stat") &&
+                    axiom::storage::stat(metadata_path.c_str(), &info) == 0) {
+                    if (!S_ISREG(info.st_mode)) {
+                        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+                        return false;
+                    }
+                    have_metadata = true;
+                    break;
+                }
+                const int failure = errno ? errno : EIO;
+                // A metadata I/O refusal must never downgrade a committed
+                // run into the raw-fixture fallback, including explicit codecs.
+                if (failure != ENOENT) {
+                    status_ = std::error_code(failure, std::system_category());
+                    return false;
+                }
+            }
+        }
+        if (have_metadata) {
             BucketMetadata metadata;
             status_ = metadata.load_from_disk(directory, bucket);
             if (status_) return false;
-            record_format = metadata.record_format;
-            page_format = metadata.page_format;
-            checksum_kind = metadata.checksum_kind;
-            record_base_seq = metadata.record_base_seq;
-            legacy_sequence = metadata.record_max_seq;
+            if (discover_codec) {
+                record_format = metadata.record_format;
+                page_format = metadata.page_format;
+                checksum_kind = metadata.checksum_kind;
+                record_base_seq = metadata.record_base_seq;
+                legacy_sequence = metadata.record_max_seq;
+            }
+            if (committed_extents == nullptr) {
+                status_ = metadata.BuildSstableReadExtents(&discovered_extents);
+                if (status_) return false;
+                // A caller without an ordinal snapshot may open a contiguous
+                // mid-run subset. Match immutable physical IDs, not the first
+                // live file or the densely concatenated physical page count.
+                source_sst_begin = discovered_extents.size();
+                const auto normalized = [](const std::string& name) {
+                    return std::filesystem::absolute(name).lexically_normal();
+                };
+                if (!sst_paths.empty()) {
+                    const auto first = normalized(sst_paths.front());
+                    for (size_t i = 0; i < discovered_extents.size(); ++i) {
+                        if (first == normalized(SstablePath(directory, metadata.bucket_id,
+                                discovered_extents[i].sstable_id, metadata.file_number))) {
+                            source_sst_begin = i;
+                            break;
+                        }
+                    }
+                }
+                if (source_sst_begin > discovered_extents.size() ||
+                    sst_paths.size() > discovered_extents.size() - source_sst_begin) {
+                    status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+                    return false;
+                }
+                for (size_t i = 0; i < sst_paths.size(); ++i) {
+                    if (normalized(sst_paths[i]) != normalized(SstablePath(directory, metadata.bucket_id,
+                            discovered_extents[source_sst_begin + i].sstable_id, metadata.file_number))) {
+                        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+                        return false;
+                    }
+                }
+                committed_extents = &discovered_extents;
+            }
         }
+    }
+    if (record_format == 0) record_format = kLegacyRecordFormat;
+    if (page_format == 0) page_format = kLegacyPageFormat;
+    if (committed_extents != nullptr &&
+        (source_sst_begin > committed_extents->size() ||
+         sst_paths.size() > committed_extents->size() - source_sst_begin)) {
+        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+        return false;
     }
     if (!ValidRecordPageFormat(page_format, checksum_kind)) {
         status_ = std::make_error_code(std::errc::illegal_byte_sequence);
@@ -93,19 +161,25 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         return false;
     }
     if (sst_paths.empty()) {
-        std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
+        status_ = std::make_error_code(std::errc::invalid_argument);
+        LogDiagnostic(axiom::LogLevel::Info, "reader", [&](std::ostream& log) {
+            log << "[SortedRunReader::Open] sst_paths empty" << std::endl;
+        });
         return false;
     }
     read_chunk_bytes_ = ResidentBufferBytes(false, read_chunk_bytes);
     if (read_chunk_bytes_ == 0) {
-        std::cerr << "[SortedRunReader::Open] invalid read chunk size="
-                  << read_chunk_bytes << " (must be page-aligned)" << std::endl;
+        status_ = std::make_error_code(std::errc::invalid_argument);
+        LogDiagnostic(axiom::LogLevel::Error, "reader", [&](std::ostream& log) {
+            log << "[SortedRunReader::Open] invalid read chunk size="
+                      << read_chunk_bytes << " (must be page-aligned)" << std::endl;
+        });
         return false;
     }
     prefetch_enabled_ = enable_prefetch;
     read_pipeline_ = read_pipeline;
+    completion_owner_ = completion_owner;
     pending_initial_skip_ = skip_leading_partial;
-    (void)vpmeta_path;
 
     sst_paths_ = sst_paths;
     sst_page_offsets_.clear();
@@ -115,24 +189,58 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     for (size_t i = 0; i < sst_paths.size(); i++) {
         const std::string& path = sst_paths[i];
         struct stat st;
-        if (axiom::storage::stat(path.c_str(), &st) != 0) {
-            std::cerr << "[SortedRunReader::Open] stat failed path=" << path << " errno=" << errno << " " << strerror(errno) << std::endl;
+        for (uint64_t attempt = 0;;) {
+            if (!InjectIoFailure("cmp-sst-stat") &&
+                axiom::storage::stat(path.c_str(), &st) == 0) break;
+            const int failure = errno ? errno : EIO;
+            if (failure != ENOENT && !IoErrnoIsBug(failure)) {
+                IoRetryBackoff("cmp-sst-stat", failure, ++attempt, path.c_str());
+                continue;
+            }
+            LogDiagnostic(axiom::LogLevel::Error, "reader", [&](std::ostream& log) {
+                log << "[SortedRunReader::Open] stat failed path=" << path
+                    << " errno=" << failure << " " << strerror(failure) << std::endl;
+            });
+            if (IoErrnoIsBug(failure)) std::abort();
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
             return false;
         }
-        if (st.st_size < 0 || (st.st_size % kPageSize) != 0) {
+        // Each listed path is a required immutable data extent. An empty or
+        // nonregular input cannot be treated as an exhausted cursor: doing so
+        // would retire its authoritative routes without copying their records.
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0 || (st.st_size % kPageSize) != 0) {
             status_ = std::make_error_code(std::errc::illegal_byte_sequence);
-            std::cerr << "[SortedRunReader::Open] sst size not multiple of page path=" << path << " size=" << st.st_size << " kPageSize=" << kPageSize << std::endl;
+            LogDiagnostic(axiom::LogLevel::Info, "reader", [&](std::ostream& log) {
+                log << "[SortedRunReader::Open] invalid required SST extent path=" << path
+                    << " size=" << st.st_size << " mode=" << st.st_mode
+                    << " kPageSize=" << kPageSize << std::endl;
+            });
             return false;
         }
         uint64_t pages = static_cast<uint64_t>(st.st_size) / kPageSize;
+        if (committed_extents != nullptr &&
+            pages < (*committed_extents)[source_sst_begin + i].minimum_pages) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+            LogDiagnostic(LogLevel::Error, "reader", [&](std::ostream& log) {
+                log << "[SortedRunReader::Open] truncated committed SST path=" << path
+                    << " id=" << (*committed_extents)[source_sst_begin + i].sstable_id
+                    << " pages=" << pages << " minimum_pages="
+                    << (*committed_extents)[source_sst_begin + i].minimum_pages << std::endl;
+            });
+            return false;
+        }
         total_pages_ += pages;
         sst_page_offsets_.push_back(total_pages_);
     }
 
-    void* aligned = ::mmap(nullptr, read_chunk_bytes_, PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* aligned = InjectIoFailure("cmp-reader-mmap") ? MAP_FAILED :
+        ::mmap(nullptr, read_chunk_bytes_, PROT_READ | PROT_WRITE,
+               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (aligned == MAP_FAILED) {
-        std::cerr << "[SortedRunReader::Open] read-buffer mmap failed" << std::endl;
+        status_ = std::error_code(errno ? errno : ENOMEM, std::system_category());
+        LogDiagnostic(axiom::LogLevel::Error, "reader", [&](std::ostream& log) {
+            log << "[SortedRunReader::Open] read-buffer mmap failed" << std::endl;
+        });
         return false;
     }
     NameAnonymousVma(aligned, read_chunk_bytes_, "axiom-reader-buffer");
@@ -201,9 +309,23 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     // record, which is exactly what the leading-partial skip consumes.
     if (start_page > 0) pending_initial_skip_ = true;
 
-    current_fd_ = axiom::storage::open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
-    if (current_fd_ < 0) {
-        std::cerr << "[SortedRunReader::Open] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
+    for (uint64_t attempt = 0;;) {
+        current_fd_ = InjectIoFailure("cmp-sst-open") ? -1 :
+            axiom::storage::open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
+        if (current_fd_ >= 0) break;
+        const int failure = errno ? errno : EIO;
+        if (failure != ENOENT && !IoErrnoIsBug(failure)) {
+            IoRetryBackoff("cmp-sst-open", failure, ++attempt,
+                           sst_paths_[current_sst_index_].c_str());
+            continue;
+        }
+        LogDiagnostic(axiom::LogLevel::Error, "reader", [&](std::ostream& log) {
+            log << "[SortedRunReader::Open] sst open(O_DIRECT) failed path="
+                << sst_paths_[current_sst_index_] << " errno=" << failure
+                << " " << strerror(failure) << std::endl;
+        });
+        if (IoErrnoIsBug(failure)) std::abort();
+        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
         (void)::munmap(read_buffer_, read_chunk_bytes_);
         read_buffer_ = nullptr;
         if (spare_buffer_) {
@@ -215,6 +337,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
 
     // A cursor owns at most one issued chunk, independent of its spare
     // parsing buffer. Registration adds no memory and is undone after drain.
+    current_max_transfer_bytes_ = storage::MaxTransferBytesForPath(sst_paths_[current_sst_index_]);
     if (optional_io) optional_io->Register(read_chunk_bytes_);
     optional_io_ = optional_io;
     return true;
@@ -243,8 +366,11 @@ void SortedRunReader::Close() {
     pf_fd_ = -1;
     pf_off_ = 0;
     pf_bytes_ = 0;
+    pf_max_transfer_bytes_ = 0;
+    current_max_transfer_bytes_ = 0;
     pf_token_ = 0;
     read_pipeline_ = nullptr;
+    completion_owner_ = nullptr;
     payload_bytes_ = 0;
     parse_pos_ = 0;
     discarded_prefix_bytes_ = 0;
@@ -318,6 +444,7 @@ size_t SortedRunReader::SstIndexForLogicalOffset(
 void SortedRunReader::StartPrefetchWorker() {
     if (pf_worker_.joinable()) return;
     pf_worker_ = std::thread([this]() {
+        DiagnosticScope diagnostics(diagnostics_->context());
         NameCurrentThreadStack();
         std::unique_lock<std::mutex> lk(pf_mu_);
         for (;;) {
@@ -326,6 +453,7 @@ void SortedRunReader::StartPrefetchWorker() {
             const int fd = pf_fd_;
             const off_t off = pf_off_;
             const size_t bytes = pf_bytes_;
+            const size_t max_transfer_bytes = pf_max_transfer_bytes_;
             uint8_t* const dst = spare_buffer_;
             lk.unlock();
             // pread: no shared file offset, so the consumer can read the same fd
@@ -334,7 +462,7 @@ void SortedRunReader::StartPrefetchWorker() {
             if (fd >= 0 && bytes > 0 && dst != nullptr) {
                 auto permit = optional_io_ ? optional_io_->Acquire(bytes)
                                           : OptionalCompactionIo::Permit{};
-                IoScope io(IoAccount::kCompactRead, bytes);
+                IoScope io(IoAccount::kCompactRead, bytes, 1, max_transfer_bytes);
                 n = axiom::storage::pread(fd, dst, bytes, off);
                 io.Settle(n);
             }
@@ -371,12 +499,30 @@ void SortedRunReader::IssuePrefetch(int fd, off_t off, size_t bytes) {
     pf_fd_ = fd;
     pf_off_ = off;
     pf_bytes_ = bytes;
+    pf_max_transfer_bytes_ = current_max_transfer_bytes_;
     pf_n_ = 0;
     pf_inflight_ = true;
     pf_done_ = false;
     pf_valid_ = true;
     if (read_pipeline_ != nullptr) {
-        pf_token_ = read_pipeline_->Submit(fd, spare_buffer_, bytes, off, optional_io_);
+        try {
+            // CompactRuns' invocation scope encloses every reader and joins
+            // every range task. Close drains this token before that scope, fd
+            // or spare buffer can die. Standalone null owners stay unbound.
+            pf_token_ = completion_owner_
+                ? read_pipeline_->SubmitOwned(fd, spare_buffer_, bytes, off,
+                                               completion_owner_, optional_io_, pf_max_transfer_bytes_)
+                : read_pipeline_->Submit(fd, spare_buffer_, bytes, off,
+                                          optional_io_, current_io_retry_context, pf_max_transfer_bytes_);
+        } catch (...) {
+            // Submit publishes no accepted token on exception. Restore the
+            // cursor before its caller unwinds/drains other accepted readers.
+            pf_token_ = 0;
+            pf_inflight_ = false;
+            pf_done_ = false;
+            pf_valid_ = false;
+            throw;
+        }
         if (pf_token_ == 0) {
             pf_inflight_ = false;
             pf_valid_ = false;
@@ -465,11 +611,24 @@ bool SortedRunReader::RefillBuffer() {
     }
     if (used_prefetch) {
         n = CollectPrefetch();
+        if (n == -EILSEQ) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+            return false;
+        }
         if (n > 0) std::swap(read_buffer_, spare_buffer_);
     } else {
-        if (pf_valid_) CollectPrefetch();   // drain a stale one before reusing spare
+        if (pf_valid_ && CollectPrefetch() == -EILSEQ) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+            return false;
+        }
         n = -1;
     }
+    // A different reader can have latched this joined invocation while the
+    // real prefetch above was draining. Do not turn that integrity failure
+    // into an ordinary successful synchronous fallback. Close itself only
+    // calls the nonthrowing CollectPrefetch and still drains all borrowers.
+    if (current_io_retry_context != nullptr)
+        current_io_retry_context->ThrowIfCompactionStopped();
     if (!used_prefetch || n <= 0) {
         for (uint64_t attempt = 0;; ) {
             int e_ = 0;
@@ -478,22 +637,25 @@ bool SortedRunReader::RefillBuffer() {
             } else {
                 auto permit = optional_io_ ? optional_io_->Acquire(bytes_to_read)
                                           : OptionalCompactionIo::Permit{};
-                IoScope io(IoAccount::kCompactRead, bytes_to_read);
+                IoScope io(IoAccount::kCompactRead, bytes_to_read, 1, current_max_transfer_bytes_);
                 n = axiom::storage::pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
                 io.Settle(n);
                 if (n >= 0) break;
                 e_ = errno ? errno : EIO;
             }
             if (IoErrnoIsBug(e_)) {
-                std::cerr << "[SortedRunReader] FATAL bug-class pread errno=" << e_
-                          << " page=" << global_page_ << std::endl;
+                LogDiagnostic(axiom::LogLevel::Error, "reader", [&](std::ostream& log) {
+                    log << "[SortedRunReader] FATAL bug-class pread errno=" << e_
+                              << " page=" << global_page_ << std::endl;
+                });
                 std::abort();
             }
             IoRetryBackoff("cmp-pread", e_, ++attempt);
         }
     }
     if (n <= 0) {
-        if (n == 0 && current_sst_index_ + 1 < sst_paths_.size()) {
+        if (n == 0 && current_sst_index_ + 1 < sst_paths_.size() &&
+            global_page_ == sst_page_offsets_[current_sst_index_ + 1]) {
             axiom::storage::close(current_fd_);
             current_fd_ = -1;
             current_sst_index_++;
@@ -506,26 +668,40 @@ bool SortedRunReader::RefillBuffer() {
             // genuine environmental refusals block and retry.
             for (uint64_t attempt = 0;; ) {
                 current_fd_ = axiom::storage::open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
-                if (current_fd_ >= 0) break;
+                if (current_fd_ >= 0) {
+                    current_max_transfer_bytes_ = storage::MaxTransferBytesForPath(sst_paths_[current_sst_index_]);
+                    break;
+                }
                 const int e_ = errno ? errno : EIO;
                 if (e_ == ENOENT || IoErrnoIsBug(e_)) {
-                    std::cerr << "[SortedRunReader] FATAL: mid-merge input open "
-                              << "errno=" << e_ << " path="
-                              << sst_paths_[current_sst_index_] << std::endl;
+                    LogDiagnostic(axiom::LogLevel::Error, "reader", [&](std::ostream& log) {
+                        log << "[SortedRunReader] FATAL: mid-merge input open "
+                                  << "errno=" << e_ << " path="
+                                  << sst_paths_[current_sst_index_] << std::endl;
+                    });
+                    if (e_ == ENOENT) {
+                        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+                        return false;
+                    }
                     std::abort();
                 }
                 IoRetryBackoff("sst-rollover-open", e_, ++attempt);
             }
             return RefillBuffer();
         }
-        // pread returned 0 below total_pages_ with no next file: the file is
-        // shorter than its metadata claims. Returning false here silently
+        // A zero read before this file's recorded end is corruption, including
+        // a truncated middle SST: rolling to its successor would silently skip
+        // the missing suffix. Returning false without status here previously
         // ended the cursor and dropped its remaining keys from the merge
-        // output — while commit still deleted the inputs. Loud abort.
-        std::cerr << "[SortedRunReader] FATAL: unexpected EOF at page " << global_page_
-                  << " of " << total_pages_ << " (" << sst_paths_[current_sst_index_]
-                  << ")" << std::endl;
-        std::abort();
+        // output — while commit still deleted the inputs. Report corruption
+        // so the cursor's terminal unwind retains its durable source files.
+        LogDiagnostic(axiom::LogLevel::Error, "reader", [&](std::ostream& log) {
+            log << "[SortedRunReader] FATAL: unexpected EOF at page " << global_page_
+                      << " of " << total_pages_ << " (" << sst_paths_[current_sst_index_]
+                      << ")" << std::endl;
+        });
+        status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+        return false;
     }
 
     // This buffer now owns a freshly read chunk. Any prefix discarded while
@@ -672,6 +848,21 @@ bool SortedRunReader::ReadStreamVarint(uint32_t* value, uint8_t bytes[5],
 
 bool SortedRunReader::CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
                                       bool* refilled) {
+    // A decoded length must fit the remaining immutable run before it can
+    // determine an allocation. Most copies fit in the current buffer. For a
+    // spanning record, compare page counts without multiplying a potentially
+    // large extent total; records may legitimately cross SST boundaries.
+    const size_t buffered = payload_bytes_ - parse_pos_;
+    if (count > buffered) {
+        const size_t missing = count - buffered;
+        const size_t payload_per_page = page_end_ - 2;
+        const size_t required_pages = missing / payload_per_page +
+                                      (missing % payload_per_page != 0);
+        if (global_page_ > total_pages_ || required_pages > total_pages_ - global_page_) {
+            status_ = std::make_error_code(std::errc::illegal_byte_sequence);
+            return false;
+        }
+    }
     out->resize(count);
     size_t copied = 0;
     while (copied < count) {
@@ -754,18 +945,22 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
         last_record_page_ = RecordPageIndex(record_stream_offset, page_format_);
         if (log_entries_) {
             size_t key_varint_start = LogicalToFileOffset(record_stream_offset);
-            std::cerr << "  key_len_varint stream_pos=" << key_varint_start
-                      << " in_page=" << (key_varint_start % kPageSize)
-                      << " decoded=" << key_len << " varint_bytes=" << key_varint_bytes
-                      << " varint_hex=";
-            LogVarintHex(key_varint, key_varint_bytes);
-            std::cerr << std::endl;
+            LogDiagnostic(LogLevel::Info, "reader", [&](std::ostream& log) {
+                log << "  key_len_varint stream_pos=" << key_varint_start
+                          << " in_page=" << (key_varint_start % kPageSize)
+                          << " decoded=" << key_len << " varint_bytes=" << key_varint_bytes
+                          << " varint_hex=";
+                LogVarintHex(log, key_varint, key_varint_bytes);
+                log << std::endl;
+            });
         }
 
         if (log_entries_) {
             size_t key_start = LogicalToFileOffset(run_stream_offset_ + parse_pos_);
-            std::cerr << "  key_start stream_pos=" << key_start
-                      << " in_page=" << (key_start % kPageSize) << std::endl;
+            LogDiagnostic(axiom::LogLevel::Info, "reader", [&](std::ostream& log) {
+                log << "  key_start stream_pos=" << key_start
+                          << " in_page=" << (key_start % kPageSize) << std::endl;
+            });
         }
         if (!CopyStreamBytes(&key, key_len, &last_key_spanned_pages_))
             return false;
@@ -793,17 +988,21 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             const size_t value_varint_start =
                 LogicalToFileOffset(run_stream_offset_ + parse_pos_ -
                                     value_varint_bytes);
-            std::cerr << "  value_len_varint stream_pos=" << value_varint_start
-                      << " in_page=" << (value_varint_start % kPageSize)
-                      << " decoded=" << value_len << " varint_bytes=" << value_varint_bytes
-                      << " varint_hex=";
-            LogVarintHex(value_varint, value_varint_bytes);
-            std::cerr << std::endl;
+            LogDiagnostic(LogLevel::Info, "reader", [&](std::ostream& log) {
+                log << "  value_len_varint stream_pos=" << value_varint_start
+                          << " in_page=" << (value_varint_start % kPageSize)
+                          << " decoded=" << value_len << " varint_bytes=" << value_varint_bytes
+                          << " varint_hex=";
+                LogVarintHex(log, value_varint, value_varint_bytes);
+                log << std::endl;
+            });
         }
         if (log_entries_) {
             size_t value_start = LogicalToFileOffset(run_stream_offset_ + parse_pos_);
-            std::cerr << "  value_start stream_pos=" << value_start
-                      << " in_page=" << (value_start % kPageSize) << std::endl;
+            LogDiagnostic(axiom::LogLevel::Info, "reader", [&](std::ostream& log) {
+                log << "  value_start stream_pos=" << value_start
+                          << " in_page=" << (value_start % kPageSize) << std::endl;
+            });
         }
         if (!CopyStreamBytes(&value, value_len, &last_value_spanned_pages_))
             return false;
@@ -846,6 +1045,11 @@ bool SortedRunReader::NextView(RecordView& view,
             read_buffer_ + record_start, payload_bytes_ - record_start);
         if (key_varint_size == 0) return copy_record();
         if (internal_key_size == 0) {
+            // The view probe decodes up to 64 bits, but legacy keys use the
+            // five-byte uint32 framing. An overlong zero must not become clean
+            // page padding when the copying reader rejects its encoding.
+            if (record_format_ == kLegacyRecordFormat && key_varint_size > VARINT_MAX_BYTES)
+                return copy_record();
             // Same zero-tail sentinel as Next: skip one physical page's
             // remaining logical payload, not the rest of the whole chunk.
             parse_pos_ += key_varint_size;

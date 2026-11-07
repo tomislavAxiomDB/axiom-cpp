@@ -3,6 +3,27 @@
 Status: plan, 2026-10-05. Written for an execution agent. Author approval of the direction: 2026-10-05
 ("let's do all the other stuff"). The Layer integration is explicitly out of scope here.
 
+**2026-11-07 execution checkpoint:** production readiness remains in progress.
+The current evidence and next actions are recorded in
+[the continuation checkpoint](production/continuation/ACTIVE.md); historical
+requirements below are retained. Recent local work qualified interrupted
+old-format upgrades, bounded mixed concurrent operation/recovery tests, reader
+allocation/framing corrections, real historical metadata input cases, selected
+compaction output-loss recovery, and native Ubuntu release packages. The
+[model-testing record](production/model-testing.md) describes their exact scopes.
+The remote campaign passed three hours at one billion records, then failed in
+the insert-driver acknowledgement tracker while growing toward five billion.
+Its repaired driver and scale controller are locally qualified. The replacement
+campaign on 54.165.139.5 has passed a fresh 1B load and bounded reopen check;
+the three-hour A stage is running. The 5B/conditional 10B campaign remains
+incomplete. Following the user's November 7 direction, sustained testing uses
+hours of production traffic with a few database closes/reopens at stage
+boundaries. Short model and directed recovery tests retain lifecycle coverage;
+the historical 40M-step matrix is deferred, not a completed gate or prerequisite
+for this campaign. Wider release qualification/ownership decisions remain open.
+No broad production-complete claim follows from the bounded checks. Automatic
+machine shutdown is prohibited by the user's later instruction.
+
 **Execution priority, revised by the author on 2026-10-05:** prove the functionality and
 performance of **M3-M8 first**, starting with database semantics. Complete the remaining M0-M2
 hardening afterwards. Historical performance-optimization work is complete; its handoffs are
@@ -1081,7 +1102,21 @@ Ops:   Put / Delete / SingleDelete / DeleteRange / Merge / WriteBatch(mixed, cro
   `k_l0=2`, rolling bottom, and both `legacy` and `paced` compaction modes. Run many seeds.
 - Every read is compared against the model at the same snapshot.
 - On failure, print the seed and a minimized operation log.
-- Nightly (or per milestone): 10,000 seeds × 2,000 ops, plus 100 seeds × 200,000 ops.
+- Historical volume target: 10,000 seeds × 2,000 steps, plus 100 seeds × 200,000
+  steps. **Deferred by the user's 2026-11-07 direction:** do not scale the short
+  driver's frequent forced flush/compaction/reopen mix into a long-running
+  campaign or treat its projected 15-day serial runtime as a readiness blocker.
+  Retain completed bounded model checks and focused lifecycle/recovery tests.
+  Add relevant directed cases when a specific uncovered behavior or failure
+  requires one; do not repeat accepted tests solely to reach the old count.
+- Sustained acceptance uses the authorized production workload for hours at a
+  time, allowing ordinary background flush and compaction. Close/reopen the
+  same database only at the few workload/growth boundaries and final
+  verification. Preserve the 1B -> 5B -> conditional 10B order, validated
+  configuration, existing workload time limits, operation/error checks and
+  throughput/latency/memory/storage evidence. This does not establish untested
+  transaction, snapshot or crash semantics; their focused tests remain separate.
+  A database process closing never authorizes powering off its machine.
 
 ### 6.3 Crash consistency
 1. **Process kill.** A child runs a random workload, recording acknowledged sequences (sync and

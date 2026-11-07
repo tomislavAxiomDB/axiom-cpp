@@ -61,10 +61,23 @@ public:
                                uint32_t max_generations,
                                std::error_code& ec);
 
+  // Runtime counterpart for one sealed generation. The caller proves that no
+  // active/queued/flushing memory owner can append to it. Incomplete allocated
+  // runs defer closure (false with no error); invalid ownership fails without
+  // mutation. Normalization is in memory only and allocates no scratch state.
+  bool CloseSealedL0Cohort(uint64_t generation, uint32_t runs_per_generation,
+                           uint32_t max_generations, std::error_code& ec);
+  // Bounded, allocation-free walk of actual live generations (including
+  // incomplete runs), never the potentially long historical generation clock.
+  std::optional<uint64_t> L0GenerationAtOrAfter(uint64_t first) const;
+
   // Allocate a bucket ID and seq for a new L0 run (from tier 0's range). Creates marker
   // bucket-<id>-<seq>-<seq>.marker.
   // Does NOT increment next_seq; caller must call NotifyL0Complete(id) when the L0 run finishes.
   // Returns (bucket_id string e.g. "bucket-5", seq). On failure returns ("", 0) and sets ec.
+  // A new logical generation prefers its modulo range, but may use another
+  // wholly free range. Siblings retain that binding until the entire cohort
+  // retires. Logical age/slot are persisted separately from the physical ID.
   std::string AllocateForL0(uint64_t min_op_seq, uint64_t max_op_seq,
                             uint64_t generation_seq, uint32_t generation_slot,
                             uint32_t generation_span,
@@ -105,6 +118,32 @@ public:
 
   // Number of configured tiers (>= 1; 1 when no explicit ranges were given).
   size_t NumTiers() const;
+
+  // Cold geometry publication owns one exact future routing range. No lock
+  // survives preparation; detached generations skip the reserved identities.
+  class TierExpansion {
+  public:
+    TierExpansion() = default;
+    TierExpansion(const TierExpansion&) = delete;
+    TierExpansion& operator=(const TierExpansion&) = delete;
+    TierExpansion(TierExpansion&& other) noexcept;
+    TierExpansion& operator=(TierExpansion&&) = delete;
+    ~TierExpansion();
+    explicit operator bool() const noexcept { return owner_ != nullptr; }
+    // Call before attempting the durable routing record. Even a failed append
+    // can be durable, so unwind must quarantine this range until reconstruction.
+    void MayBeDurable() noexcept { keep_ = true; }
+    uint32_t Commit() noexcept;
+  private:
+    friend class BucketIdAllocator;
+    TierExpansion(BucketIdAllocator* owner, uint32_t logical, uint32_t lo, uint32_t hi)
+        : owner_(owner), logical_(logical), lo_(lo), hi_(hi) {}
+    BucketIdAllocator* owner_ = nullptr;
+    uint32_t logical_ = 0, lo_ = 0, hi_ = 0;
+    bool keep_ = false;
+  };
+  TierExpansion PrepareTierExpansion(uint32_t logical_tier, uint32_t range_size,
+                                     std::error_code& error);
 
   // Append a new tier owning the next range_size IDs past the current maximum
   // (size-tiered growth: tiers materialize as merges promote past the deepest
@@ -201,6 +240,10 @@ private:
   std::vector<uint32_t> free_set_;     // IDs that do not have a marker
   std::set<uint32_t> pending_ids_;     // IDs reserved by AllocateBucket(), not yet registered
   std::map<uint32_t, uint16_t> pending_generation_routes_; // one entry per replacement job
+  bool expansion_pending_ = false;
+  uint32_t expansion_logical_ = 0, expansion_lo_ = 0, expansion_hi_ = 0;
+  void CancelTierExpansion(const TierExpansion&) noexcept;
+  uint32_t CommitTierExpansion(const TierExpansion&) noexcept;
 
   bool removeOrphanMarkers(std::error_code& ec);
   std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq,

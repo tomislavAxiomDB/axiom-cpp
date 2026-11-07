@@ -6,6 +6,8 @@ Status BuildPublicDatabaseConfig(const Options& options, const std::string& dire
         DatabaseConfig config;
         if (!output || options.memtable_shards == 0) return Status::InvalidArgument("invalid options mapping output or shard count");
         config.data_directory = directory;
+        config.logger = options.logger;
+        config.abort_on_invariant_violation = options.abort_on_invariant_violation;
         config.column_family_key_space = true;
         config.create_if_missing = options.create_if_missing;
         config.error_if_exists = options.error_if_exists;

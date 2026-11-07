@@ -3,6 +3,7 @@
 #include "storage_io.h"
 #include "heap_accounting.h"
 #include "phase_trace.h"
+#include "io_retry.h"
 
 #include <malloc.h>
 #include <cstdlib>
@@ -222,9 +223,15 @@ std::error_code SyncDirectory(const std::string& data_directory) {
     const int fd = axiom::storage::open(data_directory.c_str(),
                           O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return std::error_code(errno, std::system_category());
-    if (axiom::storage::fsync(fd) != 0) {
-        const int e = errno;
+    int synced;
+    do { synced = axiom::storage::fsync(fd); } while (synced != 0 && errno == EINTR);
+    if (synced != 0) {
+        const int e = errno ? errno : EIO;
         axiom::storage::close(fd);
+        // This barrier covers prerequisite SST names as well as metadata.
+        // Rewriting a retained metadata image does not restore lost SST
+        // namespace/inode writeback, so an owned DB must stop publication.
+        if (current_io_retry_context) FailIoDurability(e, "metadata-directory-sync");
         return std::error_code(e, std::system_category());
     }
     if (axiom::storage::close(fd) != 0)
@@ -403,11 +410,13 @@ std::error_code ValidateConfiguredFenceFormat(const BucketMetadata& metadata,
         const bool restart_blob =
             IsRestartFenceBlob(metadata.chunks[i].compressed_data);
         if (restart_blob == restart_mode) continue;
-        std::cerr << "[bucket_metadata] fence format mismatch during "
-                  << operation << " in " << metadata.bucket_id
-                  << " chunk=" << i << " configured="
-                  << (restart_mode ? "restart" : "legacy") << " actual="
-                  << (restart_blob ? "restart" : "legacy") << '\n';
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "metadata", [&](std::ostream& log) {
+            log << "[bucket_metadata] fence format mismatch during "
+                      << operation << " in " << metadata.bucket_id
+                      << " chunk=" << i << " configured="
+                      << (restart_mode ? "restart" : "legacy") << " actual="
+                      << (restart_blob ? "restart" : "legacy") << '\n';
+        });
         return std::make_error_code(std::errc::illegal_byte_sequence);
     }
     return {};
@@ -568,6 +577,34 @@ std::error_code SaveRunMetaImageAtomic(
     return SyncDirectory(data_directory);
 }
 
+std::error_code ValidateCommittedSstableExtents(
+    const std::string& data_directory, const BucketMetadata& metadata) {
+    SstableReadExtents extents;
+    if (const auto error = metadata.BuildSstableReadExtents(&extents))
+        return error;
+    for (const auto& extent : extents) {
+        const std::string path = SstablePath(
+            data_directory, metadata.bucket_id, extent.sstable_id,
+            metadata.file_number);
+        struct stat st {};
+        if (axiom::storage::stat(path.c_str(), &st) != 0) {
+            const int failure = errno ? errno : EIO;
+            // A committed image names every required physical file. Absence
+            // is corruption, whereas an environmental stat error keeps its
+            // original I/O status and must not authorize retirement.
+            if (failure == ENOENT)
+                return std::make_error_code(std::errc::illegal_byte_sequence);
+            return std::error_code(failure, std::system_category());
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0 ||
+            st.st_size % kRecordPageBytes != 0 ||
+            static_cast<uint64_t>(st.st_size) / kRecordPageBytes <
+                extent.minimum_pages)
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+    }
+    return {};
+}
+
 std::error_code LoadRunMetaImage(const std::string& data_directory,
                                  const std::string& bucket_id,
                                  const std::string& path,
@@ -630,6 +667,23 @@ std::error_code LoadRunMetaImage(const std::string& data_directory,
         return std::make_error_code(std::errc::illegal_byte_sequence);
     if (version >= 2 &&
         (!ConsumeScalar(buf, off, &nranges) || nranges > (1ULL << 20)))
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+
+    // Bound every reservation by the bytes actually present, before allocating
+    // decoded arrays. Format-wide maxima alone let a tiny checksummed image
+    // request billions of elements. Consume conservative encoded minima; the
+    // detailed decoder below still validates payloads and versioned trailers.
+    if (off > buf.size() || buf.size() - off < sizeof(uint64_t))
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    size_t remaining = buf.size() - off - sizeof(uint64_t); // final checksum
+    const auto fits = [&](uint64_t count, size_t minimum_bytes) {
+        if (count > remaining / minimum_bytes) return false;
+        remaining -= static_cast<size_t>(count) * minimum_bytes;
+        return true;
+    };
+    const size_t chunk_minimum = sizeof(uint64_t) * (version >= 3 ? 4 : 3) + sizeof(uint32_t);
+    if (!fits(nsst, sizeof(uint64_t)) || !fits(nchunk, chunk_minimum) ||
+        !fits(nsep, sizeof(uint64_t)) || !fits(nranges, 2 * sizeof(uint64_t)) || !fits(nbitmap, 1))
         return std::make_error_code(std::errc::illegal_byte_sequence);
 
     BucketMetadata parsed;
@@ -780,12 +834,10 @@ std::error_code LoadRunMetaImage(const std::string& data_directory,
         format)
         return format;
 
-    for (uint64_t sid : parsed.sstable_ids) {
-        std::error_code ec;
-        if (!axiom::storage::fs::is_regular_file(
-                SstablePath(data_directory, bucket_id, sid, parsed.file_number), ec))
-            return ec ? ec : std::make_error_code(std::errc::no_such_file_or_directory);
-    }
+    // Fragments reach this point before their local ordinal namespace is
+    // rebased into the assembled run. Stat against those local chunk extents.
+    if (const auto error = ValidateCommittedSstableExtents(data_directory, parsed))
+        return error;
     *out = std::move(parsed);
     return {};
 }
@@ -1011,6 +1063,57 @@ std::error_code LoadRunMetaManifest(const std::string& data_directory,
 }
 
 }  // namespace
+
+std::error_code BucketMetadata::BuildSstableReadExtents(
+    SstableReadExtents* out) const {
+    if (out == nullptr)
+        return std::make_error_code(std::errc::invalid_argument);
+    if (chunks.empty() && !fence_pointers_raw.empty())
+        return std::make_error_code(std::errc::operation_not_supported);
+    if (sstable_ids.size() > UINT64_MAX / PAGES_PER_SSTABLE)
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    const uint64_t capacity =
+        static_cast<uint64_t>(sstable_ids.size()) * PAGES_PER_SSTABLE;
+    SstableReadExtents built;
+    if (sstable_ids.size() > built.max_size())
+        return std::make_error_code(std::errc::not_enough_memory);
+    try {
+        built.resize(sstable_ids.size());
+    } catch (const std::bad_alloc&) {
+        return std::make_error_code(std::errc::not_enough_memory);
+    }
+    const auto add = [&](uint64_t begin, uint64_t end) {
+        if (begin > end || end > capacity) return false;
+        if (begin == end) return true;
+        // During construction this field holds a global exclusive endpoint.
+        // One prefix-max pass below propagates each interval across its SST
+        // slots. Long overlapping continuation tails cannot multiply the work
+        // by the number of files they cover, and no chunk ordering is assumed.
+        auto& endpoint = built[static_cast<size_t>(begin / PAGES_PER_SSTABLE)]
+                             .minimum_pages;
+        endpoint = std::max(endpoint, end);
+        return true;
+    };
+    for (const ChunkEntry& chunk : chunks) {
+        if (chunk.start_page_index > chunk.end_page_index ||
+            !add(chunk.start_page_index,
+                 std::max(chunk.end_page_index, chunk.readable_end_page_index)))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+    }
+    uint64_t covered_end = 0;
+    for (size_t ordinal = 0; ordinal < built.size(); ++ordinal) {
+        auto& extent = built[ordinal];
+        covered_end = std::max(covered_end, extent.minimum_pages);
+        const uint64_t slot_begin =
+            static_cast<uint64_t>(ordinal) * PAGES_PER_SSTABLE;
+        extent.sstable_id = sstable_ids[ordinal];
+        extent.minimum_pages = covered_end > slot_begin
+            ? std::min<uint64_t>(PAGES_PER_SSTABLE, covered_end - slot_begin)
+            : 0;
+    }
+    out->swap(built);
+    return {};
+}
 
 // OLD VERSION - COMMENTED OUT
 /*
@@ -1615,14 +1718,16 @@ std::error_code BucketMetadata::load_from_disk(
     //   except across a short sstable's unused address tail — see below).
     if (!chunks.empty()) {
         if (chunk_separators.size() + 1 != chunks.size()) {
-            std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
-                      << ": " << chunks.size() << " chunks but "
-                      << chunk_separators.size() << " inter-chunk separators" << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "metadata", [&](std::ostream& log) {
+                log << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
+                          << ": " << chunks.size() << " chunks but "
+                          << chunk_separators.size() << " inter-chunk separators" << std::endl;
+            });
             return std::make_error_code(std::errc::illegal_byte_sequence);
         }
         uint64_t prev_end = chunks.front().start_page_index;
         for (const auto& c : chunks) {
-            // Page indices are sstable_id * PAGES_PER_SSTABLE + offset, so the
+            // Page indices are SST ordinal * PAGES_PER_SSTABLE + offset, so the
             // address space has a hole after every sstable that closes short of
             // PAGES_PER_SSTABLE pages. Partitioned merges produce these MID-RUN
             // by construction (each partition's last sstable is partial), so a
@@ -1640,23 +1745,27 @@ std::error_code BucketMetadata::load_from_disk(
                 (prev_end > c.start_page_index - PAGES_PER_SSTABLE);
             if (!(contiguous || sstable_boundary) ||
                 c.end_page_index < c.start_page_index) {
-                std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
-                          << ": chunk ranges do not tile (chunk [" << c.start_page_index
-                          << "," << c.end_page_index << ") after end " << prev_end << ")" << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "metadata", [&](std::ostream& log) {
+                    log << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
+                              << ": chunk ranges do not tile (chunk [" << c.start_page_index
+                              << "," << c.end_page_index << ") after end " << prev_end << ")" << std::endl;
+                });
                 return std::make_error_code(std::errc::illegal_byte_sequence);
             }
             prev_end = c.end_page_index;
         }
         const size_t total_pages = valid_pages_bitmap.size() * 8;
         if (chunks.back().end_page_index > total_pages) {
-            std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
-                      << ": last chunk ends at " << chunks.back().end_page_index
-                      << " beyond bitmap capacity " << total_pages << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "metadata", [&](std::ostream& log) {
+                log << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
+                          << ": last chunk ends at " << chunks.back().end_page_index
+                          << " beyond bitmap capacity " << total_pages << std::endl;
+            });
             return std::make_error_code(std::errc::illegal_byte_sequence);
         }
     }
 
-    return std::error_code{};  // Success
+    return ValidateCommittedSstableExtents(data_directory, *this);
 }
 
 // OLD VERSION - COMMENTED OUT - No longer needed with new chunk-based format

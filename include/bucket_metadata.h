@@ -526,6 +526,15 @@ struct ChunkEntry {
 static_assert(sizeof(ChunkEntry) == 40,
               "ChunkEntry resident layout changed unexpectedly");
 
+// Independent of the fence image: progressive compaction may retain this
+// compact snapshot after releasing or replacing its original metadata. Index
+// by SST ordinal, never by the numeric (possibly sparse) physical SST ID.
+struct SstableReadExtent {
+    uint64_t sstable_id = 0;
+    uint64_t minimum_pages = 0;
+};
+using SstableReadExtents = BucketMetadataVector<SstableReadExtent>;
+
 // Bucket metadata: in-memory representation of bucket metadata files
 struct BucketMetadata {
     std::string bucket_id;
@@ -630,8 +639,21 @@ public:
     // so bottom-tier redirects can be reconstructed after a crash.
     BucketMetadataRanges published_key_ranges;
 
-    // Pages per SSTable (constant: all SSTables except last have 16384 pages)
+    // Metadata address slots per SSTable. Interior SSTs can be shorter, e.g.
+    // at partition boundaries; their unused ordinal addresses are holes.
     static constexpr size_t PAGES_PER_SSTABLE = 16384;
+
+    // Build a caller-owned snapshot of committed minimum physical extents.
+    // A chunk requires [start,max(end,readable_end)); a legacy readable zero
+    // therefore requires its fence extent. Gaps and overlapping continuation
+    // tails are permitted, and no unreferenced physical tail is rejected.
+    // The result has one entry per sstable_ids ordinal (0..16384 pages each),
+    // uses O(SSTs) accounted storage and O(chunks + SSTs) work, and never pins
+    // fence bytes. Malformed ranges return EILSEQ; output is unchanged on error.
+    // Unchunked in-memory flat fences return operation_not_supported: their
+    // padded address space does not prove physical file lengths. All active
+    // persisted formats are chunked, including legacy readable_end == 0.
+    std::error_code BuildSstableReadExtents(SstableReadExtents* out) const;
     
     // Get entry size: prefix_length + 4 bytes
     size_t entry_size() const {

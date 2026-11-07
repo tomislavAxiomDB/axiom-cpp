@@ -117,16 +117,33 @@ itself. Never interpret fixture elapsed times as comparative performance.
 `run_representative.py` consumes a sealed plan under its recorded user systemd
 unit. It verifies source/binary/profile hashes and the exact effective Axiom
 configuration before creating data. The executable rejects a change to the
-established shape, operation mix, concurrency or durations. The controller
+established shape, operation mix, concurrency or durations. A sustained
+production test explicitly sets `sustained_measurement_seconds` in its plan
+and the same value in the mixed profile's `measurement_seconds`. It must be
+at least 1,800 seconds; warmup and every other validated setting stay fixed.
+Ordinary comparison plans retain the 1,800-second requirement. The output
+labels the duration opt-in, and the controller requires the full requested
+measurement before accepting the run. `test_sustained_profile.py --binary BIN
+--plan PLAN` checks the native configuration guard without opening a database.
+The controller
 records process identities, cgroup memory including page cache, CPU and I/O;
 PostgreSQL shutdown/restart is measured separately from reconnecting a client.
 
-The 2026-10-27 evidence packet is
+Current Axiom runs supply `raw_reset_formatter_manifest`, invoking the established
+full-device discard and empty-pool verification under the benchmark lock, after
+configuration preflight. The native workload rejects a nonempty fresh pool and
+requires its own database metadata when reopening. All artifacts remain on the
+separate filesystem. `test_semantic_storage FRESH_ROOT` checks empty-start,
+dirty-pool refusal, capacity mismatch and same-database reopen on a small pool
+file without touching a raw device.
+
+The historical 2026-10-27 evidence packet is
 `/mnt/ebs-archive/axiom-relational-layer.20261027`. Each arm has its exact
 `plan.json`, `launch.json`, `tracked-service.status`, process identities, raw
 results and summary. `seal.json` identifies the immutable tested inputs. The
-raw Axiom pool retains its pre-existing 5,905 entries; the runner verifies their
-identities and uses only a fresh child namespace. SQL files use a fresh owned
+raw Axiom pool retained its pre-existing 5,905 entries; that run verified their
+identities and used only a fresh child namespace. The user's later full-device
+clearing rule supersedes that retained-pool procedure. SQL files use a fresh owned
 directory. Completed database images are retained for result review.
 
 Read progress with `monitor.py PACKET`. Stop a requested active arm only through

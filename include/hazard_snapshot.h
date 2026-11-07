@@ -175,6 +175,16 @@ public:
     const T* PublishedForWriter() const noexcept {
         return current_.load(std::memory_order_relaxed);
     }
+    // Terminal owner teardown only: all publishers and active readers have
+    // joined, and no new reader can enter. Cached inactive Leases may retain
+    // State for later destruction. Unlike publication, this needs no scratch
+    // allocation and can release ownership during a failed constructor.
+    // Never use for a healthy Close with surviving readers/iterators.
+    void ClearAfterReadersJoined() noexcept {
+        current_.store(nullptr, std::memory_order_seq_cst);
+        owner_.reset();
+        retired_.clear();
+    }
     Retired Collect() const {
         std::lock_guard<std::mutex> lock(retirement_mutex_);
         return CollectLocked();

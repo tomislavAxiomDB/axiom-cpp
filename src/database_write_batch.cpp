@@ -130,29 +130,42 @@ private:
 };
 } // namespace
 
-std::unique_lock<std::shared_mutex> Database::LockBatchPreparation(bool no_wait) {
+Database::BatchPreparationLock Database::LockBatchPreparation(bool no_wait, bool cancellable) {
     if (no_wait)
-        return std::unique_lock<std::shared_mutex>(batch_write_mutex_, std::try_to_lock);
+        return BatchPreparationLock(shutdown_io_, batch_write_mutex_, std::try_to_lock);
     struct Waiting {
         std::atomic<size_t>& count;
         std::mutex& mutex;
         std::condition_variable& changed;
-        Waiting(std::atomic<size_t>& n, std::mutex& m, std::condition_variable& cv)
-            : count(n), mutex(m), changed(cv) { count.fetch_add(1, std::memory_order_acq_rel); }
+        IoRetryContext& context;
+        Waiting(std::atomic<size_t>& n, std::mutex& m, std::condition_variable& cv,
+                IoRetryContext& ctx)
+            : count(n), mutex(m), changed(cv), context(ctx) { count.fetch_add(1, std::memory_order_acq_rel); }
         ~Waiting() {
             if (count.fetch_sub(1, std::memory_order_release) == 1) {
                 // Couple the notification with the predicate check/wait so a
                 // last exclusive acquisition cannot strand sleeping readers.
                 std::lock_guard<std::mutex> notification(mutex);
                 changed.notify_all();
+                context.NotifyAdmissionWaiters();
             }
         }
-    } waiting(batch_exclusive_waiters_, batch_admission_mutex_, batch_admission_cv_);
-    return std::unique_lock<std::shared_mutex>(batch_write_mutex_);
+    } waiting(batch_exclusive_waiters_, batch_admission_mutex_, batch_admission_cv_, shutdown_io_);
+    if (!cancellable) return BatchPreparationLock(shutdown_io_, batch_write_mutex_);
+    BatchPreparationLock result(shutdown_io_, batch_write_mutex_, std::defer_lock);
+    if (result.try_lock()) return result;
+    IoRetryContext::AdmissionWait waiter(shutdown_io_);
+    for (;;) {
+        const auto epoch = waiter.epoch();
+        ThrowIfWriteAdmissionRejected();
+        if (result.try_lock()) return result;
+        shutdown_io_.NotifyForTesting("background-batch-admission-wait");
+        waiter.Wait(epoch);
+    }
 }
 
-std::shared_lock<std::shared_mutex> Database::LockSharedBatchPreparation(bool no_wait) {
-    std::shared_lock<std::shared_mutex> admission(batch_write_mutex_, std::defer_lock);
+Database::SharedBatchPreparationLock Database::LockSharedBatchPreparation(bool no_wait) {
+    SharedBatchPreparationLock admission(shutdown_io_, batch_write_mutex_, std::defer_lock);
     struct WaitingShared {
         std::atomic<size_t>* count = nullptr;
         void Enter(std::atomic<size_t>& waiters) {
@@ -160,30 +173,42 @@ std::shared_lock<std::shared_mutex> Database::LockSharedBatchPreparation(bool no
         }
         ~WaitingShared() { if (count) count->fetch_sub(1, std::memory_order_relaxed); }
     } waiting;
+    // Arm only after the healthy try-lock fast path, before checking again.
+    if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0 && admission.try_lock()) {
+        if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) return admission;
+        admission.unlock();
+    }
+    if (no_wait) return admission;
+    IoRetryContext::AdmissionWait event(shutdown_io_);
     for (;;) {
+        const auto epoch = event.epoch();
+        ThrowIfWriteAdmissionRejected();
         if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0 && admission.try_lock()) {
             if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) return admission;
             admission.unlock();
         }
-        if (no_wait) return admission;
         waiting.Enter(batch_shared_waiters_);
-        {
-            std::unique_lock<std::mutex> wait(batch_admission_mutex_);
-            batch_admission_cv_.wait(wait, [&] {
-                return batch_exclusive_waiters_.load(std::memory_order_acquire) == 0;
-            });
-        }
-        // Never retain the notification mutex, a writer hazard, or a shard
-        // while waiting for the current exclusive owner. Its acquisition
-        // wakes this condition; its normal unlock releases this shared lock.
-        admission.lock();
-        if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) return admission;
-        admission.unlock(); // A newly waiting exclusive owner retains priority.
+        shutdown_io_.NotifyForTesting("background-shared-batch-admission-wait");
+        event.Wait(epoch);
     }
 }
 
 Status Database::DeleteRange(Slice begin, Slice end) {
     return DeleteRange(WriteOptions{}, begin, end);
+}
+
+Database::ActiveSetLock Database::LockActiveSetForWrite(bool no_wait) {
+    ActiveSetLock lock(shutdown_io_, active_set_mutex_, std::defer_lock);
+    ThrowIfWriteAdmissionRejected();
+    if (lock.try_lock() || no_wait) return lock;
+    IoRetryContext::AdmissionWait waiter(shutdown_io_);
+    for (;;) {
+        const auto epoch = waiter.epoch();
+        ThrowIfWriteAdmissionRejected();
+        if (lock.try_lock()) return lock;
+        shutdown_io_.NotifyForTesting("background-active-admission-wait");
+        waiter.Wait(epoch);
+    }
 }
 
 Status Database::DeleteRange(const WriteOptions& options, Slice begin, Slice end) {
@@ -239,12 +264,16 @@ bool Database::ReclaimRetiredBatchEmpty(bool wait) {
 
 Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch,
                                 bool key_owned, uint64_t* wal_mark) {
+    if (!config_.disable_wal)
+        if (const int error = wal_error_.load(std::memory_order_acquire))
+            return Status::FromError(std::error_code(error, std::system_category()));
     if (options.sync && config_.disable_wal)
         return Status::InvalidArgument("sync requires WAL enabled");
     if (batch.Count() == 0) {
         if (wal_mark) *wal_mark = wal_ring_enq_.position.load(std::memory_order_acquire);
         return Status::OK();
     }
+    if (const auto admission = CheckWriteAdmission(); !admission.ok()) return admission;
     if (config_.record_format_version != kTypedRecordFormat)
         return Status::NotSupported("atomic batches require typed records");
     BatchValidation validation(config_.merge_operators.get());
@@ -255,7 +284,8 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
                                    validation.has_merges, key_owned, wal_mark);
 
     try {
-        auto batch_lock = LockBatchPreparation(options.no_slowdown);
+        auto batch_lock = LockBatchPreparation(options.no_slowdown, true);
+        if (const auto admission = CheckWriteAdmission(); !admission.ok()) return admission;
         if (options.no_slowdown) {
             if (!batch_lock.owns_lock()) return Status::Busy("another batch is being prepared");
             if (WritePressurePct() >= 100) return Status::Busy("write pressure requires waiting");
@@ -307,17 +337,13 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         {
             // The preparer has one request slot. Share its existing rotation
             // serialization, then release it while copying the private batch.
-            std::unique_lock<std::shared_mutex> lock(active_set_mutex_, std::defer_lock);
-            if (options.no_slowdown) {
-                if (!lock.try_lock()) return Status::Busy("memtable rotation is active");
-            } else {
-                lock.lock();
-            }
+            auto lock = LockActiveSetForWrite(options.no_slowdown);
+            if (!lock.owns_lock()) return Status::Busy("memtable rotation is active");
             const size_t bytes = AdaptiveSetBytes();
             if (validation.bytes > bytes)
                 return Status::InvalidArgument("batch exceeds one memtable generation");
             owners.prepared.reset(TakePreparedMemtableSet(bytes,
-                current_memtable_shards_.load(std::memory_order_relaxed), options.no_slowdown));
+                current_memtable_shards_.load(std::memory_order_relaxed), options.no_slowdown, true));
             if (!owners.prepared) return Status::Busy("no prepared memtable capacity is available");
             std::lock_guard<std::mutex> state_lock(batch_state_mutex_);
             preparing_batch_set_ = owners.prepared.get();
@@ -343,12 +369,8 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         owners.prepared->RequestImmediateFlush();
         if (batch_prepared_test_hook_) batch_prepared_test_hook_();
 
-        std::unique_lock<std::shared_mutex> active_lock(active_set_mutex_, std::defer_lock);
-        if (options.no_slowdown) {
-            if (!active_lock.try_lock()) return Status::Busy("memtable rotation is active");
-        } else {
-            active_lock.lock();
-        }
+        auto active_lock = LockActiveSetForWrite(options.no_slowdown);
+        if (!active_lock.owns_lock()) return Status::Busy("memtable rotation is active");
         struct EmptyRollback {
             MemtableSet* previous = nullptr;
             ~EmptyRollback() {
@@ -361,7 +383,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
             if (options.no_slowdown)
                 return immutable_memtable_sets_.load(std::memory_order_acquire) <
                        std::max<size_t>(1, config_.max_immutable_memtable_sets);
-            WaitForImmutableMemtableSlot();
+            WaitForImmutableMemtableSlot(true);
             return true;
         };
         if (MemtableSet* previous = active_memtable_set_.load(std::memory_order_relaxed)) {
@@ -419,6 +441,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
             batch.Count() - 1 > kMaxRecordSequence - publication.first())
             return Status::InvalidArgument("record sequence space exhausted");
 
+        if (const auto admission = CheckWriteAdmission(); !admission.ok()) return admission;
         const auto logged = EnqueueWalBatch(options, batch, publication.first(), wal_mark);
         if (!logged.ok()) return logged;
 
@@ -482,6 +505,7 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
                     return Status::InvalidArgument("record sequence space exhausted");
                 if (point_batch_publication_test_hook_)
                     point_batch_publication_test_hook_(batch.Count());
+                if (const auto admission = CheckWriteAdmission(); !admission.ok()) return admission;
                 const auto logged = EnqueueWalBatch(options, batch, first, wal_mark);
                 if (!logged.ok()) return logged;
                 auto epoch = range_write_epoch_.Begin();
@@ -527,6 +551,7 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
         // a rotating writer may own active_set_mutex_ while draining that token.
         {
             auto admission = LockSharedBatchPreparation(options.no_slowdown);
+            if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
             if (!admission.owns_lock()) return Status::Busy("batch admission requires waiting");
             {
                 if (shutdown_flag_.load(std::memory_order_acquire))
@@ -554,7 +579,8 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
                 }
             }
         }
-        auto batch_lock = LockBatchPreparation(options.no_slowdown);
+        auto batch_lock = LockBatchPreparation(options.no_slowdown, true);
+        if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
         if (options.no_slowdown) {
             if (!batch_lock.owns_lock()) return Status::Busy("another batch is being prepared");
             if (WritePressurePct() >= 100) return Status::Busy("write pressure requires waiting");
@@ -585,19 +611,18 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
         // Rotation cannot retire these active shards until preparation either
         // publishes or rolls back. Ordinary point writers retain their fast
         // path and can write other shards throughout preparation.
-        std::unique_lock<std::shared_mutex> active_lock(active_set_mutex_, std::defer_lock);
-        if (options.no_slowdown) {
-            if (!active_lock.try_lock()) return Status::Busy("memtable rotation is active");
-        } else active_lock.lock();
+        auto active_lock = LockActiveSetForWrite(options.no_slowdown);
+        if (!active_lock.owns_lock()) return Status::Busy("memtable rotation is active");
         if (bytes > AdaptiveSetBytes()) return Status::InvalidArgument("batch exceeds one memtable generation");
         for (;;) {
+            if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
             if (shutdown_flag_.load(std::memory_order_acquire))
                 return Status::ShutdownInProgress("database is shutting down");
             auto* set = active_memtable_set_.load(std::memory_order_relaxed);
             if (!set) {
                 admission.RequireCapacity();
                 set = AcquirePreparedMemtableSet(AdaptiveSetBytes(),
-                    current_memtable_shards_.load(std::memory_order_relaxed), options.no_slowdown);
+                    current_memtable_shards_.load(std::memory_order_relaxed), options.no_slowdown, true);
                 if (!set) return Status::Busy("no prepared memtable capacity is available");
                 active_memtable_set_.store(set, std::memory_order_release);
             }
@@ -619,7 +644,7 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
                 if (immutable_memtable_sets_.load(std::memory_order_acquire) >=
                     std::max<size_t>(1, config_.max_immutable_memtable_sets))
                     return Status::Busy("immutable memtable capacity is full");
-            } else WaitForImmutableMemtableSlot();
+            } else WaitForImmutableMemtableSlot(true);
             set->Lock();
             struct SealRollback {
                 MemtableSet* set;
@@ -644,7 +669,7 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
             RotateWALAsync();
             flush_backlog_cv_.notify_all();
             active_memtable_set_.store(AcquirePreparedMemtableSet(AdaptiveSetBytes(),
-                successor_shards, options.no_slowdown), std::memory_order_release);
+                successor_shards, options.no_slowdown, true), std::memory_order_release);
             if (options.no_slowdown && !active_memtable_set_.load(std::memory_order_relaxed))
                 return Status::Busy("no prepared memtable capacity is available");
         }

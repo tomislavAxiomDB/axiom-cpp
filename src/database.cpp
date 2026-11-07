@@ -36,10 +36,12 @@
 #include <system_error>
 #include <thread>
 #include <chrono>
+#include <charconv>
 #include <iostream>
 #include <iomanip>
 #include <fstream>
 #include <sstream>
+#include <string_view>
 #include <algorithm>
 #include <array>
 #include <set>
@@ -67,17 +69,6 @@ DatabaseConfig ResolveOptionalCompactionMode(DatabaseConfig config) {
     return config;
 }
 
-// A failed asynchronous WAL data write cannot be turned into a successful
-// rotation, sync, or shutdown. Background callers have no error-return channel;
-// stop at the failed boundary instead of freeing ring entries and continuing
-// to publish a database whose logging has failed.
-void RequireWalSuccess(const std::error_code& error, const char* operation) {
-    if (!error) return;
-    std::fprintf(stderr, "[wal] FATAL: %s failed: %s\n",
-                 operation, error.message().c_str());
-    std::abort();
-}
-
 void RecordDatabaseEvent(DebugFlightKind kind,
                          std::initializer_list<uint64_t> fields = {}) {
     static const bool enabled = [] {
@@ -93,42 +84,6 @@ uint8_t BitsForRange(uint32_t range_size) {
     uint8_t bits = 1;
     while ((1u << bits) < range_size) ++bits;
     return bits;
-}
-
-// Marker files are the live-run commit records.  Authoritative TRL routing is
-// safe after restart only if every SST belonging to every committed run has a
-// durable witness sidecar; otherwise reads retain the conservative recency
-// scan.  Replay separately validates the sidecar contents.
-bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
-                             const std::vector<std::string>& live_buckets) {
-    if (live_buckets.empty()) return true;
-    bool complete = true;
-    for (const std::string& bucket : live_buckets) {
-        BucketMetadata metadata;
-        const std::error_code load_error =
-            metadata.load_from_disk(data_directory, bucket);
-        if (load_error ||
-            (metadata.sstable_ids.empty() && !metadata.range_tombstones)) {
-            complete = false;
-            std::cerr << "[trl-replay] cannot validate committed SST coverage for "
-                      << bucket << ": "
-                      << (load_error ? load_error.message() : "empty run") << std::endl;
-            continue;
-        }
-        for (size_t index = 0; index < metadata.sstable_ids.size(); ++index) {
-            const std::filesystem::path sst = metadata.get_sstable_path(
-                index * BucketMetadata::PAGES_PER_SSTABLE, data_directory);
-            std::filesystem::path trl = sst;
-            trl.replace_extension(".trl");
-            std::error_code ec;
-            if (!axiom::storage::fs::is_regular_file(trl, ec) || ec) {
-                complete = false;
-                std::cerr << "[trl-replay] committed SST lacks durable witness: "
-                          << sst.string() << std::endl;
-            }
-        }
-    }
-    return complete;
 }
 
 // Whether a published output image can answer the key. A partial image lists
@@ -155,6 +110,57 @@ thread_local bool tl_legacy_pending_resolution = false;
 
 }  // namespace
 
+// Recording failure never takes queue/admission locks or throws out of a ring
+// consumer. Already-reserved cells still need their reclamation boundary.
+bool Database::RecordWalFailure(const std::error_code& error, const char* operation) {
+    if (!error) return false;
+    RememberWalError(error.value());
+    LogDiagnostic(LogLevel::Error, "wal", [&](std::ostream& log) {
+        log << "[wal] " << operation << " failed: " << error.message() << '\n';
+    });
+    return true;
+}
+
+// Marker files are the live-run commit records. Authoritative TRL routing is
+// safe after restart only if every SST belonging to every committed run has a
+// durable witness sidecar; otherwise reads retain the conservative recency
+// scan. Replay separately validates the sidecar contents.
+bool Database::LiveSstsHaveTrlCoverage(const std::string& data_directory,
+                                     const std::vector<std::string>& live_buckets) {
+    if (live_buckets.empty()) return true;
+    bool complete = true;
+    for (const std::string& bucket : live_buckets) {
+        BucketMetadata metadata;
+        const std::error_code load_error =
+            metadata.load_from_disk(data_directory, bucket);
+        if (load_error ||
+            (metadata.sstable_ids.empty() && !metadata.range_tombstones)) {
+            complete = false;
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "[trl-replay] cannot validate committed SST coverage for "
+                          << bucket << ": "
+                          << (load_error ? load_error.message() : "empty run") << std::endl;
+            });
+            continue;
+        }
+        for (size_t index = 0; index < metadata.sstable_ids.size(); ++index) {
+            const std::filesystem::path sst = metadata.get_sstable_path(
+                index * BucketMetadata::PAGES_PER_SSTABLE, data_directory);
+            std::filesystem::path trl = sst;
+            trl.replace_extension(".trl");
+            std::error_code ec;
+            if (!axiom::storage::fs::is_regular_file(trl, ec) || ec) {
+                complete = false;
+                LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                    log << "[trl-replay] committed SST lacks durable witness: "
+                              << sst.string() << std::endl;
+                });
+            }
+        }
+    }
+    return complete;
+}
+
 Database::Database(const DatabaseConfig& config)
     : config_(ResolveOptionalCompactionMode(config)),
       storage_mount_(std::make_shared<storage::Mount>(config_.data_directory, config_.storage)),
@@ -163,18 +169,34 @@ Database::Database(const DatabaseConfig& config)
       in_flight_flushes_(0),
       next_sequence_number_(0),
       next_wal_id_(0) {
+    if (!config_.logger && !CreateStderrLogger(LogLevel::Info, &config_.logger).ok())
+        logger_failures_.fetch_add(1, std::memory_order_relaxed);
+    shutdown_io_.SetDiagnostics(DiagnosticContext(config_.logger.get(), &logger_failures_));
+    shutdown_io_.SetAbortOnInvariantViolation(config_.abort_on_invariant_violation);
+    storage_mount_->SetLogger(config_.logger);
+    DiagnosticScope constructor_diagnostics(shutdown_io_.diagnostics());
     scan_fold_policy_ = ScanFoldPolicy(config_.optional_compaction_mode);
-    IoScheduler::Instance().SetTransferLimit(storage_mount_->max_transfer_bytes());
-    std::cerr << "[io-pressure-device] max_transfer_bytes="
-              << storage_mount_->max_transfer_bytes() << '\n';
+    shutdown_io_.SetMaxTransferBytes(storage_mount_->max_transfer_bytes());
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[io-pressure-device] max_transfer_bytes=" << storage_mount_->max_transfer_bytes() << '\n';
+    });
     // The pressure scheduler reads this database's pipeline fullness live.
     IoScheduler::Instance().RegisterPressurePipeline(
-        &immutable_memtable_sets_,
+        pressure_pipeline_, &immutable_memtable_sets_,
         config_.flush_backlog_stop_sets != 0 ? config_.flush_backlog_stop_sets
                                              : config_.max_immutable_memtable_sets,
         &tier_runs_pct_);
-    std::cerr << "[config] optional_compaction_mode="
-              << OptionalCompactionModeName(config_.optional_compaction_mode) << '\n';
+    // A throwing constructor never runs ~Database. Stop borrowing these
+    // counters before member unwinding releases them on any startup failure.
+    struct PressureRegistrationGuard {
+        IoScheduler::PressurePipeline* pipeline;
+        ~PressureRegistrationGuard() {
+            if (pipeline) IoScheduler::Instance().UnregisterPressurePipeline(*pipeline);
+        }
+    } pressure_registration{&pressure_pipeline_};
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[config] optional_compaction_mode=" << OptionalCompactionModeName(config_.optional_compaction_mode) << '\n';
+    });
     // Create data directory if it doesn't exist
     std::error_code ec;
     if (config_.column_family_key_space && !config_.create_if_missing &&
@@ -239,12 +261,14 @@ Database::Database(const DatabaseConfig& config)
         config_.data_directory, recovered_file_minimum);
     if (config_.storage.backend != storage::Backend::Directory) {
         const auto pool = storage_mount_->stats();
-        std::cerr << "[storage] backend="
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[storage] backend="
                   << (config_.storage.backend == storage::Backend::RawDevice ? "raw" : "file")
                   << " path=" << config_.storage.path
                   << " direct=1 capacity=" << pool.capacity_bytes
                   << " usable=" << pool.usable_bytes
                   << " allocated=" << pool.allocated_bytes << '\n';
+        });
     }
 
     // Descriptor budget. Every live SST is a file the fd cache may hold open
@@ -263,18 +287,22 @@ Database::Database(const DatabaseConfig& config)
                 nofile.rlim_cur = nofile.rlim_max;
                 if (::setrlimit(RLIMIT_NOFILE, &nofile) != 0) nofile.rlim_cur = before;
             }
-            std::cerr << "[config] nofile soft=" << before
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[config] nofile soft=" << before
                       << " -> " << nofile.rlim_cur
                       << " hard=" << nofile.rlim_max
                       << " fd_cache_capacity=unbounded"
                       << '\n';
+            });
         }
     }
     NoteWriteActivity();
     if (config_.fold_idle_ms > 0) {
-        std::cerr << "[config] fold_idle_ms=" << config_.fold_idle_ms
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[config] fold_idle_ms=" << config_.fold_idle_ms
                   << " fold_min_runs=" << config_.fold_min_runs
                   << " scan_fold_demand=foreground_bytes idle_delay_scope=l0_close" << '\n';
+        });
     }
     if (config_.page_cache_share_pipeline && !config_.memtable_pipeline_budget_bytes)
         throw std::invalid_argument("page_cache_share_pipeline requires a memtable pipeline budget");
@@ -286,9 +314,11 @@ Database::Database(const DatabaseConfig& config)
         throw std::invalid_argument("idle-tail retention requires page_cache_share_pipeline");
     if (config_.page_cache_bytes > 0 || config_.page_cache_share_pipeline) {
         page_cache_ = std::make_shared<SharedPageCache>(config_.page_cache_bytes);
-        std::cerr << "[config] page_cache_bytes=" << config_.page_cache_bytes
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[config] page_cache_bytes=" << config_.page_cache_bytes
                   << " slots=" << page_cache_->GetStats().slots
                   << " enabled=" << (page_cache_->enabled() ? 1 : 0) << '\n';
+        });
         if (!page_cache_->enabled() && !config_.page_cache_share_pipeline) page_cache_.reset();
     }
 
@@ -309,11 +339,13 @@ Database::Database(const DatabaseConfig& config)
         : config_.num_memtables;
     memtable_shard_policy_ = std::make_unique<MemtableShardPolicy>(
         memtable_shard_limit_, config_.adaptive_memtable_shards);
-    std::cerr << "[memtable-shards] mode="
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[memtable-shards] mode="
               << (config_.adaptive_memtable_shards ? "adaptive" : "fixed")
               << " initial=" << config_.num_memtables
               << " maximum=" << memtable_shard_limit_
               << " shrink_confirmations=2" << std::endl;
+    });
     if (config_.memtable_pipeline_budget_bytes != 0) {
         const size_t generations =
             std::max<size_t>(1, config_.max_immutable_memtable_sets) + 1;
@@ -347,7 +379,8 @@ Database::Database(const DatabaseConfig& config)
         const size_t minimum_logical_bytes_per_shard = std::min(
             config_.max_memtable_size,
             budget.minimum_set_bytes / memtable_shard_limit_);
-        std::cerr << "[memtable-budget] mode=dynamic-reservations"
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[memtable-budget] mode=dynamic-reservations"
                   << " configured_bytes="
                   << config_.memtable_pipeline_budget_bytes
                   << " usable_bytes=" << budget.memtable_limit_bytes
@@ -359,11 +392,14 @@ Database::Database(const DatabaseConfig& config)
                   << " preferred_set_bytes="
                   << config_.num_memtables * config_.max_memtable_size
                   << " shard_alignment_bytes=" << set_alignment << std::endl;
-        std::cerr << "[flush-workspace] source=set-reservation fraction=1/1024"
+        });
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[flush-workspace] source=set-reservation fraction=1/1024"
                      " legacy_bytes=" << kLegacyFlushWorkspaceBytes
                   << " minimum_set_reserved_bytes="
                   << AdditionalFlushWorkspaceBytes(budget.minimum_set_bytes)
                   << std::endl;
+        });
         memtable_empty_entry_fixed_bytes_ =
             Memtable::MinimumResidentBytesForEntry(
                 minimum_logical_bytes_per_shard,
@@ -388,7 +424,8 @@ Database::Database(const DatabaseConfig& config)
 
     if (config_.page_cache_share_pipeline) {
         page_cache_->EnableBorrowing(*memtable_budget_);
-        std::cerr << "[config] page_cache_share_pipeline=1 floor_bytes="
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[config] page_cache_share_pipeline=1 floor_bytes="
                   << config_.page_cache_bytes
                   << " elastic_slab_bytes=" << ElasticPageCache::kSlabBytes
                   << " elastic_control_bytes=" << sizeof(ElasticPageCache)
@@ -397,6 +434,7 @@ Database::Database(const DatabaseConfig& config)
                           PipelineCachePolicy::IdleTailPolicy::kRetainBounded
                           ? "retain-bounded" : "drain")
                   << " sample_ms=250 growth_confirmations=4" << std::endl;
+        });
     }
 
     // CLAMP FLUSH PARALLELISM TO TIER 0'S ID SPACE. Tier 0 owns exactly k_l0 bucket ids
@@ -411,9 +449,11 @@ Database::Database(const DatabaseConfig& config)
     // this can be wrong.
     if (config_.size_tiered && config_.k_l0 > 0 &&
         config_.num_flush_threads > config_.k_l0) {
-        std::cerr << "[config] num_flush_threads " << config_.num_flush_threads
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[config] num_flush_threads " << config_.num_flush_threads
                   << " exceeds tier-0 id space k_l0=" << config_.k_l0
                   << "; clamping (a flush without an id cannot proceed)" << std::endl;
+        });
         config_.num_flush_threads = config_.k_l0;
     }
 
@@ -423,11 +463,13 @@ Database::Database(const DatabaseConfig& config)
         config_.num_flush_sort_threads = std::min(
             memtable_shard_limit_, std::min<size_t>(derived, 8));
     } else if (config_.num_flush_sort_threads > memtable_shard_limit_) {
-        std::cerr << "[config] num_flush_sort_threads "
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[config] num_flush_sort_threads "
                   << config_.num_flush_sort_threads
                   << " exceeds maximum memtable shard count "
                   << memtable_shard_limit_
                   << "; clamping (each shard supplies at most one sort)" << std::endl;
+        });
         config_.num_flush_sort_threads = memtable_shard_limit_;
     }
 
@@ -436,18 +478,20 @@ Database::Database(const DatabaseConfig& config)
     // encounter a joinable std::thread.
     flush_sort_executor_ =
         std::make_unique<FlushSortExecutor>(config_.num_flush_sort_threads);
-    std::cerr << "[flush-sort] threads=" << config_.num_flush_sort_threads << std::endl;
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[flush-sort] threads=" << config_.num_flush_sort_threads << std::endl;
+    });
 
     // Slab recycling retention = one memtable-set budget: steady-state slab
     // turnover is syscall-free while idle residency never exceeds what one
     // live set would hold anyway.
     const bool hard_memtable_budget =
         config_.memtable_pipeline_budget_bytes != 0;
-    SlabPool::Instance().SetRetentionCap(
+    memtable_recyclers_->slabs.SetRetentionCap(
         hard_memtable_budget
             ? 0
             : config_.num_memtables * config_.max_memtable_size);
-    MemtablePool::Instance().SetCapCount(
+    memtable_recyclers_->tables.SetCapCount(
         hard_memtable_budget ? 0 : config_.num_memtables);
 
     if (const char* enabled = std::getenv("AXIOM_ROLLING_OVERSIZED_FOLD"))
@@ -456,7 +500,9 @@ Database::Database(const DatabaseConfig& config)
         const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
         if (!config_.rolling_bottom || streaming == nullptr || std::strcmp(streaming, "1") != 0)
             throw std::invalid_argument("rolling oversized fold requires rolling bottom and streaming routes");
-        std::cerr << "[config] rolling_oversized_fold=1 incoming_to_resident_min=4 size_metric=data_pages\n";
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[config] rolling_oversized_fold=1 incoming_to_resident_min=4 size_metric=data_pages\n";
+        });
     }
     if (config_.rolling_bottom && !config_.size_tiered)
         throw std::invalid_argument("rolling_bottom requires size_tiered=true");
@@ -468,8 +514,9 @@ Database::Database(const DatabaseConfig& config)
     if (const char* enabled = std::getenv("AXIOM_PRETERMINAL_FOLD");
         config_.rolling_bottom && enabled && std::strcmp(enabled, "1") == 0) {
         const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
-        if (streaming && std::strcmp(streaming, "1") == 0)
-            std::cerr << "[config] rolling_relative_sizing=1 reference=largest_next_tier_run "
+        if (streaming && std::strcmp(streaming, "1") == 0) {
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[config] rolling_relative_sizing=1 reference=largest_next_tier_run "
                          "size_metric=data_pages optional_growth_bound=fanout_or_full_feeder "
                          "growth_scope=all_disk_tiers grouped_scan_sources=complete_disk_tiers "
                          "grouped_bottom=excluded optional_pressure=foreground_scan_get_write "
@@ -478,6 +525,8 @@ Database::Database(const DatabaseConfig& config)
                           ? "isolated_ranges_and_mixed_byte_rate" : "prequeue_workspace_share")
                       << " optional_runtime_cost=direct_foreground "
                          "same_tier_scans=complete_substantial_cohort\n";
+            });
+        }
     }
     // Replay owns startup staging only until its constructor returns. No
     // active/immutable memtable, compaction workspace, or elastic cache may
@@ -504,15 +553,20 @@ Database::Database(const DatabaseConfig& config)
         // A fresh legacy database has no tiered layout marker. Native
         // is_regular_file reports ENOENT for that ordinary absence.
         if (layout_ec && layout_ec != std::errc::no_such_file_or_directory) {
-            std::cerr << "[layout] FATAL: cannot inspect " << tiered_layout
-                      << ": " << layout_ec.message() << std::endl;
-            std::abort();
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "[layout] cannot inspect " << tiered_layout
+                          << ": " << layout_ec.message() << std::endl;
+            });
+            throw std::system_error(layout_ec, "inspect tiered layout marker");
         }
         if (tiered_layout_exists) {
-            std::cerr << "[layout] FATAL: tiered layout.meta exists but "
-                         "size_tiered=false; refusing incompatible reopen"
-                      << std::endl;
-            std::abort();
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "[layout] tiered layout.meta exists but "
+                             "size_tiered=false; refusing incompatible reopen"
+                          << std::endl;
+            });
+            throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                                    "tiered layout requires size_tiered=true");
         }
         // Legacy single-level layout: one value space, persistence enabled.
         trl_map_ = std::make_unique<TRLMap>(
@@ -521,7 +575,7 @@ Database::Database(const DatabaseConfig& config)
             static_cast<uint8_t>(std::clamp(config_.trlmap_value_bits, 1, 16)),
             1, config_.data_directory, false,
             config_.trlmap_governor_fpr, 0,
-            config_.memtable_pipeline_budget_bytes);
+            config_.memtable_pipeline_budget_bytes, shutdown_io_.diagnostics(), &shutdown_io_);
         uint32_t max_bucket_id =
             (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
@@ -593,16 +647,19 @@ Database::Database(const DatabaseConfig& config)
             }
             if (prev.empty()) {
                 if (any) {
-                    std::cerr << "[layout] FATAL: data directory holds runs but no "
-                                 "layout.meta; refusing ambiguous tier recovery"
-                              << std::endl;
-                    std::abort();
+                    LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                        log << "[layout] FATAL: data directory holds runs but no "
+                                     "layout.meta; refusing ambiguous tier recovery"
+                                  << std::endl;
+                    });
+                    throw std::system_error(
+                        std::make_error_code(std::errc::illegal_byte_sequence),
+                        "committed runs exist without geometric tier layout");
                 }
                 geometric_deepening_enabled_ = true;
                 geometric_front_insertion_enabled_ = true;
-                if (!PersistTierLayout(static_cast<uint32_t>(tiers_needed))) {
-                    throw std::runtime_error("could not persist geometric tier layout");
-                }
+                if (const auto error = PersistTierLayout(static_cast<uint32_t>(tiers_needed)))
+                    throw std::system_error(error, "persist geometric tier layout");
             } else if (prev == legacy_layout) {
                 geometric_deepening_enabled_ = false;
             } else {
@@ -627,54 +684,63 @@ Database::Database(const DatabaseConfig& config)
                     l0g != "l0gens=" + std::to_string(config_.l0_max_generations) ||
                     target != "bottom_target=3/4" ||
                     active.rfind("active_graded=", 0) != 0) {
-                    std::cerr << "[layout] FATAL: incompatible tier layout '"
-                              << prev.substr(0, prev.find('\n')) << "'" << std::endl;
+                    LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                        log << "[layout] FATAL: incompatible tier layout '"
+                                  << prev.substr(0, prev.find('\n')) << "'" << std::endl;
+                    });
                     throw std::system_error(std::make_error_code(std::errc::invalid_argument),
                                             "incompatible persisted tier layout");
                 }
-                try {
-                    const std::string encoded_depth = active.substr(14);
-                    size_t consumed = 0;
-                    tiers_needed = std::stoul(encoded_depth, &consumed);
-                    if (consumed != encoded_depth.size()) tiers_needed = 0;
-                } catch (...) {
-                    tiers_needed = 0;
-                }
-                if (tiers_needed < 3 ||
+                // These persisted integers are unsigned decimal tokens. Do
+                // not let stoull accept a sign, or narrow before checking the
+                // range (e.g. a 2^32 horizon must not wrap to a valid zero).
+                const auto parse_unsigned = [](std::string_view encoded,
+                                               const char* field) {
+                    uint64_t value = 0;
+                    const auto conversion = std::from_chars(
+                        encoded.data(), encoded.data() + encoded.size(), value);
+                    if (encoded.empty() || conversion.ec != std::errc{} ||
+                        conversion.ptr != encoded.data() + encoded.size())
+                        throw std::system_error(
+                            std::make_error_code(std::errc::illegal_byte_sequence),
+                            std::string("invalid geometric layout ") + field);
+                    return value;
+                };
+                const uint64_t parsed_depth = parse_unsigned(
+                    std::string_view(active).substr(14), "active_graded");
+                if (parsed_depth < 3 ||
                     config_.l0_max_generations > kTrlMaxLevels ||
-                    tiers_needed >
+                    parsed_depth >
                         kTrlMaxLevels - config_.l0_max_generations) {
-                    std::cerr << "[layout] FATAL: invalid active geometric depth="
-                              << tiers_needed << std::endl;
-                    std::abort();
+                    LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                        log << "[layout] FATAL: invalid active geometric depth="
+                                  << parsed_depth << std::endl;
+                    });
+                    throw std::system_error(
+                        std::make_error_code(std::errc::illegal_byte_sequence),
+                        "invalid geometric layout active_graded range");
                 }
+                tiers_needed = static_cast<size_t>(parsed_depth);
                 geometric_deepening_enabled_ = true;
                 geometric_front_insertion_enabled_ = front_v2;
                 if (front_v2) {
                     const std::string guard_prefix = "guard_source_max_seq=";
                     if (guard.rfind(guard_prefix, 0) != 0) {
-                        std::cerr << "[layout] FATAL: invalid front-deepening guard '"
-                                  << guard << "'" << std::endl;
-                        std::abort();
+                        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                            log << "[layout] FATAL: invalid front-deepening guard '"
+                                      << guard << "'" << std::endl;
+                        });
+                        throw std::system_error(
+                            std::make_error_code(std::errc::illegal_byte_sequence),
+                            "invalid geometric layout guard_source_max_seq token");
                     }
                     const std::string encoded_guard =
                         guard.substr(guard_prefix.size());
                     if (encoded_guard == "none") {
                         front_deepening_source_max_seq_.reset();
                     } else {
-                        try {
-                            size_t consumed = 0;
-                            const uint64_t source_max =
-                                std::stoull(encoded_guard, &consumed);
-                            if (consumed != encoded_guard.size())
-                                throw std::invalid_argument("trailing guard bytes");
-                            front_deepening_source_max_seq_ = source_max;
-                        } catch (...) {
-                            std::cerr << "[layout] FATAL: invalid front-deepening "
-                                         "source identity '"
-                                      << encoded_guard << "'" << std::endl;
-                            std::abort();
-                        }
+                        front_deepening_source_max_seq_ = parse_unsigned(
+                            encoded_guard, "guard_source_max_seq");
                     }
                     // Early development v2 directories predate the horizon
                     // token.  Treat their absent floor as zero so they remain
@@ -684,54 +750,41 @@ Database::Database(const DatabaseConfig& config)
                     if (has_horizon_token) {
                         const std::string horizon_prefix = "horizon_keff=";
                         if (horizon.rfind(horizon_prefix, 0) != 0) {
-                            std::cerr << "[layout] FATAL: invalid front-deepening "
-                                         "horizon '" << horizon << "'"
-                                      << std::endl;
-                            std::abort();
+                            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                                log << "[layout] FATAL: invalid front-deepening "
+                                             "horizon '" << horizon << "'"
+                                          << std::endl;
+                            });
+                            throw std::system_error(
+                                std::make_error_code(std::errc::illegal_byte_sequence),
+                                "invalid geometric layout horizon_keff token");
                         }
-                        try {
-                            const std::string encoded_horizon =
-                                horizon.substr(horizon_prefix.size());
-                            size_t consumed = 0;
-                            front_regeneration_keff_floor_ = static_cast<uint32_t>(
-                                std::stoul(encoded_horizon, &consumed));
-                            if (consumed != encoded_horizon.size() ||
-                                front_regeneration_keff_floor_ > 64u) {
-                                throw std::invalid_argument(
-                                    "invalid regeneration horizon");
-                            }
-                        } catch (...) {
-                            std::cerr << "[layout] FATAL: invalid front-deepening "
-                                         "horizon '" << horizon << "'"
-                                      << std::endl;
-                            std::abort();
-                        }
+                        const uint64_t parsed_horizon = parse_unsigned(
+                            std::string_view(horizon).substr(horizon_prefix.size()),
+                            "horizon_keff");
+                        if (parsed_horizon > 64u)
+                            throw std::system_error(
+                                std::make_error_code(std::errc::illegal_byte_sequence),
+                                "invalid geometric layout horizon_keff range");
+                        front_regeneration_keff_floor_ =
+                            static_cast<uint32_t>(parsed_horizon);
                     }
                     front_leaf_capacity_entries_ = 0;
                     if (has_capacity_token) {
                         const std::string capacity_prefix = "leaf_capacity=";
                         if (capacity.rfind(capacity_prefix, 0) != 0) {
-                            std::cerr << "[layout] FATAL: invalid front-deepening "
-                                         "capacity '" << capacity << "'"
-                                      << std::endl;
-                            std::abort();
+                            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                                log << "[layout] FATAL: invalid front-deepening "
+                                             "capacity '" << capacity << "'"
+                                          << std::endl;
+                            });
+                            throw std::system_error(
+                                std::make_error_code(std::errc::illegal_byte_sequence),
+                                "invalid geometric layout leaf_capacity token");
                         }
-                        try {
-                            const std::string encoded_capacity =
-                                capacity.substr(capacity_prefix.size());
-                            size_t consumed = 0;
-                            front_leaf_capacity_entries_ = std::stoull(
-                                encoded_capacity, &consumed);
-                            if (consumed != encoded_capacity.size()) {
-                                throw std::invalid_argument(
-                                    "invalid leaf capacity");
-                            }
-                        } catch (...) {
-                            std::cerr << "[layout] FATAL: invalid front-deepening "
-                                         "capacity '" << capacity << "'"
-                                      << std::endl;
-                            std::abort();
-                        }
+                        front_leaf_capacity_entries_ = parse_unsigned(
+                            std::string_view(capacity).substr(capacity_prefix.size()),
+                            "leaf_capacity");
                     }
                 }
             }
@@ -833,7 +886,7 @@ Database::Database(const DatabaseConfig& config)
             level_cfgs, 1, config_.data_directory, false,
             config_.trlmap_governor_fpr,
             front_regeneration_keff_floor_,
-            config_.memtable_pipeline_budget_bytes);
+            config_.memtable_pipeline_budget_bytes, shutdown_io_.diagnostics(), &shutdown_io_);
 
         // trlmap_layout.log is the first durable record in a depth change. If
         // a crash lands before layout.meta is advanced, recover the extra empty
@@ -938,10 +991,9 @@ Database::Database(const DatabaseConfig& config)
             // layout.meta did not yet record which source cohort authorized
             // it. Marker loading below reconstructs that identity first; do
             // not publish an unguarded repaired depth in between.
-            if (!front_layout_recovered_ahead_ &&
-                !PersistTierLayout(static_cast<uint32_t>(tiers_needed))) {
-                throw std::runtime_error("could not reconcile geometric tier layout");
-            }
+            if (!front_layout_recovered_ahead_)
+                if (const auto error = PersistTierLayout(static_cast<uint32_t>(tiers_needed)))
+                    throw std::system_error(error, "reconcile geometric tier layout");
         } else {
             const auto actual_layout = trl_map_->GetLevelLayout();
             if (actual_layout.size() != level_cfgs.size()) {
@@ -1047,11 +1099,9 @@ Database::Database(const DatabaseConfig& config)
                 front_deepening_source_max_seq_ = run.max_seq;
             }
         }
-        if (!PersistTierLayout(static_cast<uint32_t>(
-                bucket_id_allocator_->NumTiers() - 1u))) {
-            throw std::runtime_error(
-                "could not repair front-deepening source identity");
-        }
+        if (const auto error = PersistTierLayout(static_cast<uint32_t>(
+                bucket_id_allocator_->NumTiers() - 1u)))
+            throw std::system_error(error, "repair front-deepening source identity");
         front_layout_recovered_ahead_ = false;
     }
     // The worker has two independent responsibilities: finish already-
@@ -1086,10 +1136,12 @@ Database::Database(const DatabaseConfig& config)
             std::max<size_t>(1, std::min(demand, range_budget));
         compaction_executor_ = std::make_unique<CompactionExecutor>(
             aggregate_range_workers, per_job,
-            std::max<uint32_t>(config_.k_l0, config_.k_general), config_.optional_compaction_mode);
+            std::max<uint32_t>(config_.k_l0, config_.k_general), config_.optional_compaction_mode,
+            shutdown_io_.diagnostics());
         trl_map_->SetMigrationRoutePipeline(
             compaction_executor_->route_pipeline());
-        std::cerr << "[compaction-executor] coordinators=" << coordinators
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[compaction-executor] coordinators=" << coordinators
                   << " range-workers=" << aggregate_range_workers
                   << " per-job-partitions=" << per_job
                   << " scheduling="
@@ -1097,7 +1149,16 @@ Database::Database(const DatabaseConfig& config)
                       ? "required-first-least-active" : "least-active")
                   << " optional-range-limit=" << compaction_executor_->optional_worker_limit()
                   << std::endl;
+        });
     }
+    // The governor borrows this through its headroom callback. A failed
+    // constructor never runs ~Database, and later-declared callback inputs
+    // would otherwise unwind before TRLMap's member destructor joins it.
+    // Join while the entire Database object still exists on every rejection.
+    struct GovernorStartupGuard {
+        TRLMap* map;
+        ~GovernorStartupGuard() { if (map) map->StopLevelLoadWorkers(); }
+    } governor_startup{trl_map_.get()};
     trl_map_->StartLevelLoadWorkers(
         config_.trlmap_widen_fill_ratio,
         std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
@@ -1108,7 +1169,7 @@ Database::Database(const DatabaseConfig& config)
         // parent-authority state machine.
         [this]() {
             return GetFlushQueueSize() == 0 && CompactionQuiescent();
-        });
+        }, [this]() { NotifyShutdownIoFailure(); });
     if (config_.size_tiered && !config_.rolling_bottom) {
         // Marker state must be loaded before resolving the stable value-less
         // bottom route to its currently live physical generation.  Doing this
@@ -1135,9 +1196,9 @@ Database::Database(const DatabaseConfig& config)
                 config_.data_directory,
                 BucketIdAllocator::BucketIdToString(new_run.id));
             if (pec) {
-                std::cerr << "[tiering] FATAL: cannot recover bottom fragment: "
-                          << pec.message() << std::endl;
-                std::abort();
+                throw std::system_error(pec,
+                    "cannot recover committed bottom fragment: " +
+                        BucketIdAllocator::BucketIdToString(new_run.id));
             }
             bottom_resident_bucket_ = static_cast<uint16_t>(old_run.id);
             bottom_transition_.active = true;
@@ -1146,13 +1207,18 @@ Database::Database(const DatabaseConfig& config)
             bottom_transition_.old_bucket = static_cast<uint16_t>(old_run.id);
             bottom_transition_.new_bucket = static_cast<uint16_t>(new_run.id);
             bottom_transition_.ranges = partial.published_key_ranges;
-            std::cerr << "[tiering] recovered progressive bottom transition old="
-                      << old_run.id << " new=" << new_run.id << " ranges="
-                      << bottom_transition_.ranges.size() << std::endl;
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[tiering] recovered progressive bottom transition old="
+                          << old_run.id << " new=" << new_run.id << " ranges="
+                          << bottom_transition_.ranges.size() << std::endl;
+            });
         } else if (bottom_runs.size() > 2) {
-            std::cerr << "[tiering] FATAL: more than one interrupted bottom "
-                         "generation requires manual recovery" << std::endl;
-            std::abort();
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "[tiering] more than one interrupted bottom "
+                             "generation requires manual recovery" << std::endl;
+            });
+            throw std::system_error(std::make_error_code(std::errc::illegal_byte_sequence),
+                                    "multiple interrupted bottom generations");
         }
     }
     {
@@ -1162,9 +1228,11 @@ Database::Database(const DatabaseConfig& config)
             LiveSstsHaveTrlCoverage(config_.data_directory, live_buckets);
         trlmap_authoritative_ = coverage && trl_map_->ReplaySucceeded();
         if (!trlmap_authoritative_) {
-            std::cerr << "[trl-replay] recovery is incomplete; authoritative routed "
-                         "reads disabled (recency fallback remains active)"
-                      << std::endl;
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "[trl-replay] recovery is incomplete; authoritative routed "
+                             "reads disabled (recency fallback remains active)"
+                          << std::endl;
+            });
         }
     }
     next_l0_set_ordinal_.store(
@@ -1198,9 +1266,12 @@ Database::Database(const DatabaseConfig& config)
         }
         if (have_sequence) {
             if (max_sequence == UINT64_MAX) {
-                std::cerr << "[sequence] FATAL: operation sequence exhausted"
-                          << std::endl;
-                std::abort();
+                LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                    log << "[sequence] operation sequence exhausted"
+                              << std::endl;
+                });
+                throw std::system_error(std::make_error_code(std::errc::value_too_large),
+                                        "operation sequence exhausted");
             }
             next_sequence_number_.store(
                 max_sequence + 1, std::memory_order_relaxed);
@@ -1225,6 +1296,7 @@ Database::Database(const DatabaseConfig& config)
     wal_flush_coverage_->RepairTail(wal_tail_repair);
     wal_flush_coverage_->RetireCoveredLogs(covered_wals);
     LoadWALMetadata();
+    try {
     // Ensure active memtable set exists (this will also create the first WAL)
     EnsureActiveMemtableSet();
 
@@ -1275,6 +1347,101 @@ Database::Database(const DatabaseConfig& config)
         page_cache_thread_ = std::thread(&Database::PageCacheThreadMain, this);
     smoothing_sample_thread_ = std::thread(&Database::SmoothingSampleThreadMain, this);
     if (!replay_wals.empty()) ReplayWal(replay_wals);
+    shutdown_io_.ThrowIfFailed();
+    } catch (...) {
+        const auto original = std::current_exception();
+        int failure = EIO;
+        try { std::rethrow_exception(original); }
+        catch (const std::system_error& error) { failure = error.code().value(); }
+        catch (const std::bad_alloc&) { failure = ENOMEM; }
+        catch (...) {}
+        // This owner now joins the governor along with all actually started
+        // native workers, before member destruction can release their state.
+        governor_startup.map = nullptr;
+        CleanupFailedConstruction(failure);
+        std::rethrow_exception(original);
+    }
+    governor_startup.map = nullptr;
+    pressure_registration.pipeline = nullptr;
+}
+
+void Database::CleanupFailedConstruction(int error) noexcept {
+    // No API client can observe this object. Replay's admitted tasks may still
+    // borrow its state, so mark terminal before joining; never call the normal
+    // successful-close flush/coverage path or replace the original exception.
+    IoRetryScope retry_scope(&shutdown_io_);
+    shutdown_io_.BeginFailure(error ? error : EIO);
+    NotifyShutdownIoFailure();
+    BeginShutdown();
+    RememberWalError(shutdown_io_.error());
+    if (const auto secondary = StopPageCacheThread()) {
+        // Cleanup must preserve the original constructor cause and finish
+        // every join even if optional cache reclamation also refuses.
+        shutdown_io_.RecordCloseError(secondary.value());
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[startup-cleanup] cache reclaim errno=" << secondary.value()
+                << " retained-charge=1 original-errno=" << shutdown_io_.error() << '\n';
+        });
+    }
+    StopSmoothingSampleThread();
+    if (wal_drain_thread_.joinable()) {
+        wal_drain_stop_.store(true, std::memory_order_release);
+        { std::lock_guard<std::mutex> lock(wal_drain_mutex_); wal_drain_cv_.notify_all(); }
+        wal_drain_thread_.join();
+    }
+    StopWalSyncThread();
+    StopWalRetireThread();
+    if (malloc_trim_thread_.joinable()) malloc_trim_thread_.join();
+    for (auto& worker : flush_threads_) if (worker.joinable()) worker.join();
+    for (auto& worker : compaction_threads_) if (worker.joinable()) worker.join();
+    // The terminal budget predicate wakes a preparer even when the active
+    // set still owns its reservation; no healthy-close headroom wait applies.
+    StopMemtablePrepareThread();
+    if (trl_map_) trl_map_->StopLevelLoadWorkers();
+
+    // Every ring/sync/retirement job has joined. Poison only these live WAL
+    // objects so Close drains descriptors without replaying a buffered frame.
+    // Original replay logs and committed output authority remain untouched.
+    if (wal_failed_retire_) {
+        wal_failed_retire_->RememberError(std::error_code(shutdown_io_.error(), std::system_category()));
+        (void)wal_failed_retire_->Close();
+        wal_failed_retire_.reset();
+    }
+    if (wal_) {
+        wal_->RememberError(std::error_code(shutdown_io_.error(), std::system_category()));
+        (void)wal_->Close();
+    }
+
+    // A failed allocation must not require another allocation to release its
+    // memory. No external reader exists and every borrowed task has joined.
+    readable_memory_.ClearAfterReadersJoined();
+    coflush_pending_.clear(); // aliases, all also owned by flushing_sets_
+    while (!flush_queue_.empty()) {
+        auto* set = flush_queue_.front().first;
+        flush_queue_.pop_front();
+        delete set;
+    }
+    for (auto* set : flushing_sets_) delete set;
+    flushing_sets_.clear();
+    delete active_memtable_set_.exchange(nullptr, std::memory_order_acq_rel);
+    retired_batch_empty_.reset();
+    prepared_memtable_set_.reset();
+    preparing_batch_set_ = batch_empty_predecessor_ = nullptr;
+    retired_batch_empty_pending_.store(false, std::memory_order_release);
+    immutable_memtable_sets_.store(0, std::memory_order_release);
+    in_flight_flushes_.store(0, std::memory_order_release);
+    flush_queue_len_.store(0, std::memory_order_release);
+    // Physical routing owners retire before their retained workspace debts.
+    RetireTerminalRouting();
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        const auto budget = memtable_budget_ ? memtable_budget_->GetSnapshot()
+                                            : MemtableBudgetController::Snapshot{};
+        log << "[startup-cleanup] joined=1 reserved=" << budget.reserved_bytes
+            << " workspace=" << budget.workspace_reserved_bytes
+            << " cache=" << budget.cache_reserved_bytes
+            << " original-errno=" << error << '\n';
+    });
+    shutdown_complete_.store(true, std::memory_order_release);
 }
 
 Database::~Database() {
@@ -1282,12 +1449,14 @@ Database::~Database() {
     // still be safe and must not retry that terminal error or throw it again.
     try { Shutdown(); }
     catch (const std::system_error& error) {
-        std::fprintf(stderr, "[shutdown] durability failure: %s\n", error.what());
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[shutdown] durability failure: " << error.what() << '\n';
+        });
     }
     // The governor borrows Database through its compaction-headroom callback.
     // Join it while every borrowed member (including trl_map_) still exists.
     if (trl_map_) trl_map_->StopLevelLoadWorkers();
-    IoScheduler::Instance().UnregisterPressurePipeline(&immutable_memtable_sets_);
+    IoScheduler::Instance().UnregisterPressurePipeline(pressure_pipeline_);
     // Healthy Shutdown retains raw routing-observer lifetimes. Observers must
     // have left before destruction, as for an ordinary healthy closed DB.
     if (shutdown_io_.terminal_routing_stop()) RetireTerminalRouting();
@@ -1338,7 +1507,7 @@ Database::GetRouteTransientMemoryStats() const {
 Database::MemtableMemoryStats Database::GetMemtableMemoryStats() const {
     MemtableMemoryStats out;
     {
-        std::shared_lock<std::shared_mutex> lock(active_set_mutex_);
+        SharedActiveSetLock lock(shutdown_io_, active_set_mutex_);
         if (MemtableSet* active = active_memtable_set_.load(std::memory_order_acquire)) {
             out.active = active->GetMemoryUsage();
             out.active_sets = 1;
@@ -1370,14 +1539,14 @@ Database::MemtableMemoryStats Database::GetMemtableMemoryStats() const {
         }
     }
     {
-        std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+        IoAdmissionLock<std::unique_lock<std::mutex>> lock(shutdown_io_, memtable_prepare_mutex_);
         if (prepared_memtable_set_) {
             out.prepared += prepared_memtable_set_->GetMemoryUsage();
             ++out.prepared_sets;
         }
     }
-    out.pooled = MemtablePool::Instance().GetMemoryStats();
-    out.recycled_slab_bytes = SlabPool::Instance().HeldBytes();
+    out.pooled = memtable_recyclers_->tables.GetMemoryStats();
+    out.recycled_slab_bytes = memtable_recyclers_->slabs.HeldBytes();
     return out;
 }
 
@@ -1574,7 +1743,7 @@ void Database::PublishScanCompactionPressureLocked() const {
             std::max(1.0, scan_fold_policy_.GetServiceRatio())
         : 0;
     scan_compaction_pressure_.SetPressure(pressure);
-    IoScheduler::Instance().SetFoldReliefForPipeline(&immutable_memtable_sets_, pressure);
+    pressure_pipeline_.SetFoldRelief(pressure);
 }
 void Database::ChangeScanCompactionRuns(int64_t change) const {
     std::lock_guard<std::mutex> lock(scan_fold_mutex_);
@@ -1690,7 +1859,7 @@ bool Database::PlanIdleL0CloseLocked(IdleL0ClosePlan* plan) const {
 }
 
 bool Database::TryCloseL0GenerationIdle(const IdleL0ClosePlan& planned) {
-    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+    ActiveSetLock lock(shutdown_io_, active_set_mutex_);
     IdleL0ClosePlan actual;
     if (!PlanIdleL0CloseLocked(&actual) || actual.generation != planned.generation ||
         actual.next_slot != planned.next_slot || actual.target.work_pages != planned.target.work_pages ||
@@ -1707,14 +1876,16 @@ bool Database::TryCloseL0GenerationIdle(const IdleL0ClosePlan& planned) {
         if (!scan_fold_policy_.CanStart(actual.target)) return false;
         scan_optional_l0_resident_pages_.store(actual.resident_pages, std::memory_order_relaxed);
         scan_optional_l0_generation_.store(actual.generation + 1, std::memory_order_release);
-        std::cerr << "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages="
-                  << actual.target.work_pages << " removed-runs=" << actual.target.removed_runs
-                  << " scan-rate=" << scan_fold_policy_.ScanRate()
-                  << " get-rate=" << scan_fold_policy_.GetRate()
-                  << " scan-read-bytes-per-sec=" << scan_fold_policy_.ScanReadBytesPerSecond()
-                  << " avoidable-scan-bytes-per-sec=" << scan_fold_policy_.AvoidableScanBytesPerSecond()
-                  << " point-read-bytes-per-sec=" << scan_fold_policy_.PointPressure()
-                  << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual.target) << '\n';
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages="
+                      << actual.target.work_pages << " removed-runs=" << actual.target.removed_runs
+                      << " scan-rate=" << scan_fold_policy_.ScanRate()
+                      << " get-rate=" << scan_fold_policy_.GetRate()
+                      << " scan-read-bytes-per-sec=" << scan_fold_policy_.ScanReadBytesPerSecond()
+                      << " avoidable-scan-bytes-per-sec=" << scan_fold_policy_.AvoidableScanBytesPerSecond()
+                      << " point-read-bytes-per-sec=" << scan_fold_policy_.PointPressure()
+                      << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual.target) << '\n';
+        });
     }
     const uint64_t gen = actual.generation;
     const uint32_t k = config_.k_l0, next_slot = actual.next_slot, filled = actual.filled;
@@ -1751,8 +1922,10 @@ bool Database::TryCloseL0GenerationIdle(const IdleL0ClosePlan& planned) {
     flush_backlog_cv_.notify_all();
     stat_l0_closes_.fetch_add(1, std::memory_order_relaxed);
     NoteWriteActivity();
-    std::cerr << "[tiering] idle-l0-close generation=" << gen << " filled=" << filled
-              << " sealed_slot=" << next_slot << " span=" << (k - next_slot) << std::endl;
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[tiering] idle-l0-close generation=" << gen << " filled=" << filled
+                  << " sealed_slot=" << next_slot << " span=" << (k - next_slot) << std::endl;
+    });
     return true;
 }
 
@@ -2166,7 +2339,7 @@ Database::ForegroundLoad Database::SampleForegroundLoad() {
         now - foreground_load_ns_ < CompactionExecutor::kGateRecheckNs)
         return foreground_load_;
     const auto callers = caller_slack_.Sum();
-    IoScheduler::Instance().SetCallersInside(callers.active);
+    pressure_pipeline_.SetCallersInside(callers.active);
     const uint64_t writes = ForegroundWriteBytes();
     const uint64_t reads = scan_stat_device_bytes_.load(std::memory_order_relaxed) +
         stat_get_page_reads_.load(std::memory_order_relaxed) * 4096ull;
@@ -2341,12 +2514,14 @@ uint32_t Database::TierHardCap(uint32_t tier) const {
     return TierAddressableWindow(tier);
 }
 
-uint32_t Database::L0RoutingLevel(uint64_t generation_seq) const {
+uint32_t Database::L0RoutingLevelForBucket(uint32_t bucket_id) const {
     // Legacy runs all share one routing level; only tiered layouts reserve
     // separate levels for independently live L0 generations.
     if (!config_.size_tiered) return 0;
-    return static_cast<uint32_t>(
-        generation_seq % std::max<uint32_t>(1, config_.l0_max_generations));
+    // The allocator binds an age to an available physical range. Derive the
+    // route from the allocated/claimed ID, never from the logical age clock.
+    return (bucket_id - bucket_id_allocator_->TierRange(0).first) /
+           std::max<uint32_t>(1, config_.k_l0);
 }
 
 uint32_t Database::RoutingLevelForTier(uint32_t tier) const {
@@ -2788,10 +2963,71 @@ Status Database::WriteWithOptions(const WriteOptions& options, Slice key,
     }
 }
 
+int Database::WriteAdmissionError() const noexcept {
+    if (const int failure = wal_error_.load(std::memory_order_acquire)) return failure;
+    if (const int failure = shutdown_io_.error()) return failure;
+    if (const int failure = shutdown_io_.background_error()) return failure;
+    if (RoutingStateRequiresReopen() || shutdown_io_.background_requires_reopen()) return EIO;
+    if (shutdown_io_.closing() || shutdown_flag_.load(std::memory_order_acquire)) return ECANCELED;
+    return 0;
+}
+
+void Database::ThrowIfWriteAdmissionRejected() const {
+    if (const int failure = WriteAdmissionError())
+        throw std::system_error(failure, std::system_category(), "write admission refused");
+}
+
+Status Database::CheckWriteAdmission() const {
+    if (const int failure = wal_error_.load(std::memory_order_acquire))
+        return Status::FromError(std::error_code(failure, std::system_category()));
+    if (const int failure = shutdown_io_.error())
+        return Status::FromError(std::error_code(failure, std::system_category()));
+    if (RoutingStateRequiresReopen() || shutdown_io_.background_requires_reopen())
+        return Status::Incomplete("background storage state requires reopen");
+    if (shutdown_io_.closing() || shutdown_flag_.load(std::memory_order_acquire))
+        return Status::ShutdownInProgress("database is closing");
+    if (const int failure = shutdown_io_.background_error())
+        return Status::FromError(std::error_code(failure, std::system_category()));
+    return Status::OK();
+}
+
+Status Database::Resume() {
+    // None of these terminal/uncertain states is owned by the recoverable
+    // job latch, and clearing the latch cannot repair them.
+    if (wal_error_.load(std::memory_order_acquire) || shutdown_io_.error() ||
+        RoutingStateRequiresReopen() || shutdown_io_.background_requires_reopen() ||
+        shutdown_io_.closing() || shutdown_flag_.load(std::memory_order_acquire))
+        return CheckWriteAdmission();
+    switch (shutdown_io_.Resume()) {
+        case IoRetryContext::ResumeResult::kBusy:
+            return Status::Busy("background failed jobs are still completing");
+        case IoRetryContext::ResumeResult::kReopenRequired:
+            return Status::Incomplete("background storage state requires reopen");
+        case IoRetryContext::ResumeResult::kClosing:
+            return Status::ShutdownInProgress("database is closing");
+        case IoRetryContext::ResumeResult::kTerminal:
+        case IoRetryContext::ResumeResult::kReady:
+            return CheckWriteAdmission();
+    }
+    return Status::Incomplete("unknown background recovery state");
+}
+
 bool Database::GetIntProperty(Slice name, uint64_t* value) const {
     if (!value || !name.valid()) return false;
     const auto property = name.view();
     if (property == "axiom.num-snapshots") *value = snapshots_.LiveCount();
+    else if (property == "axiom.logger-errors") *value = logger_failures_.load(std::memory_order_relaxed);
+    else if (property == "axiom.wal-error") *value = wal_error_.load(std::memory_order_acquire);
+    else if (property == "axiom.terminal-io-error") *value = shutdown_io_.error();
+    else if (property == "axiom.io-retrying-requests") *value = shutdown_io_.retrying_requests();
+    else if (property == "axiom.background-error") *value = shutdown_io_.background_error();
+    else if (property == "axiom.failed-background-jobs") *value = shutdown_io_.failed_background_jobs();
+    else if (property == "axiom.background-recovery-requires-reopen")
+        *value = shutdown_io_.background_requires_reopen();
+    else if (property == "axiom.read-only-error") *value = WriteAdmissionError() != 0;
+    else if (property == "axiom.shutdown-in-progress")
+        *value = shutdown_io_.closing() || shutdown_flag_.load(std::memory_order_acquire);
+    else if (property == "axiom.requires-reopen") *value = RoutingStateRequiresReopen();
     else if (property == "axiom.write-pressure-percent") *value = WritePressurePct();
     else if (property == "axiom.is-write-slowed") *value = WritePressurePct() >= 100;
     else if (property == "axiom.is-write-stopped") *value = WritePressurePct() >= 200;
@@ -2821,6 +3057,8 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
     if (config_.record_format_version == kLegacyRecordFormat &&
         (type != RecordType::kPut || key_len == 0))
         return std::make_error_code(std::errc::operation_not_supported);
+    if (const int failure = WriteAdmissionError())
+        return std::error_code(failure, std::system_category());
     if (!config_.disable_wal) {
         if (const int error = wal_error_.load(std::memory_order_acquire))
             return std::error_code(error, std::system_category());
@@ -2855,6 +3093,8 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
         }
     }
 
+    if (const int failure = WriteAdmissionError())
+        return std::error_code(failure, std::system_category());
     // No defensive copies: WAL::Append serializes into its own buffer before
     // returning, and Memtable::Put copies key/value into its arena — neither
     // retains the caller's pointers.
@@ -2872,6 +3112,8 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
     const uint64_t sequence_number = reservation.first();
     if (sequence_number > kMaxRecordSequence)
         return std::make_error_code(std::errc::value_too_large);
+    if (const int failure = WriteAdmissionError())
+        return std::error_code(failure, std::system_category());
 
     // Key hash for KEY-DETERMINISTIC shard selection (AXIOM_MT_KEYSHARD). Computed
     // once here and reused at all three SelectMemtable sites so a retry down the
@@ -2890,6 +3132,8 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
     // + threshold file write), which serialized all writers and cost ~60% of
     // every Put (measured: 186k -> 449k puts/s single-writer without it).
     if (!NoSlowdown && !config_.disable_wal) {
+        if (const int error = wal_error_.load(std::memory_order_acquire))
+            return std::error_code(error, std::system_category());
         if (key_len + value_len <= kWalCellPayload) {
             WalRingEnqueue(/*kind=*/0, key, key_len, value, value_len,
                            PackRecordSequence(sequence_number, type));
@@ -2906,6 +3150,8 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
             const auto logged = EnqueueWalBatch({}, batch, sequence_number, &mark);
             if (!logged.ok()) return std::make_error_code(std::errc::io_error);
         }
+        if (const int error = wal_error_.load(std::memory_order_acquire))
+            return std::error_code(error, std::system_category());
     }
     
     // Phase 2: Memtable Insertion.
@@ -2960,7 +3206,7 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
     if (!memtable) {
         // Count only actual contention. The fast path remains clock-free, and an
         // immediately available exclusive lock does not get mislabeled a wait.
-        std::unique_lock<std::shared_mutex> lock(active_set_mutex_,
+        ActiveSetLock lock(shutdown_io_, active_set_mutex_,
                                                  std::defer_lock);
         if (!lock.try_lock()) {
             if constexpr (NoSlowdown)
@@ -3028,7 +3274,11 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
                     if (path.size() > kWalCellPayload)
                         return std::make_error_code(std::errc::filename_too_long);
                     if (!TryWalRingEnqueue(1, reinterpret_cast<const uint8_t*>(path.data()),
-                                           path.size(), nullptr, 0, 0)) return busy;
+                                           path.size(), nullptr, 0, 0)) {
+                        if (const int error = wal_error_.load(std::memory_order_acquire))
+                            return std::error_code(error, std::system_category());
+                        return busy;
+                    }
                     current_wal_file_path_ = std::move(path);
                 }
                 cur->RequestImmediateFlush();
@@ -3116,7 +3366,7 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
             const size_t set_bytes = AdaptiveSetBytes();
             step(kRotBytes);
             if (config_.memtable_pipeline_budget_bytes == 0)
-                SlabPool::Instance().SetRetentionCap(set_bytes);
+                memtable_recyclers_->slabs.SetRetentionCap(set_bytes);
             step(kRotSlab);
             active_memtable_set_.store(AcquirePreparedMemtableSet(
                                            set_bytes, successor_shards),
@@ -3165,6 +3415,7 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
         return memtable->TryPut(key, key_len, value, value_len, sequence_number, type,
             [](void* pointer) {
                 const auto& a = *static_cast<Admission*>(pointer);
+                if (a.db->WriteAdmissionError()) return false;
                 return a.db->config_.disable_wal || a.db->TryWalRingEnqueue(
                     0, a.key, a.key_len, a.value, a.value_len, a.sequence);
             }, &admission);
@@ -3181,15 +3432,19 @@ std::error_code Database::WriteRecordImpl(const uint8_t* key, size_t key_len,
     if (put_result == Memtable::PutResult::kTooLarge)
         return std::make_error_code(std::errc::value_too_large);
     if constexpr (NoSlowdown)
-        if (put_result == Memtable::PutResult::kBusy)
+        if (put_result == Memtable::PutResult::kBusy) {
+            if (const int error = WriteAdmissionError())
+                return std::error_code(error, std::system_category());
             return std::make_error_code(std::errc::resource_unavailable_try_again);
+        }
     }
 
     // Point reads already resolve the installed record by sequence. Reclamation
     // retains older outstanding reservations, but acknowledgement does not wait
     // for an unrelated writer to finish its WAL or memtable insertion.
     reservation.Complete();
-    return std::error_code{};
+    return config_.disable_wal ? std::error_code{} :
+        std::error_code(wal_error_.load(std::memory_order_acquire), std::system_category());
 }
 
 // // Helper function to read a page that might be needed for spanning entries
@@ -4182,7 +4437,7 @@ std::string Database::DebugFailureSnapshot(const uint8_t* key, size_t key_len) {
             os << "\n  tier=" << tier << " ids=" << range.first << '-'
                << range.second << " runs=" << runs.size() << " routing=";
             if (tier == 0) {
-                os << "L0-generation-mod-" << config_.l0_max_generations;
+                os << "L0-physical-ranges-" << config_.l0_max_generations;
             } else {
                 os << 'L' << RoutingLevelForTier(tier);
             }
@@ -4260,12 +4515,16 @@ bool Database::ReadBucketPage(
     AXIOM_READ_STAGE_SCOPE(page_stage, PageCacheAndDescriptors);
     // Check if page index is within bounds
     if (page_index >= metadata.num_pages()) {
-        std::cerr << "Invalid page index: " << page_index << " (line " << __LINE__ << ")" << std::endl;
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "Invalid page index: " << page_index << " (line " << __LINE__ << ")" << std::endl;
+        });
         return false;  // Invalid page
     }
     // Optionally check if page is marked as valid (skip for value continuation pages)
     if (check_valid && !metadata.is_page_valid(page_index)) {
-        std::cerr << "Invalid page index: " << page_index << " (not marked as valid, line " << __LINE__ << ")" << std::endl;
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "Invalid page index: " << page_index << " (not marked as valid, line " << __LINE__ << ")" << std::endl;
+        });
         return false;  // Invalid page
     }
 
@@ -4311,19 +4570,27 @@ bool Database::ReadBucketPage(
         fd_key,
         metadata.bucket_number,
         metadata.get_sstable_path(page_index, config_.data_directory).c_str());
+    const int open_error = ent ? 0 : (errno ? errno : EIO);
     get_segs_[kGetOpen].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t_open0).count()));
     if (ent == nullptr) {
-        std::cerr << "Failed to open SSTable file for bucket "
-                  << metadata.bucket_id << " sst " << sst_index
-                  << " (line " << __LINE__ << ")" << std::endl;
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "Failed to open SSTable file for bucket "
+                      << metadata.bucket_id << " sst " << sst_index
+                      << " errno=" << open_error
+                      << " (line " << __LINE__ << ")" << std::endl;
+        });
+        if (error) *error = open_error == ENOENT
+            ? std::make_error_code(std::errc::illegal_byte_sequence)
+            : std::error_code(open_error, std::system_category());
         return false;
     }
     const auto t_pread0 = std::chrono::steady_clock::now();
     ssize_t bytes_read;
+    int read_error = 0;
     {
-        IoScope io(IoAccount::kGetRead, 4096);
+        IoScope io(IoAccount::kGetRead, 4096, 1, shutdown_io_.max_transfer_bytes());
         const auto service_begin = std::chrono::steady_clock::now();
         // SAME CONTRACT, DIFFERENT ISSUE PATH. UringRead::Pread is synchronous and
         // returns pread(2)'s byte count, so nothing above this line changes --
@@ -4333,9 +4600,11 @@ bool Database::ReadBucketPage(
         AXIOM_READ_STAGE_SCOPE(read_stage, ReadCompletionWait);
         bytes_read = UringRead::Enabled()
             ? UringRead::Pread(ent->fd, aligned_buffer, 4096,
-                               static_cast<off_t>(page_offset_in_sstable * 4096))
+                               static_cast<off_t>(page_offset_in_sstable * 4096),
+                               &shutdown_io_.diagnostics(), &shutdown_io_)
             : axiom::storage::pread(ent->fd, aligned_buffer, 4096,
                     static_cast<off_t>(page_offset_in_sstable * 4096));
+        if (bytes_read < 0) read_error = errno ? errno : EIO;
         const auto service_ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - service_begin).count());
@@ -4349,10 +4618,14 @@ bool Database::ReadBucketPage(
     fd_cache_->Release(fd_key, ent);
 
     if (bytes_read < 0) {
-        std::cerr << "Failed to read page: " << bytes_read << " (line " << __LINE__ << ")" << std::endl;
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "Failed to read page: " << bytes_read << " errno=" << read_error
+                << " (line " << __LINE__ << ")" << std::endl;
+        });
         // Possibly a truly-stale fd (file replaced); drop the bucket's cached
         // fds so the retry reopens fresh.
         fd_cache_->DropFile(fd_key);
+        if (error) *error = std::error_code(read_error, std::system_category());
         return false;
     }
     
@@ -4374,12 +4647,30 @@ uint64_t Database::TombstoneGcBefore(const std::vector<std::string>& inputs) {
         std::vector<MemtableSet*> sets;
         ~Readers() { for (auto* set : sets) set->ReleaseReader(); }
         void Add(MemtableSet* set) {
-            if (set) { set->AddReader(); sets.push_back(set); }
+            if (set) { sets.push_back(set); set->AddReader(); }
         }
     } readers;
     {
-        std::shared_lock<std::shared_mutex> lock(active_set_mutex_);
-        readers.Add(active_memtable_set_.load(std::memory_order_acquire));
+        // A rotating/batch writer can hold active_set_mutex_ while waiting
+        // for pipeline memory. Compaction must remain able to release that
+        // memory. Pin the active image through the existing hazard/refcount
+        // handoff instead of depending on writer admission ownership.
+        static thread_local HazardSlotDomain<MemtableSet>::Lease reader_lease;
+        auto& hazard = reader_hazards_.Acquire(reader_lease).value;
+        struct Clear {
+            std::atomic<MemtableSet*>& hazard;
+            ~Clear() { hazard.store(nullptr, std::memory_order_release); }
+        } clear{hazard};
+        for (;;) {
+            auto* active = active_memtable_set_.load(std::memory_order_acquire);
+            if (!active) break;
+            hazard.store(active, std::memory_order_release);
+            if (active_memtable_set_.load(std::memory_order_acquire) == active) {
+                readers.Add(active);
+                break;
+            }
+            hazard.store(nullptr, std::memory_order_release);
+        }
     }
     {
         std::lock_guard<std::mutex> lock(flush_queue_mutex_);
@@ -4562,7 +4853,14 @@ Snapshot Database::CreateSnapshot(const std::shared_ptr<SnapshotGroup>& group) {
             if (active_memtable_set_.load(std::memory_order_acquire) == reader.set) {
                 if (snapshot_cut_test_hook_) snapshot_cut_test_hook_(boundary.read_before());
                 boundary.WaitForEarlier();
-                return register_snapshot(boundary);
+                // A point reserves its sequence before choosing a memtable.
+                // Rotation during this drain may therefore install a pre-cut
+                // point in an unprotected successor. Revalidate only after all
+                // earlier images finish; otherwise retry with a fresh cut and
+                // the existing history-initialization fence below. A later
+                // rotation is safe: remaining writers are all after this cut.
+                if (active_memtable_set_.load(std::memory_order_acquire) == reader.set)
+                    return register_snapshot(boundary);
             }
             // The failed tentative cut returns no handle. Its slot and pin
             // release before any exclusive fallback ownership is acquired.
@@ -4617,7 +4915,7 @@ Snapshot Database::CreateSnapshot(const std::shared_ptr<SnapshotGroup>& group) {
         throw std::system_error(std::make_error_code(std::errc::operation_canceled),
                                 "database is shutting down");
     auto boundary = write_sequences_.BeginSnapshotBoundary(next_sequence_number_, lease);
-    std::unique_lock<std::shared_mutex> active_lock(active_set_mutex_);
+    ActiveSetLock active_lock(shutdown_io_, active_set_mutex_);
     if (auto* active = active_memtable_set_.load(std::memory_order_acquire);
         active && boundary.read_before() != 0)
         for (auto* table : active->GetMemtables())
@@ -4826,7 +5124,7 @@ Status Database::GetWithSeq(const ReadOptions& options, Slice key,
 bool Database::GetAtReadBefore(const uint8_t* key, size_t key_len,
                                std::vector<uint8_t>& value_out, uint64_t& sequence_out,
                                std::error_code& error, uint64_t read_before, RecordType* type_out,
-                               uint64_t minimum_sequence) {
+                               uint64_t minimum_sequence) try {
     sequence_out = kNoRecordSequence;
     if (read_before == 0) { error.clear(); value_out.clear(); return false; }
     // Snapshot creation drains every earlier sequence reservation and protects
@@ -4858,6 +5156,16 @@ bool Database::GetAtReadBefore(const uint8_t* key, size_t key_len,
             return found;
         }
     }
+} catch (const IoShutdownError& failure) {
+    // GetOnce's invariant boundaries precede acquisition or explicitly release
+    // every physical prelease. Its metadata hazard and lock owners are gone
+    // before waking terminal work.
+    // Never turn an unresolved authoritative route into a false NotFound.
+    NotifyShutdownIoFailure();
+    value_out.clear();
+    sequence_out = kNoRecordSequence;
+    error = failure.code();
+    return false;
 }
 
 void Database::ResolveReadLeases(const PublishedReadMetadata& view,
@@ -5221,24 +5529,28 @@ void Database::VerifyLocalizedRead(const uint8_t* key, size_t key_len, uint64_t 
         const uint64_t m = (resolution_fault ? resolution_mismatch : multiget_semantic)
                                .fetch_add(1, std::memory_order_relaxed);
         if (resolution_fault || m < 20) {
-            std::cerr << "[merge-localize-verify] MISMATCH path=" << (multiget ? "multiget" : "get")
-                      << " fault=" << (resolution_fault ? "resolution" : "multiget-semantics")
-                      << " read_before=" << read_before << " minimum=" << minimum_sequence
-                      << " found=" << found << " seq=" << sequence << " type=" << static_cast<int>(type)
-                      << " legacy_found=" << legacy.found << " legacy_seq=" << legacy.sequence
-                      << " legacy_type=" << static_cast<int>(legacy.type);
-            if (multiget)
-                std::cerr << " get_found=" << local.found << " get_seq=" << local.sequence;
-            std::cerr << " key_hash=" << std::hex << trl_map_->HashOfKey(key, key_len) << std::dec
-                      << std::endl;
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "[merge-localize-verify] MISMATCH path=" << (multiget ? "multiget" : "get")
+                          << " fault=" << (resolution_fault ? "resolution" : "multiget-semantics")
+                          << " read_before=" << read_before << " minimum=" << minimum_sequence
+                          << " found=" << found << " seq=" << sequence << " type=" << static_cast<int>(type)
+                          << " legacy_found=" << legacy.found << " legacy_seq=" << legacy.sequence
+                          << " legacy_type=" << static_cast<int>(legacy.type);
+                if (multiget)
+                    log << " get_found=" << local.found << " get_seq=" << local.sequence;
+                log << " key_hash=" << std::hex << trl_map_->HashOfKey(key, key_len) << std::dec
+                          << std::endl;
+            });
         }
         if (resolution_fault) std::abort();
     }
     if (n % 4000000 == 0)
-        std::cerr << "[merge-localize-verify] checked=" << n
-                  << " resolution_mismatch=" << resolution_mismatch.load(std::memory_order_relaxed)
-                  << " multiget_semantic=" << multiget_semantic.load(std::memory_order_relaxed)
-                  << std::endl;
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[merge-localize-verify] checked=" << n
+                      << " resolution_mismatch=" << resolution_mismatch.load(std::memory_order_relaxed)
+                      << " multiget_semantic=" << multiget_semantic.load(std::memory_order_relaxed)
+                      << std::endl;
+        });
 }
 
 // The pre-localization resolution, kept only so the verify build can read every
@@ -5661,8 +5973,10 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 raw_route_candidates_trace = candidates;
             ResolveReadLeases(*view, key, key_len, candidates, leases, had_unresolved);
             if (had_unresolved) {
-                std::cerr << "[get] FATAL: unresolved authoritative route" << std::endl;
-                std::abort();
+                LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                    log << "[get] unresolved authoritative route" << std::endl;
+                });
+                FailInvariant("get-unresolved-authoritative-route", &shutdown_io_);
             }
         } else {
             // Recovery's non-authoritative path leases the physical runs from
@@ -5770,7 +6084,9 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 const int allocation_error =
                     posix_memalign(&tl_page_buf.data, 4096, 4096);
                 if (allocation_error != 0) {
-                    std::cerr << "Failed to allocate aligned buffer" << std::endl;
+                    LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                        log << "Failed to allocate aligned buffer" << std::endl;
+                    });
                     error = std::error_code(allocation_error, std::generic_category());
                     release_all_preleases();
                     return false;
@@ -5778,11 +6094,9 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             }
             uint8_t* page_buffer = static_cast<uint8_t*>(tl_page_buf.data);
 
-            // Scan one bucket. Returns 1 = found (value_out set), 0 = key not in this
-            // bucket, -1 = a page read failed. A read failure means the run's files were
-            // deleted under us (it was compacted away after we captured the recency order);
-            // its data lives in the newer output run, so skip to the remaining buckets
-            // rather than failing the Get.
+            // Scan one leased immutable run. Returns 1 = found, 0 = absent,
+            // -1 = failed read or malformed record. A lease prevents ordinary
+            // retirement from removing these files; failure cannot be a miss.
             const char* scan_failure = nullptr;
             std::error_code page_error;
             const size_t page_end = RecordPageEnd(metadata.page_format);
@@ -6194,6 +6508,16 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 release_reader_lease();
                 release_all_preleases();
                 value_out.clear();
+                // Completion integrity is latched before authentic I/O drains.
+                // Its typed error may unwind only after every physical lease
+                // and ReadBucketPage's descriptor pin have been released.
+                if (page_error.value() == EILSEQ) shutdown_io_.ThrowIfFailed();
+                // These errno values violate ownership of our pinned fd or
+                // aligned, live destination buffer. Apply the owner policy
+                // only after releasing every manually held reader reference;
+                // ordinary transport refusals retain their exact Status.
+                if (IoErrnoIsBug(page_error.value()))
+                    FailInvariant("get-pinned-page-io", &shutdown_io_);
                 error = page_error;
                 return false;
             }
@@ -6220,9 +6544,9 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             //       An immutable run either has the key or never did, and a route means
             //       the map said it does, so this is a FINGERPRINT FALSE POSITIVE. Should
             //       track n_total / 2^K_effective and nothing else.
-            //   scan_result == -1 -> a page read failed, i.e. the run's files are gone.
-            //       The route outlived its run: a STALE ROUTE, charged to sweep latency
-            //       (the route flip lags the file deletion), not to the filter.
+            //   scan_result == -1 -> malformed record or failed page read.
+            //       The historical stale-probe counter retains this failure
+            //       attribution; a leased run cannot retire beneath this read.
             //   probe_attempt > 0 -> this probe is a RE-PROBE from the transition retry
             //       ladder, so one logical Get charged several probes. Charged to commit
             //       races, not to the filter either.
@@ -6247,12 +6571,22 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 stat_probe_stale_.fetch_add(1, std::memory_order_relaxed);
             }
             if (scan_result == -1) {
-                std::cerr << "[get] FATAL: leased-run scan failure reason="
-                          << (scan_failure ? scan_failure : "unknown")
-                          << " bucket=" << lease.physical
-                          << " candidate-page=" << candidate_page
-                          << " pages=" << metadata.num_pages() << std::endl;
-                std::abort();
+                LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                    log << "[get] leased-run scan failure reason="
+                              << (scan_failure ? scan_failure : "unknown")
+                              << " bucket=" << lease.physical
+                              << " candidate-page=" << candidate_page
+                              << " pages=" << metadata.num_pages() << std::endl;
+                });
+                // ReadBucketPage supplied any transport/checksum error above.
+                // A remaining parser failure describes corrupt immutable
+                // bytes, including a record with a valid page checksum. Do
+                // not fall back to older versions or leave later candidates
+                // pinned after returning the error.
+                release_all_preleases();
+                value_out.clear();
+                error = std::make_error_code(std::errc::illegal_byte_sequence);
+                return false;
             }
         }
     }
@@ -6278,20 +6612,20 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
                 static std::atomic<uint32_t> traces{0};
                 const uint32_t n = traces.fetch_add(1, std::memory_order_relaxed);
                 if (n < 16) {
-                    std::ostringstream line;
-                    line << "[get-zero-reappear] raw=" << raw_route_candidate_count
-                         << " first=[";
-                    for (uint16_t v : raw_route_candidates_trace) line << " " << v;
-                    line << " ]"
-                         << " second=[";
-                    for (uint16_t v : reappeared) line << " " << v;
-                    line << " ] pending_flush=[";
-                    {
-                        std::lock_guard<std::mutex> lock(compacting_mutex_);
-                        for (uint16_t v : pending_flush_buckets_) line << " " << v;
-                    }
-                    line << " ]";
-                    std::cerr << line.str() << std::endl;
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[get-zero-reappear] raw=" << raw_route_candidate_count
+                             << " first=[";
+                        for (uint16_t v : raw_route_candidates_trace) log << " " << v;
+                        log << " ]"
+                             << " second=[";
+                        for (uint16_t v : reappeared) log << " " << v;
+                        log << " ] pending_flush=[";
+                        {
+                            std::lock_guard<std::mutex> lock(compacting_mutex_);
+                            for (uint16_t v : pending_flush_buckets_) log << " " << v;
+                        }
+                        log << " ]" << std::endl;
+                    });
                 }
             }
         }
@@ -6300,7 +6634,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
 }
 
 size_t Database::GetActiveMemtableCount() const {
-    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+    ActiveSetLock lock(shutdown_io_, active_set_mutex_);
     if (active_memtable_set_.load(std::memory_order_relaxed)) {
         return active_memtable_set_.load(std::memory_order_relaxed)->GetCount();
     }
@@ -6312,13 +6646,97 @@ size_t Database::GetFlushQueueSize() const {
     return flush_queue_.size();
 }
 
-void Database::ForceFlush() {
+void Database::ForceFlush() try {
     ForceFlushImpl(false, nullptr);
+} catch (const IoShutdownError&) {
+    // ForceFlushImpl has released its completion/active/WAL locks. A cold
+    // foreground coverage failure owns the same wake/join boundary as a
+    // failed background producer; do not leave native waiters asleep.
+    NotifyShutdownIoFailure();
+    throw;
+}
+
+void Database::MaybeCloseSealedL0Generation(uint64_t generation) {
+    if (generation >= sealed_l0_before_.load(std::memory_order_acquire)) return;
+    std::error_code error;
+    {
+        // The seal is published under active_set_mutex_: no later owner can
+        // receive this generation. Observe its remaining owners without that
+        // mutex, which a writer can hold while waiting for flush memory.
+        // Rotation transfers active ownership under flush_queue_mutex_, so
+        // the queue census cannot miss an active-to-flushing transition.
+        std::lock_guard<std::mutex> queue(flush_queue_mutex_);
+        static thread_local HazardSlotDomain<MemtableSet>::Lease reader_lease;
+        auto& hazard = reader_hazards_.Acquire(reader_lease).value;
+        struct Clear {
+            std::atomic<MemtableSet*>& hazard;
+            ~Clear() { hazard.store(nullptr, std::memory_order_release); }
+        } clear{hazard};
+        for (;;) {
+            auto* current = active_memtable_set_.load(std::memory_order_acquire);
+            if (!current) break;
+            hazard.store(current, std::memory_order_release);
+            if (active_memtable_set_.load(std::memory_order_acquire) == current) {
+                if (current->L0GenerationSeq() == generation) return;
+                break;
+            }
+            hazard.store(nullptr, std::memory_order_release);
+        }
+        for (const auto& item : flush_queue_)
+            if (item.first->L0GenerationSeq() == generation) return;
+        for (const auto* set : flushing_sets_)
+            if (set->L0GenerationSeq() == generation) return;
+        // A source may have left the census while draining its last readers.
+        // Its allocated run remains incomplete until destruction/charge release.
+        bucket_id_allocator_->CloseSealedL0Cohort(
+            generation, config_.k_l0, config_.l0_max_generations, error);
+    }
+    if (error) {
+        // Never normalize inconsistent ownership or leave a live database
+        // waiting forever for a fabricated cohort. Retain recovery authority
+        // and use the existing terminal error/join protocol, without aborting.
+        shutdown_io_.BeginFailure(error.value());
+        NotifyShutdownIoFailure();
+        shutdown_io_.ThrowIfFailed();
+    }
+    compaction_cv_.notify_all();
+}
+
+void Database::MaybeCloseSealedL0Predecessors() {
+    const uint64_t before = sealed_l0_before_.load(std::memory_order_acquire);
+    uint64_t first = 0;
+    while (const auto generation = bucket_id_allocator_->L0GenerationAtOrAfter(first)) {
+        if (*generation >= before) break;
+        MaybeCloseSealedL0Generation(*generation);
+        first = *generation + 1;
+    }
+}
+
+Status Database::WaitForPreIngestFlushes(uint64_t generation) {
+    // The import has not committed. It may roll its private output back while
+    // existing flushed owners keep retrying, unlike an admitted WAL mutation.
+    IoRetryContext::AdmissionWait waiter(shutdown_io_);
+    for (;;) {
+        const auto epoch = waiter.epoch();
+        if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
+        bool ready = true;
+        {
+            std::lock_guard<std::mutex> queue(flush_queue_mutex_);
+            for (const auto& item : flush_queue_)
+                if (item.first->L0GenerationSeq() < generation) ready = false;
+            for (const auto* set : flushing_sets_)
+                if (set->L0GenerationSeq() < generation) ready = false;
+        }
+        if (ready) return {};
+        waiter.Wait(epoch);
+    }
 }
 
 void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
                               bool terminal) {
     shutdown_io_.ThrowIfFailed();
+    if (const int error = wal_error_.load(std::memory_order_acquire))
+        throw std::system_error(error, std::system_category(), "WAL failed before force-flush");
     IoRetryScope io_scope(&shutdown_io_);
     // CompletedBefore excludes every unfinished reservation. All earlier
     // writes are already in a published memory owner (or an SST) before this
@@ -6342,15 +6760,18 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
 
     // Serialize with rotation and drain any queued WAL writes before this
     // explicit boundary. The ring retains its existing ordered drain protocol.
+    std::error_code wal_flush_error;
     {
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
-        if (wal_) RequireWalSuccess(wal_->Flush(), "force-flush");
+        if (wal_) wal_flush_error = wal_->Flush();
     }
+    if (RecordWalFailure(wal_flush_error, "force-flush"))
+        throw std::system_error(wal_flush_error, "force-flush WAL");
     
     MemtableSet* retired_empty = nullptr;
     // Lock active set and move to flush queue if it exists and has data
     {
-        std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+        ActiveSetLock lock(shutdown_io_, active_set_mutex_);
         if (active_memtable_set_.load(std::memory_order_relaxed)) {
             // Check if any memtables have data
             const auto& memtables =
@@ -6412,6 +6833,7 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
                 // geometry rather than treating a partial writer census as a
                 // shrink signal.
                 const size_t successor_shards = sealing->GetCount();
+                const uint64_t sealed_before = close_generation ? sealing->L0GenerationSeq() + 1 : 0;
 
                 // Move to flush queue with its WAL file path
                 {
@@ -6429,6 +6851,13 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
                 }
                 compaction_cv_.notify_all();
 
+                if (close_generation) {
+                    sealed_l0_before_.store(sealed_before, std::memory_order_release);
+                    // An empty trailing set has no run to carry its span.
+                    // Close existing predecessors before allocating a new
+                    // owner, which can itself need those cohorts to drain.
+                    MaybeCloseSealedL0Predecessors();
+                }
                 // Create new active MemtableSet
                 if (!terminal)
                     active_memtable_set_ = AcquirePreparedMemtableSet(
@@ -6439,8 +6868,12 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
             // Keep the current WAL linked even when it is empty. A later
             // synchronous write still uses its open descriptor; unlinking it
             // here would acknowledge data that no restart could discover.
-            if (close_generation && closed_before && !has_data && !close_partial)
-                *closed_before = active_memtable_set_.load(std::memory_order_relaxed)->L0GenerationSeq();
+            if (close_generation && !has_data && !close_partial) {
+                const uint64_t before = active_memtable_set_.load(std::memory_order_relaxed)->L0GenerationSeq();
+                if (closed_before) *closed_before = before;
+                sealed_l0_before_.store(before, std::memory_order_release);
+                MaybeCloseSealedL0Predecessors();
+            }
         } else if (close_generation) {
             // Atomic batches publish their sealed set directly and can leave
             // no active successor. Close that partial generation too; looking
@@ -6451,6 +6884,8 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
                 throw std::overflow_error("manual L0 generation clock exhausted");
             next_l0_set_ordinal_.store(next * config_.k_l0, std::memory_order_relaxed);
             if (closed_before) *closed_before = next;
+            sealed_l0_before_.store(next, std::memory_order_release);
+            MaybeCloseSealedL0Predecessors();
         }
     }
     if (retired_empty) {
@@ -6490,7 +6925,10 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
         flush_queue_len_.store(0, std::memory_order_relaxed);
     }
     flush_backlog_cv_.notify_all();
+    shutdown_io_.NotifyAdmissionWaiters();
     if (!config_.disable_wal) {
+        if (const int error = wal_error_.load(std::memory_order_acquire))
+            throw std::system_error(error, std::system_category(), "WAL failed during force-flush");
         // Retry the complete idempotent publication. In-memory coverage only
         // advances after the replacement and directory sync both succeed.
         for (uint64_t attempt = 1;; ++attempt) {
@@ -6501,9 +6939,19 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
                 while (previous < durable_before && !wal_covered_before_.compare_exchange_weak(
                     previous, durable_before, std::memory_order_release)) {}
                 break;
+            } catch (const IoShutdownError&) {
+                throw;
             } catch (const std::system_error& error) {
                 const int failure = error.code().value();
-                if (IoErrnoIsBug(failure)) std::abort();
+                if (IoErrnoIsBug(failure)) {
+                    LogDiagnostic(LogLevel::Error, "wal", [&](std::ostream& log) {
+                        log << "[wal-flush-coverage] bug-class errno=" << failure
+                            << " message=" << error.what() << '\n';
+                    });
+                    FailInvariant("wal-flush-coverage", &shutdown_io_);
+                }
+                if (error.code() == std::errc::illegal_byte_sequence)
+                    FailIoTerminal(failure, "wal-flush-coverage", &shutdown_io_);
                 IoRetryBackoff("wal-flush-coverage", failure, attempt,
                                config_.data_directory.c_str());
             }
@@ -6579,11 +7027,15 @@ Status Database::CompactRange(std::optional<Slice> begin, std::optional<Slice> e
             if (begin && !begin->empty()) lower.assign(begin->data(), begin->data() + begin->size());
             size_t page = begin ? metadata->find_candidate_page(lower) : 0;
             if (page == SIZE_MAX) page = 0;
+            SstableReadExtents read_extents;
+            if (const auto extent_error = metadata->BuildSstableReadExtents(&read_extents))
+                throw std::system_error(extent_error, "manual range extents");
             SortedRunReader reader;
             if (!reader.Open(paths, config_.data_directory + "/" + metadata->bucket_id + ".vpmeta",
                              page != 0 || metadata->leading_partial, page, false, nullptr, 4096, nullptr,
                              metadata->record_format, metadata->record_base_seq, run.max_seq,
-                             metadata->page_format, metadata->checksum_kind))
+                             metadata->page_format, metadata->checksum_kind,
+                             current_diagnostic_context, &read_extents))
                 throw std::system_error(reader.Status() ? reader.Status() :
                     std::make_error_code(std::errc::io_error), "manual range seek");
             SortedRunReader::RecordView record;
@@ -6644,28 +7096,45 @@ void Database::Shutdown() {
     // (41,588/1,000,000 uniform reads failed after a 100M YCSB load).
     if (shutdown_complete_.load(std::memory_order_acquire)) {
         shutdown_io_.ThrowIfFailed();
+        if (const int failure = shutdown_io_.background_error())
+            throw std::system_error(failure, std::system_category(), "background storage error retained at close");
         return;
     }
     IoRetryScope retry_scope(&shutdown_io_);
     shutdown_io_.BeginClose();
     const auto shutdown_begin = std::chrono::steady_clock::now();
     BeginShutdown();
-    StopPageCacheThread();
+    // An already reported WAL failure predates this optional reclamation.
+    if (const int error = wal_error_.load(std::memory_order_acquire))
+        shutdown_io_.RecordCloseError(error);
+    if (const auto error = StopPageCacheThread()) {
+        shutdown_io_.BeginFailure(error.value());
+        NotifyShutdownIoFailure();
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[shutdown] cache reclaim errno=" << error.value()
+                << " retained-charge=1; draining accepted owners\n";
+        });
+    }
     ReclaimRetiredBatchEmpty(true);
     try { ForceFlushImpl(false, nullptr, true); }
     catch (const IoShutdownError&) { NotifyShutdownIoFailure(); }
+    catch (const std::system_error& error) {
+        shutdown_io_.RecordCloseError(error.code().value());
+        NotifyShutdownIoFailure();
+    }
 
     // The forced-flush counter includes fused memory owners until durable
     // publication. Remaining disk-only producers need not finish the whole
     // maintenance cascade. Stop them at bounded I/O boundaries, then join all
     // submitted work while preserving durable sources/committed fragments.
     if (shutdown_io_.error() == 0) shutdown_io_.RequestCompactionStop();
-    std::fprintf(stderr, "[shutdown] stop-request monotonic_ns=%llu compactions=%llu active-work=%llu io-errno=%d\n",
-        static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count()),
-        static_cast<unsigned long long>(in_flight_compactions_.load(std::memory_order_acquire)),
-        static_cast<unsigned long long>(active_compaction_work_.load(std::memory_order_acquire)),
-        shutdown_io_.error());
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[shutdown] stop-request monotonic_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()
+            << " compactions=" << in_flight_compactions_.load(std::memory_order_acquire)
+            << " active-work=" << active_compaction_work_.load(std::memory_order_acquire)
+            << " io-errno=" << shutdown_io_.error() << '\n';
+    });
     if (memtable_budget_) memtable_budget_->NotifyAdmissionWaiters();
 
     // Set shutdown flag
@@ -6676,8 +7145,8 @@ void Database::Shutdown() {
     flush_backlog_cv_.notify_all();
     compaction_cv_.notify_all();
 
-    // Drain the WAL ring fully before touching wal_ (the drainer exits once
-    // stopped AND empty, so every enqueued entry reaches the file).
+    // Reclaim every reserved WAL cell before touching wal_. On failure the
+    // consumer discards remaining cells, never claiming their durability.
     if (wal_drain_thread_.joinable()) {
         wal_drain_stop_.store(true, std::memory_order_relaxed);
         wal_drain_thread_.join();
@@ -6688,6 +7157,11 @@ void Database::Shutdown() {
     // Every rotated-out WAL must be footered, synced and closed before the
     // final synchronous boundary and before any WAL path can be reused.
     StopWalRetireThread();
+    if (wal_failed_retire_) {
+        wal_failed_retire_->RememberError(std::error_code(wal_error_.load(std::memory_order_acquire), std::system_category()));
+        RecordWalFailure(wal_failed_retire_->Close(), "failed WAL retirement close");
+        wal_failed_retire_.reset();
+    }
     // Trim worker exits on shutdown_flag_ (already set by the caller).
     if (malloc_trim_thread_.joinable()) {
         malloc_trim_thread_.join();
@@ -6696,7 +7170,14 @@ void Database::Shutdown() {
     // Flush WAL
     {
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
-        if (wal_) RequireWalSuccess(wal_->Close(), "shutdown WAL close");
+        if (wal_) {
+            wal_->RememberError(std::error_code(wal_error_.load(std::memory_order_acquire), std::system_category()));
+            RecordWalFailure(wal_->Close(), "shutdown WAL close");
+        }
+    }
+    if (const int error = wal_error_.load(std::memory_order_acquire)) {
+        shutdown_io_.RecordCloseError(error);
+        NotifyShutdownIoFailure();
     }
     {
         std::lock_guard<std::mutex> lock(wal_sync_mutex_);
@@ -6792,7 +7273,7 @@ void Database::Shutdown() {
     // Terminal ForceFlush creates no successor. An unrotated empty set, or
     // an active set retained after an error, still needs terminal retirement.
     {
-        std::unique_lock<std::shared_mutex> lock(active_set_mutex_);
+        ActiveSetLock lock(shutdown_io_, active_set_mutex_);
         MemtableSet* empty = active_memtable_set_.exchange(
             nullptr, std::memory_order_acq_rel);
         if (empty) {
@@ -6820,16 +7301,21 @@ void Database::Shutdown() {
         routing_state_requires_reopen_.store(true, std::memory_order_release);
     }
     const auto shutdown_end = std::chrono::steady_clock::now();
-    std::fprintf(stderr, "[shutdown] joined monotonic_ns=%llu elapsed_ns=%llu routing-requires-reopen=%d retained-workspaces=%zu workspace-bytes=%zu io-errno=%d\n",
-        static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            shutdown_end.time_since_epoch()).count()),
-        static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            shutdown_end - shutdown_begin).count()),
-        RoutingStateRequiresReopen() ? 1 : 0, terminal_compaction_memory_.size(),
-        memtable_budget_ ? memtable_budget_->GetSnapshot().workspace_reserved_bytes : 0,
-        shutdown_io_.error());
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[shutdown] joined monotonic_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(
+            shutdown_end.time_since_epoch()).count()
+            << " elapsed_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(shutdown_end - shutdown_begin).count()
+            << " routing-requires-reopen=" << (RoutingStateRequiresReopen() ? 1 : 0)
+            << " retained-workspaces=" << terminal_compaction_memory_.size()
+            << " workspace-bytes=" << (memtable_budget_ ? memtable_budget_->GetSnapshot().workspace_reserved_bytes : 0)
+            << " io-errno=" << shutdown_io_.error() << '\n';
+    });
     shutdown_complete_.store(true, std::memory_order_release);
+    if (config_.logger && !config_.logger->Flush().ok())
+        logger_failures_.fetch_add(1, std::memory_order_relaxed);
     shutdown_io_.ThrowIfFailed();
+    if (const int failure = shutdown_io_.background_error())
+        throw std::system_error(failure, std::system_category(), "background storage error retained at close");
 }
 
 void Database::RetireTerminalRouting() {
@@ -6858,7 +7344,7 @@ void Database::NotifyShutdownIoFailure() {
     // A preparer may hold its control mutex while waiting for the full byte
     // budget. Wake admission first, before any lock an active caller may hold.
     if (memtable_budget_) memtable_budget_->NotifyAdmissionWaiters();
-    { std::lock_guard<std::mutex> lock(memtable_prepare_mutex_); memtable_prepare_cv_.notify_all(); }
+    { IoAdmissionLock<std::unique_lock<std::mutex>> lock(shutdown_io_, memtable_prepare_mutex_); memtable_prepare_cv_.notify_all(); }
     // Pair each notification with its predicate mutex. Do not hold two of
     // these locks together: ForceFlush evaluates queue state under its own
     // completion lock, and publication has different ownership boundaries.
@@ -6869,7 +7355,7 @@ void Database::NotifyShutdownIoFailure() {
 }
 
 void Database::EnsureActiveMemtableSet() {
-    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+    ActiveSetLock lock(shutdown_io_, active_set_mutex_);
     if (!active_memtable_set_.load(std::memory_order_relaxed)) {
         active_memtable_set_ = NewMemtableSet(
             AdaptiveSetBytes(), config_.num_memtables);
@@ -6879,7 +7365,7 @@ void Database::EnsureActiveMemtableSet() {
 }
 
 void Database::TriggerFlushIfNeeded() {
-    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+    ActiveSetLock lock(shutdown_io_, active_set_mutex_);
     
     // Check if all memtables are full
     if (!active_memtable_set_ || !active_memtable_set_.load(std::memory_order_relaxed)->AreAllFull()) {
@@ -6952,14 +7438,25 @@ void Database::AccountImmutableMemtableSet() {
                peak, now, std::memory_order_relaxed)) {}
 }
 
-void Database::WaitForImmutableMemtableSlot() {
+void Database::WaitForImmutableMemtableSlot(bool cancellable) {
     const auto wait_t0 = std::chrono::steady_clock::now();
     const size_t limit = std::max<size_t>(1, config_.max_immutable_memtable_sets);
-    std::unique_lock<std::mutex> lock(flush_queue_mutex_);
-    flush_backlog_cv_.wait(lock, [this, limit] {
+    const auto ready = [this, limit] {
         return immutable_memtable_sets_.load(std::memory_order_acquire) < limit ||
                shutdown_flag_.load(std::memory_order_acquire) || shutdown_io_.error() != 0;
-    });
+    };
+    if (cancellable) {
+        IoRetryContext::AdmissionWait waiter(shutdown_io_);
+        for (;;) {
+            const auto epoch = waiter.epoch();
+            ThrowIfWriteAdmissionRejected();
+            { std::lock_guard<std::mutex> lock(flush_queue_mutex_); if (ready()) break; }
+            waiter.Wait(epoch);
+        }
+    } else {
+        std::unique_lock<std::mutex> lock(flush_queue_mutex_);
+        flush_backlog_cv_.wait(lock, ready);
+    }
     shutdown_io_.ThrowIfFailed();
     stall_immutslot_.Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -7073,6 +7570,7 @@ void Database::FlushWorkerThread() {
                             const bool force = force_flush_active_.load(
                                 std::memory_order_acquire) ||
                                 batch_write_active_.load(std::memory_order_acquire) ||
+                                generation < sealed_l0_before_.load(std::memory_order_acquire) ||
                                 first->RequiresImmediateFlush() ||
                                 cache_idle_write_drain_.load(std::memory_order_acquire);
                             const bool pipeline_can_form_pair =
@@ -7114,6 +7612,8 @@ void Database::FlushWorkerThread() {
                        !config_.fused_l0_promotion &&
                        (force_flush_active_.load(std::memory_order_acquire) ||
                         batch_write_active_.load(std::memory_order_acquire) ||
+                        (!coflush_pending_.empty() && coflush_pending_.front().first->L0GenerationSeq() <
+                            sealed_l0_before_.load(std::memory_order_acquire)) ||
                         (!coflush_pending_.empty() &&
                          coflush_pending_.front().first->RequiresImmediateFlush()) ||
                         cache_idle_write_drain_.load(std::memory_order_acquire)) &&
@@ -7175,6 +7675,9 @@ void Database::FlushWorkerThread() {
             flush_backlog_cv_.wait_for(lk, std::chrono::milliseconds(10), [&] {
                 return !flush_queue_.empty() ||
                        ((force_flush_active_.load(std::memory_order_acquire) ||
+                         batch_write_active_.load(std::memory_order_acquire) ||
+                         (!coflush_pending_.empty() && coflush_pending_.front().first->L0GenerationSeq() <
+                             sealed_l0_before_.load(std::memory_order_acquire)) ||
                          cache_idle_write_drain_.load(std::memory_order_acquire)) &&
                         !coflush_pending_.empty()) ||
                        shutdown_flag_.load(std::memory_order_acquire);
@@ -7241,7 +7744,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         bool manual = false, rewrite = false;
         bool runway = false;   // required only by anticipated demand (RequiredMergeRunwayRuns)
     };
-    const bool fold_ok = manual_tier < 0 && IdleFoldEligible();
+    const bool fold_ok = manual_tier < 0 && shutdown_io_.background_error() == 0 && IdleFoldEligible();
     std::vector<Cand> cands;
     uint32_t max_runs_pct = 0;   // published for write admission control below
     // A live deepest-fold candidate publishes the rendezvous only while
@@ -7268,7 +7771,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
     std::optional<IdleL0ClosePlan> close_plan;
     if (fold_ok) {
         IdleL0ClosePlan planned;
-        std::shared_lock<std::shared_mutex> lock(active_set_mutex_);
+        SharedActiveSetLock lock(shutdown_io_, active_set_mutex_);
         if (PlanIdleL0CloseLocked(&planned) && planned.geometry_epoch == geometry_epoch)
             close_plan = planned;
     }
@@ -7495,7 +7998,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         // into the device admission controller. It decides whether additional
         // compaction concurrency is useful from measured service time; pressure
         // requests capacity but never hard-codes a workload-specific queue depth.
-        IoScheduler::Instance().SetPipelinePressure(
+        pressure_pipeline_.SetPipelinePressure(
             max_runs_pct, FlushPressurePct());
         if (max_runs_pct < prev) {
             std::lock_guard<std::mutex> lk(flush_queue_mutex_);
@@ -7522,6 +8025,10 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
               });
 
     for (const Cand& c : cands) {
+        shutdown_io_.ThrowIfCompactionStopped();
+        // Required capacity work and already-owned jobs still drain. A new
+        // optional rewrite waits for the operator to clear the error latch.
+        if (c.fold && shutdown_io_.background_error() != 0) continue;
         if (c.close_l0) {
             if (TryCloseL0GenerationIdle(*close_plan)) return true;
             continue;
@@ -7633,7 +8140,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             if (generation != UINT64_MAX &&
                 scan_optional_l0_generation_.load(std::memory_order_relaxed) == generation + 1)
                 return generation_runs;
-            const uint32_t level = L0RoutingLevel(generation);
+            const uint32_t level = L0RoutingLevelForBucket(upstream.front().id);
             const auto layout = trl_map_->GetLevelLayout();
             const uint32_t k = config_.k_l0;
             const uint64_t first_value = static_cast<uint64_t>(level) * k;
@@ -7662,7 +8169,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             // Exactly K distinct completed physical IDs cover the level's
             // ENTIRE routable interval. The allocator cannot reserve any of
             // those occupied IDs for an incomplete/newer generation, including
-            // a generation wrapping onto this modulo slot. Consequently there
+            // a new generation requesting this physical slot. Consequently there
             // is no unclaimed physical value (and hence no foreign routed
             // value) in the level we will freeze/reset. Other L0 generations
             // have disjoint value intervals and remain entirely unowned.
@@ -7687,7 +8194,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             if (fusion_candidate) {
                 if (t == 1) {
                     fusion_l0_generation = fusion_upper_runs.front().generation_seq;
-                    fusion_upstream_level = L0RoutingLevel(*fusion_l0_generation);
+                    fusion_upstream_level = L0RoutingLevelForBucket(fusion_upper_runs.front().id);
                 } else {
                     fusion_upstream_level = RoutingLevelForTier(static_cast<uint32_t>(t - 1));
                 }
@@ -7738,16 +8245,20 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             }
         }
         if (c.exact_carry)
-            std::cerr << "[tiering] exact-carry-opportunity source-tier=" << t
-                      << " lower-runs=" << fusion_lower_runs.size()
-                      << " upper-runs=" << fusion_upper_runs.size()
-                      << " upper-max-seq=" << (fusion_upper_runs.empty() ? 0 : fusion_upper_runs.back().max_seq)
-                      << '\n';
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[tiering] exact-carry-opportunity source-tier=" << t
+                          << " lower-runs=" << fusion_lower_runs.size()
+                          << " upper-runs=" << fusion_upper_runs.size()
+                          << " upper-max-seq=" << (fusion_upper_runs.empty() ? 0 : fusion_upper_runs.back().max_seq)
+                          << '\n';
+            });
         if (c.exact_carry && !fusion_candidate) {
-            std::cerr << "[tiering] exact-carry-declined source-tier=" << t
-                      << " reason=snapshot-or-byte-bound lower-runs=" << fusion_lower_runs.size()
-                      << " upper-runs=" << fusion_upper_runs.size()
-                      << " lower-bytes=" << fusion_lower_bytes << " upper-bytes=" << fusion_upper_bytes << '\n';
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[tiering] exact-carry-declined source-tier=" << t
+                          << " reason=snapshot-or-byte-bound lower-runs=" << fusion_lower_runs.size()
+                          << " upper-runs=" << fusion_upper_runs.size()
+                          << " lower-bytes=" << fusion_lower_bytes << " upper-bytes=" << fusion_upper_bytes << '\n';
+            });
             continue;
         }
         if (grouped && preterminal_fold_enabled && c.fold && !c.exact_carry &&
@@ -7909,8 +8420,14 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             flush_backlog_cv_.notify_all();
             flush_complete_cv_.notify_all();
         };
+        shutdown_io_.NotifyForTesting("compaction-before-claim");
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
+            // Candidate construction can overlap another owner's terminal
+            // failure. That owner publishes its error before releasing its
+            // claim; recheck under the same mutex before claiming its inputs.
+            // Recoverable failed-step retries still retain their own claims.
+            shutdown_io_.ThrowIfCompactionStopped();
             if (!c.manual && manual_compaction_active_.load(std::memory_order_acquire)) return false;
             // Candidate construction runs without the claim lock. A worker
             // that observed the old shape while another worker deepened must
@@ -7986,7 +8503,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 }
                 logical_claimed = static_cast<size_t>(std::count(
                     present.begin(), present.end(), uint8_t{1}));
-                source_routing_level = L0RoutingLevel(generation);
+                source_routing_level = L0RoutingLevelForBucket(runs.front().id);
                 // FUSED-L0-DISABLED (2026-11-03): queued sets are never claimed into a merge.
 #if 0  // FUSED-L0-DISABLED
                 if (logical_claimed < c.k && c.fused_ready) {
@@ -8303,55 +8820,63 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 {
                     std::lock_guard<std::mutex> policy_lock(scan_fold_mutex_);
                     if (!scan_fold_policy_.CanStart(actual)) continue;
-                    std::cerr << "[scan-fold-policy] source-tier=" << t
-                              << " first-source-tier=" << (grouped ? c.first_source_tier : t)
-                              << " estimated-work-pages=" << estimated_work_pages
-                              << " removed-runs=" << removed_runs
-                              << " bottom-fold=" << combined_bottom
-                              << " same-tier=" << c.same_tier
-                              << " scan-rate=" << scan_fold_policy_.ScanRate()
-                              << " get-rate=" << scan_fold_policy_.GetRate()
-                              << " scan-read-bytes-per-sec=" << scan_fold_policy_.ScanReadBytesPerSecond()
-                              << " avoidable-scan-bytes-per-sec=" << scan_fold_policy_.AvoidableScanBytesPerSecond()
-                              << " point-read-bytes-per-sec=" << scan_fold_policy_.PointPressure()
-                              << " write-ops-per-sec=" << scan_fold_policy_.WriteRate()
-                              << " write-bytes-per-sec=" << scan_fold_policy_.WriteBytesPerSecond()
-                              << " repeated-rewrite-bytes-per-sec=" << scan_fold_policy_.RepeatedRewriteBytesPerSecond(actual)
-                              << " pressure-funded=" << actual.requires_pressure_funding
-                              << " funded-relief-bytes-per-sec=" << scan_fold_policy_.FundedReliefBytesPerSecond(actual)
-                              << " foreground-scan-byte-share=" << scan_fold_policy_.ScanPressureShare()
-                              << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual)
-                              << " topology-targets=" << fold_plans.size() + close_plan.has_value() << '\n';
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[scan-fold-policy] source-tier=" << t
+                                  << " first-source-tier=" << (grouped ? c.first_source_tier : t)
+                                  << " estimated-work-pages=" << estimated_work_pages
+                                  << " removed-runs=" << removed_runs
+                                  << " bottom-fold=" << combined_bottom
+                                  << " same-tier=" << c.same_tier
+                                  << " scan-rate=" << scan_fold_policy_.ScanRate()
+                                  << " get-rate=" << scan_fold_policy_.GetRate()
+                                  << " scan-read-bytes-per-sec=" << scan_fold_policy_.ScanReadBytesPerSecond()
+                                  << " avoidable-scan-bytes-per-sec=" << scan_fold_policy_.AvoidableScanBytesPerSecond()
+                                  << " point-read-bytes-per-sec=" << scan_fold_policy_.PointPressure()
+                                  << " write-ops-per-sec=" << scan_fold_policy_.WriteRate()
+                                  << " write-bytes-per-sec=" << scan_fold_policy_.WriteBytesPerSecond()
+                                  << " repeated-rewrite-bytes-per-sec=" << scan_fold_policy_.RepeatedRewriteBytesPerSecond(actual)
+                                  << " pressure-funded=" << actual.requires_pressure_funding
+                                  << " funded-relief-bytes-per-sec=" << scan_fold_policy_.FundedReliefBytesPerSecond(actual)
+                                  << " foreground-scan-byte-share=" << scan_fold_policy_.ScanPressureShare()
+                                  << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual)
+                                  << " topology-targets=" << fold_plans.size() + close_plan.has_value() << '\n';
+                    });
                 }
                 stat_idle_folds_.fetch_add(1, std::memory_order_relaxed);
-                std::cerr << "[tiering] idle-fold tier=" << t << " inputs="
-                          << logical_claimed << " k=" << c.k << std::endl;
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << "[tiering] idle-fold tier=" << t << " inputs="
+                              << logical_claimed << " k=" << c.k << std::endl;
+                });
             }
             if (destination_fold && !oversized_bottom_fold)
-                std::cerr << (bottom_resident_growth ? "[tiering] bottom-resident-fold-claim source-tier=" :
-                              t + 3u == num_tiers ? "[tiering] preterminal-fold-claim source-tier=" :
-                              "[tiering] upper-resident-fold-claim source-tier=") << t
-                          << " destination-tier=" << t + 1
-                          << " resident=" << destination_fold->resident_value
-                          << " incoming-runs=" << destination_fold->upstream_disk_input_count
-                          << " resident-pages=" << destination_fold_resident_pages
-                          << " incoming-pages=" << destination_fold_incoming_pages
-                          << (t + 3u == num_tiers ? " bottom-pages=" : " reference-pages=")
-                          << destination_fold_bottom_pages
-                          << " reference-tier=" << t + (bottom_resident_growth ? 1 : 2)
-                          << " stable-value=" << destination_fold->stable_route_value.has_value()
-                          << " optional=" << (c.fold || c.l0_growth)
-                          << " existing-id-window=" << TierAddressableWindow(static_cast<uint32_t>(t + 1))
-                          << " rolling=" << config_.rolling_bottom
-                          << (bottom_resident_growth ? " older-sibling-untouched=1\n" : " bottom-untouched=1\n");
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << (bottom_resident_growth ? "[tiering] bottom-resident-fold-claim source-tier=" :
+                                  t + 3u == num_tiers ? "[tiering] preterminal-fold-claim source-tier=" :
+                                  "[tiering] upper-resident-fold-claim source-tier=") << t
+                              << " destination-tier=" << t + 1
+                              << " resident=" << destination_fold->resident_value
+                              << " incoming-runs=" << destination_fold->upstream_disk_input_count
+                              << " resident-pages=" << destination_fold_resident_pages
+                              << " incoming-pages=" << destination_fold_incoming_pages
+                              << (t + 3u == num_tiers ? " bottom-pages=" : " reference-pages=")
+                              << destination_fold_bottom_pages
+                              << " reference-tier=" << t + (bottom_resident_growth ? 1 : 2)
+                              << " stable-value=" << destination_fold->stable_route_value.has_value()
+                              << " optional=" << (c.fold || c.l0_growth)
+                              << " existing-id-window=" << TierAddressableWindow(static_cast<uint32_t>(t + 1))
+                              << " rolling=" << config_.rolling_bottom
+                              << (bottom_resident_growth ? " older-sibling-untouched=1\n" : " bottom-untouched=1\n");
+                });
             if (oversized_bottom_fold)
-                std::cerr << "[tiering] rolling-oversized-fold-claim source-tier=" << t
-                          << " destination-tier=" << t + 1
-                          << " resident=" << destination_fold->resident_value
-                          << " incoming-runs=" << destination_fold->upstream_disk_input_count
-                          << " resident-pages=" << destination_fold_resident_pages
-                          << " incoming-pages=" << destination_fold_incoming_pages
-                          << " exact-carry=0 optional=1 existing-id-window=2 incoming-intermediate=0\n";
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << "[tiering] rolling-oversized-fold-claim source-tier=" << t
+                              << " destination-tier=" << t + 1
+                              << " resident=" << destination_fold->resident_value
+                              << " incoming-runs=" << destination_fold->upstream_disk_input_count
+                              << " resident-pages=" << destination_fold_resident_pages
+                              << " incoming-pages=" << destination_fold_incoming_pages
+                              << " exact-carry=0 optional=1 existing-id-window=2 incoming-intermediate=0\n";
+                });
             // This is the first point at which the snapshot is proven to name
             // a live, unclaimed, complete deepest cohort. Publishing earlier
             // can strand `pending` if another worker consumes the stale
@@ -8516,12 +9041,14 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                             SortedRunReader::ResidentBufferBytes(false)) != 0;
                     if (prefer_larger_carry) {
                         exact_carry_lookahead_decisions_.fetch_add(1, std::memory_order_relaxed);
-                        std::cerr << "[tiering] exact-carry-lookahead source-tier=" << t
-                                  << " prefer-source-tier=" << larger_tier
-                                  << " ordinary-promotion-tier=" << t - 1
-                                  << " smaller-input-sst-bytes=" << fusion_upper_bytes
-                                  << " retained-input-sst-bytes=" << fusion_lower_bytes
-                                  << " estimated-work-at-least-double=1 decision-only=1\n";
+                        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                            log << "[tiering] exact-carry-lookahead source-tier=" << t
+                                      << " prefer-source-tier=" << larger_tier
+                                      << " ordinary-promotion-tier=" << t - 1
+                                      << " smaller-input-sst-bytes=" << fusion_upper_bytes
+                                      << " retained-input-sst-bytes=" << fusion_lower_bytes
+                                      << " estimated-work-at-least-double=1 decision-only=1\n";
+                        });
                         continue;
                     }
                 }
@@ -8530,32 +9057,38 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     source_fusion = CompactionSourceFusion{
                         fusion_upstream_level, c.k, c.exact_carry ? c.k - 1u : 0u, {}, false};
                     for (const auto& run : upstream) claimed.push_back(run.id);
-                    std::cerr << (c.exact_carry ? "[tiering] exact-carry-claim source-tier=" :
-                                                "[tiering] upper-fusion-claim source-tier=") << t
-                              << " upstream-tier=" << fused_upstream_tiers.back()
-                              << " lower-runs=" << c.k - static_cast<uint32_t>(c.exact_carry)
-                              << " nominal-output-runs=" << c.k
-                              << " upstream-runs=" << upstream.size()
-                              << " lower-bytes=" << fusion_lower_bytes
-                              << " upstream-bytes=" << fusion_upper_bytes
-                              << " upstream-level=" << fusion_upstream_level
-                              << " l0-generation=";
-                    if (fusion_l0_generation) std::cerr << *fusion_l0_generation;
-                    else std::cerr << "none";
-                    std::cerr << '\n';
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << (c.exact_carry ? "[tiering] exact-carry-claim source-tier=" :
+                                                    "[tiering] upper-fusion-claim source-tier=") << t
+                                  << " upstream-tier=" << fused_upstream_tiers.back()
+                                  << " lower-runs=" << c.k - static_cast<uint32_t>(c.exact_carry)
+                                  << " nominal-output-runs=" << c.k
+                                  << " upstream-runs=" << upstream.size()
+                                  << " lower-bytes=" << fusion_lower_bytes
+                                  << " upstream-bytes=" << fusion_upper_bytes
+                                  << " upstream-level=" << fusion_upstream_level
+                                  << " l0-generation=";
+                        if (fusion_l0_generation) log << *fusion_l0_generation;
+                        else log << "none";
+                        log << '\n';
+                    });
                     if (c.exact_carry)
                         carry_bypassed_records_bound = trl_map_->GetLevelPackedEntryCount(fusion_upstream_level);
                     if (c.exact_carry)
-                        std::cerr << "[tiering] exact-carry-bypass source-tier=" << t
-                                  << " intermediate-input-records="
-                                  << carry_bypassed_records_bound
-                                  << " input-sst-bytes=" << fusion_upper_bytes
-                                  << " records-are-upper-bound-with-overwrites=1\n";
+                        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                            log << "[tiering] exact-carry-bypass source-tier=" << t
+                                      << " intermediate-input-records="
+                                      << carry_bypassed_records_bound
+                                      << " input-sst-bytes=" << fusion_upper_bytes
+                                      << " records-are-upper-bound-with-overwrites=1\n";
+                        });
                 }
             }
             if (c.exact_carry && !source_fusion) {
-                std::cerr << "[tiering] exact-carry-declined source-tier=" << t
-                          << " reason=claim-recency-or-workspace-bound\n";
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << "[tiering] exact-carry-declined source-tier=" << t
+                              << " reason=claim-recency-or-workspace-bound\n";
+                });
                 continue;
             }
             // Correct an undersized legacy bottom directly in the already
@@ -8574,13 +9107,15 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                         selected->resident, claimed.size(), std::nullopt};
                     claimed.push_back(selected->resident);
                     oversized_bottom_fold = true;
-                    std::cerr << "[tiering] rolling-oversized-fold-claim source-tier=" << t
-                              << " destination-tier=" << t + 1 << " resident=" << selected->resident
-                              << " incoming-runs=" << destination_fold->upstream_disk_input_count
-                              << " resident-pages=" << selected->resident_pages
-                              << " incoming-pages=" << selected->incoming_pages
-                              << " exact-carry=" << c.exact_carry
-                              << " existing-id-window=2 incoming-intermediate=0\n";
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[tiering] rolling-oversized-fold-claim source-tier=" << t
+                                  << " destination-tier=" << t + 1 << " resident=" << selected->resident
+                                  << " incoming-runs=" << destination_fold->upstream_disk_input_count
+                                  << " resident-pages=" << selected->resident_pages
+                                  << " incoming-pages=" << selected->incoming_pages
+                                  << " exact-carry=" << c.exact_carry
+                                  << " existing-id-window=2 incoming-intermediate=0\n";
+                    });
                 }
             }
             if (c.rewrite) {
@@ -8684,12 +9219,14 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     const uint8_t la = static_cast<uint8_t>(
                         std::clamp<uint32_t>(keff > bsp ? keff - bsp : 1, 1, 56));
                     if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
-                        std::cerr << "[empty-destination-birth] src=" << src_li
-                                  << " dst=" << dst_li << " n=" << n_bound
-                                  << " contract-k=" << contract_keff
-                                  << " bsp=" << static_cast<unsigned>(bsp)
-                                  << " la=" << static_cast<unsigned>(la)
-                                  << std::endl;
+                        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                            log << "[empty-destination-birth] src=" << src_li
+                                      << " dst=" << dst_li << " n=" << n_bound
+                                      << " contract-k=" << contract_keff
+                                      << " bsp=" << static_cast<unsigned>(bsp)
+                                      << " la=" << static_cast<unsigned>(la)
+                                      << std::endl;
+                        });
                     }
                     // Same birth primitive as the L0 generation birth: a live
                     // lazy migration on another level (or a sweep's shared
@@ -8775,11 +9312,13 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     }
                     if (capacity ==
                         TRLMap::RegenerationCapacityResult::kImpossible) {
-                        std::cerr << "[tiering] FATAL: cannot establish resident-bottom "
-                                     "capacity at full-hash regeneration boundary: level="
-                                  << dst_li << " routes=" << resident_routes
-                                  << " desired-keff=" << desired_keff
-                                  << std::endl;
+                        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                            log << "[tiering] FATAL: cannot establish resident-bottom "
+                                         "capacity at full-hash regeneration boundary: level="
+                                      << dst_li << " routes=" << resident_routes
+                                      << " desired-keff=" << desired_keff
+                                      << std::endl;
+                        });
                         std::abort();
                     }
                 }
@@ -8876,11 +9415,13 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                                                : std::optional<uint16_t>(out_num));
                     if (prepared ==
                         TRLMap::RegenerationCapacityResult::kImpossible) {
-                        std::cerr
-                            << "[tiering] FATAL: active incoming routes cannot "
-                               "be represented by destination geometry: level="
-                            << merge_out_li << " bound=" << active_incoming_bound
-                            << " k=" << active_incoming_keff << std::endl;
+                        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                            log
+                                << "[tiering] FATAL: active incoming routes cannot "
+                                   "be represented by destination geometry: level="
+                                << merge_out_li << " bound=" << active_incoming_bound
+                                << " k=" << active_incoming_keff << std::endl;
+                        });
                         std::abort();
                     }
                     if (prepared !=
@@ -8939,11 +9480,13 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     !trl_map_->ReleaseActiveIncomingMigration(
                         static_cast<uint32_t>(merge_out_li),
                         active_incoming_drain_hold)) {
-                    std::cerr
-                        << "[tiering] FATAL: stale or mismatched active-incoming "
-                           "migration release: level="
-                        << merge_out_li << " owner="
-                        << active_incoming_drain_hold << std::endl;
+                    LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                        log
+                            << "[tiering] FATAL: stale or mismatched active-incoming "
+                               "migration release: level="
+                            << merge_out_li << " owner="
+                            << active_incoming_drain_hold << std::endl;
+                    });
                     std::abort();
                 }
                 active_incoming_drain_hold = 0;
@@ -9028,17 +9571,19 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         const int output_tier = static_cast<int>(destination_tier);
         if (!EnsureTierExists(static_cast<uint32_t>(output_tier))) {
             unclaim();
-            std::cerr << "Compaction of tier " << t << " aborted: could not create tier "
-                      << output_tier << std::endl;
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "Compaction of tier " << t << " aborted: could not create tier "
+                          << output_tier << std::endl;
+            });
             continue;
         }
 
         if (config_.verbose_tiering) {
-            std::ostringstream os;
-            os << "[tiering] merge start: tier " << t << " inputs";
-            for (const std::string& bid : input_ids) os << " " << bid;
-            os << " -> tier " << output_tier;
-            std::cerr << os.str() << std::endl;
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[tiering] merge start: tier " << t << " inputs";
+                for (const std::string& bid : input_ids) log << " " << bid;
+                log << " -> tier " << output_tier << std::endl;
+            });
         }
 
         // The claim preflight freezes an exact regeneration contract.  Do not
@@ -9068,8 +9613,10 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         for (const auto& item : fused_sets) {
             const auto range = item.first->GetSequenceRange();
             if (!range.has_value()) {
-                std::cerr << "[tiering] FATAL: fused memtable generation has no "
-                             "sequence range" << std::endl;
+                LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: fused memtable generation has no "
+                                 "sequence range" << std::endl;
+                });
                 std::abort();
             }
             CompactionMemtableInput input;
@@ -9079,10 +9626,12 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             memory_inputs.push_back(std::move(input));
         }
         if (!memory_inputs.empty()) {
-            std::cerr << "[tiering] fused-l0 generation disk-runs="
-                      << input_ids.size() << " memory-sets="
-                      << memory_inputs.size() << " -> tier " << output_tier
-                      << std::endl;
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[tiering] fused-l0 generation disk-runs="
+                          << input_ids.size() << " memory-sets="
+                          << memory_inputs.size() << " -> tier " << output_tier
+                          << std::endl;
+            });
         }
 
         std::vector<uint16_t> scan_source_buckets;
@@ -9335,6 +9884,8 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         const auto retention = snapshots_.Capture(write_sequences_, next_sequence_number_,
             config_.disable_wal && !wal_replaying_.load(std::memory_order_acquire) ? UINT64_MAX :
             wal_covered_before_.load(std::memory_order_acquire));
+        IoRetryJob retry_job(shutdown_io_);
+        IoRetryScope retry_job_scope(&shutdown_io_, &retry_job);
         auto metadata_opt = CompactRuns(
             config_.data_directory, input_ids, bucket_id_allocator_.get(),
             config_.pages_before_flush, config_.chunk_num_pages,
@@ -9392,41 +9943,41 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 // at sstable boundaries (non-final sstables pad to 16384).
                 if (const char* trace = std::getenv("AXIOM_EAGER_TRACE");
                     trace != nullptr && trace[0] == '1') {
-                    std::ostringstream ss;
-                    struct timespec ts_pub{};
-                    clock_gettime(CLOCK_MONOTONIC, &ts_pub);
-                    ss << "[seal-pub] mono="
-                       << (ts_pub.tv_sec + ts_pub.tv_nsec / 1e9)
-                       << " bkt=" << seal_meta.bucket_id
-                       << " num=" << seal_meta.bucket_number
-                       << " ch=" << seal_meta.chunks.size()
-                       << " sep=" << seal_meta.chunk_separators.size()
-                       << " ids=[";
-                    for (uint64_t id : seal_meta.sstable_ids) ss << " " << id;
-                    ss << " ] vpB=" << seal_meta.valid_pages_bitmap.size();
-                    size_t bad = 0;
-                    for (size_t ci = 0; ci + 1 < seal_meta.chunks.size(); ci++) {
-                        const auto& a = seal_meta.chunks[ci];
-                        const auto& b = seal_meta.chunks[ci + 1];
-                        if (a.end_page_index != b.start_page_index &&
-                            b.start_page_index % 16384 != 0) {
-                            if (bad < 3)
-                                ss << " TILE-VIOLATION ci=" << ci << " ["
-                                   << a.start_page_index << "," << a.end_page_index
-                                   << ")->[" << b.start_page_index << ","
-                                   << b.end_page_index << ")";
-                            bad++;
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        struct timespec ts_pub{};
+                        clock_gettime(CLOCK_MONOTONIC, &ts_pub);
+                        log << "[seal-pub] mono="
+                           << (ts_pub.tv_sec + ts_pub.tv_nsec / 1e9)
+                           << " bkt=" << seal_meta.bucket_id
+                           << " num=" << seal_meta.bucket_number
+                           << " ch=" << seal_meta.chunks.size()
+                           << " sep=" << seal_meta.chunk_separators.size()
+                           << " ids=[";
+                        for (uint64_t id : seal_meta.sstable_ids) log << " " << id;
+                        log << " ] vpB=" << seal_meta.valid_pages_bitmap.size();
+                        size_t bad = 0;
+                        for (size_t ci = 0; ci + 1 < seal_meta.chunks.size(); ci++) {
+                            const auto& a = seal_meta.chunks[ci];
+                            const auto& b = seal_meta.chunks[ci + 1];
+                            if (a.end_page_index != b.start_page_index &&
+                                b.start_page_index % 16384 != 0) {
+                                if (bad < 3)
+                                    log << " TILE-VIOLATION ci=" << ci << " ["
+                                       << a.start_page_index << "," << a.end_page_index
+                                       << ")->[" << b.start_page_index << ","
+                                       << b.end_page_index << ")";
+                                bad++;
+                            }
                         }
-                    }
-                    if (!seal_meta.chunks.empty())
-                        ss << " span=[" << seal_meta.chunks.front().start_page_index
-                           << "," << seal_meta.chunks.back().end_page_index << ")";
-                    if (seal_meta.chunk_separators.size() + 1 !=
-                        seal_meta.chunks.size())
-                        ss << " SEP-COUNT-VIOLATION";
-                    if (bad) ss << " tile_bad=" << bad;
-                    ss << "\n";
-                    std::cerr << ss.str();
+                        if (!seal_meta.chunks.empty())
+                            log << " span=[" << seal_meta.chunks.front().start_page_index
+                               << "," << seal_meta.chunks.back().end_page_index << ")";
+                        if (seal_meta.chunk_separators.size() + 1 !=
+                            seal_meta.chunks.size())
+                            log << " SEP-COUNT-VIOLATION";
+                        if (bad) log << " tile_bad=" << bad;
+                        log << "\n";
+                    });
                 }
                 MetadataWriteGuard lock(*this);
                 PublishCompactionSealLocked(
@@ -9438,8 +9989,10 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             [this, route_retirement](
                 const std::vector<std::string>& retired_inputs) {
                 if (!route_retirement->begun) {
-                    std::cerr << "[tiering] FATAL: route retirement ended without begin"
-                              << std::endl;
+                    LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                        log << "[tiering] FATAL: route retirement ended without begin"
+                                  << std::endl;
+                    });
                     std::abort();
                 }
                 // Suppress retired route identities before publishing their
@@ -9684,33 +10237,33 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             const auto io = optional_io->GetStats();
             MergePace& p = *merge_pace;
             std::lock_guard<std::mutex> lock(p.mutex);
-            std::ostringstream line;
-            line << "[merge-pace] source-tier=" << t << " first-source-tier=" << pace_source_tier
-                 << " out-tier=" << output_tier
-                 << " optional=" << (c.fold ? 1 : 0)
-                 << " runway=" << (c.runway ? 1 : 0)
-                 << " seconds=" << static_cast<double>(pace_now_ns() - pace_started_ns) / 1e9
-                 << " work-bytes=" << merge_work_bytes
-                 << " admitted-bytes=" << io.admitted_bytes
-                 << " ingested-bytes=" << (ForegroundWriteBytes() - p.ingest0)
-                 << " first-slack-bytes=" << (p.first_slack == UINT64_MAX ? 0 : p.first_slack)
-                 << " upstream-run-bytes=" << upstream_run_bytes
-                 << " peak-running=" << p.peak_running
-                 << " serial-admits=" << p.serial_admits
-                 << " schedule-admits=" << p.schedule_admits
-                 << " share-admits=" << p.share_admits
-                 << " close-admits=" << p.close_admits
-                 << " ready-admits=" << p.ready_admits
-                 << " required-staging-admits=" << p.staging_admits
-                 << " rate-samples=" << p.rate_samples
-                 << " unlimited-samples=" << p.unlimited_samples
-                 << " mean-idle-share=" << (p.rate_samples ? p.idle_sum / p.rate_samples : 1.0)
-                 << " removed-runs=" << pace_removed_runs
-                 << " max-relief-runs=" << p.max_relief_runs
-                 << " mean-relief-bps=" << (p.rate_samples ? p.relief_sum / p.rate_samples : 0.0)
-                 << " min-rate=" << p.min_rate << " max-rate=" << p.max_rate
-                 << " rate-waits=" << io.rate_waits << " wait-ns=" << io.wait_ns << '\n';
-            std::cerr << line.str();
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[merge-pace] source-tier=" << t << " first-source-tier=" << pace_source_tier
+                     << " out-tier=" << output_tier
+                     << " optional=" << (c.fold ? 1 : 0)
+                     << " runway=" << (c.runway ? 1 : 0)
+                     << " seconds=" << static_cast<double>(pace_now_ns() - pace_started_ns) / 1e9
+                     << " work-bytes=" << merge_work_bytes
+                     << " admitted-bytes=" << io.admitted_bytes
+                     << " ingested-bytes=" << (ForegroundWriteBytes() - p.ingest0)
+                     << " first-slack-bytes=" << (p.first_slack == UINT64_MAX ? 0 : p.first_slack)
+                     << " upstream-run-bytes=" << upstream_run_bytes
+                     << " peak-running=" << p.peak_running
+                     << " serial-admits=" << p.serial_admits
+                     << " schedule-admits=" << p.schedule_admits
+                     << " share-admits=" << p.share_admits
+                     << " close-admits=" << p.close_admits
+                     << " ready-admits=" << p.ready_admits
+                     << " required-staging-admits=" << p.staging_admits
+                     << " rate-samples=" << p.rate_samples
+                     << " unlimited-samples=" << p.unlimited_samples
+                     << " mean-idle-share=" << (p.rate_samples ? p.idle_sum / p.rate_samples : 1.0)
+                     << " removed-runs=" << pace_removed_runs
+                     << " max-relief-runs=" << p.max_relief_runs
+                     << " mean-relief-bps=" << (p.rate_samples ? p.relief_sum / p.rate_samples : 0.0)
+                     << " min-rate=" << p.min_rate << " max-rate=" << p.max_rate
+                     << " rate-waits=" << io.rate_waits << " wait-ns=" << io.wait_ns << '\n';
+            });
             // Required deep work measures the rate its successors anticipate with.
             const uint64_t elapsed_ns = pace_now_ns() - pace_started_ns;
             if (metadata_opt && !c.fold && t >= 2 && elapsed_ns != 0)
@@ -9722,22 +10275,24 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
         if (optional_io && optional_io->GetStats().inflight != 0) std::abort();
         if (c.fold) {
             const auto io = optional_io->GetStats();
-            std::cerr << "[optional-compaction-io] source-tier=" << t
-                      << " admitted-payload-bytes=" << io.admitted_bytes
-                      << " peak-outstanding-bytes=" << io.peak_inflight
-                      << " waits=" << io.waits << " wait-ns=" << io.wait_ns
-                      << " required-progress-samples=" << optional_close_samples +
-                          optional_dependency_samples + optional_geometry_samples + optional_legacy_samples +
-                          required_staging_samples
-                      << " close-samples=" << optional_close_samples
-                      << " feeder-dependency-samples=" << optional_dependency_samples
-                      << " geometry-dependency-samples=" << optional_geometry_samples
-                      << " staging-dependency-samples=" << required_staging_samples
-                      << " legacy-maintenance-samples=" << optional_legacy_samples
-                      << " terminal-share=" << io.share
-                      << " rate-waits=" << io.rate_waits
-                      << " rate-limited=" << io.byte_rate.has_value()
-                      << " terminal-bytes-per-sec=" << io.byte_rate.value_or(0) << '\n';
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[optional-compaction-io] source-tier=" << t
+                          << " admitted-payload-bytes=" << io.admitted_bytes
+                          << " peak-outstanding-bytes=" << io.peak_inflight
+                          << " waits=" << io.waits << " wait-ns=" << io.wait_ns
+                          << " required-progress-samples=" << optional_close_samples +
+                              optional_dependency_samples + optional_geometry_samples + optional_legacy_samples +
+                              required_staging_samples
+                          << " close-samples=" << optional_close_samples
+                          << " feeder-dependency-samples=" << optional_dependency_samples
+                          << " geometry-dependency-samples=" << optional_geometry_samples
+                          << " staging-dependency-samples=" << required_staging_samples
+                          << " legacy-maintenance-samples=" << optional_legacy_samples
+                          << " terminal-share=" << io.share
+                          << " rate-waits=" << io.rate_waits
+                          << " rate-limited=" << io.byte_rate.has_value()
+                          << " terminal-bytes-per-sec=" << io.byte_rate.value_or(0) << '\n';
+            });
         }
 
         // Input metadata and redirects retire atomically inside the reader
@@ -9750,13 +10305,15 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                         optional_l0_generation, 0, std::memory_order_relaxed))
                     scan_optional_l0_resident_pages_.store(0, std::memory_order_relaxed);
             if (destination_fold) {
-                std::cerr << (oversized_bottom_fold
-                              ? "[tiering] rolling-oversized-fold-commit source-tier="
-                              : t + 3u == num_tiers ? "[tiering] preterminal-fold-commit source-tier="
-                              : "[tiering] upper-resident-fold-commit source-tier=") << t
-                          << " out=" << metadata_opt->bucket_id
-                          << " retired-resident=" << destination_fold->resident_value
-                          << " bottom-untouched=" << !oversized_bottom_fold << '\n';
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << (oversized_bottom_fold
+                                  ? "[tiering] rolling-oversized-fold-commit source-tier="
+                                  : t + 3u == num_tiers ? "[tiering] preterminal-fold-commit source-tier="
+                                  : "[tiering] upper-resident-fold-commit source-tier=") << t
+                              << " out=" << metadata_opt->bucket_id
+                              << " retired-resident=" << destination_fold->resident_value
+                              << " bottom-untouched=" << !oversized_bottom_fold << '\n';
+                });
             }
             if (source_fusion)
                 upper_cohort_fusions_.fetch_add(1, std::memory_order_relaxed);
@@ -9766,10 +10323,12 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     std::memory_order_relaxed);
                 while (previous_tier < t && !exact_carry_largest_committed_source_tier_.compare_exchange_weak(
                     previous_tier, static_cast<uint32_t>(t), std::memory_order_relaxed)) {}
-                std::cerr << "[tiering] exact-carry-commit source-tier=" << t
-                          << " out=" << metadata_opt->bucket_id
-                          << " bypassed-intermediate-records-upper-bound=" << carry_bypassed_records_bound
-                          << " bypassed-input-sst-bytes=" << fusion_upper_bytes << '\n';
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << "[tiering] exact-carry-commit source-tier=" << t
+                              << " out=" << metadata_opt->bucket_id
+                              << " bypassed-intermediate-records-upper-bound=" << carry_bypassed_records_bound
+                              << " bypassed-input-sst-bytes=" << fusion_upper_bytes << '\n';
+                });
             }
             {
                 MetadataWriteGuard lock(*this);
@@ -9794,8 +10353,10 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                  metadata_opt->bucket_number, combined_bottom ? 1u : 0u,
                  input_ids.size()});
             if (config_.verbose_tiering) {
-                std::cerr << "[tiering] merge commit: tier " << t << " -> "
-                          << metadata_opt->bucket_id << std::endl;
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << "[tiering] merge commit: tier " << t << " -> "
+                              << metadata_opt->bucket_id << std::endl;
+                });
             }
             if (!fused_sets.empty()) {
                 const size_t fused_count = fused_sets.size();
@@ -9832,6 +10393,7 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                 AdvanceWalCoverage();
                 flush_backlog_cv_.notify_all();
                 flush_complete_cv_.notify_all();
+                shutdown_io_.NotifyAdmissionWaiters();
             }
             // No eager supersede pass (removed by design, 2026-07-22): a stale
             // deeper copy and its route live and die together under plain
@@ -9843,7 +10405,6 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             // and makes entries==disk-KVs exact BY CONSTRUCTION. The eager
             // sweep bought only that few-percent entry inflation and cost
             // .trl segment loads + decompression + removal storms per merge.
-            enospc_retries_.store(0, std::memory_order_relaxed);  // healthy again
             // Record the realized dedup ratio for the next birth into this
             // tier (see tier_dedup_ratio_). Output gain = count delta on the
             // output level (it may hold prior outputs).
@@ -9860,9 +10421,11 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                     if (r > 1.0) r = 1.0;
                     tier_dedup_ratio_[merge_out_tier < 16 ? merge_out_tier : 15]
                         .store(r, std::memory_order_relaxed);
-                    std::cerr << "[gb-ratio] tier=" << merge_out_tier
-                              << " gained=" << gained << " inputs="
-                              << merge_inputs_n << " r=" << r << std::endl;
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[gb-ratio] tier=" << merge_out_tier
+                                  << " gained=" << gained << " inputs="
+                                  << merge_inputs_n << " r=" << r << std::endl;
+                    });
                 }
             }
             // The successful whole-tier retirement leaves the source routing
@@ -9883,12 +10446,16 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             // cover the pre-commit races.
             tier_ids_cv_.notify_all();
             compaction_cv_.notify_all();
+            // AdvanceWalCoverage records a sticky error rather than throwing.
+            // Do not label this recovery owner successful after that refusal.
+            if (!wal_error_.load(std::memory_order_acquire) && !shutdown_io_.error())
+                retry_job.Complete();
             return true;
         }
 
-        // Failed (typically: output tier's range transiently full). Cheap —
-        // CompactRuns fails at allocation, before any I/O. Try the next
-        // candidate this same pass; a deeper drain unblocks this tier.
+        // EAGAIN is the explicit untouched-admission result (output ID,
+        // staging migration or value-width refresh). Try the next candidate
+        // this pass; a deeper drain can release that dependency.
         if (error == std::errc::resource_unavailable_try_again) {
             // No output was admitted: an ID, staging migration or value-width
             // refresh is still owned elsewhere. Releasing this untouched claim
@@ -9899,8 +10466,10 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             static std::atomic<uint64_t> id_waits{0};
             const uint64_t n = id_waits.fetch_add(1, std::memory_order_relaxed);
             if (n % 200 == 0) {
-                std::cerr << "[tiering] tier " << t << " output admission wait (event "
-                          << n << "; ID or routing dependency pending)" << std::endl;
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << "[tiering] tier " << t << " output admission wait (event "
+                              << n << "; ID or routing dependency pending)" << std::endl;
+                });
             }
             unclaim(false);
             continue;
@@ -9910,53 +10479,36 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             unclaim();
             return false;
         }
-        std::cerr << "Compaction of tier " << t << " failed: " << error.message()
-                  << " inputs=[";
-        for (const auto& bid : input_ids) std::cerr << " " << bid;
-        std::cerr << " ] output_tier=" << output_tier << std::endl;
-        // Storage exhaustion is not a retryable condition: retrying burned
-        // 2,406 failed merge attempts against a host-side ENOSPC while runs
-        // piled up and every measurement in flight turned to garbage. Fail
-        // the process loudly and immediately; the operator decides what to
-        // free. (Host-side thin-pool exhaustion presents as ENOSPC with the
-        // guest filesystem showing free space — trust the errno.)
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "Compaction of tier " << t << " failed: " << error.message()
+                      << " inputs=[";
+            for (const auto& bid : input_ids) log << " " << bid;
+            log << " ] output_tier=" << output_tier << std::endl;
+        });
+        // Failed-step environmental retries remain inside CompactRuns, where
+        // the exact buffers and publication state are retained. An error that
+        // escaped that owner must never restart the whole job: earlier output
+        // fragments or route changes may already be authoritative.
         if (error == std::errc::no_space_on_device) {
             // Forensics at the failing instant (this instrumentation convicted
             // the host: f_bavail=391.62 GiB at a refused write, 2026-07-23).
             struct statvfs vfs {};
-            double bavail_gib = -1.0;
             if (axiom::storage::statvfs(config_.data_directory.c_str(), &vfs) == 0) {
                 const double gib = static_cast<double>(vfs.f_frsize) / (1ull << 30);
-                bavail_gib = static_cast<double>(vfs.f_bavail) * gib;
-                std::cerr << "ENOSPC-forensics: statvfs at failure: f_bavail="
-                          << bavail_gib << " GiB, f_bfree="
-                          << static_cast<double>(vfs.f_bfree) * gib << " GiB, f_files free="
-                          << vfs.f_ffree << std::endl;
+                LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                    log << "ENOSPC-forensics: statvfs at failure: f_bavail="
+                              << static_cast<double>(vfs.f_bavail) * gib << " GiB, f_bfree="
+                              << static_cast<double>(vfs.f_bfree) * gib << " GiB, f_files free="
+                              << vfs.f_ffree << std::endl;
+                });
             }
-            if (bavail_gib > 10.0) {
-                // The filesystem has space: this is the PROVIDER's transient
-                // backend refusal (proven: fio replicas pass, refusals clear
-                // within seconds). Ride it out with a bounded, loud retry
-                // instead of killing an hours-long run.
-                const int kEnospcRetries = 3;
-                if (enospc_retries_.fetch_add(1, std::memory_order_relaxed) < kEnospcRetries) {
-                    std::cerr << "ENOSPC transient (fs has space): backing off 10s, retry "
-                              << enospc_retries_.load(std::memory_order_relaxed) << "/"
-                              << kEnospcRetries << std::endl;
-                    unclaim();  // release claims/in_flight BEFORE sleeping
-                    std::this_thread::sleep_for(std::chrono::seconds(10));
-                    continue;  // re-attempt candidate selection this pass
-                }
-                std::cerr << "FATAL: ENOSPC persisted through " << kEnospcRetries
-                          << " backoff retries with filesystem space available — "
-                          << "host storage refusing sustained allocation." << std::endl;
-                std::abort();
-            }
-            std::cerr << "FATAL: compaction hit ENOSPC with the filesystem "
-                      << "genuinely full. Aborting." << std::endl;
-            std::abort();
         }
-        unclaim();
+        // The claim guard releases input/tier ownership only after the owner
+        // is terminal. Post-producer errors latch inside CompactRuns before
+        // its route/workspace guards run; this also handles preflight errors.
+        if (!error || IoErrnoIsBug(error.value()))
+            FailInvariant("compaction-returned-error", &shutdown_io_);
+        FailIoTerminal(error.value(), "compaction-returned-error", &shutdown_io_);
     }
     return false;
 }
@@ -9964,13 +10516,15 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
 bool Database::EnsureTierExists(uint32_t tier) {
     const size_t allocated_tiers = bucket_id_allocator_->NumTiers();
     if (tier < allocated_tiers) return true;
-    std::cerr << "[tiering] FATAL: output tier was not established at its "
-                 "geometric boundary: requested="
-              << tier << " allocator=" << allocated_tiers << std::endl;
+    LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+        log << "[tiering] FATAL: output tier was not established at its "
+                     "geometric boundary: requested="
+                  << tier << " allocator=" << allocated_tiers << std::endl;
+    });
     return false;
 }
 
-bool Database::PersistTierLayout(uint32_t active_graded_tiers) const {
+std::error_code Database::PersistTierLayout(uint32_t active_graded_tiers) const {
     const std::string path = config_.data_directory + "/layout.meta";
     const std::string temp = path + ".tmp";
     const std::string record = config_.rolling_bottom
@@ -9998,32 +10552,34 @@ bool Database::PersistTierLayout(uint32_t active_graded_tiers) const {
                    std::to_string(front_leaf_capacity_entries_)
              : std::string()) +
         "\n";
-    const int fd = axiom::storage::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
-                          0644);
-    if (fd < 0) return false;
+    const auto saved_error = [] { return std::error_code(errno ? errno : EIO, std::system_category()); };
+    const int fd = storage::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return saved_error();
     size_t done = 0;
+    std::error_code error;
     while (done < record.size()) {
-        const ssize_t n = axiom::storage::write(fd, record.data() + done, record.size() - done);
+        const ssize_t n = storage::write(fd, record.data() + done, record.size() - done);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
-            axiom::storage::close(fd);
-            return false;
+            error = n < 0 ? saved_error() : std::error_code(EIO, std::system_category());
+            break;
         }
         done += static_cast<size_t>(n);
     }
-    const bool file_ok = axiom::storage::fsync(fd) == 0;
-    const bool close_ok = axiom::storage::close(fd) == 0;
-    if (!file_ok || !close_ok || axiom::storage::rename(temp.c_str(), path.c_str()) != 0)
-        return false;
-    const int dir_fd = axiom::storage::open(config_.data_directory.c_str(),
-                              O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd < 0) return false;
-    const bool dir_ok = axiom::storage::fsync(dir_fd) == 0;
-    axiom::storage::close(dir_fd);
-    return dir_ok;
+    if (!error && storage::fsync(fd) != 0) error = saved_error();
+    if (storage::close(fd) != 0 && !error) error = saved_error();
+    if (error) return error;
+    if (storage::rename(temp.c_str(), path.c_str()) != 0) return saved_error();
+    const int directory = storage::open(config_.data_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) return saved_error();
+    if (storage::fsync(directory) != 0) error = saved_error();
+    if (storage::close(directory) != 0 && !error) error = saved_error();
+    // No in-place barrier retry can prove recovery from consumed writeback
+    // errors. Callers retain the first errno and require terminal reopen.
+    return error;
 }
 
-bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
+bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) try {
     if (!geometric_deepening_enabled_) return false;
     std::lock_guard<std::mutex> grow(tier_grow_mutex_);
     std::lock_guard<std::mutex> compacting(compacting_mutex_);
@@ -10058,9 +10614,11 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
     }
     const auto layout = trl_map_->GetLevelLayout();
     if (layout.size() >= kTrlMaxLevels) {
-        std::cerr << "[tiering] FATAL: geometric depth exhausted TRL level "
-                     "capacity at bottom deepening boundary" << std::endl;
-        std::abort();
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[tiering] FATAL: geometric depth exhausted TRL level "
+                         "capacity at bottom deepening boundary" << std::endl;
+        });
+        FailIoTerminal(EOVERFLOW, "geometric-depth-capacity", &shutdown_io_);
     }
 
     uint32_t max_id = 0;
@@ -10068,9 +10626,11 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         max_id = std::max(max_id, bucket_id_allocator_->TierRange(tier).second);
     if (max_id >= UINT16_MAX ||
         config_.k_general > static_cast<uint32_t>(UINT16_MAX) - max_id) {
-        std::cerr << "[tiering] FATAL: geometric depth exhausted uint16 route "
-                     "value space at bottom deepening boundary" << std::endl;
-        std::abort();
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[tiering] FATAL: geometric depth exhausted uint16 route "
+                         "value space at bottom deepening boundary" << std::endl;
+        });
+        FailIoTerminal(EOVERFLOW, "geometric-value-capacity", &shutdown_io_);
     }
     const uint32_t value_base = max_id + 1u;
     // A front insertion changes physical fanout, not database cardinality.
@@ -10134,14 +10694,22 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
     cfg.valueMin = static_cast<uint16_t>(value_base);
     cfg.valueMax = static_cast<uint16_t>(value_base + routable_runs - 1u);
 
-    // Durability order: publish+fsync the empty TRL range first, then expose
+    // Durability order: fsync then publish the empty TRL range, then expose
     // its allocator range, then atomically advance layout.meta. A crash before
     // the last step recovers depth from trlmap_layout.log; a crash after it has
     // both structures. No output may allocate from the tier before all three.
+    std::error_code expansion_error;
+    auto expansion = bucket_id_allocator_->PrepareTierExpansion(
+        new_tier, config_.k_general, expansion_error);
+    if (!expansion)
+        FailIoTerminal(expansion_error.value(), "geometric-range-reservation", &shutdown_io_);
+    expansion.MayBeDurable();
     if (!trl_map_->AddLevel(cfg)) {
-        std::cerr << "[tiering] FATAL: could not durably append geometric TRL "
-                     "level" << std::endl;
-        std::abort();
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[tiering] FATAL: could not durably append geometric TRL "
+                         "level" << std::endl;
+        });
+        FailInvariant("geometric-invalid-level", &shutdown_io_);
     }
     const uint32_t appended_level = static_cast<uint32_t>(layout.size());
     if (geometric_front_insertion_enabled_) {
@@ -10149,23 +10717,20 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         trl_map_->SetRegenerationKeffFloor(
             front_regeneration_keff_floor_);
     }
-    const uint32_t inserted = geometric_front_insertion_enabled_
-        ? bucket_id_allocator_->InsertTierAt(1u, config_.k_general)
-        : bucket_id_allocator_->InsertTierBeforeBottom(config_.k_general);
+    const uint32_t inserted = expansion.Commit();
     if (inserted != new_tier) {
-        std::cerr << "[tiering] FATAL: allocator inserted geometric tier at "
-                  << inserted << " expected " << new_tier << std::endl;
-        std::abort();
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[tiering] FATAL: allocator inserted geometric tier at "
+                      << inserted << " expected " << new_tier << std::endl;
+        });
+        FailIoTerminal(EOVERFLOW, "geometric-allocator-refusal", &shutdown_io_);
     }
     const uint32_t active_graded = static_cast<uint32_t>(
         bucket_id_allocator_->NumTiers() - 1);
     if (geometric_front_insertion_enabled_)
         front_deepening_source_max_seq_ = source_max_seq;
-    if (!PersistTierLayout(active_graded)) {
-        std::cerr << "[tiering] FATAL: could not persist active geometric depth"
-                  << std::endl;
-        std::abort();
-    }
+    if (const auto error = PersistTierLayout(active_graded))
+        FailIoTerminal(error.value(), "geometric-layout-publication", &shutdown_io_);
     tier_geometry_epoch_.fetch_add(1, std::memory_order_release);
     geometric_deepenings_.fetch_add(1, std::memory_order_relaxed);
     geometric_deepening_pending_.store(false, std::memory_order_release);
@@ -10173,35 +10738,39 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         {new_tier, appended_level, cfg.valueMin, cfg.valueMax,
          cfg.bitSpacePower, cfg.lookaheadBits,
          bucket_id_allocator_->NumTiers()});
-    std::cerr << "[tiering] "
-              << (geometric_front_insertion_enabled_
-                      ? "geometric-front-deepen" : "geometric-deepen")
-              << " active-graded=" << active_graded << " shape=";
-    for (uint32_t tier = 0; tier < active_graded; ++tier) {
-        if (tier) std::cerr << ',';
-        std::cerr << RunsPerMergeForTier(tier);
-    }
-    std::cerr << ",1";
-    if (!geometric_front_insertion_enabled_) {
-        std::cerr << " target-shape=";
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[tiering] "
+                  << (geometric_front_insertion_enabled_
+                          ? "geometric-front-deepen" : "geometric-deepen")
+                  << " active-graded=" << active_graded << " shape=";
         for (uint32_t tier = 0; tier < active_graded; ++tier) {
-            if (tier) std::cerr << ',';
-            std::cerr << RunsPerMergeForTierOf(tier, active_graded);
+            if (tier) log << ',';
+            log << RunsPerMergeForTier(tier);
         }
-        std::cerr << ",1";
-    }
-    std::cerr << " bottom-share-target=3/4"
-              << (geometric_front_insertion_enabled_
-                      ? " trigger=guaranteed-post-fold horizon-keff=" +
-                            std::to_string(front_regeneration_keff_floor_) +
-                            " leaf-capacity=" +
-                            std::to_string(front_leaf_capacity_entries_) +
-                            " front-bsp=" +
-                            std::to_string(static_cast<unsigned>(
-                                cfg.bitSpacePower))
-                      : "")
-              << std::endl;
+        log << ",1";
+        if (!geometric_front_insertion_enabled_) {
+            log << " target-shape=";
+            for (uint32_t tier = 0; tier < active_graded; ++tier) {
+                if (tier) log << ',';
+                log << RunsPerMergeForTierOf(tier, active_graded);
+            }
+            log << ",1";
+        }
+        log << " bottom-share-target=3/4"
+                  << (geometric_front_insertion_enabled_
+                          ? " trigger=guaranteed-post-fold horizon-keff=" +
+                                std::to_string(front_regeneration_keff_floor_) +
+                                " leaf-capacity=" +
+                                std::to_string(front_leaf_capacity_entries_) +
+                                " front-bsp=" +
+                                std::to_string(static_cast<unsigned>(
+                                    cfg.bitSpacePower))
+                          : "")
+                  << std::endl;
+    });
     return true;
+} catch (const std::bad_alloc&) {
+    FailIoTerminal(ENOMEM, "geometric-layout-allocation", &shutdown_io_);
 }
 
 void Database::RegradeEmptiedTier(uint32_t tier) {
@@ -10215,18 +10784,24 @@ void Database::RegradeEmptiedTier(uint32_t tier) {
     if (desired <= current) return;
     const uint32_t level = RoutingLevelForTier(tier);
     if (trl_map_->GetLevelPackedEntryCount(level) != 0) {
-        std::cerr << "[tiering] FATAL: attempted to regrade nonempty tier="
-                  << tier << " routes="
-                  << trl_map_->GetLevelPackedEntryCount(level) << std::endl;
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "[tiering] FATAL: attempted to regrade nonempty tier="
+                      << tier << " routes="
+                      << trl_map_->GetLevelPackedEntryCount(level) << std::endl;
+        });
         std::abort();
     }
     if (!trl_map_->WidenLevelValueSpace(level, desired)) {
-        std::cerr << "[tiering] geometric-regrade deferred tier=" << tier
-                  << " runs=" << current << "->" << desired << std::endl;
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[tiering] geometric-regrade deferred tier=" << tier
+                      << " runs=" << current << "->" << desired << std::endl;
+        });
         return;
     }
-    std::cerr << "[tiering] geometric-regrade tier=" << tier
-              << " runs=" << current << "->" << desired << std::endl;
+    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[tiering] geometric-regrade tier=" << tier
+                  << " runs=" << current << "->" << desired << std::endl;
+    });
 }
 
 Database::MetadataWriteGuard::MetadataWriteGuard(Database& db)
@@ -10280,8 +10855,10 @@ void Database::PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata m
 void Database::PublishBucketMetadataLocked(
     uint16_t bucket_num, std::shared_ptr<BucketMetadata> md) {
     if (md == nullptr || md->bucket_number != bucket_num) {
-        std::cerr << "FATAL: invalid shared BucketMetadata publication"
-                  << std::endl;
+        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+            log << "FATAL: invalid shared BucketMetadata publication"
+                      << std::endl;
+        });
         std::abort();
     }
     md->CacheNumPagesForPublication();
@@ -10302,9 +10879,15 @@ void Database::PublishBucketMetadataLocked(
         md->physical_files = it->second->physical_files;
     } else {
         if (next_fd_cache_incarnation_ == 0) {
-            std::cerr << "FATAL: FD-cache bucket incarnation exhausted"
-                      << std::endl;
-            std::abort();
+            LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                log << "FD-cache bucket incarnation exhausted; reopen required"
+                          << std::endl;
+            });
+            // Zero is the exhausted sentinel after the last valid identity.
+            // Never reuse an old cache identity or install a physical owner
+            // without one. The metadata writer guard retains the preceding
+            // reader image; joined producer cleanup preserves disk authority.
+            FailIoTerminal(EOVERFLOW, "metadata-incarnation-exhausted", &shutdown_io_);
         }
         md->fd_cache_incarnation = next_fd_cache_incarnation_++;
         md->physical_files.reset();
@@ -10507,13 +11090,15 @@ size_t Database::SuccessorMemtableShardCount(
             decision.action == MemtableShardPolicy::Action::kGrow;
         (grow ? memtable_shard_grows_ : memtable_shard_shrinks_)
             .fetch_add(1, std::memory_order_relaxed);
-        std::cerr << "[memtable-shards] action="
-                  << (grow ? "grow" : "shrink")
-                  << " completed_shards=" << current
-                  << " observed_writers=" << writers
-                  << " leased_shards=" << completed_set->LeasedShardCount()
-                  << " lease_misses=" << misses
-                  << " next_shards=" << decision.shards << std::endl;
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[memtable-shards] action="
+                      << (grow ? "grow" : "shrink")
+                      << " completed_shards=" << current
+                      << " observed_writers=" << writers
+                      << " leased_shards=" << completed_set->LeasedShardCount()
+                      << " lease_misses=" << misses
+                      << " next_shards=" << decision.shards << std::endl;
+        });
     }
     return decision.shards;
 }
@@ -10539,12 +11124,12 @@ MemtableSet* Database::AllocateMemtableSet(size_t set_bytes,
             (reservation.bytes() - flush_workspace_bytes) / shard_count;
     }
     if (config_.memtable_pipeline_budget_bytes == 0)
-        MemtablePool::Instance().SetCapCount(shard_count);
+        memtable_recyclers_->tables.SetCapCount(shard_count);
     return new MemtableSet(shard_count,
                            logical_set_bytes / shard_count,
                            config_.memtable_expected_entry_bytes,
                            resident_bytes_per_shard,
-                           std::move(reservation), flush_workspace_bytes);
+                           std::move(reservation), flush_workspace_bytes, memtable_recyclers_);
 }
 
 void Database::ActivateMemtableSet(MemtableSet* set, const MemtableSet* reuse_empty) {
@@ -10578,15 +11163,18 @@ MemtableSet* Database::NewMemtableSet(size_t set_bytes,
 }
 
 MemtableSet* Database::AcquirePreparedMemtableSet(size_t set_bytes,
-                                                  size_t shard_count, bool no_wait) {
-    std::unique_ptr<MemtableSet> set(TakePreparedMemtableSet(set_bytes, shard_count, no_wait));
+                                                  size_t shard_count, bool no_wait,
+                                                  bool cancellable) {
+    std::unique_ptr<MemtableSet> set(TakePreparedMemtableSet(set_bytes, shard_count, no_wait, cancellable));
     if (!set) return nullptr;
     ActivateMemtableSet(set.get());
     return set.release();
 }
 
 MemtableSet* Database::TakePreparedMemtableSet(size_t set_bytes,
-                                             size_t shard_count, bool no_wait) {
+                                             size_t shard_count, bool no_wait,
+                                             bool cancellable) {
+    if (cancellable) ThrowIfWriteAdmissionRejected();
     if (config_.memtable_pipeline_budget_bytes == 0 ||
         !memtable_prepare_thread_.joinable()) {
         return AllocateMemtableSet(set_bytes, shard_count);
@@ -10594,9 +11182,18 @@ MemtableSet* Database::TakePreparedMemtableSet(size_t set_bytes,
 
     std::unique_ptr<MemtableSet> set;
     {
-        std::unique_lock<std::mutex> lock(memtable_prepare_mutex_, std::defer_lock);
+        IoAdmissionLock<std::unique_lock<std::mutex>> lock(shutdown_io_, memtable_prepare_mutex_, std::defer_lock);
         if (no_wait) {
             if (!lock.try_lock()) return nullptr;
+        } else if (cancellable) {
+            IoRetryContext::AdmissionWait waiter(shutdown_io_);
+            for (;;) {
+                const auto epoch = waiter.epoch();
+                ThrowIfWriteAdmissionRejected();
+                if (lock.try_lock()) break;
+                shutdown_io_.NotifyForTesting("background-prepared-lock-wait");
+                waiter.Wait(epoch);
+            }
         } else {
             lock.lock();
         }
@@ -10612,7 +11209,26 @@ MemtableSet* Database::TakePreparedMemtableSet(size_t set_bytes,
                     prepared_memtable_shards_ == shard_count);
         };
         if (no_wait && !ready()) return nullptr;
-        memtable_prepare_cv_.wait(lock, ready);
+        if (cancellable) {
+            IoRetryContext::AdmissionWait waiter(shutdown_io_);
+            for (;;) {
+                const auto epoch = waiter.epoch();
+                ThrowIfWriteAdmissionRejected();
+                if (ready()) break;
+                // This caller retains exclusive active-set ownership, so no
+                // other admission caller can be waiting for the preparer
+                // mutex. Releasing it to await production changes no native
+                // predicate; notifying our own event here would busy-loop.
+                static_cast<std::unique_lock<std::mutex>&>(lock).unlock();
+                waiter.Wait(epoch);
+                for (;;) {
+                    const auto lock_epoch = waiter.epoch();
+                    ThrowIfWriteAdmissionRejected();
+                    if (lock.try_lock()) break;
+                    waiter.Wait(lock_epoch);
+                }
+            }
+        } else memtable_prepare_cv_.wait(lock, ready);
         shutdown_io_.ThrowIfFailed();
         if (memtable_prepare_error_)
             std::rethrow_exception(memtable_prepare_error_);
@@ -10625,13 +11241,14 @@ MemtableSet* Database::TakePreparedMemtableSet(size_t set_bytes,
         memtable_prepare_requested_ = true;
         memtable_prepare_cv_.notify_all();
     }
+    shutdown_io_.NotifyAdmissionWaiters();
     return set.release();
 }
 
 void Database::MemtablePrepareThreadMain() {
     pthread_setname_np(pthread_self(), "axiom-mtprep");
     NameCurrentThreadStack();
-    std::unique_lock<std::mutex> lock(memtable_prepare_mutex_);
+    IoAdmissionLock<std::unique_lock<std::mutex>> lock(shutdown_io_, memtable_prepare_mutex_);
     for (;;) {
         memtable_prepare_cv_.wait(lock, [&] {
             return memtable_prepare_stop_ || memtable_prepare_requested_;
@@ -10663,6 +11280,7 @@ void Database::MemtablePrepareThreadMain() {
             memtable_prepare_error_ = std::current_exception();
         }
         memtable_prepare_cv_.notify_all();
+        shutdown_io_.NotifyAdmissionWaiters();
     }
 }
 
@@ -10671,7 +11289,7 @@ void Database::StartMemtablePrepareThread() {
     MemtableSet* active = active_memtable_set_.load(std::memory_order_acquire);
     if (active == nullptr) throw std::logic_error("missing initial memtable set");
     {
-        std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+        IoAdmissionLock<std::unique_lock<std::mutex>> lock(shutdown_io_, memtable_prepare_mutex_);
         requested_memtable_set_bytes_ = AdaptiveSetBytes();
         requested_memtable_shards_ = active->GetCount();
         memtable_prepare_requested_ = true;
@@ -10684,12 +11302,12 @@ void Database::StartMemtablePrepareThread() {
 void Database::StopMemtablePrepareThread() {
     if (!memtable_prepare_thread_.joinable()) return;
     {
-        std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+        IoAdmissionLock<std::unique_lock<std::mutex>> lock(shutdown_io_, memtable_prepare_mutex_);
         memtable_prepare_stop_ = true;
         memtable_prepare_cv_.notify_all();
     }
     memtable_prepare_thread_.join();
-    std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+    IoAdmissionLock<std::unique_lock<std::mutex>> lock(shutdown_io_, memtable_prepare_mutex_);
     prepared_memtable_set_.reset();
     prepared_memtable_set_bytes_ = 0;
     prepared_memtable_shards_ = 0;
@@ -10916,22 +11534,22 @@ void Database::FinishFlushService(uint64_t token,
     if (trace) {
         // One cold completion record, outside the estimator lock. No per-Put
         // logging or counter contention is introduced for this observation.
-        std::fprintf(stderr,
-                     "[axiom-flush-service] end_mono_ns=%llu retired_bytes=%llu "
-                     "active_jobs=%llu aggregate_bps=%llu decay_period_ns=%llu "
-                     "last_success_ns=%llu\n",
-                     static_cast<unsigned long long>(now_ns),
-                     static_cast<unsigned long long>(successful_retired_bytes),
-                     static_cast<unsigned long long>(active_jobs),
-                     static_cast<unsigned long long>(sample.bps),
-                     static_cast<unsigned long long>(sample.decay_period_ns),
-                     static_cast<unsigned long long>(sample.last_success_ns));
+        LogDiagnostic(LogLevel::Info, "flush", [&](std::ostream& log) {
+            log << "[axiom-flush-service] end_mono_ns=" << now_ns
+                << " retired_bytes=" << successful_retired_bytes
+                << " active_jobs=" << active_jobs
+                << " aggregate_bps=" << sample.bps
+                << " decay_period_ns=" << sample.decay_period_ns
+                << " last_success_ns=" << sample.last_success_ns << '\n';
+        });
     }
 }
 
 void Database::FlushMemtableSets(
     std::vector<std::pair<MemtableSet*, std::string>> flush_batch) {
     if (flush_batch.empty()) return;
+    IoRetryJob retry_job(shutdown_io_);
+    IoRetryScope retry_job_scope(&shutdown_io_, &retry_job);
     MemtableSet* first_set = flush_batch.front().first;
     if (first_set == nullptr) std::abort();
     const uint64_t generation = first_set->L0GenerationSeq();
@@ -10967,6 +11585,7 @@ void Database::FlushMemtableSets(
             if (service_token.has_value())
                 db->FinishFlushService(*service_token, successful_retired_bytes);
             db->flush_backlog_cv_.notify_all();
+            db->shutdown_io_.NotifyAdmissionWaiters();
         }
         ~ImmutableSetGuard() { Release(); }
     } immutable_guard{this, flush_batch.size(), std::nullopt};
@@ -11034,6 +11653,8 @@ void Database::FlushMemtableSets(
     }
     if (memtables.empty() || !op_range) {
         destroy_batch();
+        immutable_guard.Release();
+        MaybeCloseSealedL0Generation(generation);
         return;
     }
 
@@ -11044,15 +11665,11 @@ void Database::FlushMemtableSets(
     std::error_code alloc_ec;
     const uint64_t file_number = file_numbers_->Allocate(alloc_ec);
     if (alloc_ec) {
-        if (shutdown_io_.closing() && !IoErrnoIsBug(alloc_ec.value())) {
-            shutdown_io_.RecordCloseError(alloc_ec.value());
-            throw IoShutdownError(alloc_ec.value());
-        }
         // Keep the only readable memtable image and fail closed, just as for
         // a refused flush commit. No reusable routing ID has been consumed.
-        std::fprintf(stderr, "[flush] FATAL file-number reservation error=%d message=%s\n",
-                     alloc_ec.value(), alloc_ec.message().c_str());
-        std::abort();
+        // The allocator's failed reservation is sticky until reopen; retrying
+        // this flush cannot establish a new physical identity safely.
+        FailIoDurability(alloc_ec.value(), "flush-file-number-reservation");
     }
     std::string bucket_id;
     uint64_t seq = op_range->second;
@@ -11093,13 +11710,15 @@ void Database::FlushMemtableSets(
                 if (shutdown_flag_.load(std::memory_order_acquire)) break;
                 const auto now = std::chrono::steady_clock::now();
                 if (now >= gate_gripe) {
-                    std::cerr << "[flush] tier-0 at cap ("
-                              << bucket_id_allocator_->GetPhysicalRunCountInTier(0)
-                              << " physical, "
-                              << bucket_id_allocator_->GetLogicalRunCountInTier(0)
-                              << " logical/" << config_.k_l0 << "), waiting "
-                              << std::chrono::duration_cast<std::chrono::seconds>(now - gate_t0).count()
-                              << "s for a merge" << std::endl;
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[flush] tier-0 at cap ("
+                                  << bucket_id_allocator_->GetPhysicalRunCountInTier(0)
+                                  << " physical, "
+                                  << bucket_id_allocator_->GetLogicalRunCountInTier(0)
+                                  << " logical/" << config_.k_l0 << "), waiting "
+                                  << std::chrono::duration_cast<std::chrono::seconds>(now - gate_t0).count()
+                                  << "s for a merge" << std::endl;
+                    });
                     gate_gripe = now + std::chrono::seconds(10);
                 }
                 // Event-driven: the L0 merge's commit notifies tier_ids_cv_ the
@@ -11136,18 +11755,22 @@ void Database::FlushMemtableSets(
                 if (shutdown_flag_.load(std::memory_order_acquire)) {
                     // Shutdown is the ONLY path that abandons the set, and the
                     // caller is tearing the DB down.
-                    std::cerr << "[flush] shutdown while awaiting an L0 bucket ID; "
-                              << "abandoning memtable set" << std::endl;
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[flush] shutdown while awaiting an L0 bucket ID; "
+                                  << "abandoning memtable set" << std::endl;
+                    });
                     destroy_batch();
                     return;
                 }
                 const auto now = std::chrono::steady_clock::now();
                 if (now >= next_gripe) {
-                    std::cerr << "[flush] STALLED awaiting a free L0 bucket ID for "
-                              << std::chrono::duration_cast<std::chrono::seconds>(now - t0).count()
-                              << "s (" << alloc_ec.message()
-                              << ") -- writers are being backpressured, no data dropped"
-                              << std::endl;
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[flush] STALLED awaiting a free L0 bucket ID for "
+                                  << std::chrono::duration_cast<std::chrono::seconds>(now - t0).count()
+                                  << "s (" << alloc_ec.message()
+                                  << ") -- writers are being backpressured, no data dropped"
+                                  << std::endl;
+                    });
                     next_gripe = now + std::chrono::seconds(10);
                 }
                 std::unique_lock<std::mutex> lk(tier_ids_mutex_);
@@ -11162,7 +11785,9 @@ void Database::FlushMemtableSets(
     }
     ObserveL0LogicalRuns();
     if (config_.verbose_tiering) {
-        std::cerr << "[tiering] flush start: " << bucket_id << " seq " << seq << std::endl;
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[tiering] flush start: " << bucket_id << " seq " << seq << std::endl;
+        });
     }
     // When L0 is empty, establish geometry from the memtable set that is
     // actually being flushed. Do not multiply it by a run cap or reserve for
@@ -11171,7 +11796,7 @@ void Database::FlushMemtableSets(
     // re-witnesses full hashes and repays any small regeneration debt.
     {
     std::lock_guard<std::mutex> generation_birth_lock(trl_generation_birth_mutex_);
-    const uint32_t l0_li = L0RoutingLevel(generation);
+    const uint32_t l0_li = L0RoutingLevelForBucket(bucket_id_allocator_->ParseBucketId(bucket_id));
     if (trl_map_->GetLevelPackedEntryCount(l0_li) == 0) {
         // Packed==0 alone is not a generation boundary: the bounded insert
         // delta may already contain the first routes of the live generation.
@@ -11187,10 +11812,12 @@ void Database::FlushMemtableSets(
         const uint32_t keff = trl_map_->ContractKeffForLevel(
             l0_li, std::max<uint64_t>(1, generation_entries));
         if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
-            std::cerr << "[generation-birth] entries=" << generation_entries
-                      << " observed-distinct="
-                      << trl_map_->GetDistinctHashEstimate()
-                      << " global-k=" << keff << std::endl;
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[generation-birth] entries=" << generation_entries
+                          << " observed-distinct="
+                          << trl_map_->GetDistinctHashEstimate()
+                          << " global-k=" << keff << std::endl;
+            });
         }
         if (keff != 0) {
             // Empty L0 slots are recycled physical layouts. Keeping the old
@@ -11244,15 +11871,17 @@ void Database::FlushMemtableSets(
                     next_gripe_ns.compare_exchange_strong(
                         expected, now_ns + 10'000'000'000LL,
                         std::memory_order_relaxed)) {
-                    std::cerr << "[flush] generation birth of " << bucket_id
-                              << " level " << l0_li << " waited "
-                              << std::chrono::duration_cast<
-                                     std::chrono::milliseconds>(birth_wait).count()
-                              << "ms retries=" << birth_retries << " outcome="
-                              << TRLMap::EmptyLevelBirthName(birth)
-                              << " bsp0=" << static_cast<unsigned>(bsp0)
-                              << " la0=" << static_cast<unsigned>(la0)
-                              << std::endl;
+                    LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                        log << "[flush] generation birth of " << bucket_id
+                                  << " level " << l0_li << " waited "
+                                  << std::chrono::duration_cast<
+                                         std::chrono::milliseconds>(birth_wait).count()
+                                  << "ms retries=" << birth_retries << " outcome="
+                                  << TRLMap::EmptyLevelBirthName(birth)
+                                  << " bsp0=" << static_cast<unsigned>(bsp0)
+                                  << " la0=" << static_cast<unsigned>(la0)
+                                  << std::endl;
+                    });
                 }
             }
         }
@@ -11315,18 +11944,25 @@ void Database::FlushMemtableSets(
     // workspace while up to the whole immutable pipeline remained resident.
     const bool published = !error && metadata_opt.has_value();
     if (!published) {
-        if (shutdown_io_.closing() && !IoErrnoIsBug(error.value())) {
-            shutdown_io_.RecordCloseError(error ? error.value() : EIO);
-            throw IoShutdownError(shutdown_io_.error());
-        }
         // Never recycle the only readable in-memory image after a refused
         // flush. In particular a parallel producer/metadata error must not
         // look like successful retirement to readers or admission. Fail
         // closed with WALs still present; recovery retains their authority.
-        std::fprintf(stderr,
-            "[flush] FATAL unpublished output bucket=%s error=%d message=%s\n",
-            bucket_id.c_str(), error.value(), error.message().c_str());
-        std::abort();
+        LogDiagnostic(LogLevel::Error, "flush", [&](std::ostream& log) {
+            log << "[flush] unpublished output bucket=" << bucket_id
+                << " category=" << error.category().name()
+                << " error=" << error.value() << " message=" << error.message() << '\n';
+        });
+        // FlushMemtables has drained every local writer/executor borrower.
+        // Keep the pending read fence and source sets until terminal Shutdown
+        // joins all owners; neither publication nor WAL coverage may advance.
+        // Its custom category describes an impossible native flush geometry,
+        // not an errno with the same small numeric value.
+        if (!error || IoErrnoIsBug(error.value()) ||
+            (&error.category() != &std::system_category() &&
+             &error.category() != &std::generic_category()))
+            FailInvariant("flush-unpublished-output", &shutdown_io_);
+        FailIoTerminal(error.value(), "flush-unpublished-output", &shutdown_io_);
     }
     if (published) {
         {
@@ -11386,19 +12022,19 @@ void Database::FlushMemtableSets(
         NoteWriteActivity();
         bucket_id_allocator_->NotifyL0Complete(
             bucket_id_allocator_->ParseBucketId(bucket_id));
+        MaybeCloseSealedL0Generation(generation);
         // A newly completed L0 generation may now be mergeable. Wake the
         // workers only after every contributing memory owner has retired.
         compaction_cv_.notify_all();
+        if (!wal_error_.load(std::memory_order_acquire) && !shutdown_io_.error())
+            retry_job.Complete();
     }
     
-    // TODO: Handle error appropriately (log, metrics, etc.)
-    if (error) {
-        // For now, we'll just continue - in production we'd want proper error handling
-    }
 }
 
 bool Database::TryWalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                                  const uint8_t* value, size_t value_len, uint64_t op_seq) {
+    if (wal_error_.load(std::memory_order_acquire)) return false;
     uint64_t pos = wal_ring_enq_.position.load(std::memory_order_relaxed);
     WalRingCell& cell = wal_ring_[pos & (kWalRingCells - 1)];
     // Never reserve a position whose cell is still owned by the drainer or
@@ -11511,112 +12147,112 @@ void Database::SmoothingSampleThreadMain() {
         const auto io = IoAccount::Instance().Snapshot();
         const uint64_t writes = write_bytes();
         const auto callers = caller_slack_.Sum();
-        IoScheduler::Instance().SetCallersInside(callers.active);
-        const double secs = static_cast<double>(dt) / 1e9;
-        auto rate = [&](int c) {
-            return static_cast<double>(io.bytes[c] - io_prev.bytes[c]) / secs;
-        };
-        const double cmp_rd = rate(IoAccount::kCompactRead);
-        const double cmp_wr = rate(IoAccount::kCompactWrite);
-        const double flush = rate(IoAccount::kFlushWrite);
-        const double ingest = static_cast<double>(writes - writes_prev) / secs;
-        // Background bytes per user byte written since this database opened.
-        const uint64_t bg_total =
-            (io.bytes[IoAccount::kCompactRead] - io0.bytes[IoAccount::kCompactRead]) +
-            (io.bytes[IoAccount::kCompactWrite] - io0.bytes[IoAccount::kCompactWrite]);
-        const uint64_t user_total = writes - writes0;
-        const double amp = user_total ? static_cast<double>(bg_total) / user_total : 0.0;
-        const double floor = ingest * amp;
-        const double ns = static_cast<double>(dt);
-        const double inside = (callers.inside_ns - callers_prev.inside_ns) / ns;
-        const double outside = (callers.outside_ns - callers_prev.outside_ns) / ns;
-        const double outside_cpu = (callers.outside_cpu_ns - callers_prev.outside_cpu_ns) / ns;
-        const double calls = (callers.calls - callers_prev.calls) / secs;
-        // Bottom-hold inputs, read without changing any decision.
-        const uint32_t tiers = static_cast<uint32_t>(bucket_id_allocator_->NumTiers());
-        int settled = -1, can_grow = -1, needs_mass = -1;
-        uint64_t reference = 0, cohort = 0;
-        if (config_.rolling_bottom && tiers >= 4) {
-            const uint32_t feeder = tiers - 3;
-            settled = RollingTiersSettled(feeder) ? 1 : 0;
-            can_grow = CanGrowYoungPreterminal(feeder) ? 1 : 0;
-            if (RollingPreterminalMass(&reference, &cohort))
-                needs_mass = axiom::RollingPreterminalNeedsMass(reference, cohort) ? 1 : 0;
-        }
-        // One write per line: separate inserts interleave with other threads.
-        std::ostringstream line;
-        line << "[merge-smoothing] elapsed_ms=" << ns_since(opened, now) / 1000000
-             << " ingest_Bps=" << static_cast<uint64_t>(ingest)
-             << " flush_Bps=" << static_cast<uint64_t>(flush)
-             << " cmp_rd_Bps=" << static_cast<uint64_t>(cmp_rd)
-             << " cmp_wr_Bps=" << static_cast<uint64_t>(cmp_wr)
-             << " amp_cum=" << amp
-             << " floor_Bps=" << static_cast<uint64_t>(floor)
-             << " calls_ps=" << static_cast<uint64_t>(calls)
-             << " callers_active=" << callers.active
-             << " caller_timing=" << (caller_slack_.MeasuresTime() ? 1 : 0);
-        if (caller_slack_.MeasuresTime()) {
-            line << " callers_inside=" << inside
-                 << " callers_outside_cpu=" << outside_cpu
-                 << " callers_idle=" << (outside - outside_cpu);
-        }
-        line << " tiers=" << tiers
-             << " hold_settled=" << settled
-             << " needs_mass=" << needs_mass
-             << " reference_pages=" << reference
-             << " cohort_pages=" << cohort
-             << " can_grow=" << can_grow << '\n';
-        if (IoScheduler::Instance().mode() == IoScheduler::Mode::kPressure) {
-            // Per-class feedback state: weight, outstanding/in-flight requests,
-            // last step's latency (us), cumulative scheduler wait (ms).
-            const auto io = IoScheduler::Instance().GetStats();
-            line << "[io-pressure] elapsed_ms=" << ns_since(opened, now) / 1000000
-                 << " callers=" << io.pr_steps;
-            for (size_t c = 0; c < IoAccount::kNumClasses; ++c)
-                line << ' ' << IoAccount::Name(static_cast<IoAccount::Class>(c))
-                     << "=w" << io.pr_weight[c] << "/o" << io.pr_outstanding[c]
-                     << "/i" << io.pr_inflight[c] << "/l" << io.pr_latency_us[c]
-                     << "/q" << io.classes[c].queue_ns / 1000000;
-            line << '\n';
-            const auto scan_pressure = scan_compaction_pressure_.GetStats();
-            line << "[scan-compaction-pressure] elapsed_ms="
-                 << ns_since(opened, now) / 1000000
-                 << " pressure=" << scan_pressure.pressure
-                 << " scans_outstanding=" << scan_pressure.scans_outstanding
-                 << " read_outstanding=" << scan_pressure.compaction_outstanding[0]
-                 << " write_outstanding=" << scan_pressure.compaction_outstanding[1]
-                 << " read_lead=" << scan_pressure.scan_lead[0]
-                 << " write_lead=" << scan_pressure.scan_lead[1]
-                 << " read_allowance=" << scan_pressure.allowance[0]
-                 << " write_allowance=" << scan_pressure.allowance[1]
-                 << " waiters=" << scan_pressure.waiters
-                 << " waits=" << scan_pressure.waits
-                 << " wait_ms=" << scan_pressure.wait_ns / 1000000 << '\n';
-            line << "[io-pressure-ready] elapsed_ms="
-                 << ns_since(opened, now) / 1000000;
-            for (size_t c = 0; c < IoAccount::kNumClasses; ++c) {
-                line << ' ' << IoAccount::Name(static_cast<IoAccount::Class>(c))
-                     << "=grants:" << io.classes[c].grants
-                     << ",contended:" << io.pr_contended[c]
-                     << ",competing:" << io.pr_competing[c]
-                     << ",sleeping:" << io.classes[c].queued;
+        pressure_pipeline_.SetCallersInside(callers.active);
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            const double secs = static_cast<double>(dt) / 1e9;
+            auto rate = [&](int c) {
+                return static_cast<double>(io.bytes[c] - io_prev.bytes[c]) / secs;
+            };
+            const double cmp_rd = rate(IoAccount::kCompactRead);
+            const double cmp_wr = rate(IoAccount::kCompactWrite);
+            const double flush = rate(IoAccount::kFlushWrite);
+            const double ingest = static_cast<double>(writes - writes_prev) / secs;
+            // Background bytes per user byte written since this database opened.
+            const uint64_t bg_total =
+                (io.bytes[IoAccount::kCompactRead] - io0.bytes[IoAccount::kCompactRead]) +
+                (io.bytes[IoAccount::kCompactWrite] - io0.bytes[IoAccount::kCompactWrite]);
+            const uint64_t user_total = writes - writes0;
+            const double amp = user_total ? static_cast<double>(bg_total) / user_total : 0.0;
+            const double floor = ingest * amp;
+            const double ns = static_cast<double>(dt);
+            const double inside = (callers.inside_ns - callers_prev.inside_ns) / ns;
+            const double outside = (callers.outside_ns - callers_prev.outside_ns) / ns;
+            const double outside_cpu = (callers.outside_cpu_ns - callers_prev.outside_cpu_ns) / ns;
+            const double calls = (callers.calls - callers_prev.calls) / secs;
+            // Bottom-hold inputs, read without changing any decision.
+            const uint32_t tiers = static_cast<uint32_t>(bucket_id_allocator_->NumTiers());
+            int settled = -1, can_grow = -1, needs_mass = -1;
+            uint64_t reference = 0, cohort = 0;
+            if (config_.rolling_bottom && tiers >= 4) {
+                const uint32_t feeder = tiers - 3;
+                settled = RollingTiersSettled(feeder) ? 1 : 0;
+                can_grow = CanGrowYoungPreterminal(feeder) ? 1 : 0;
+                if (RollingPreterminalMass(&reference, &cohort))
+                    needs_mass = axiom::RollingPreterminalNeedsMass(reference, cohort) ? 1 : 0;
             }
-            line << '\n';
-        }
-        if (ns_since(opened, now) / 1000000000 % 10 == 0) {
-            // Memtable cursor sources and order-index merges (cumulative).
-            line << "[scan-memtable] elapsed_ms=" << ns_since(opened, now) / 1000000
-                 << " scans=" << scan_stat_scans_.load(std::memory_order_relaxed)
-                 << " sets=" << scan_stat_mem_sets_.load(std::memory_order_relaxed)
-                 << " active_runs=" << scan_stat_mem_active_runs_.load(std::memory_order_relaxed)
-                 << " active_tails=" << scan_stat_mem_active_tails_.load(std::memory_order_relaxed)
-                 << " sealed_merged=" << scan_stat_mem_sealed_merged_.load(std::memory_order_relaxed)
-                 << " sealed_runs=" << scan_stat_mem_sealed_runs_.load(std::memory_order_relaxed)
-                 << " sealed_tails=" << scan_stat_mem_sealed_tails_.load(std::memory_order_relaxed)
-                 << " order_merges=" << Memtable::OrderIndexMerges()
-                 << " order_merge_refusals=" << Memtable::OrderIndexMergeRefusals() << '\n';
-        }
-        std::cerr << line.str();
+            // Publish the complete sample as one record across database sinks.
+            log << "[merge-smoothing] elapsed_ms=" << ns_since(opened, now) / 1000000
+                 << " ingest_Bps=" << static_cast<uint64_t>(ingest)
+                 << " flush_Bps=" << static_cast<uint64_t>(flush)
+                 << " cmp_rd_Bps=" << static_cast<uint64_t>(cmp_rd)
+                 << " cmp_wr_Bps=" << static_cast<uint64_t>(cmp_wr)
+                 << " amp_cum=" << amp
+                 << " floor_Bps=" << static_cast<uint64_t>(floor)
+                 << " calls_ps=" << static_cast<uint64_t>(calls)
+                 << " callers_active=" << callers.active
+                 << " caller_timing=" << (caller_slack_.MeasuresTime() ? 1 : 0);
+            if (caller_slack_.MeasuresTime()) {
+                log << " callers_inside=" << inside
+                     << " callers_outside_cpu=" << outside_cpu
+                     << " callers_idle=" << (outside - outside_cpu);
+            }
+            log << " tiers=" << tiers
+                 << " hold_settled=" << settled
+                 << " needs_mass=" << needs_mass
+                 << " reference_pages=" << reference
+                 << " cohort_pages=" << cohort
+                 << " can_grow=" << can_grow << '\n';
+            if (IoScheduler::Instance().mode() == IoScheduler::Mode::kPressure) {
+                // Per-class feedback state: weight, outstanding/in-flight requests,
+                // last step's latency (us), cumulative scheduler wait (ms).
+                const auto io = IoScheduler::Instance().GetStats();
+                log << "[io-pressure] elapsed_ms=" << ns_since(opened, now) / 1000000
+                     << " callers=" << io.pr_steps;
+                for (size_t c = 0; c < IoAccount::kNumClasses; ++c)
+                    log << ' ' << IoAccount::Name(static_cast<IoAccount::Class>(c))
+                         << "=w" << io.pr_weight[c] << "/o" << io.pr_outstanding[c]
+                         << "/i" << io.pr_inflight[c] << "/l" << io.pr_latency_us[c]
+                         << "/q" << io.classes[c].queue_ns / 1000000;
+                log << '\n';
+                const auto scan_pressure = scan_compaction_pressure_.GetStats();
+                log << "[scan-compaction-pressure] elapsed_ms="
+                     << ns_since(opened, now) / 1000000
+                     << " pressure=" << scan_pressure.pressure
+                     << " scans_outstanding=" << scan_pressure.scans_outstanding
+                     << " read_outstanding=" << scan_pressure.compaction_outstanding[0]
+                     << " write_outstanding=" << scan_pressure.compaction_outstanding[1]
+                     << " read_lead=" << scan_pressure.scan_lead[0]
+                     << " write_lead=" << scan_pressure.scan_lead[1]
+                     << " read_allowance=" << scan_pressure.allowance[0]
+                     << " write_allowance=" << scan_pressure.allowance[1]
+                     << " waiters=" << scan_pressure.waiters
+                     << " waits=" << scan_pressure.waits
+                     << " wait_ms=" << scan_pressure.wait_ns / 1000000 << '\n';
+                log << "[io-pressure-ready] elapsed_ms="
+                     << ns_since(opened, now) / 1000000;
+                for (size_t c = 0; c < IoAccount::kNumClasses; ++c) {
+                    log << ' ' << IoAccount::Name(static_cast<IoAccount::Class>(c))
+                         << "=grants:" << io.classes[c].grants
+                         << ",contended:" << io.pr_contended[c]
+                         << ",competing:" << io.pr_competing[c]
+                         << ",sleeping:" << io.classes[c].queued;
+                }
+                log << '\n';
+            }
+            if (ns_since(opened, now) / 1000000000 % 10 == 0) {
+                // Memtable cursor sources and order-index merges (cumulative).
+                log << "[scan-memtable] elapsed_ms=" << ns_since(opened, now) / 1000000
+                     << " scans=" << scan_stat_scans_.load(std::memory_order_relaxed)
+                     << " sets=" << scan_stat_mem_sets_.load(std::memory_order_relaxed)
+                     << " active_runs=" << scan_stat_mem_active_runs_.load(std::memory_order_relaxed)
+                     << " active_tails=" << scan_stat_mem_active_tails_.load(std::memory_order_relaxed)
+                     << " sealed_merged=" << scan_stat_mem_sealed_merged_.load(std::memory_order_relaxed)
+                     << " sealed_runs=" << scan_stat_mem_sealed_runs_.load(std::memory_order_relaxed)
+                     << " sealed_tails=" << scan_stat_mem_sealed_tails_.load(std::memory_order_relaxed)
+                     << " order_merges=" << Memtable::OrderIndexMerges()
+                     << " order_merge_refusals=" << Memtable::OrderIndexMergeRefusals() << '\n';
+            }
+        });
         io_prev = io;
         writes_prev = writes;
         callers_prev = callers;
@@ -11634,19 +12270,24 @@ void Database::StopSmoothingSampleThread() {
 }
 
 bool Database::PrepareWalSync(int& sync_fd, uint64_t& mark, uint64_t& append_end,
-                              WalWritePipeline*& pipeline, uint64_t& before,
+                              std::shared_ptr<WalWritePipeline>& pipeline, uint64_t& before,
                               std::string& retired_path) {
     int prepared_fd = -1;
     std::error_code error;
     uint64_t prepared_mark = 0;
     uint64_t prepared_end = 0;
-    {
+    try {
         const auto publish_t0 = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
+        if (wal_error_.load(std::memory_order_acquire)) return false;
         // Another preparation already captured this complete-frame prefix.
         // In particular, the drainer need not queue it again after the worker
         // extends the pending request immediately before claiming it.
         if (wal_drained_before_ <= wal_published_before_) return true;
+        // Allocate the dependency name before taking a duplicate descriptor.
+        // A failed preparation must not leak an fd or partially replace the
+        // currently active request's borrowed pipeline/descriptor tuple.
+        std::string prepared_retired_path = wal_last_retired_path_;
         if (wal_) {
             error = wal_->PublishForBarrier(&prepared_mark, &prepared_end);
             if (!error) prepared_fd = wal_->DuplicateFileDescriptorNoDrain();
@@ -11655,19 +12296,22 @@ bool Database::PrepareWalSync(int& sync_fd, uint64_t& mark, uint64_t& append_end
             sync_fd = prepared_fd;
             mark = prepared_mark;
             append_end = prepared_end;
-            pipeline = wal_->Pipeline();
+            pipeline = wal_->SharedPipeline();
             before = wal_drained_before_;
-            retired_path = wal_last_retired_path_;
+            retired_path = std::move(prepared_retired_path);
             wal_published_before_ = before;
         }
         wal_barrier_publish_ns_.fetch_add(static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - publish_t0).count()), std::memory_order_relaxed);
-    }
+    } catch (const std::system_error& failure) { error = failure.code(); }
+      catch (const std::bad_alloc&) { error = std::error_code(ENOMEM, std::system_category()); }
     if (error || prepared_fd < 0) {
         const int failure = error ? error.value() : (errno ? errno : EIO);
         wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
-        std::fprintf(stderr, "[wal-sync] prepare failed: %s\n", std::strerror(failure));
+        LogDiagnostic(LogLevel::Error, "wal", [&](std::ostream& log) {
+            log << "[wal-sync] prepare failed: " << std::strerror(failure) << '\n';
+        });
         RememberWalError(failure);
         return false;
     }
@@ -11684,7 +12328,7 @@ bool Database::TryScheduleWalSync() {
     }
     int sync_fd = -1;
     uint64_t mark = 0, before = 0, append_end = 0;
-    WalWritePipeline* pipeline = nullptr;
+    std::shared_ptr<WalWritePipeline> pipeline;
     std::string retired_path;
     if (!PrepareWalSync(sync_fd, mark, append_end, pipeline, before, retired_path)) return false;
     if (sync_fd < 0) return true; // the active worker already captured it
@@ -11713,7 +12357,7 @@ void Database::WalSyncThreadMain() {
     for (;;) {
         int sync_fd = -1;
         uint64_t mark = 0, before = 0, append_end = 0;
-        WalWritePipeline* pipeline = nullptr;
+        std::shared_ptr<WalWritePipeline> pipeline;
         std::string retired_path;
         {
             std::unique_lock<std::mutex> lock(wal_sync_mutex_);
@@ -11726,7 +12370,7 @@ void Database::WalSyncThreadMain() {
             append_end = wal_sync_append_end_;
             before = wal_sync_before_;
             pipeline = wal_sync_pipeline_;
-            retired_path = wal_sync_retired_path_;
+            retired_path = std::move(wal_sync_retired_path_);
         }
         // Keep the pending slot occupied while sealing its remaining tail.
         // The drainer continues serializing frames and issuing full buffers.
@@ -11745,12 +12389,13 @@ void Database::WalSyncThreadMain() {
             if (!wal_sync_pending_ || wal_sync_fd_ != prepared_fd) std::abort();
             wal_sync_fd_ = -1;
             wal_sync_pending_ = false;
+            wal_sync_pipeline_.reset(); // local request pins accepted jobs
         }
         // Slot release permits the next data submission immediately. No WAL
         // or publication mutex is held during the current durability barrier.
         { std::lock_guard<std::mutex> wake(wal_drain_mutex_); wal_drain_cv_.notify_one(); }
 
-        int rc;
+        int rc = 0;
         int sync_errno = 0;
         {
             // Retirement can itself need the catalog commit guard. Settle it
@@ -11760,32 +12405,34 @@ void Database::WalSyncThreadMain() {
             // Preserve the test hook's existing position outside storage's
             // catalog guard. Tests deliberately pause it across rotations.
             if (wal_before_sync_test_hook_) {
-                if (pipeline && mark)
-                    RequireWalSuccess(pipeline->WaitCompleted(mark), "test barrier data wait");
-                wal_before_sync_test_hook_();
+                if (pipeline && mark) if (const auto error = pipeline->WaitCompleted(mark)) {
+                    rc = -1; sync_errno = error.value();
+                }
+                if (rc == 0) wal_before_sync_test_hook_();
             }
             struct Completion {
+                Database* database;
                 WalWritePipeline* pipeline;
                 uint64_t mark;
-            } completion{pipeline, mark};
+            } completion{this, pipeline.get(), mark};
             const auto ready = +[](void* opaque) noexcept -> int {
                 auto& c = *static_cast<Completion*>(opaque);
-                if (c.pipeline && c.mark)
-                    RequireWalSuccess(c.pipeline->WaitCompleted(c.mark),
-                                      "barrier wait for pipelined WAL blocks");
+                if (c.pipeline && c.mark) if (const auto error = c.pipeline->WaitCompleted(c.mark)) {
+                    return error.value(); // storage completion contract: errno, not POSIX -1
+                }
                 return 0;
             };
             IoScope io(IoAccount::kWalFsync, 0);
-            if (append_end) {
+            if (rc == 0 && append_end) {
                 // The exact prefix was sealed under wal_mutex_; no later
                 // append rewrites these pages. Prepare the catalog body while
                 // data jobs finish, then preserve both durability barriers.
                 rc = storage::fsync_after_append(sync_fd, append_end, ready, &completion);
-            } else {
-                ready(&completion);
-                rc = storage::fsync(sync_fd);
+            } else if (rc == 0) {
+                if (const int error = ready(&completion)) { rc = -1; sync_errno = error; }
+                else rc = storage::fsync(sync_fd);
             }
-            if (rc != 0) sync_errno = errno;
+            if (rc != 0 && !sync_errno) sync_errno = errno ? errno : EIO;
             io.Settle(0);
         }
         // A file's contents and directory entry are separate persistence
@@ -11804,8 +12451,9 @@ void Database::WalSyncThreadMain() {
         }
         if (rc != 0) {
             wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
-            std::fprintf(stderr, "[wal-sync] fsync failed: %s\n",
-                         std::strerror(sync_errno));
+            LogDiagnostic(LogLevel::Error, "wal", [&](std::ostream& log) {
+                log << "[wal-sync] fsync failed: " << std::strerror(sync_errno) << '\n';
+            });
             RememberWalError(sync_errno);
         }
         wal_sync_completions_.fetch_add(1, std::memory_order_relaxed);
@@ -11869,8 +12517,9 @@ void Database::WalDrainThreadMain() {
     bool frame_open = false;
     uint64_t frame_first = 0;
     auto maybe_fsync = [&](bool force) {
+        try {
         if (!dirty_since_fsync || frame_open) return;
-        if (!force && wal_error_.load(std::memory_order_acquire)) return;
+        if (wal_error_.load(std::memory_order_acquire)) return;
         const auto now = std::chrono::steady_clock::now();
         const bool requested = wal_sync_wanted_.load(std::memory_order_acquire) >
                                wal_durable_before_.load(std::memory_order_acquire);
@@ -11880,13 +12529,17 @@ void Database::WalDrainThreadMain() {
             // rare and ring reclamation is already complete, so it remains on
             // this thread and cannot strand live producers.
             std::lock_guard<std::mutex> lock(wal_mutex_);
-            if (wal_) RequireWalSuccess(wal_->FlushRaw(/*fsync_now=*/true),
-                                       "drainer final flush");
+            if (wal_) RecordWalFailure(wal_->FlushRaw(/*fsync_now=*/true), "drainer final flush");
             last_fsync = now;
             dirty_since_fsync = false;
         } else if (TryScheduleWalSync()) {
             last_fsync = now;
             dirty_since_fsync = false;
+        }
+        } catch (const std::system_error& error) {
+            RecordWalFailure(error.code(), "WAL sync preparation");
+        } catch (const std::bad_alloc&) {
+            RecordWalFailure(std::error_code(ENOMEM, std::system_category()), "WAL sync allocation");
         }
     };
     while (true) {
@@ -11916,6 +12569,15 @@ void Database::WalDrainThreadMain() {
             });
             continue;
         }
+        if (wal_error_.load(std::memory_order_acquire)) {
+            // A producer may own more positions than fit in the ring. Keep
+            // releasing cells until every accepted producer can return; no
+            // error-path queue locks, new I/O, rotation or durability advance.
+            c.seq.store(wal_ring_deq_.position + kWalRingCells, std::memory_order_release);
+            ++wal_ring_deq_.position;
+            continue;
+        }
+        try {
         if (c.kind == 1) {
             // Rotate: close the old file (flushing its buffer) and open the
             // pre-generated path. Ring order guarantees all prior entries
@@ -11939,24 +12601,36 @@ void Database::WalDrainThreadMain() {
                     // drain path.
                     std::error_code release_error;
                     spare = wal_->ReleasePipeline(&release_error);
-                    RequireWalSuccess(release_error, "release WAL pipeline for rotation");
-                    retiring = std::move(wal_);
+                    if (RecordWalFailure(release_error, "release WAL pipeline for rotation")) continue;
                 }
+                if (wal_error_.load(std::memory_order_acquire)) continue;
                 WALConfig wal_config;
                 wal_config.framed = true;
                 wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
                 wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
                 wal_config.num_memtables = config_.num_memtables;
                 wal_config.wal_file_path = path;
-                wal_ = std::make_unique<WAL>(wal_config);
-                if (spare) wal_->SetSparePipeline(std::move(spare));
+                auto successor = std::make_unique<WAL>(wal_config, shutdown_io_.diagnostics());
+                if (RecordWalFailure(successor->RememberError({}), "open successor WAL")) continue;
+                if (spare) successor->SetSparePipeline(std::move(spare));
+                retiring = std::move(wal_);
+                wal_ = std::move(successor);
                 if (retiring) {
-                    wal_last_retired_path_ = retiring->GetConfig().wal_file_path;
-                    EnqueueWalRetire(std::move(retiring));
+                    try {
+                        wal_last_retired_path_ = retiring->GetConfig().wal_file_path;
+                        EnqueueWalRetire(retiring);
+                    } catch (...) {
+                        wal_failed_retire_ = std::move(retiring);
+                        // No queued retirement owns this path; a failed sync
+                        // must not wait for a queue item that does not exist.
+                        wal_last_retired_path_.clear();
+                        throw;
+                    }
                 }
                 // Publish the new file, predecessor dependency and complete
                 // ring prefix together for the sync worker's preparation.
-                wal_drained_before_ = wal_ring_deq_.position + 1;
+                if (!wal_error_.load(std::memory_order_acquire))
+                    wal_drained_before_ = wal_ring_deq_.position + 1;
             }
             wal_rotations_.fetch_add(1, std::memory_order_relaxed);
             wal_rotate_ns_.fetch_add(static_cast<uint64_t>(
@@ -11992,6 +12666,7 @@ void Database::WalDrainThreadMain() {
             if (wal_) wal_batch = wal_->BeginBatch();
             unsigned drained = 0;
             for (;;) {
+                if (wal_error_.load(std::memory_order_acquire)) break;
                 WalRingCell& cc = wal_ring_[wal_ring_deq_.position & mask];
                 if (cc.seq.load(std::memory_order_acquire) != wal_ring_deq_.position + 1) {
                     if (!frame_open) break;
@@ -12001,34 +12676,46 @@ void Database::WalDrainThreadMain() {
                 }
                 if (cc.kind == 1) break;  // rotation: next outer pass handles it
                 if (wal_) {
+                    std::error_code append_error;
                     if (cc.kind == 2 || cc.kind == 3) {
                         if (cc.kind == 2) { frame_first = wal_frame::Load64(cc.payload + 16); frame_open = true; }
-                        RequireWalSuccess(wal_->AppendFrameFragment(cc.payload, cc.key_len,
-                            frame_first, cc.op_seq, cc.value_len != 0), "drain transaction frame");
+                        append_error = wal_->AppendFrameFragment(cc.payload, cc.key_len,
+                            frame_first, cc.op_seq, cc.value_len != 0);
                         if (cc.value_len) frame_open = false;
-                    } else RequireWalSuccess(
-                        wal_->AppendRawBatched(cc.payload, cc.key_len,
+                    } else append_error = wal_->AppendRawBatched(cc.payload, cc.key_len,
                                               cc.payload + cc.key_len,
-                                              cc.value_len, cc.op_seq),
-                        "drain append");
+                                              cc.value_len, cc.op_seq);
+                    if (RecordWalFailure(append_error, "drain append")) break;
                     dirty_since_fsync = true;
                 }
                 // Free the cell (writers may reuse it immediately).
                 cc.seq.store(wal_ring_deq_.position + kWalRingCells,
                              std::memory_order_release);
                 wal_ring_deq_.position++;
-                if (!frame_open) wal_drained_before_ = wal_ring_deq_.position;
+                if (!frame_open && !wal_error_.load(std::memory_order_acquire))
+                    wal_drained_before_ = wal_ring_deq_.position;
                 if (++drained >= kWalDrainBatch && !frame_open) break;
             }
+        }
+        } catch (const std::system_error& error) {
+            std::lock_guard<std::mutex> lock(wal_mutex_);
+            if (wal_) wal_->RememberError(error.code());
+            RecordWalFailure(error.code(), "WAL drain");
+        } catch (const std::bad_alloc&) {
+            const auto error = std::error_code(ENOMEM, std::system_category());
+            std::lock_guard<std::mutex> lock(wal_mutex_);
+            if (wal_) wal_->RememberError(error);
+            RecordWalFailure(error, "WAL drain allocation");
         }
         maybe_fsync(/*force=*/false);
     }
 }
 
-void Database::EnqueueWalRetire(std::unique_ptr<WAL> wal) {
+void Database::EnqueueWalRetire(std::unique_ptr<WAL>& wal) {
     std::lock_guard<std::mutex> lock(wal_retire_mutex_);
-    wal_retiring_paths_.insert(wal->GetConfig().wal_file_path);
-    wal_retire_queue_.push_back(std::move(wal));
+    const auto inserted = wal_retiring_paths_.insert(wal->GetConfig().wal_file_path);
+    try { wal_retire_queue_.push_back(std::move(wal)); }
+    catch (...) { if (inserted.second) wal_retiring_paths_.erase(inserted.first); throw; }
     const uint64_t depth = wal_retire_queue_.size();
     uint64_t old = wal_retire_max_depth_.load(std::memory_order_relaxed);
     while (old < depth && !wal_retire_max_depth_.compare_exchange_weak(old, depth, std::memory_order_relaxed)) {}
@@ -12057,13 +12744,18 @@ void Database::WalRetireThreadMain() {
             wal_retire_queue_.pop_front();
         }
         const auto t0 = std::chrono::steady_clock::now();
-        const std::string path = wal->GetConfig().wal_file_path;
+        const auto& path = wal->GetConfig().wal_file_path;
         // Footer at the recorded end offset, fsync, close: the same durable
         // shape the synchronous rotation produced, one file behind it.
-        RequireWalSuccess(wal->Close(), "retire rotated WAL");
-        const auto range = wal->GetSequenceNumberRange();
-        UpdateWALMetadata(path, range.first, range.second);
-        wal.reset();
+        wal->RememberError(std::error_code(wal_error_.load(std::memory_order_acquire), std::system_category()));
+        if (!RecordWalFailure(wal->Close(), "retire rotated WAL")) {
+            const auto range = wal->GetSequenceNumberRange();
+            try { UpdateWALMetadata(path, range.first, range.second); }
+            catch (const std::system_error& error) { RecordWalFailure(error.code(), "retired WAL metadata"); }
+            catch (const std::bad_alloc&) {
+                RecordWalFailure(std::error_code(ENOMEM, std::system_category()), "retired WAL metadata allocation");
+            }
+        }
         wal_retire_ns_.fetch_add(static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
@@ -12073,6 +12765,7 @@ void Database::WalRetireThreadMain() {
             wal_retiring_paths_.erase(path);
         }
         wal_retire_cv_.notify_all();
+        wal.reset();
     }
 }
 
@@ -12084,15 +12777,13 @@ void Database::StopWalRetireThread() {
     }
     wal_retire_cv_.notify_all();
     wal_retire_thread_.join();
-    std::fprintf(stderr,
-        "[axiom-wal-drain] rotations=%llu retired=%llu rotate_ns=%llu barrier_publish_ns=%llu "
-        "retire_ns=%llu retire_max_depth=%llu\n",
-        static_cast<unsigned long long>(wal_rotations_.load()),
-        static_cast<unsigned long long>(wal_retired_.load()),
-        static_cast<unsigned long long>(wal_rotate_ns_.load()),
-        static_cast<unsigned long long>(wal_barrier_publish_ns_.load()),
-        static_cast<unsigned long long>(wal_retire_ns_.load()),
-        static_cast<unsigned long long>(wal_retire_max_depth_.load()));
+    LogDiagnostic(LogLevel::Info, "wal", [&](std::ostream& log) {
+        log << "[axiom-wal-drain] rotations=" << wal_rotations_.load()
+            << " retired=" << wal_retired_.load() << " rotate_ns=" << wal_rotate_ns_.load()
+            << " barrier_publish_ns=" << wal_barrier_publish_ns_.load()
+            << " retire_ns=" << wal_retire_ns_.load()
+            << " retire_max_depth=" << wal_retire_max_depth_.load() << '\n';
+    });
 }
 
 void Database::RotateWALAsync() {
@@ -12101,10 +12792,12 @@ void Database::RotateWALAsync() {
     // access to the ring (and path publication).  Without it, the first
     // memtable rotation dereferences a null wal_ring_.
     if (config_.disable_wal || wal_replaying_.load(std::memory_order_acquire)) return;
+    if (wal_error_.load(std::memory_order_acquire)) return;
 
     if (!wal_ring_) {
-        std::fprintf(stderr,
-                     "[wal] FATAL: rotation requested before WAL ring initialization\n");
+        LogDiagnostic(LogLevel::Error, "wal", [&](std::ostream& log) {
+            log << "[wal] FATAL: rotation requested before WAL ring initialization\n";
+        });
         std::abort();
     }
 
@@ -12117,14 +12810,23 @@ void Database::RotateWALAsync() {
         std::lock_guard<std::mutex> lock(wal_mutex_);
         const uint64_t wal_id = next_wal_id_.fetch_add(1, std::memory_order_relaxed);
         new_path = config_.data_directory + "/wal-" + std::to_string(wal_id) + ".wal";
-        current_wal_file_path_ = new_path;
+        // A rotation marker has fixed storage. Keep the previous WAL identity
+        // authoritative if this successor cannot be represented in the ring.
+        if (new_path.size() <= kWalCellPayload)
+            current_wal_file_path_ = new_path;
     }
     // Marker enqueued outside wal_mutex_ (the drainer needs that mutex to make
     // progress; enqueueing under it could deadlock on a full ring).
     if (new_path.size() > kWalCellPayload) {
-        std::fprintf(stderr, "[wal] FATAL: wal path exceeds ring cell payload (%zu)\n",
-                     new_path.size());
-        std::abort();  // configuration error: data_directory absurdly long
+        // Callers may already own a sealed set or a published batch. Latch
+        // before their joins, but let those callers finish transferring their
+        // known owners instead of throwing through a manual handoff. No marker
+        // or successor path was published; the existing WAL remains recovery
+        // authority. This capacity refusal is independent of invariant policy.
+        shutdown_io_.BeginFailure(ENAMETOOLONG);
+        RecordWalFailure(std::error_code(ENAMETOOLONG, std::system_category()),
+                         "rotation marker path");
+        return;
     }
     WalRingEnqueue(/*kind=*/1, reinterpret_cast<const uint8_t*>(new_path.data()),
                    new_path.size(), nullptr, 0, 0);
@@ -12140,7 +12842,8 @@ void Database::CreateNewWAL() {
     
     // Flush and close the old WAL if it exists
     if (wal_) {
-        RequireWalSuccess(wal_->Close(), "new WAL rotation");
+        const auto error = wal_->Close();
+        if (RecordWalFailure(error, "new WAL rotation")) throw std::system_error(error, "new WAL rotation");
         wal_.reset();
     }
     
@@ -12155,7 +12858,7 @@ void Database::CreateNewWAL() {
             wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
             wal_config.num_memtables = config_.num_memtables;
             wal_config.wal_file_path = existing_path;
-            wal_ = std::make_unique<WAL>(wal_config);
+            wal_ = std::make_unique<WAL>(wal_config, shutdown_io_.diagnostics());
             return;
         }
     }
@@ -12173,7 +12876,7 @@ void Database::CreateNewWAL() {
     wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
     wal_config.num_memtables = config_.num_memtables;
     wal_config.wal_file_path = fresh_path;
-    wal_ = std::make_unique<WAL>(wal_config);
+    wal_ = std::make_unique<WAL>(wal_config, shutdown_io_.diagnostics());
 }
 
 void Database::LoadWALMetadata() {

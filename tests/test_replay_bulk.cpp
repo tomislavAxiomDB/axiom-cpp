@@ -3,13 +3,14 @@
 #include "bucket_metadata.h"
 #include "run_generation.h"
 #include "storage_io.h"
+#include "metadata_sst_fixture.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
-#include <sstream>
 #include <unistd.h>
 #include <zstd.h>
 
@@ -41,6 +42,31 @@ bool skew_population = false;
 void Require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
+// Capture the map's explicit sink: replacing cerr's streambuf cannot capture
+// a logger that owns its output descriptor. Keep the sink alive through all
+// map workers and echo records so assertion failures retain their evidence.
+class ReplayLog final : public axiom::Logger {
+public:
+    ReplayLog() : Logger(axiom::LogLevel::Info) {}
+    std::string str() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return text_;
+    }
+protected:
+    axiom::Status Write(axiom::LogLevel, std::string_view, std::string_view message) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text_.append(message);
+        std::cerr << message;
+        if (message.empty() || message.back() != '\n') {
+            text_.push_back('\n');
+            std::cerr << '\n';
+        }
+        return {};
+    }
+private:
+    mutable std::mutex mutex_;
+    std::string text_;
+};
 uint64_t Hash(uint64_t ordinal) {
     uint64_t value = ordinal + UINT64_C(0x9e3779b97f4a7c15);
     value = (value ^ (value >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
@@ -68,7 +94,7 @@ void WriteRun(const std::string& directory, uint16_t bucket, uint64_t sequence,
     Require(axiom::BuildFenceBlob(nullptr, 0, 0, 1, true, &chunk.compressed_data),
             "cannot build replay fixture fence");
     metadata.chunks.push_back(std::move(chunk));
-    Touch(std::filesystem::path(directory) / (id + "-0000.sst"));
+    WriteMetadataFixtureSst((std::filesystem::path(directory) / (id + "-0000.sst")).string(), 1);
     Require(!metadata.save_runmeta_atomic(directory), "cannot save replay fixture metadata");
     Touch(std::filesystem::path(directory) / axiom::RunMarkerName(bucket, sequence, sequence));
     const size_t width = (known_bits + 7) / 8;
@@ -106,21 +132,13 @@ void CheckReplay(const std::string& directory, bool derive_geometry, bool wide =
         parallel_validation ? axiom::detail::ReplayBatchWorkspace::ValidationMemoryBytes(
             kValidationLanes) : 0;
     {
-        std::ostringstream replay_log;
-        const auto previous = std::cerr.rdbuf(replay_log.rdbuf());
-        std::unique_ptr<axiom::TRLMap> owned;
-        try {
-            owned = std::make_unique<axiom::TRLMap>(
-                levels, 1, directory, false, derive_geometry ? .05 : 0.0, 0, pipeline);
-        } catch (...) {
-            std::cerr.rdbuf(previous);
-            std::cerr << replay_log.str();
-            throw;
-        }
-        std::cerr.rdbuf(previous);
-        std::cerr << replay_log.str();
+        ReplayLog replay_log;
+        auto owned = std::make_unique<axiom::TRLMap>(
+            levels, 1, directory, false, derive_geometry ? .05 : 0.0, 0, pipeline,
+            axiom::DiagnosticContext(&replay_log));
         auto& map = *owned;
         Require(map.ReplaySucceeded(), "bulk replay rejected valid witnesses");
+        Require(replay_log.failure_count() == 0, "replay diagnostic capture failed");
         const auto metric = [&](const std::string& label) {
             const auto at = replay_log.str().find(label);
             Require(at != std::string::npos, "replay capacity metric missing");

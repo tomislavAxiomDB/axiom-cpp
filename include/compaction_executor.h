@@ -2,6 +2,7 @@
 #define AXIOM_COMPACTION_EXECUTOR_H
 
 #include "optional_compaction_mode.h"
+#include "diagnostic.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -44,7 +45,8 @@ public:
     explicit CompactionExecutor(size_t thread_count,
                                 size_t partition_parallelism = 4,
                                 size_t max_merge_fan_in = 8,
-                                OptionalCompactionMode mode = OptionalCompactionMode::kLegacy);
+                                OptionalCompactionMode mode = OptionalCompactionMode::kLegacy,
+                                DiagnosticContext diagnostics = {});
     ~CompactionExecutor();
 
     CompactionExecutor(const CompactionExecutor&) = delete;
@@ -54,9 +56,17 @@ public:
     // after the complete batch has finished. The first task exception is
     // rethrown after all siblings complete, so their referenced merge state
     // remains alive until no worker can touch it.
+    // Dispatch failures occur before a task is accepted, but earlier tasks may
+    // already own retrying I/O. Their owner can stop those retries before the
+    // executor joins them. This callback runs once, on the coordinator and
+    // outside executor locks; if it throws, that exception replaces the
+    // dispatch error only after the accepted prefix drains. Task exceptions
+    // are deliberately not passed to this callback.
+    using DispatchFailure = std::function<void(std::exception_ptr)>;
     void Run(size_t task_count,
              const std::function<void(size_t)>& task,
-             WorkClass work_class = WorkClass::kRequired);
+             WorkClass work_class = WorkClass::kRequired,
+             const DispatchFailure& on_dispatch_failure = {});
 
     // Range-dispatch pacing. The coordinator submits ordinal 0 at once and
     // each later ordinal only when gate(submitted, running, total) admits
@@ -70,7 +80,8 @@ public:
     void RunGated(size_t task_count,
                   const std::function<void(size_t)>& task,
                   WorkClass work_class,
-                  const DispatchGate& gate);
+                  const DispatchGate& gate,
+                  const DispatchFailure& on_dispatch_failure = {});
 
     // Optional I/O admission may sleep inside a range. Keep one physical
     // range lane outside OPTIONAL ownership, across all optional batches,
@@ -98,6 +109,7 @@ public:
     Stats GetStats() const noexcept;
 
 private:
+    DiagnosticOwner diagnostics_;
     struct Batch {
         Batch(std::function<void(size_t)> fn, WorkClass kind)
             : function(std::move(fn)), work_class(kind) {}
@@ -117,6 +129,10 @@ private:
         std::shared_ptr<Batch> batch;
         size_t ordinal = 0;
     };
+
+    static std::shared_ptr<Batch> CreateBatch(
+        const std::function<void(size_t)>& task, WorkClass work_class,
+        const DispatchFailure& on_dispatch_failure);
 
     void WorkerMain();
     std::deque<WorkItem>::iterator FindRunnableLocked();

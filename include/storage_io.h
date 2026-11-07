@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
+#include "diagnostic.h"
 
 namespace axiom::storage {
 
@@ -52,6 +53,10 @@ class Mount {
 public:
     Mount(const std::string& logical_root, const Options& options);
     ~Mount();
+    // Physical metadata/checkpoint pins may retain this mount after Database
+    // destruction. Keep the sink alive independently; borrow no DB counter.
+    // Bind during construction, before publishing any physical-file owner.
+    void SetLogger(std::shared_ptr<Logger> logger) noexcept { diagnostics_.Own(std::move(logger)); }
     Mount(const Mount&) = delete;
     Mount& operator=(const Mount&) = delete;
     PoolStats stats() const;
@@ -60,10 +65,15 @@ public:
     // means the filesystem/device does not expose a block transfer limit.
     size_t max_transfer_bytes() const { return max_transfer_bytes_; }
 private:
+    DiagnosticOwner diagnostics_;
     struct State;
     std::unique_ptr<State> state_;
     size_t max_transfer_bytes_ = 0;
 };
+
+// Cold-path capability capture for a file/reader/writer owner. Resolves pool
+// logical names to their physical device; never use this discovery per I/O.
+size_t MaxTransferBytesForPath(const std::string& logical_path);
 
 // Explicit administrative operations; never called implicitly by Database.
 // CreatePrewrittenFile uses O_EXCL and fully writes the capacity before format.
@@ -129,6 +139,8 @@ bool is_regular_file(const path&, std::error_code&);
 bool is_regular_file(const path&);
 bool is_directory(const path&, std::error_code&);
 bool is_directory(const path&);
+bool create_directory(const path&, std::error_code&);
+bool create_directory(const path&);
 bool create_directories(const path&, std::error_code&);
 bool create_directories(const path&);
 bool remove(const path&, std::error_code&);

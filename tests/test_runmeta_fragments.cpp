@@ -1,6 +1,7 @@
 #include "bucket_metadata.h"
 #include "fence_restart.h"
 #include "storage_io.h"
+#include "metadata_sst_fixture.h"
 
 #include <cstdint>
 #include <cerrno>
@@ -152,6 +153,9 @@ void CheckFragmentPrefixIsolation(const std::filesystem::path& temporary,
         auto neighbor = MakeFragment(0, 1, 0x01, 0xc0, 0xdf, fence);
         neighbor.bucket_id = "bucket-90";
         neighbor.bucket_number = 90;
+        WriteMetadataFixtureSst((root / "bucket-9-0000.sst").string(), 2);
+        WriteMetadataFixtureSst((root / "bucket-9-0040.sst").string(), 3);
+        WriteMetadataFixtureSst((root / "bucket-90-0000.sst").string(), 1);
         require(!neighbor.save_runmeta_fragment_atomic(root.string(), 0) &&
                     !axiom::BucketMetadata::save_runmeta_manifest_atomic(
                         root.string(), neighbor.bucket_id, {0}),
@@ -270,7 +274,7 @@ void CheckEmptyFragments(const std::filesystem::path& temporary,
         std::vector<std::vector<uint8_t>> expected_separators;
         size_t live_parts = 0;
         for (unsigned i = 0; i < 3; ++i) {
-            std::ofstream(SstablePath(root, i * 64), std::ios::binary).put('\0');
+            WriteMetadataFixtureSst(SstablePath(root, i * 64).string(), 1);
             const uint8_t first = static_cast<uint8_t>(i * 64);
             auto part = MakeFragment(i * 64, 1, 1, first, first + 31, fence);
             part.record_format = 2;
@@ -334,7 +338,7 @@ int main() {
         return 1;
     }
     for (uint64_t id : {UINT64_C(0), UINT64_C(64), UINT64_C(128)})
-        std::ofstream(SstablePath(data_dir, id), std::ios::binary).put('\0');
+        WriteMetadataFixtureSst(SstablePath(data_dir, id).string(), id == 128 ? 1 : 2);
 
     std::vector<uint8_t> fence;
     if (!axiom::BuildFenceBlob(nullptr, 0, 0, 1, true, &fence)) {
@@ -396,6 +400,7 @@ int main() {
     // An already manifested partition advances by atomically replacing only
     // its own image; no manifest rewrite is required.
     part1 = MakeFragment(64, 3, 0x07, 0x80, 0xaf, fence);
+    WriteMetadataFixtureSst(SstablePath(data_dir, 64).string(), 3);
     if ((ec = part1.save_runmeta_fragment_atomic(data_dir.string(), 1)) ||
         (ec = loaded.load_from_disk(data_dir.string(), "bucket-9")) ||
         loaded.chunks[1].end_page_index != 16387 ||

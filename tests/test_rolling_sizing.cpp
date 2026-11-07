@@ -685,12 +685,22 @@ void FirstDiskGrowth(const fs::path& dir) {
         }
         Require(Until([&] { Check(db,model,false,true); return axiom::RollingSizingTestPeer::Published(db,old); }),
             "scan-funded L0 generation did not grow the first disk tier");
+        // Inspect this replacement while the retirement gate still holds its
+        // source/destination claim. Publication precedes withdrawal of the old
+        // allocator entries, so wait for that withdrawal before counting runs.
+        // Once released, the same scan pressure may legally move the new tier-1
+        // run into tier 2; quiescence does not preserve this intermediate shape.
+        Require(Until([&] {
+            const auto runs = db.GetBucketIdAllocator()->GetCompleteRunsInTier(1);
+            return runs.size() == 1 && runs.front().id != old &&
+                db.GetBucketIdAllocator()->GetCompleteRunsInTier(0).empty();
+        }), "L0 growth created a sibling or stranded input");
         Check(db,model); Unchanged(bottom); Unchanged(reference);
         axiom::RollingSizingTestPeer::Release(db,old); pinned=false;
         Require(Until([&] { return db.CompactionQuiescent(); }),"L0 growth did not drain");
         axiom::RollingSizingTestPeer::NoTransitions(db);
-        Require(db.GetBucketIdAllocator()->GetCompleteRunsInTier(1).size()==1 &&
-                db.GetBucketIdAllocator()->GetCompleteRunsInTier(0).empty(),"L0 growth created a sibling or stranded input");
+        Require(db.GetBucketIdAllocator()->GetCompleteRunsInTier(0).empty(),
+                "L0 growth stranded input after drain");
         Require(db.GetRouteTransientMemoryStats().gate_reserved_peak_bytes <= (8u<<20),"L0 growth route bound");
         Unchanged(bottom); Check(db,model,true);
     } catch (...) { if (pinned) axiom::RollingSizingTestPeer::Release(db,old); throw; }
@@ -725,7 +735,8 @@ int main(int argc, char** argv) {
         const bool bottom_only = argc == 2 && std::string(argv[1]) == "--bottom-sibling";
         const bool bottom_crash = argc == 2 && std::string(argv[1]) == "--bottom-sibling-crash";
         const bool size_distance = argc == 2 && std::string(argv[1]) == "--size-distance";
-        Require(argc == 1 || crash_only || poll_only || count_only || bottom_only || bottom_crash || size_distance,
+        const bool first_disk = argc == 2 && std::string(argv[1]) == "--first-disk-growth";
+        Require(argc == 1 || crash_only || poll_only || count_only || bottom_only || bottom_crash || size_distance || first_disk,
                 "unknown test case group");
         // Quiescence is a snapshot, not a monotonic event: another legal job
         // may start after success. A poller must return its successful sample,
@@ -738,6 +749,12 @@ int main(int argc, char** argv) {
         setenv("AXIOM_EXACT_COHORT_CARRY","1",1); setenv("AXIOM_FUSE_UPPER_COHORTS","1",1);
         std::string pattern = (fs::temp_directory_path()/"axiom-sizing-XXXXXX").string();
         Require(mkdtemp(pattern.data()) != nullptr, "mkdtemp"); const fs::path root(pattern);
+        if (first_disk) {
+            FirstDiskGrowth(root/"first-disk");
+            fs::remove_all(root);
+            std::cout << "first-disk growth, model and reopen PASS\n";
+            return 0;
+        }
         if (size_distance) {
             IndependentSizedResident(root/"normal-peers");
             // An output only twice the resident's size is already closer

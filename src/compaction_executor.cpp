@@ -15,11 +15,24 @@
 
 namespace axiom {
 
+namespace {
+std::exception_ptr ReportDispatchFailure(
+    std::exception_ptr failure,
+    const CompactionExecutor::DispatchFailure& callback) noexcept {
+    if (callback) {
+        try { callback(failure); }
+        catch (...) { return std::current_exception(); }
+    }
+    return failure;
+}
+} // namespace
+
 CompactionExecutor::CompactionExecutor(size_t thread_count,
                                        size_t partition_parallelism,
                                        size_t max_merge_fan_in,
-                                       OptionalCompactionMode mode)
-    : thread_count_(thread_count),
+                                       OptionalCompactionMode mode,
+                                       DiagnosticContext diagnostics)
+    : diagnostics_(diagnostics), thread_count_(thread_count),
       partition_parallelism_(std::max<size_t>(1, partition_parallelism)),
       mode_(mode) {
     (void)OptionalCompactionModeName(mode);
@@ -36,7 +49,7 @@ CompactionExecutor::CompactionExecutor(size_t thread_count,
     if (thread_count > std::numeric_limits<size_t>::max() / max_merge_fan_in)
         throw std::overflow_error("compaction read-pipeline capacity overflow");
     read_pipeline_ = std::make_unique<CompactionReadPipeline>(
-        thread_count * max_merge_fan_in);
+        thread_count * max_merge_fan_in, diagnostics_.context());
     // Route relocation is CPU work independent of the four range merges. Use
     // the machine contexts not occupied by those range workers; actual TRLMap
     // chunk locks resolve collisions, so this pool does not need synthetic
@@ -79,38 +92,53 @@ CompactionExecutor::~CompactionExecutor() {
         if (worker.joinable()) worker.join();
     if (read_pipeline_ != nullptr && read_pipeline_->available()) {
         const auto stats = read_pipeline_->GetStats();
-        std::cerr << "[compaction-read-pipeline] capacity=" << stats.capacity
-                  << " peak-kernel-inflight=" << stats.peak_kernel_inflight
-                  << " submitted=" << stats.submitted
-                  << " completed=" << stats.completed
-                  << " active=" << stats.active << std::endl;
+        diagnostics_.Log(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[compaction-read-pipeline] capacity=" << stats.capacity
+                      << " peak-kernel-inflight=" << stats.peak_kernel_inflight
+                      << " submitted=" << stats.submitted
+                      << " completed=" << stats.completed
+                      << " active=" << stats.active << std::endl;
+        });
     }
     if (route_pipeline_ != nullptr) {
         const auto stats = route_pipeline_->GetStats();
-        std::cerr << "[compaction-route-pipeline] workers=" << stats.workers
-                  << " submitted=" << stats.submitted
-                  << " completed=" << stats.completed
-                  << " active=" << stats.active
-                  << " peak-active=" << stats.peak_active
-                  << " helper-tasks=" << stats.helper_tasks
-                  << " helper-active=" << stats.helper_active
-                  << " helper-peak-active=" << stats.helper_peak_active
-                  << " peak-queued=" << stats.peak_queued
-                  << " queue-wait=" << stats.queue_wait_ns / 1e9 << "s"
-                  << " max-queue-wait=" << stats.max_queue_wait_ns / 1e6
-                  << "ms worker-wall=" << stats.worker_wall_ns / 1e9 << "s"
-                  << " worker-cpu=" << stats.worker_cpu_ns / 1e9 << "s"
-                  << " scratch-live-bytes=" << stats.scratch_live_bytes
-                  << " scratch-peak-bytes=" << stats.scratch_peak_bytes
-                  << " scratch-write-bytes=" << stats.scratch_write_bytes
-                  << " scratch-read-bytes=" << stats.scratch_read_bytes
-                  << std::endl;
+        diagnostics_.Log(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[compaction-route-pipeline] workers=" << stats.workers
+                      << " submitted=" << stats.submitted
+                      << " completed=" << stats.completed
+                      << " active=" << stats.active
+                      << " peak-active=" << stats.peak_active
+                      << " helper-tasks=" << stats.helper_tasks
+                      << " helper-active=" << stats.helper_active
+                      << " helper-peak-active=" << stats.helper_peak_active
+                      << " peak-queued=" << stats.peak_queued
+                      << " queue-wait=" << stats.queue_wait_ns / 1e9 << "s"
+                      << " max-queue-wait=" << stats.max_queue_wait_ns / 1e6
+                      << "ms worker-wall=" << stats.worker_wall_ns / 1e9 << "s"
+                      << " worker-cpu=" << stats.worker_cpu_ns / 1e9 << "s"
+                      << " scratch-live-bytes=" << stats.scratch_live_bytes
+                      << " scratch-peak-bytes=" << stats.scratch_peak_bytes
+                      << " scratch-write-bytes=" << stats.scratch_write_bytes
+                      << " scratch-read-bytes=" << stats.scratch_read_bytes
+                      << std::endl;
+        });
+    }
+}
+
+std::shared_ptr<CompactionExecutor::Batch> CompactionExecutor::CreateBatch(
+    const std::function<void(size_t)>& task, WorkClass work_class,
+    const DispatchFailure& on_dispatch_failure) {
+    try { return std::make_shared<Batch>(task, work_class); }
+    catch (...) {
+        std::rethrow_exception(ReportDispatchFailure(
+            std::current_exception(), on_dispatch_failure));
     }
 }
 
 void CompactionExecutor::Run(
     size_t task_count, const std::function<void(size_t)>& task,
-    WorkClass work_class) {
+    WorkClass work_class, const DispatchFailure& on_dispatch_failure) {
+    DiagnosticScope diagnostic_scope(diagnostics_.context());
     if (task_count == 0) return;
     if (!task) throw std::invalid_argument("CompactionExecutor received an empty task");
 
@@ -131,7 +159,7 @@ void CompactionExecutor::Run(
         return;
     }
 
-    auto batch = std::make_shared<Batch>(task, work_class);
+    auto batch = CreateBatch(task, work_class, on_dispatch_failure);
     std::exception_ptr submit_error;
     std::unique_lock<std::mutex> batch_lock(batch->mutex);
     {
@@ -139,9 +167,9 @@ void CompactionExecutor::Run(
         // item count is final. If allocation fails partway through, the
         // submitted prefix still drains before the error escapes.
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        if (stopping_)
-            throw std::runtime_error("compaction executor is stopping");
         try {
+            if (stopping_)
+                throw std::runtime_error("compaction executor is stopping");
             for (size_t ordinal = 0; ordinal < task_count; ++ordinal) {
                 queue_.push_back(WorkItem{batch, ordinal});
                 ++batch->remaining;
@@ -153,6 +181,12 @@ void CompactionExecutor::Run(
     }
     work_available_.notify_all();
 
+    if (submit_error) {
+        batch_lock.unlock();
+        submit_error = ReportDispatchFailure(submit_error, on_dispatch_failure);
+        batch_lock.lock();
+    }
+
     std::exception_ptr worker_error;
     batch->completed.wait(batch_lock, [&batch] { return batch->remaining == 0; });
     worker_error = batch->first_error;
@@ -162,8 +196,10 @@ void CompactionExecutor::Run(
 
 void CompactionExecutor::RunGated(
     size_t task_count, const std::function<void(size_t)>& task,
-    WorkClass work_class, const DispatchGate& gate) {
-    if (!gate) { Run(task_count, task, work_class); return; }
+    WorkClass work_class, const DispatchGate& gate,
+    const DispatchFailure& on_dispatch_failure) {
+    DiagnosticScope diagnostic_scope(diagnostics_.context());
+    if (!gate) { Run(task_count, task, work_class, on_dispatch_failure); return; }
     if (task_count == 0) return;
     if (!task) throw std::invalid_argument("CompactionExecutor received an empty task");
 
@@ -185,7 +221,7 @@ void CompactionExecutor::RunGated(
         return;
     }
 
-    auto batch = std::make_shared<Batch>(task, work_class);
+    auto batch = CreateBatch(task, work_class, on_dispatch_failure);
     size_t submitted = 0;
     std::exception_ptr submit_error;
     auto submit_one = [&] {
@@ -219,6 +255,12 @@ void CompactionExecutor::RunGated(
         }
     } catch (...) {
         submit_error = std::current_exception();
+    }
+
+    if (submit_error) {
+        batch_lock.unlock();
+        submit_error = ReportDispatchFailure(submit_error, on_dispatch_failure);
+        batch_lock.lock();
     }
 
     std::exception_ptr worker_error;
@@ -314,6 +356,7 @@ void CompactionExecutor::WorkerMain() {
 }
 
 void CompactionExecutor::Execute(const WorkItem& item) {
+    DiagnosticScope diagnostic_scope(diagnostics_.context());
     std::exception_ptr error;
     WorkerEntered();
     try {

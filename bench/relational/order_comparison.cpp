@@ -39,6 +39,15 @@ struct Profile {
         Require(loaders && loaders <= 16 && callers && callers <= 96 && threshold && queries && validation_keys,
                 "invalid comparison callers/validation");
         const uint64_t warm = mixed.at("warmup_seconds"), measure = mixed.at("measurement_seconds");
+        // Longer reliability runs opt in explicitly. Ordinary comparison plans
+        // retain their fixed duration and all production configuration checks.
+        uint64_t expected_measure = 1800;
+        if (plan.contains("sustained_measurement_seconds")) {
+            Require(production && plan.at("sustained_measurement_seconds").is_number_unsigned(),
+                    "sustained duration requires an unsigned production duration");
+            expected_measure = plan.at("sustained_measurement_seconds");
+            Require(expected_measure >= 1800, "sustained duration cannot shorten the production measurement");
+        }
         Require(warm <= UINT64_MAX/1000000000 && measure <= UINT64_MAX/1000000000-warm, "duration overflow");
         warmup_ns = warm*1000000000; measure_ns = measure*1000000000; seed = mixed.at("seed");
         uint64_t cumulative = 0;
@@ -67,7 +76,7 @@ struct Profile {
             Require(shape.records==999561142 && shape.warehouses==1922 && shape.districts==10 &&
                 shape.customers==3000 && shape.items==100000 && shape.initial_orders==3000 && shape.lines==10 &&
                 shape.stock_window==20 && shape.value_bytes==128 && threshold==20 && loaders==16 && callers==96 &&
-                warm==600 && measure==1800 && queries==10000 && validation_keys==10000 && seed==20261007 &&
+                warm==600 && measure==expected_measure && queries==10000 && validation_keys==10000 && seed==20261007 &&
                 weights==std::array<uint64_t,5>{45,88,92,96,100}, "representative workload configuration drift");
             const auto allowance = plan.at("memory_allowance");
             Require(allowance=="existing-unlimited" ||
@@ -402,6 +411,7 @@ int main(int argc,char** argv) {
         }
 #endif
         Emit({{"event","config"},{"engine",engine},{"profile",profile.plan.at("profile")},{"shape",profile.plan.at("shape")},
+            {"sustained_measurement",profile.plan.contains("sustained_measurement_seconds")},
             {"mixed_profile",profile.mixed},{"axiom_effective",SemanticEngine::Configuration(profile.settings)},
             {"memory_allowance",profile.plan.value("memory_allowance",std::string("fixture"))},
             {"memory_max_bytes",profile.plan.value("memory_max_bytes",uint64_t{0})},

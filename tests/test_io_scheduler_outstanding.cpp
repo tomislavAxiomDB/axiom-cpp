@@ -52,11 +52,12 @@ struct Fixture {
     IoScheduler scheduler{0, 256, IoScheduler::Mode::kPressure};
     std::atomic<size_t> sets{0};
     std::atomic<uint32_t> tier{75};
+    IoScheduler::PressurePipeline pipeline;
     Fixture() {
-        scheduler.RegisterPressurePipeline(&sets, 4, &tier);
-        scheduler.SetCallersInside(96);
+        scheduler.RegisterPressurePipeline(pipeline, &sets, 4, &tier);
+        pipeline.SetCallersInside(96);
     }
-    ~Fixture() { scheduler.UnregisterPressurePipeline(&sets); }
+    ~Fixture() { scheduler.UnregisterPressurePipeline(pipeline); }
     void Drained() {
         const auto stats = scheduler.GetStats();
         for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
@@ -70,7 +71,7 @@ struct Fixture {
 void ThinMaintenanceDoesNotCapCallers() {
     Fixture f;
     auto& s = f.scheduler;
-    s.SetFoldRelief(0.375);
+    f.pipeline.SetFoldRelief(0.375);
     const Ticket held = s.Acquire(IoAccount::kCompactWrite, 16 * kUnit);
     std::atomic<size_t> reached{0};
     std::atomic<bool> release{false};
@@ -99,7 +100,7 @@ void ThinMaintenanceDoesNotCapCallers() {
 void CallerKindsDoNotCompete() {
     Fixture f;
     auto& s = f.scheduler;
-    s.SetFoldRelief(0.5);  // Fold planning alone is not admitted device work.
+    f.pipeline.SetFoldRelief(0.5);  // Fold planning alone is not admitted device work.
     std::vector<Ticket> held;
     for (size_t i = 0; i < 96; ++i)
         held.push_back(s.Acquire(i % 2 ? IoAccount::kGetRead : IoAccount::kScanRead,
@@ -157,19 +158,27 @@ void DeviceTransferAccounting() {
     Fixture f;
     auto& s = f.scheduler;
     constexpr size_t limit = 128u << 10; // Injected fixture capability, not production policy.
-    s.SetTransferLimit(limit);
-    Check(s.TransferUnits(0) == 1 && s.TransferUnits(4096) == 1 &&
-          s.TransferUnits(limit) == 1 && s.TransferUnits(limit + 1) == 2 &&
-          s.TransferUnits(8 * limit) == 8, "device request splits were miscounted");
-    const auto small = s.Acquire(IoAccount::kCompactWrite, 4096);
-    const auto bulk = s.Acquire(IoAccount::kCompactRead, 8 * limit);
+    Check(s.TransferUnits(0, limit) == 1 && s.TransferUnits(4096, limit) == 1 &&
+          s.TransferUnits(limit, limit) == 1 && s.TransferUnits(limit + 1, limit) == 2 &&
+          s.TransferUnits(8 * limit, limit) == 8 && s.TransferUnits(8 * limit, 0) == 1,
+          "device request splits were miscounted");
+    const auto small = s.Acquire(IoAccount::kCompactWrite, 4096, 1, limit);
+    const auto bulk = s.Acquire(IoAccount::kCompactRead, 8 * limit, 1, limit);
     Check(small.pressure_units == 1 && bulk.pressure_units == 8,
           "logical bulk syscall was charged as one device transfer");
-    const auto wave = s.Acquire(IoAccount::kScanRead, 8 * limit + 4096, 9);
+    const auto wave = s.Acquire(IoAccount::kScanRead, 8 * limit + 4096, 9, limit);
     Check(wave.pressure_units == 9, "wave rounding combined separate requests");
-    // A completion uses its original charge, even if a future mount changes
-    // the reported limit. Error and short completions return every credit.
-    s.SetTransferLimit(limit * 2);
+    // Interleaving another device cannot replace an earlier owner's capability
+    // at admission or completion. Failed/short completions return exact charges.
+    const auto other = s.Acquire(IoAccount::kCompactRead, 8 * limit, 1, 2 * limit);
+    const auto again = s.Acquire(IoAccount::kCompactRead, 8 * limit, 1, limit);
+    Check(other.pressure_units == 4 && again.pressure_units == 8 &&
+          s.GetStats().pr_inflight[IoAccount::kCompactRead] == 20,
+          "another owner's transfer capability changed live or later requests");
+    s.Complete(other, 1000, 0);
+    Check(s.GetStats().pr_inflight[IoAccount::kCompactRead] == 16,
+          "completion returned another owner's charge");
+    s.Complete(again, 1000, 4096);
     s.Complete(bulk, 1000, 0);
     s.Complete(small, 1000, 4096);
     s.Complete(wave, 1000, 4096);
@@ -186,7 +195,7 @@ void HeldIoDoesNotStopIndependentWork() {
             Fixture f;
             f.tier.store(200);
             f.sets.store(4);
-            f.scheduler.SetCallersInside(1);
+            f.pipeline.SetCallersInside(1);
             const auto held = f.scheduler.Acquire(older_class, kUnit);
             std::atomic<bool> done{false};
             std::thread producer([&] {
@@ -402,10 +411,10 @@ void NewArrivalsCannotExcludeEarlierReadyWork() {
 void ScanWaveAndOutOfOrderCompletionDrain() {
     Fixture f;
     auto& s = f.scheduler;
-    s.SetTransferLimit(128u << 10);
-    const auto old = s.Acquire(IoAccount::kCompactRead, 1u << 20);
-    const auto later = s.Acquire(IoAccount::kCompactRead, kUnit);
-    const auto wave = s.Acquire(IoAccount::kScanRead, 5 * kUnit, 5);
+    constexpr size_t limit = 128u << 10;
+    const auto old = s.Acquire(IoAccount::kCompactRead, 1u << 20, 1, limit);
+    const auto later = s.Acquire(IoAccount::kCompactRead, kUnit, 1, limit);
+    const auto wave = s.Acquire(IoAccount::kScanRead, 5 * kUnit, 5, limit);
     Check(old.pressure_units == 8 && wave.pressure_units == 5,
           "large I/O or separate scan requests were undercharged");
     s.Complete(later, 1000, 0);
@@ -534,16 +543,21 @@ void PipelineReliefHasAnOwner() {
     Fixture f;
     f.tier.store(0);
     std::atomic<size_t> other_sets{0};
-    f.scheduler.SetFoldReliefForPipeline(&f.sets, 0.8);
+    IoScheduler::PressurePipeline other;
+    f.pipeline.SetFoldRelief(0.8);
     Check(f.scheduler.PressureFullness(IoAccount::kCompactWrite) == 0.8,
           "registered pipeline could not publish relief");
-    f.scheduler.RegisterPressurePipeline(&other_sets, 4, &f.tier);
-    f.scheduler.SetFoldReliefForPipeline(&other_sets, 0.25);
-    f.scheduler.SetFoldReliefForPipeline(&f.sets, 0.9);
-    f.scheduler.UnregisterPressurePipeline(&f.sets);
+    f.scheduler.RegisterPressurePipeline(other, &other_sets, 4, &f.tier);
+    other.SetFoldRelief(0.25);
+    Check(f.scheduler.PressureFullness(IoAccount::kCompactWrite) == 0.8,
+          "new owner erased an existing pipeline's relief");
+    f.pipeline.SetFoldRelief(0.9);
+    Check(f.scheduler.PressureFullness(IoAccount::kCompactWrite) == 0.9,
+          "live owner lost its pressure update after another database opened");
+    f.scheduler.UnregisterPressurePipeline(f.pipeline);
     Check(f.scheduler.PressureFullness(IoAccount::kCompactWrite) == 0.25,
           "another database changed the current pipeline's relief");
-    f.scheduler.UnregisterPressurePipeline(&other_sets);
+    f.scheduler.UnregisterPressurePipeline(other);
 }
 }  // namespace
 

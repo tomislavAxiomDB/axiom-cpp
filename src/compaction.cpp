@@ -1,5 +1,6 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
 #include "storage_io.h"
+#include "flush_io_retry.h"
 #include "storage_fd_guard.h"
 #include "fence_restart.h"
 #include "compaction.h"
@@ -32,6 +33,7 @@
 #include "published_route_sort.h"
 #include "streaming_route_journal.h"
 #include "streaming_route_batch_reader.h"
+#include "route_extent_reader.h"
 #include "streaming_route_admission.h"
 #include "merge_cursor_tournament.h"
 #include "byte_key_order.h"
@@ -62,6 +64,7 @@
 #include <atomic>
 #include <mutex>
 #include <condition_variable>
+#include <exception>
 #include <array>
 #include <numeric>
 #include <zstd.h>
@@ -73,6 +76,35 @@ std::atomic<uint64_t> g_weighted_reader_ranges{0};
 std::atomic<uint64_t> g_range_whole_jobs{0}, g_range_whole_runs{0};
 std::atomic<uint64_t> g_range_skipped_pages{0}, g_range_boundary_records{0};
 std::atomic<uint64_t> g_range_retired_routes{0};
+
+// Thread creation or executor admission refused new work. Latch before
+// joining the successfully accepted prefix so retained I/O can drain.
+// This helper does not classify exceptions from unreviewed TRL mutations.
+[[noreturn]] void FailCompactionException(std::exception_ptr failure,
+                                        const char* site) {
+    try {
+        std::rethrow_exception(failure);
+    } catch (const IoShutdownError& error) {
+        FailIoTerminal(error.code().value(), site);
+    } catch (const CompactionStopped&) {
+        throw;
+    } catch (const std::system_error& error) {
+        FailIoTerminal(error.code().value(), site);
+    } catch (const std::bad_alloc&) {
+        FailIoTerminal(ENOMEM, site);
+    } catch (...) {
+        FailIoTerminal(EIO, site);
+    }
+}
+
+void RemoveCompactionArtifact(const std::string& path, const char* site) {
+    std::error_code error;
+    if (InjectIoFailure(site)) error = std::error_code(errno ? errno : EIO, std::system_category());
+    else axiom::storage::fs::remove(path, error);
+    // A failed namespace mutation must stop before physical inputs/IDs are
+    // retired. Reopen reconciles the last durable registry and output image.
+    if (error) FailIoTerminal(error.value(), site);
+}
 
 // A fence may name an older version of the lower-bound key. Rewind before
 // taking an SST subset, so the subset cannot exclude that key's newest value.
@@ -104,7 +136,7 @@ void RewindCompactionVersionGroup(const BucketMetadata& metadata,
             reader.file = file;
         }
         for (uint64_t attempt = 0;;) {
-            IoScope io(IoAccount::kCompactRead, sizeof(reader.bytes));
+            IoScope io(IoAccount::kCompactRead, sizeof(reader.bytes), 1, CurrentIoMaxTransferBytes());
             const ssize_t n = axiom::storage::pread(reader.fd, reader.bytes,
                 sizeof(reader.bytes), static_cast<off_t>(
                     page % BucketMetadata::PAGES_PER_SSTABLE * sizeof(reader.bytes)));
@@ -112,8 +144,7 @@ void RewindCompactionVersionGroup(const BucketMetadata& metadata,
             if (n == static_cast<ssize_t>(sizeof(reader.bytes))) {
                 if (!VerifyRecordPage(reader.bytes, metadata.page_format)) {
                     if (current_io_retry_context) {
-                        current_io_retry_context->BeginClose();
-                        current_io_retry_context->RecordCloseError(EILSEQ);
+                        current_io_retry_context->BeginFailure(EILSEQ);
                     }
                     throw IoShutdownError(EILSEQ);
                 }
@@ -209,7 +240,6 @@ using RouteProducerHashes = TrackedHeapVector<
     uint64_t, TrackedHeapTag::kRouteProducerStaging>;
 using RouteProducerMasks = TrackedHeapVector<
     uint8_t, TrackedHeapTag::kRouteProducerStaging>;
-std::mutex g_compaction_log_mutex;
 
 // Reuse same validation as flush: pages_before_flush constraints
 bool ValidateFlushParams(size_t pages_before_flush, std::error_code& error) {
@@ -354,8 +384,7 @@ struct RunCursor {
                 // The existing terminal-error unwind joins all borrowed I/O
                 // and route owners and preserves unconsumed durable sources.
                 if (current_io_retry_context) {
-                    current_io_retry_context->BeginClose();
-                    current_io_retry_context->RecordCloseError(reader->Status().value());
+                    current_io_retry_context->BeginFailure(reader->Status().value());
                 }
                 throw IoShutdownError(reader->Status().value());
             }
@@ -425,6 +454,10 @@ struct PartitionInputRun {
     // the durable seal frontier to translate a partition-local cursor into a
     // run-global, chunk-safe retirement prefix.
     size_t source_sst_begin = 0;
+    // Original ordinal extents stay stable as progressive publication replaces
+    // input_metadata with a rebased suffix. Share only this compact snapshot:
+    // retaining the original fence image would defeat prefix memory release.
+    std::shared_ptr<const SstableReadExtents> source_extents;
     // A memory cursor has no files, vpmeta, or old TRL route. The pointed-to
     // snapshot is owned by CompactRuns and outlives every partition worker.
     const MemtableSnapshot* memory_snapshot = nullptr;
@@ -434,13 +467,12 @@ struct PartitionInputRun {
     uint64_t reader_page_weight = 0;
 };
 
-// Prove coverage from the first record and the final record-start page. The
-// bounded reader can span a large boundary record, but never scans the run's
-// interior. Only markers newer than EVERY record in the run may contribute.
-// Return false for an incomplete span or unknown metadata; I/O errors fail the
-// compaction, rather than turning a failed boundary read into a deletion proof.
-bool RangeCoversEntireRun(const PartitionInputRun& run, const BucketMetadata& md,
-                         const RangeTombstoneIndex& ranges,
+// An empty point stream can be retired even when snapshots/WAL coverage retain
+// its range image. Otherwise prove coverage from the first record and final
+// record-start page, only when no point history is required. The bounded reader
+// never scans the interior. I/O errors fail compaction, never prove emptiness.
+bool CanDiscardWholePointRun(const PartitionInputRun& run, const BucketMetadata& md,
+                         const RangeTombstoneIndex* ranges, bool retain_points,
                          OptionalCompactionIo* io, uint64_t& boundary_records,
                          std::error_code& error) {
     if (run.sst_paths.empty()) return true;
@@ -451,13 +483,15 @@ bool RangeCoversEntireRun(const PartitionInputRun& run, const BucketMetadata& md
     // Verify that empty point stream before using sequence age to reject the
     // fast path; otherwise the zero-route cohort enters a provenance kernel
     // whose population contract requires at least one point route.
-    if (ranges.MaxSequence() <= maximum &&
+    if ((retain_points || ranges == nullptr || ranges->MaxSequence() <= maximum) &&
         (!md.chunks.empty() || !md.fence_pointers_raw.empty())) return false;
     SortedRunReader reader;
     const auto open = [&](uint64_t page) {
         if (reader.Open(run.sst_paths, run.vpmeta_path, true, page, false, nullptr,
                         kPageSize, io, run.record_format, run.record_base_seq,
-                        run.legacy_sequence, run.page_format, run.checksum_kind)) return true;
+                        run.legacy_sequence, run.page_format, run.checksum_kind,
+                        current_diagnostic_context, run.source_extents.get(),
+                        run.source_sst_begin)) return true;
         error = reader.Status();
         if (!error) error = std::make_error_code(std::errc::io_error);
         return false;
@@ -469,14 +503,14 @@ bool RangeCoversEntireRun(const PartitionInputRun& run, const BucketMetadata& md
         return !error; // A valid, physically empty run.
     }
     ++boundary_records;
-    if (ranges.MaxSequence() <= maximum) return false;
+    if (retain_points || ranges == nullptr || ranges->MaxSequence() <= maximum) return false;
     // Union adjacent/overlapping newer markers in sorted-begin order. Borrow
     // endpoints from the immutable job owner; no fragmented history or copies.
     Slice covered_end;
     bool covered = false;
     const Slice first_key(first.data(), first.size());
-    for (size_t i = 0; i < ranges.size(); ++i) {
-        const auto marker = *ranges.Entry(i);
+    for (size_t i = 0; i < ranges->size(); ++i) {
+        const auto marker = *ranges->Entry(i);
         if (marker.sequence <= maximum) continue;
         if (marker.begin.compare(covered ? covered_end : first_key) > 0) break;
         if (marker.end.compare(first_key) <= 0) continue;
@@ -596,6 +630,9 @@ struct InlineRouteTransfer {
     TRLMap* map = nullptr;
     CompactionRoutePipeline* route_pipeline = nullptr;
     CompactionRoutePipeline::BatchHandle route_batch;
+    // CompactRuns' explicit invocation owner also exists for direct callers
+    // without a route pipeline. Its lifetime encloses every accepted task.
+    IoRetryContext* retry_context = current_io_retry_context;
     size_t mask_bytes = 0;
     unsigned domain_bits = 0;
     bool stable_reuse_possible = false;
@@ -917,85 +954,122 @@ static void ExecuteInlineRouteWork(
     // every physical contributor except the one stable-output witness retained
     // by the primitive, so any unprocessed contributor leaves positive source
     // multiplicity.
-    const auto width_freeze_begin = std::chrono::steady_clock::now();
-    auto width_freeze = transfer->map->AcquireSweepWidthFreeze();
-    transfer->width_freeze_wait_ns.fetch_add(
-        static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - width_freeze_begin).count()),
-        std::memory_order_relaxed);
-    const uint64_t count_ns = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            counted - group_begin).count());
-    transfer->group_ns.fetch_add(count_ns, std::memory_order_relaxed);
-    auto relocate_range = [&](size_t begin, size_t end, unsigned known_prefix_bits) {
-        if (begin == end) return;
-        const auto stats = transfer->map->RelocatePublishedHashBatchWidthFrozen(
-            record_hashes + begin, record_masks + begin * transfer->mask_bytes,
-            end - begin, transfer->mask_bytes, transfer->output_value,
-            transfer->input_values, transfer->deferred_source_level,
-            transfer->streaming, known_prefix_bits, transfer->has_discard_bit);
-
-        transfer->group_ns.fetch_add(stats.sort_ns, std::memory_order_relaxed);
-        transfer->insert_ns.fetch_add(stats.insert_ns, std::memory_order_relaxed);
-        transfer->fused_ns.fetch_add(stats.fused_ns, std::memory_order_relaxed);
-        transfer->refresh_ns.fetch_add(stats.refresh_ns, std::memory_order_relaxed);
-        transfer->remove_ns.fetch_add(stats.remove_ns, std::memory_order_relaxed);
-        AccumulateInlineLockProfile(transfer->insert_locks, stats.insert_locks);
-        AccumulateInlineLockProfile(transfer->fused_locks, stats.fused_locks);
-        AccumulateInlineLockProfile(transfer->remove_locks, stats.remove_locks);
-        transfer->output_routes.fetch_add(end - begin - stats.discarded_records,
-                                          std::memory_order_relaxed);
-        transfer->source_routes.fetch_add(stats.source_routes, std::memory_order_relaxed);
-        transfer->inserted_routes.fetch_add(stats.inserted_routes, std::memory_order_relaxed);
-        transfer->reused_routes.fetch_add(stats.reused_routes, std::memory_order_relaxed);
-        transfer->refreshed_routes.fetch_add(stats.refreshed_routes, std::memory_order_relaxed);
-        transfer->fused_routes.fetch_add(stats.fused_routes, std::memory_order_relaxed);
-        transfer->removed_routes.fetch_add(stats.removed_routes, std::memory_order_relaxed);
-        transfer->deferred_routes.fetch_add(stats.deferred_routes, std::memory_order_relaxed);
-    };
-    size_t lanes = work->stream_inner_plan.lanes;
-    if (lanes > 1) {
-        const unsigned prefix = std::min(
-            transfer->map->MinChunkPrefixBitsWidthFrozen({transfer->output_value}, true),
-            transfer->map->MinChunkPrefixBitsWidthFrozen(transfer->input_values, true));
-        const unsigned bits = prefix > transfer->domain_bits
-            ? std::min(8u, prefix - transfer->domain_bits) : 0u;
-        lanes = std::min(lanes, size_t{1} << bits);
-    }
-    UpdateInlinePeak(transfer->stream_inner_max_lanes, lanes);
-    if (lanes > work->stream_ordinary_inner_lanes)
-        transfer->stream_inner_expanded_batches.fetch_add(
-            1, std::memory_order_relaxed);
-    if (lanes == 16)
-        transfer->stream_inner_sixteen_batches.fetch_add(
-            1, std::memory_order_relaxed);
-    if (lanes == 1) {
-        // An ordinary work item contains one high-hash domain. A producer
-        // buffer transferred under journal pressure spans the whole hash
-        // space and must not skip any radix bits while sorting its records.
-        relocate_range(0, record_count,
-                       work->whole_hash_space ? 0 : transfer->domain_bits);
-    } else {
-        unsigned child_bits = 0;
-        while ((size_t{1} << child_bits) < lanes) ++child_bits;
-        const auto partition_begin = std::chrono::steady_clock::now();
-        const auto boundaries = detail::PartitionPublishedRecordsInPlace(
-            record_hashes, record_masks, record_count, transfer->mask_bytes,
-            transfer->domain_bits, child_bits);
-        transfer->stream_inner_partition_ns.fetch_add(static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - partition_begin).count()),
+    try {
+        const auto width_freeze_begin = std::chrono::steady_clock::now();
+        auto width_freeze = transfer->map->AcquireSweepWidthFreeze();
+        transfer->width_freeze_wait_ns.fetch_add(
+            static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - width_freeze_begin).count()),
             std::memory_order_relaxed);
-        transfer->stream_inner_batches.fetch_add(1, std::memory_order_relaxed);
-        transfer->stream_inner_tasks.fetch_add(lanes, std::memory_order_relaxed);
-        // The parent retains the shared buffer, gate credit, and width freeze
-        // until every disjoint whole-chunk child has joined. Workers help run
-        // children, so a pool full of parents cannot deadlock on its own queue.
-        transfer->route_pipeline->RunCooperatively(lanes, [&](size_t ordinal) {
-            relocate_range(boundaries[ordinal], boundaries[ordinal + 1],
-                           transfer->domain_bits + child_bits);
-        });
+        const uint64_t count_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                counted - group_begin).count());
+        transfer->group_ns.fetch_add(count_ns, std::memory_order_relaxed);
+        auto relocate_range = [&](size_t begin, size_t end, unsigned known_prefix_bits) {
+            if (begin == end) return;
+            TRLMap::PublishedRelocationStats stats;
+            try {
+                stats = transfer->map->RelocatePublishedHashBatchWidthFrozen(
+                    record_hashes + begin, record_masks + begin * transfer->mask_bytes,
+                    end - begin, transfer->mask_bytes, transfer->output_value,
+                    transfer->input_values, transfer->deferred_source_level,
+                    transfer->streaming, known_prefix_bits, transfer->has_discard_bit);
+            } catch (const IoShutdownError& failure) {
+                // The immutable map owner can differ from a direct invocation's
+                // owner. Wake retained siblings before their cooperative join,
+                // while the parent still protects every child's mutation geometry.
+                // Publish the exception only after that width freeze has unwound.
+                if (transfer->retry_context != nullptr)
+                    transfer->retry_context->BeginFailure(failure.code().value());
+                throw;
+            }
+
+            transfer->group_ns.fetch_add(stats.sort_ns, std::memory_order_relaxed);
+            transfer->insert_ns.fetch_add(stats.insert_ns, std::memory_order_relaxed);
+            transfer->fused_ns.fetch_add(stats.fused_ns, std::memory_order_relaxed);
+            transfer->refresh_ns.fetch_add(stats.refresh_ns, std::memory_order_relaxed);
+            transfer->remove_ns.fetch_add(stats.remove_ns, std::memory_order_relaxed);
+            AccumulateInlineLockProfile(transfer->insert_locks, stats.insert_locks);
+            AccumulateInlineLockProfile(transfer->fused_locks, stats.fused_locks);
+            AccumulateInlineLockProfile(transfer->remove_locks, stats.remove_locks);
+            transfer->output_routes.fetch_add(end - begin - stats.discarded_records,
+                                              std::memory_order_relaxed);
+            transfer->source_routes.fetch_add(stats.source_routes, std::memory_order_relaxed);
+            transfer->inserted_routes.fetch_add(stats.inserted_routes, std::memory_order_relaxed);
+            transfer->reused_routes.fetch_add(stats.reused_routes, std::memory_order_relaxed);
+            transfer->refreshed_routes.fetch_add(stats.refreshed_routes, std::memory_order_relaxed);
+            transfer->fused_routes.fetch_add(stats.fused_routes, std::memory_order_relaxed);
+            transfer->removed_routes.fetch_add(stats.removed_routes, std::memory_order_relaxed);
+            transfer->deferred_routes.fetch_add(stats.deferred_routes, std::memory_order_relaxed);
+        };
+        size_t lanes = work->stream_inner_plan.lanes;
+        if (lanes > 1) {
+            const unsigned prefix = std::min(
+                transfer->map->MinChunkPrefixBitsWidthFrozen({transfer->output_value}, true),
+                transfer->map->MinChunkPrefixBitsWidthFrozen(transfer->input_values, true));
+            const unsigned bits = prefix > transfer->domain_bits
+                ? std::min(8u, prefix - transfer->domain_bits) : 0u;
+            lanes = std::min(lanes, size_t{1} << bits);
+        }
+        UpdateInlinePeak(transfer->stream_inner_max_lanes, lanes);
+        if (lanes > work->stream_ordinary_inner_lanes)
+            transfer->stream_inner_expanded_batches.fetch_add(
+                1, std::memory_order_relaxed);
+        if (lanes == 16)
+            transfer->stream_inner_sixteen_batches.fetch_add(
+                1, std::memory_order_relaxed);
+        if (lanes == 1) {
+            // An ordinary work item contains one high-hash domain. A producer
+            // buffer transferred under journal pressure spans the whole hash
+            // space and must not skip any radix bits while sorting its records.
+            relocate_range(0, record_count,
+                           work->whole_hash_space ? 0 : transfer->domain_bits);
+        } else {
+            unsigned child_bits = 0;
+            while ((size_t{1} << child_bits) < lanes) ++child_bits;
+            const auto partition_begin = std::chrono::steady_clock::now();
+            const auto boundaries = detail::PartitionPublishedRecordsInPlace(
+                record_hashes, record_masks, record_count, transfer->mask_bytes,
+                transfer->domain_bits, child_bits);
+            transfer->stream_inner_partition_ns.fetch_add(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - partition_begin).count()),
+                std::memory_order_relaxed);
+            transfer->stream_inner_batches.fetch_add(1, std::memory_order_relaxed);
+            transfer->stream_inner_tasks.fetch_add(lanes, std::memory_order_relaxed);
+            // The parent retains the shared buffer, gate credit, and width freeze
+            // until every disjoint whole-chunk child has joined. Workers help run
+            // children, so a pool full of parents cannot deadlock on its own queue.
+            transfer->route_pipeline->RunCooperatively(lanes, [&](size_t ordinal) {
+                relocate_range(boundaries[ordinal], boundaries[ordinal + 1],
+                               transfer->domain_bits + child_bits);
+            });
+        }
+    } catch (const IoShutdownError& failure) {
+        // Every accepted child has joined before RunCooperatively throws, and
+        // the width freeze above has now unwound. Admission takes route_mutex
+        // before a width freeze, so error publication must never take the
+        // reverse order. Keep journal/workspace ownership until publication.
+        if (transfer->retry_context != nullptr) {
+            transfer->retry_context->BeginFailure(failure.code().value());
+            transfer->retry_context->NotifyForTesting(
+                "compaction-inline-route-error-publication");
+        }
+        const auto error = std::current_exception();
+        auto record_failure = [&] {
+            if (!transfer->stream_error) {
+                transfer->stream_error = error;
+                transfer->stream_error_ready.store(true, std::memory_order_release);
+            }
+            transfer->journal_released.notify_all();
+        };
+        if (route_mutex_held_on_return) record_failure();
+        else {
+            std::lock_guard<std::mutex> lock(transfer->route_mutex);
+            record_failure();
+        }
+        throw;
     }
 }
 
@@ -1114,6 +1188,7 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
             [&transfer, work, domain_index, scratch, debt, map_bytes, extra,
              capacity, raw_bytes] {
                 std::exception_ptr error;
+                bool terminal_failure = false;
                 try {
                     // The active domain owns its read buffer. Direct reads
                     // neither hold the admission mutex nor block appending to
@@ -1170,9 +1245,11 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
                     // target ready. A short mutation would silently recreate
                     // the repeated-rebuild regression this gate prevents.
                     if (work->stream_count != capacity) {
-                        std::fprintf(stderr,
-                            "[tiering] FATAL: admitted streaming batch shortened "
-                            "expected=%zu actual=%zu\n", capacity, work->stream_count);
+                        axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                            axiom::DiagnosticPrintf(log,
+                                "[tiering] FATAL: admitted streaming batch shortened "
+                                "expected=%zu actual=%zu\n", capacity, work->stream_count);
+                        });
                         std::abort();
                     }
                     if (transfer.stream_producers_finished.load(
@@ -1188,6 +1265,11 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
                                 std::memory_order_acquire) < transfer.parts.size())
                             ::_exit(87);
                     }
+                } catch (const IoShutdownError& failure) {
+                    if (transfer.retry_context != nullptr)
+                        transfer.retry_context->BeginFailure(failure.code().value());
+                    terminal_failure = true;
+                    error = std::current_exception();
                 } catch (...) { error = std::current_exception(); }
                 // Free the actual allocation BEFORE returning its memory credit.
                 work->ReleaseStreamingBuffer();
@@ -1198,7 +1280,12 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
                     std::abort();
                 transfer.stream_active_lanes -= work->stream_inner_plan.lanes;
                 transfer.stream_active_bytes -= extra;
-                transfer.route_pipeline->ReleaseRouteMemory(scratch, debt, map_bytes);
+                // A typed terminal failure can follow published chunks. All
+                // child buffers/overlap have joined and freed, but the full
+                // admitted destination debt remains conservatively charged
+                // until RetireTerminalRouting physically destroys the map.
+                transfer.route_pipeline->ReleaseRouteMemory(
+                    scratch, terminal_failure ? 0 : debt, map_bytes);
                 if (error && !transfer.stream_error) {
                     transfer.stream_error = error;
                     transfer.stream_error_ready.store(true, std::memory_order_release);
@@ -1379,23 +1466,26 @@ static void InitializeStreamingStorage(InlineRouteTransfer& transfer,
     if (transfer.stream_capacity % block_records != 0)
         throw std::logic_error("streaming domain plan split a journal block");
     UpdateInlinePeak(transfer.peak_total_route_bytes, transfer.stream_fixed_bytes);
-    std::cerr << "[tiering] streaming-route-plan out=" << transfer.output_bucket_id
-              << " producers=" << producers << " domains=" << domains
-              << " active-producers=" << active_producers
-              << " extra-control-per-producer=" << extra_per_producer
-              << " records-per-buffer=" << transfer.stream_capacity
-              << " fixed-bytes=" << transfer.stream_fixed_bytes
-              << " projected-buffers=" << plan.projected_buffers
-              << " projected-inner-lanes=" << plan.inner_lanes
-              << " projected-map-headroom=" << plan.map_headroom_bytes
-              << " memory-limit=" << limit
-              << " scratch-io=direct mode=hash-spool frontier=per-producer\n";
+    axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+        log << "[tiering] streaming-route-plan out=" << transfer.output_bucket_id
+                  << " producers=" << producers << " domains=" << domains
+                  << " active-producers=" << active_producers
+                  << " extra-control-per-producer=" << extra_per_producer
+                  << " records-per-buffer=" << transfer.stream_capacity
+                  << " fixed-bytes=" << transfer.stream_fixed_bytes
+                  << " projected-buffers=" << plan.projected_buffers
+                  << " projected-inner-lanes=" << plan.inner_lanes
+                  << " projected-map-headroom=" << plan.map_headroom_bytes
+                  << " memory-limit=" << limit
+                  << " scratch-io=direct mode=hash-spool frontier=per-producer\n";
+    });
 }
 
 // route_mutex must be held. Moving a domain into a work item preserves its
 // accounted capacity exactly; completion releases it after the vectors free.
 static bool SubmitInlineDomainLocked(InlineRouteTransfer& transfer,
                                      size_t domain_index) {
+    if (transfer.stream_error) return false;
     if (transfer.streaming)
         return SubmitStreamingDomainLocked(transfer, domain_index);
     auto& domain = transfer.domains[domain_index];
@@ -1488,6 +1578,7 @@ static void WaitForInlineJournalBudgetLocked(
     bool waited = false;
     while (transfer.journal_bytes.load(std::memory_order_relaxed) +
                additional_bytes > transfer.journal_limit_bytes) {
+        if (transfer.stream_error) std::rethrow_exception(transfer.stream_error);
         // A partial aggregate below its normal task target must still become
         // executable under pressure; otherwise producers and the bounded
         // journal could wait on one another forever.
@@ -1529,6 +1620,7 @@ static void ScatterInlineSlices(
     }
 
     std::unique_lock<std::mutex> lock(transfer.route_mutex);
+    if (transfer.stream_error) std::rethrow_exception(transfer.stream_error);
     uint64_t additional = 0;
     for (size_t domain = 0; domain < domain_count; ++domain) {
         auto& pending = transfer.domains[domain];
@@ -1564,6 +1656,9 @@ static void ScatterInlineSlices(
             transfer.tasks.fetch_add(1, std::memory_order_relaxed);
             if (transfer.route_pipeline != nullptr) {
                 try {
+                    std::lock_guard<std::mutex> admission(transfer.route_mutex);
+                    if (transfer.stream_error)
+                        std::rethrow_exception(transfer.stream_error);
                     transfer.route_pipeline->Submit(transfer.route_batch,
                         [&transfer, work] { ExecuteInlineRouteWork(&transfer, work); });
                 } catch (...) {
@@ -2546,6 +2641,9 @@ struct BottomEpochRouteTransfer {
     size_t producer_write_task_limit = 0;
 
     std::mutex domain_mutex;
+    // Protected by domain_mutex. A failed retirement keeps its domain debt
+    // charged and stops successor submission after accepted callbacks drain.
+    bool terminal_retirement_failure = false;
     RouteObjectArray<Domain> domains;
     RouteObjectArray<RetirementDomain> retirement_domains;
     size_t next_schedule_domain = 0;
@@ -2606,6 +2704,8 @@ struct BottomEpochRouteTransfer {
     std::atomic<uint64_t> read_close_ns{0};
     std::atomic<uint64_t> read_ops{0};
     std::atomic<uint64_t> read_bytes{0};
+    std::atomic<uint64_t> read_requests_active{0};
+    std::atomic<uint64_t> read_requests_peak{0};
     std::atomic<uint64_t> read_open_ops{0};
     std::atomic<uint64_t> producer_create_ops{0};
     std::atomic<uint64_t> producer_create_ns{0};
@@ -2804,30 +2904,35 @@ static void ReadDirectScratchExact(int fd, DirectScratchBlock& block,
     size_t offset = 0;
     while (offset < bytes) {
         const size_t remaining = bytes - offset;
-        IoScope io(IoAccount::kCompactRead, remaining);
+        IoScope io(IoAccount::kCompactRead, remaining, 1, CurrentIoMaxTransferBytes());
         const ssize_t n = axiom::storage::read(fd, block.data() + offset, remaining);
+        const int read_error = n < 0 ? (errno ? errno : EIO) : 0;
         io.Settle(n);
         if (n > 0) {
             const size_t consumed = static_cast<size_t>(n);
             // A continued O_DIRECT operation must retain aligned address,
             // length, and file offset. A non-aligned short transfer cannot be
             // completed without silently falling back through buffered I/O.
-            if (consumed > remaining ||
-                (consumed != remaining &&
-                 consumed % kRouteScratchDirectAlignment != 0)) {
-                throw std::runtime_error(
-                    "unaligned short direct route-scratch read");
-            }
+            if (consumed > remaining)
+                throw std::runtime_error("oversized direct route-scratch read");
+            if (consumed != remaining && consumed % kRouteScratchDirectAlignment != 0)
+                FailIoTerminal(EILSEQ, "compaction-provenance-short-read");
             offset += consumed;
             continue;
         }
-        if (n < 0 && errno == EINTR) continue;
-        throw std::runtime_error(std::string("short ") + what +
-                                 " direct read");
+        if (read_error == EINTR) continue;
+        // Every requested block was already emitted and closed by its
+        // producer. EOF is missing required scratch bytes, not clean end of
+        // input. A transport refusal retains its actual errno; never retry the
+        // whole partially published route transfer from this boundary.
+        if (IoErrnoIsBug(read_error))
+            throw std::system_error(read_error, std::system_category(), what);
+        FailIoTerminal(n == 0 ? EILSEQ : read_error, "compaction-provenance-read");
     }
 }
 
-static void PreadDirectScratchExact(int fd, DirectScratchBlock& block,
+static void PreadDirectScratchExact(BottomEpochRouteTransfer& transfer,
+                                    int fd, DirectScratchBlock& block,
                                     size_t bytes, uint64_t file_offset,
                                     const char* what) {
     if (fd < 0 || bytes == 0 || bytes > block.size() ||
@@ -2842,10 +2947,22 @@ static void PreadDirectScratchExact(int fd, DirectScratchBlock& block,
     size_t consumed_total = 0;
     while (consumed_total < bytes) {
         const size_t remaining = bytes - consumed_total;
-        IoScope io(IoAccount::kCompactRead, remaining);
-        const ssize_t n = axiom::storage::pread(
-            fd, block.data() + consumed_total, remaining,
-            static_cast<off_t>(file_offset + consumed_total));
+        IoScope io(IoAccount::kCompactRead, remaining, 1, CurrentIoMaxTransferBytes());
+        const ssize_t n = [&] {
+            // Count execution after I/O admission, not queued tasks or permits.
+            const uint64_t active = transfer.read_requests_active.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+            uint64_t peak = transfer.read_requests_peak.load(std::memory_order_relaxed);
+            while (peak < active && !transfer.read_requests_peak.compare_exchange_weak(
+                    peak, active, std::memory_order_relaxed)) {}
+            struct IssuedRead {
+                std::atomic<uint64_t>& active;
+                ~IssuedRead() { active.fetch_sub(1, std::memory_order_relaxed); }
+            } issued{transfer.read_requests_active};
+            return axiom::storage::pread(
+                fd, block.data() + consumed_total, remaining,
+                static_cast<off_t>(file_offset + consumed_total));
+        }();
         io.Settle(n);
         if (n > 0) {
             const size_t consumed = static_cast<size_t>(n);
@@ -2882,7 +2999,7 @@ static uint64_t WriteBottomEpochScratchExact(
     uint64_t attempt = 0;
     while (offset < bytes) {
         const size_t remaining = bytes - offset;
-        IoScope io(IoAccount::kCompactWrite, remaining);
+        IoScope io(IoAccount::kCompactWrite, remaining, 1, CurrentIoMaxTransferBytes());
         const ssize_t n = axiom::storage::pwrite(
             writer.scratch->fd, writer.block.data() + offset, remaining,
             static_cast<off_t>(file_offset + offset));
@@ -2892,9 +3009,11 @@ static uint64_t WriteBottomEpochScratchExact(
             if (consumed > remaining ||
                 (consumed != remaining &&
                  consumed % kRouteScratchDirectAlignment != 0)) {
-                std::cerr << "[tiering] FATAL: unaligned short direct "
-                             "bottom-epoch route write"
-                          << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: unaligned short direct "
+                                 "bottom-epoch route write"
+                              << std::endl;
+                });
                 std::abort();
             }
             offset += consumed;
@@ -3447,7 +3566,6 @@ static bool ExecuteBottomEpochRouteSlice(
     MmapLargeVector<uint8_t> masks(
         count * transfer.mask_bytes,
         MmapLargeAllocator<uint8_t>("axiom-compaction-work"));
-    DirectScratchBlock direct_block(transfer.direct_read_bytes);
     transfer.read_alloc_ns.fetch_add(
         static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -3455,69 +3573,128 @@ static bool ExecuteBottomEpochRouteSlice(
         std::memory_order_relaxed);
 
     const size_t record_bytes = sizeof(uint64_t) + transfer.mask_bytes;
-    size_t loaded = 0;
     uint32_t extent_index = work->next_extent;
     const auto read_begin = std::chrono::steady_clock::now();
-    while (loaded < count) {
-        if (extent_index >= transfer.extent_capacity ||
-            transfer.extents == nullptr) {
-            std::abort();
+    {
+        // Borrow only unused space below this transfer's previous peak. The
+        // base domain/route-debt reservation is unchanged. Every lane owns its
+        // block until its read and copy finish; all children join before these
+        // extra credits return or any route mutation can begin.
+        struct ReadReservation {
+            BottomEpochRouteTransfer& transfer;
+            uint64_t bytes = 0;
+            ~ReadReservation() {
+                if (bytes == 0) return;
+                std::lock_guard<std::mutex> lock(transfer.memory_mutex);
+                if (transfer.memory_live_bytes < bytes) std::abort();
+                transfer.memory_live_bytes -= bytes;
+                transfer.pipeline->ReleaseRouteMemory(bytes, 0, 0);
+            }
+        } reservation{transfer};
+        detail::RouteExtentReadPlan read_plan;
+        {
+            std::lock_guard<std::mutex> lock(transfer.memory_mutex);
+            if (transfer.memory_live_bytes > transfer.memory_peak_bytes ||
+                transfer.memory_peak_bytes > transfer.memory_limit_bytes)
+                std::abort();
+            // Prefer naturally concurrent whole domains when another one of
+            // this size fits. Never wait on memory from an executor worker.
+            if (transfer.memory_limit_bytes - transfer.memory_live_bytes <
+                    work->active_memory_bytes) {
+                read_plan = detail::PlanRouteExtentRead(
+                    1u + (count - 1u) / transfer.producer_block_records,
+                    transfer.direct_read_bytes, transfer.pipeline->worker_count(),
+                    transfer.memory_peak_bytes - transfer.memory_live_bytes);
+            }
+            reservation.bytes = read_plan.extra_bytes;
+            if (reservation.bytes > transfer.memory_peak_bytes - transfer.memory_live_bytes)
+                std::abort();
+            transfer.memory_live_bytes += reservation.bytes;
+            if (reservation.bytes != 0)
+                transfer.pipeline->AccountRouteMemory(reservation.bytes, 0, 0);
         }
-        const BottomEpochRouteExtent extent =
-            transfer.extents[extent_index];
-        const size_t physical_bytes =
-            BottomEpochRouteExtentPhysicalBytes(
-                extent.records, transfer.producer_block_records,
-                transfer.direct_block_bytes, transfer.mask_bytes);
-        if (extent.records > count - loaded ||
-            physical_bytes > transfer.direct_read_bytes ||
-            physical_bytes % kRouteScratchDirectAlignment != 0) {
-            std::abort();
-        }
-        const auto syscall_begin = std::chrono::steady_clock::now();
-        PreadDirectScratchExact(
-            work->scratch->fd, direct_block, physical_bytes,
-            extent.file_offset, "bottom-epoch route block");
-        transfer.pipeline->AccountScratchRead(physical_bytes);
-        transfer.read_syscall_ns.fetch_add(
-            static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() -
-                    syscall_begin).count()),
-            std::memory_order_relaxed);
-        transfer.read_ops.fetch_add(1, std::memory_order_relaxed);
-        transfer.read_bytes.fetch_add(
-            physical_bytes, std::memory_order_relaxed);
+        try {
+            extent_index = detail::ReadRouteExtentChain(
+                transfer.extents, transfer.extent_capacity, extent_index, count,
+                read_plan.lanes,
+                [&](size_t, auto& claim) {
+                    try {
+                        const auto block_alloc_begin = std::chrono::steady_clock::now();
+                        DirectScratchBlock direct_block(transfer.direct_read_bytes);
+                        transfer.read_alloc_ns.fetch_add(static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - block_alloc_begin).count()),
+                            std::memory_order_relaxed);
+                        while (auto job = claim()) {
+                            const auto& extent = job->extent;
+                            const size_t physical_bytes =
+                                BottomEpochRouteExtentPhysicalBytes(
+                                    extent.records, transfer.producer_block_records,
+                                    transfer.direct_block_bytes, transfer.mask_bytes);
+                            if (physical_bytes > transfer.direct_read_bytes ||
+                                physical_bytes % kRouteScratchDirectAlignment != 0) {
+                                std::abort();
+                            }
+                            const auto syscall_begin = std::chrono::steady_clock::now();
+                            PreadDirectScratchExact(
+                                transfer, work->scratch->fd, direct_block, physical_bytes,
+                                extent.file_offset, "bottom-epoch route block");
+                            transfer.pipeline->AccountScratchRead(physical_bytes);
+                            transfer.read_syscall_ns.fetch_add(
+                                static_cast<uint64_t>(
+                                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() -
+                                        syscall_begin).count()),
+                                std::memory_order_relaxed);
+                            transfer.read_ops.fetch_add(1, std::memory_order_relaxed);
+                            transfer.read_bytes.fetch_add(
+                                physical_bytes, std::memory_order_relaxed);
 
-        const size_t block_capacity = RouteScratchRecordCapacity(
-            physical_bytes, transfer.mask_bytes);
-        RouteScratchBlockHeader header;
-        std::memcpy(&header, direct_block.data(), sizeof(header));
-        if (block_capacity < extent.records ||
-            block_capacity > transfer.producer_block_records ||
-            header.magic != kRouteScratchBlockMagic ||
-            header.version != kRouteScratchBlockVersion ||
-            header.record_bytes != record_bytes ||
-            header.capacity != block_capacity ||
-            header.count != extent.records) {
-            throw std::runtime_error("invalid bottom-epoch route block");
+                            const size_t block_capacity = RouteScratchRecordCapacity(
+                                physical_bytes, transfer.mask_bytes);
+                            RouteScratchBlockHeader header;
+                            std::memcpy(&header, direct_block.data(), sizeof(header));
+                            if (block_capacity < extent.records ||
+                                block_capacity > transfer.producer_block_records ||
+                                header.magic != kRouteScratchBlockMagic ||
+                                header.version != kRouteScratchBlockVersion ||
+                                header.record_bytes != record_bytes ||
+                                header.capacity != block_capacity ||
+                                header.count != extent.records) {
+                                throw std::runtime_error("invalid bottom-epoch route block");
+                            }
+                            const uint8_t* hash_base =
+                                direct_block.data() + sizeof(RouteScratchBlockHeader);
+                            const uint8_t* mask_base =
+                                hash_base + block_capacity * sizeof(uint64_t);
+                            const auto copy_begin = std::chrono::steady_clock::now();
+                            std::memcpy(hashes.data() + job->output, hash_base,
+                                        extent.records * sizeof(uint64_t));
+                            std::memcpy(masks.data() + job->output * transfer.mask_bytes,
+                                        mask_base, extent.records * transfer.mask_bytes);
+                            transfer.read_copy_ns.fetch_add(
+                                static_cast<uint64_t>(
+                                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() - copy_begin).count()),
+                                std::memory_order_relaxed);
+                        }
+                    } catch (const detail::RouteExtentReadInvariant&) {
+                        // Extent indices/counts are private producer invariants;
+                        // preserve the former fail-fast policy for corrupt chains.
+                        std::abort();
+                    } catch (...) {
+                        // No width-freeze or cursor lock is held. Publish failure
+                        // before the cooperative join so sibling I/O can drain.
+                        FailCompactionException(std::current_exception(),
+                                                "compaction-route-scratch-read");
+                    }
+                },
+                [&](size_t lanes, const auto& read_lane) {
+                    transfer.pipeline->RunCooperatively(lanes, read_lane);
+                });
+        } catch (const detail::RouteExtentReadInvariant&) {
+            std::abort();
         }
-        const uint8_t* hash_base =
-            direct_block.data() + sizeof(RouteScratchBlockHeader);
-        const uint8_t* mask_base =
-            hash_base + block_capacity * sizeof(uint64_t);
-        const auto copy_begin = std::chrono::steady_clock::now();
-        std::memcpy(hashes.data() + loaded, hash_base,
-                    extent.records * sizeof(uint64_t));
-        std::memcpy(masks.data() + loaded * transfer.mask_bytes,
-                    mask_base, extent.records * transfer.mask_bytes);
-        transfer.read_copy_ns.fetch_add(
-            static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - copy_begin).count()),
-            std::memory_order_relaxed);
-        loaded += extent.records;
-        extent_index = extent.next;
     }
     transfer.read_ns.fetch_add(
         static_cast<uint64_t>(
@@ -3548,13 +3725,22 @@ static bool ExecuteBottomEpochRouteSlice(
     auto relocate_range = [&](size_t begin, size_t end, unsigned known_prefix_bits) {
         const size_t range_count = end - begin;
         if (range_count == 0) return;
-        const auto stats =
-            transfer.map->RelocatePublishedHashBatchWidthFrozen(
+        TRLMap::PublishedRelocationStats stats;
+        try {
+            stats = transfer.map->RelocatePublishedHashBatchWidthFrozen(
                 hashes.data() + begin, masks.data() + begin * transfer.mask_bytes,
                 range_count, transfer.mask_bytes,
                 transfer.output_value, transfer.input_values,
                 transfer.deferred_source_level,
                 /*packed_sources_only=*/true, known_prefix_bits, transfer.has_discard_bit);
+        } catch (const IoShutdownError& failure) {
+            // Publish the invocation's cause before RunCooperatively joins a
+            // sibling that may retain an environmental-I/O retry. The map's
+            // immutable owner is not necessarily this batch's owner.
+            if (transfer.batch->retry_context != nullptr)
+                transfer.batch->retry_context->BeginFailure(failure.code().value());
+            throw;
+        }
         transfer.batches.fetch_add(1, std::memory_order_relaxed);
         transfer.output_routes.fetch_add(range_count - stats.discarded_records,
                                           std::memory_order_relaxed);
@@ -3950,6 +4136,7 @@ static void SubmitBottomEpochDomainRetirementLocked(
                 uint64_t retired = 0;
                 uint64_t retirement_ns = 0;
                 std::exception_ptr error;
+                bool terminal_failure = false;
                 try {
                     const auto retirement_begin =
                         std::chrono::steady_clock::now();
@@ -3975,24 +4162,37 @@ static void SubmitBottomEpochDomainRetirementLocked(
                                std::memory_order_acq_rel,
                                std::memory_order_relaxed)) {}
                     if (remaining == 1) {
-                        std::cerr
-                            << "[tiering] injected crash after volatile "
-                               "source-domain retirement domain="
-                            << retirement_domain
-                            << " retired-routes=" << retired
-                            << std::endl;
+                        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                            log
+                                << "[tiering] injected crash after volatile "
+                                   "source-domain retirement domain="
+                                << retirement_domain
+                                << " retired-routes=" << retired
+                                << std::endl;
+                        });
                         _exit(86);
                     }
                     retirement_ns = static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now() -
                             retirement_begin).count());
+                } catch (const IoShutdownError& failure) {
+                    // The map can have a different explicit owner from a
+                    // direct CompactRuns invocation. Publish to the batch's
+                    // owner before acquiring domain_mutex or joining work.
+                    if (transfer.batch->retry_context != nullptr)
+                        transfer.batch->retry_context->BeginFailure(
+                            failure.code().value());
+                    terminal_failure = true;
+                    error = std::current_exception();
                 } catch (...) {
                     error = std::current_exception();
                 }
                 {
                     std::lock_guard<std::mutex> lock(
                         transfer.domain_mutex);
+                    if (terminal_failure)
+                        transfer.terminal_retirement_failure = true;
                     auto& completed =
                         transfer.retirement_domains[retirement_domain];
                     if (!completed.active || !completed.submitted ||
@@ -4075,15 +4275,24 @@ static void SubmitPreparedBottomEpochRouteLocked(
     try {
         transfer.pipeline->Submit(transfer.batch, [&transfer, work, domain] {
             bool complete = false;
+            bool terminal_failure = false;
             std::exception_ptr error;
             try {
                 complete = ExecuteBottomEpochRouteSlice(transfer, work);
+            } catch (const IoShutdownError& failure) {
+                if (transfer.batch->retry_context != nullptr)
+                    transfer.batch->retry_context->BeginFailure(failure.code().value());
+                terminal_failure = true;
+                error = std::current_exception();
+                CleanupBottomEpochRouteWork(transfer, work);
             } catch (...) {
                 error = std::current_exception();
                 CleanupBottomEpochRouteWork(transfer, work);
             }
             {
                 std::lock_guard<std::mutex> lock(transfer.domain_mutex);
+                if (terminal_failure)
+                    transfer.terminal_retirement_failure = true;
                 auto& completed_domain = transfer.domains[domain];
                 if (!completed_domain.active || transfer.active_tasks == 0)
                     std::abort();
@@ -4147,6 +4356,12 @@ static void SubmitPreparedBottomEpochRouteLocked(
 
 static void ScheduleBottomEpochRoutesLocked(
     BottomEpochRouteTransfer& transfer) {
+    // A failed domain must never become eligible again when its callback
+    // clears active/submitted. Already accepted callbacks still settle their
+    // own exact counters; failed and pending debt survives terminal teardown.
+    if (transfer.terminal_retirement_failure ||
+        (transfer.batch->retry_context != nullptr &&
+         transfer.batch->retry_context->terminal_routing_stop())) return;
     const size_t domain_count = transfer.domains.size();
     if (domain_count == 0) std::abort();
     const size_t task_limit = transfer.pipeline->worker_count();
@@ -4690,6 +4905,9 @@ static void QueueBottomEpochRoutes(BottomEpochRouteTransfer& transfer,
     const uint64_t tail_write_ns =
         FinalizeBottomEpochRouteCohort(transfer, cohort_index);
     part.t_route_scratch += tail_write_ns / 1e9;
+    if (transfer.batch->retry_context != nullptr)
+        transfer.batch->retry_context->NotifyForTesting(
+            "compaction-epoch-before-route-admission");
     {
         std::lock_guard<std::mutex> lock(transfer.domain_mutex);
         auto& cohort = transfer.cohorts[cohort_index];
@@ -4703,6 +4921,13 @@ static void QueueBottomEpochRoutes(BottomEpochRouteTransfer& transfer,
 
 static void WaitBottomEpochRoutes(BottomEpochRouteTransfer& transfer) {
     transfer.pipeline->Wait(transfer.batch);
+    // A stop can prevent scheduling any consumer, or a successor after an
+    // accepted task finishes. The joined batch then has no callback exception
+    // to rethrow, but its pending routes are deliberately unfinished. Preserve
+    // the explicit owner's terminal cause before asserting normal completion;
+    // unwinding retains source authority and debt until routing retirement.
+    if (transfer.batch->retry_context != nullptr)
+        transfer.batch->retry_context->ThrowIfCompactionStopped();
     std::lock_guard<std::mutex> lock(transfer.domain_mutex);
     SampleBottomEpochActivityLocked(transfer);
     for (const auto& domain : transfer.domains) {
@@ -5021,17 +5246,12 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
         if (error) return false;
     }
     // Preserve the split-format prerequisite barrier for legacy recovery.
-    const int prerequisites_fd = axiom::storage::open(data_directory.c_str(),
-        O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (prerequisites_fd < 0 || axiom::storage::fsync(prerequisites_fd) != 0) {
-        const int saved_errno = errno;
-        if (prerequisites_fd >= 0) axiom::storage::close(prerequisites_fd);
-        error = std::error_code(saved_errno, std::system_category());
-        return false;
-    }
-    if (axiom::storage::close(prerequisites_fd) != 0) {
-        error = std::error_code(errno, std::system_category());
-        return false;
+    {
+        int prerequisites_fd = detail::OpenFlushFile(data_directory,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC, "metadata-directory-open");
+        detail::StorageFdGuard directory_owner(prerequisites_fd);
+        detail::SyncUnreplayableFile(prerequisites_fd, "metadata-directory-fsync");
+        detail::CloseUnreplayableFile(prerequisites_fd, "metadata-directory-close");
     }
     if (!AtomicWriteRunMetadataFile(
             base + ".vpmeta",
@@ -5134,6 +5354,7 @@ bool MergePartition(const std::string& data_directory,
                     uint64_t merge_before = 0,
                     const CompactionFilterRegistry* compaction_filters = nullptr,
                     bool output_bottommost = false) {
+    DiagnosticScope diagnostics(trl_map ? trl_map->Diagnostics() : current_diagnostic_context);
     const std::string physical_stem = PhysicalRunStem(output_bucket_id, output_file_number);
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
@@ -5187,21 +5408,22 @@ bool MergePartition(const std::string& data_directory,
                     g_weighted_reader_ranges.fetch_add(1, std::memory_order_relaxed);
                 // One line per range, outside record processing. These are actual
                 // pre-Open sizes, not a planner-only claim about resident memory.
-                const auto limits = std::minmax_element(reader_plan.chunk_bytes.begin(),
-                    reader_plan.chunk_bytes.begin() + reader_plan.count);
-                std::array<char, 512> line{};
-                const int length = std::snprintf(line.data(), line.size(),
-                    "[tiering] weighted-reader-plan out=%s base=%llu inputs=%zu weighted=%d "
-                    "uniform-chunk=%zu min-chunk=%zu max-chunk=%zu payload=%zu "
-                    "resident=%llu prefetch=%d\n",
-                    output_bucket_id.c_str(), static_cast<unsigned long long>(first_sstable_id),
-                    reader_plan.count, static_cast<int>(reader_plan.weighted), reader_chunk_bytes,
-                    *limits.first, *limits.second, reader_plan.total_bytes,
-                    static_cast<unsigned long long>(actual), static_cast<int>(reader_prefetch));
-                std::lock_guard<std::mutex> lock(g_compaction_log_mutex);
-                if (length > 0)
-                    std::cerr.write(line.data(), std::min<size_t>(
-                        static_cast<size_t>(length), line.size() - 1u));
+                LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                    const auto limits = std::minmax_element(reader_plan.chunk_bytes.begin(),
+                        reader_plan.chunk_bytes.begin() + reader_plan.count);
+                    std::array<char, 512> line{};
+                    const int length = std::snprintf(line.data(), line.size(),
+                        "[tiering] weighted-reader-plan out=%s base=%llu inputs=%zu weighted=%d "
+                        "uniform-chunk=%zu min-chunk=%zu max-chunk=%zu payload=%zu "
+                        "resident=%llu prefetch=%d\n",
+                        output_bucket_id.c_str(), static_cast<unsigned long long>(first_sstable_id),
+                        reader_plan.count, static_cast<int>(reader_plan.weighted), reader_chunk_bytes,
+                        *limits.first, *limits.second, reader_plan.total_bytes,
+                        static_cast<unsigned long long>(actual), static_cast<int>(reader_prefetch));
+                    if (length > 0)
+                        log.write(line.data(), std::min<size_t>(
+                            static_cast<size_t>(length), line.size() - 1u));
+                });
             }
         }
         size_t reader_index = 0;
@@ -5241,9 +5463,20 @@ bool MergePartition(const std::string& data_directory,
             if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
                               run.start_page, reader_prefetch, read_pipeline,
                               this_chunk_bytes, optional_io, run.record_format,
-                              run.record_base_seq, run.legacy_sequence, run.page_format, run.checksum_kind)) {
-                error = std::make_error_code(std::errc::io_error);
-                return false;
+                              run.record_base_seq, run.legacy_sequence, run.page_format, run.checksum_kind,
+                              current_diagnostic_context, run.source_extents.get(),
+                              run.source_sst_begin, current_io_retry_context)) {
+                error = reader->Status() ? reader->Status() :
+                    std::make_error_code(std::errc::io_error);
+                // Opening a damaged input or refusing its allocation must
+                // take the same terminal unwind as a cursor failure. Normal
+                // environmental stat/open refusals retry inside Open first.
+                // Latch before unwinding: route owners consult this state
+                // while joining work and retaining recovery inputs.
+                if (current_io_retry_context) {
+                    current_io_retry_context->BeginFailure(error.value());
+                }
+                throw IoShutdownError(error.value());
             }
             RunCursor cur;
             cur.reader = std::move(reader);
@@ -5336,22 +5569,29 @@ bool MergePartition(const std::string& data_directory,
         uint64_t attempt = 0;
         while (offset < bytes) {
             const size_t remaining = bytes - offset;
-            IoScope io(IoAccount::kCompactWrite, remaining);
+            IoScope io(IoAccount::kCompactWrite, remaining, 1, CurrentIoMaxTransferBytes());
             const ssize_t n = axiom::storage::write(fd, block.data() + offset, remaining);
+            const int write_error = n < 0 ? (errno ? errno : EIO) : 0;
             io.Settle(n);
             if (n > 0) {
                 const size_t consumed = static_cast<size_t>(n);
-                if (consumed > remaining ||
-                    (consumed != remaining &&
-                     consumed % kRouteScratchDirectAlignment != 0)) {
-                    std::cerr << "[tiering] FATAL: unaligned short direct "
-                              << what << " write" << std::endl;
+                if (consumed > remaining) {
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                        log << "[tiering] FATAL: oversized direct "
+                                  << what << " write" << std::endl;
+                    });
                     std::abort();
                 }
+                // A real accepted prefix may leave this O_DIRECT stream at
+                // an offset from which no aligned continuation is possible.
+                // Keep its source authority and stop before route retirement;
+                // do not replay the complete write or pretend it completed.
+                if (consumed != remaining && consumed % kRouteScratchDirectAlignment != 0)
+                    FailIoTerminal(EIO, "compaction-provenance-short-write");
                 offset += consumed;
                 continue;
             }
-            const int e = errno ? errno : EIO;
+            const int e = n == 0 ? EIO : write_error;
             if (e == EINTR) continue;
             if (IoErrnoIsBug(e)) std::abort();
             IoRetryBackoff(what, e, ++attempt, data_directory.c_str());
@@ -5407,8 +5647,10 @@ bool MergePartition(const std::string& data_directory,
         }
         const int e_ = errno ? errno : EIO;
         if (IoErrnoIsBug(e_)) {
-            std::cerr << "[compaction] FATAL bug-class open errno=" << e_ << " "
-                      << sstable_file_path << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[compaction] FATAL bug-class open errno=" << e_ << " "
+                          << sstable_file_path << std::endl;
+            });
             std::abort();
         }
         IoRetryBackoff("sst-open", e_, ++attempt, data_directory.c_str());
@@ -5436,11 +5678,13 @@ bool MergePartition(const std::string& data_directory,
     AsyncPageWriter page_writer(
         buffer_size, static_cast<int>(kCompactionWriteBuffersPerRange),
         IoAccount::kCompactWrite, AsyncPageWriter::RecyclePolicy::kReuseUntilDrain,
-        AsyncPageWriter::WriteMode::kSequential, optional_io);
-    if (page_writer.alloc_failed()) {
-        axiom::storage::close(std::exchange(sstable_fd, -1));
-        { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
-        return false;
+        AsyncPageWriter::WriteMode::kSequential, optional_io,
+        current_io_retry_context, current_io_retry_job,
+        storage::MaxTransferBytesForPath(data_directory));
+    const int allocation_error = InjectIoFailure("cmp-page-buffer-allocation") ? errno : 0;
+    if (allocation_error != 0 || page_writer.alloc_failed()) {
+        { LogCurrentDiagnostic(LogLevel::Error, "compaction", [&](std::ostream& log) { log << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; }); error = std::error_code(allocation_error ? allocation_error : ENOMEM, std::system_category()); }
+        FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
     }
     uint8_t* output_buffer = page_writer.Acquire();  // zeroed by the pool
 
@@ -5510,12 +5754,16 @@ bool MergePartition(const std::string& data_directory,
     }
     std::thread rm_thread;
     std::atomic<bool> rm_failed{false};
+    int rm_terminal_error = 0; // written by the worker, read only after join
+    IoRetryContext* const mutation_retry_context = current_io_retry_context;
     struct RemovalJoinGuard {
         std::thread& t;
         ~RemovalJoinGuard() { if (t.joinable()) t.join(); }
     } removal_join_guard{rm_thread};
     auto join_removal = [&]() -> bool {
         if (rm_thread.joinable()) rm_thread.join();
+        if (rm_terminal_error)
+            FailIoTerminal(rm_terminal_error, "compaction-eager-removal");
         return !rm_failed.load(std::memory_order_acquire);
     };
 
@@ -5551,8 +5799,10 @@ bool MergePartition(const std::string& data_directory,
     if (inline_relocation) {
         if (inline_part >= inline_routes->parts.size() ||
             inline_routes->map != trl_map || inline_mask_bytes == 0) {
-            std::cerr << "[tiering] FATAL: invalid in-band route transfer shape"
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: invalid in-band route transfer shape"
+                          << std::endl;
+            });
             std::abort();
         }
         if (inline_routes->streaming) {
@@ -5767,6 +6017,7 @@ bool MergePartition(const std::string& data_directory,
     std::thread flip_thread;
     std::vector<uint64_t> flip_inflight;
     std::atomic<bool> flip_failed{false};
+    int flip_terminal_error = 0; // written by the worker, read only after join
     double flip_worker_s = 0;  // wall time inside PutHashBatch on the worker
     struct FlipJoinGuard {    // error paths must never leak a joinable thread
         std::thread& t;
@@ -5779,6 +6030,8 @@ bool MergePartition(const std::string& data_directory,
             out.t_flip += std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - tj0).count();
         }
+        if (flip_terminal_error)
+            FailIoTerminal(flip_terminal_error, "compaction-inline-flip");
         return !flip_failed.load(std::memory_order_acquire);
     };
     auto do_flip = [&]() -> bool {
@@ -5790,7 +6043,9 @@ bool MergePartition(const std::string& data_directory,
         out.keys_flipped += flip_inflight.size();
         flip_thread = std::thread([trl_map, &flip_inflight, flip_output_num,
                                    replace_mode, append_new_generation,
-                                   &flip_failed, &flip_worker_s]() {
+                                   &flip_failed, &flip_worker_s, &flip_terminal_error,
+                                   mutation_retry_context]() {
+            DiagnosticScope diagnostics(trl_map->Diagnostics());
             const auto tw0 = std::chrono::steady_clock::now();
             try {
                 if (!flip_inflight.empty()) {
@@ -5798,12 +6053,23 @@ bool MergePartition(const std::string& data_directory,
                                           flip_output_num, std::string(), replace_mode,
                                           append_new_generation);
                 }
+            } catch (const IoShutdownError& failure) {
+                // The audited observer Get precedes PutHashBatch's manual
+                // mutation owners. Its read pins/locks have already unwound.
+                // Generic mutation exceptions remain a separate policy batch.
+                flip_terminal_error = failure.code().value();
+                if (mutation_retry_context) {
+                    mutation_retry_context->BeginFailure(flip_terminal_error);
+                }
+                flip_failed.store(true, std::memory_order_release);
             } catch (const std::exception& e) {
                 // A TRLMap insert of in-memory hashes cannot environmentally
                 // fail; an exception here is a violated invariant. Missing
                 // output routes would otherwise become reader misses.
-                std::cerr << "[tiering] FATAL: inline flip threw: " << e.what()
-                          << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: inline flip threw: " << e.what()
+                              << std::endl;
+                });
                 std::abort();
             }
             flip_worker_s += std::chrono::duration<double>(
@@ -5817,8 +6083,10 @@ bool MergePartition(const std::string& data_directory,
         if (!trl_map->RefreshRoutesByHashBatch(
                 resident_refresh_buf.data(), resident_refresh_buf.size(),
                 flip_output_num)) {
-            std::cerr << "[tiering] FATAL: resident width refresh lost correspondence"
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: resident width refresh lost correspondence"
+                          << std::endl;
+            });
             std::abort();
         }
         resident_refresh_buf.clear();
@@ -5830,8 +6098,10 @@ bool MergePartition(const std::string& data_directory,
             std::sort(hashes.begin(), hashes.end());
             if (!trl_map->RefreshRoutesByHashBatch(
                     hashes.data(), hashes.size(), flip_input_numbers[i])) {
-                std::cerr << "[tiering] FATAL: source width refresh lost correspondence"
-                          << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: source width refresh lost correspondence"
+                              << std::endl;
+                });
                 std::abort();
             }
             hashes.clear();
@@ -5901,7 +6171,7 @@ bool MergePartition(const std::string& data_directory,
                             static_cast<uint32_t>(num_seps),
                             zstd_compression_level, RestartFenceEnabled(),
                             &encoded))
-            return false;
+            FailIoTerminal(EIO, "compaction-fence-codec");
         ChunkEntry entry;
         entry.start_page_index = chunk_start_page;
         entry.end_page_index = end_page;
@@ -5996,9 +6266,7 @@ bool MergePartition(const std::string& data_directory,
                                key.len, value.len, sequence,
                                type)) {
                 error = std::make_error_code(std::errc::illegal_byte_sequence);
-                (void)page_writer.Drain();
-                axiom::storage::close(std::exchange(sstable_fd, -1));
-                return false;
+                FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
             }
             const size_t key_varint_size = header->key_length_bytes;
             const size_t value_varint_size = header->metadata_bytes;
@@ -6027,20 +6295,21 @@ bool MergePartition(const std::string& data_directory,
                 if (separator_size != 0)
                     separator.assign(key.data, key.data + separator_size);
                 if (std::getenv("AXIOM_CHUNK_TRACE") && chunk_valid_pages >= chunk_num_pages) {
-                    fprintf(stderr,
-                            "[chunk-trace] event: cvp=%llu cnp=%zu global=%llu sst=%llu total=%zu pw=%zu num_seps=%zu\n",
-                            (unsigned long long)chunk_valid_pages, chunk_num_pages,
-                            (unsigned long long)(sstable_id * 16384 + total_pages_written + pages_written),
-                            (unsigned long long)sstable_id, (size_t)total_pages_written, (size_t)pages_written,
-                            (size_t)num_seps);
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                        axiom::DiagnosticPrintf(log,
+                                "[chunk-trace] event: cvp=%llu cnp=%zu global=%llu sst=%llu total=%zu pw=%zu num_seps=%zu\n",
+                                (unsigned long long)chunk_valid_pages, chunk_num_pages,
+                                (unsigned long long)(sstable_id * 16384 + total_pages_written + pages_written),
+                                (unsigned long long)sstable_id, (size_t)total_pages_written, (size_t)pages_written,
+                                (size_t)num_seps);
+                    });
                 }
                 if (chunk_valid_pages == chunk_num_pages) {
                     // This page begins a NEW chunk; the boundary separator IS the
                     // inter-chunk separator, by definition.
                     if (!close_current_chunk(sstable_id * 16384 + total_pages_written + pages_written)) {
                         error = std::make_error_code(std::errc::invalid_argument);
-                        axiom::storage::close(std::exchange(sstable_fd, -1));
-                        return false;
+                        FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
                     }
                     chunk_seps.push_back(std::move(separator));
                     chunk_valid_pages = 0;
@@ -6076,7 +6345,7 @@ bool MergePartition(const std::string& data_directory,
         bool record_begun = false;
         while (slice_index < record_slices) {
             if (slice_index == 1 && !record_begun) {
-                if (!begin_record()) return false;
+                if (!begin_record()) FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
                 record_begun = true;
             }
             const ByteSlice& slice = record[slice_index];
@@ -6151,27 +6420,15 @@ bool MergePartition(const std::string& data_directory,
             if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
                     // The writer worker blocks-and-retries environmental
                     // refusals internally; a surfaced errno is a bug.
-                    std::cerr << "[compaction] FATAL: async writer surfaced errno="
-                              << de << std::endl;
-                    std::abort();
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                        log << "[compaction] FATAL: async writer surfaced errno="
+                                  << de << std::endl;
+                    });
+                    FailIoTerminal(de ? de : EIO, "compaction-writer-drain");
                 }
                 const auto td1 = std::chrono::steady_clock::now();
                 out.t_drain += std::chrono::duration<double>(td1 - td0).count();
-                for (uint64_t attempt = 0;; ) {
-                    if (!InjectIoFailure("sst-fsync") && axiom::storage::fsync(sstable_fd) == 0) break;
-                    const int e_ = errno ? errno : EIO;
-                    if (IoErrnoIsBug(e_)) {
-                        std::cerr << "[compaction] FATAL bug-class fsync errno=" << e_
-                                  << std::endl;
-                        std::abort();
-                    }
-                    // O_DIRECT data bypassed the page cache, so a retried
-                    // fsync here only re-requests device/metadata flush —
-                    // the fsyncgate dirty-page-loss hazard is the buffered
-                    // metadata writer's problem, handled by whole-file
-                    // rewrite there.
-                    IoRetryBackoff("sst-fsync", e_, ++attempt, data_directory.c_str());
-                }
+                detail::SyncUnreplayableFile(sstable_fd, "sst-fsync");
                 const auto td2 = std::chrono::steady_clock::now();
                 out.t_fsync += std::chrono::duration<double>(td2 - td1).count();
                 flush_seg_hashes();
@@ -6179,9 +6436,8 @@ bool MergePartition(const std::string& data_directory,
                 if (emit_trl_segments) {
                     if (!WriteSstableTrlSegment(
                             trl_map, data_directory, current_sstable_segment_id,
-                            zstd_compression_level, error)) {
-                        axiom::storage::close(std::exchange(sstable_fd, -1));
-                        return false;
+                            zstd_compression_level, error, current_io_retry_context)) {
+                        FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
                     }
                 }
                 out.t_trlseg += std::chrono::duration<double>(
@@ -6274,7 +6530,7 @@ bool MergePartition(const std::string& data_directory,
                     // this pipelines route retirement behind merge output.
                     if (!join_removal()) {
                         error = std::make_error_code(std::errc::io_error);
-                        return false;
+                        FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
                     }
                     const uint64_t frontier = (sstable_id + 1) * 16384ULL;
                     BucketMetadata snap;
@@ -6399,7 +6655,9 @@ bool MergePartition(const std::string& data_directory,
                         for (auto& hashes : rm_hashes_by_input) hashes.clear();
                         rm_thread = std::thread(
                             [trl_map, &rm_hashes_inflight, &flip_input_numbers,
-                             flip_output_num, &rm_failed]() {
+                             flip_output_num, &rm_failed, &rm_terminal_error,
+                             mutation_retry_context]() {
+                                DiagnosticScope diagnostics(trl_map->Diagnostics());
                                 try {
                                     std::vector<std::vector<uint64_t>> batches;
                                     std::vector<uint16_t> values;
@@ -6414,35 +6672,43 @@ bool MergePartition(const std::string& data_directory,
                                     }
                                     trl_map->RemoveRoutesByHashBatchesIncremental(
                                         batches, values);
+                                } catch (const IoShutdownError& failure) {
+                                    rm_terminal_error = failure.code().value();
+                                    if (mutation_retry_context) {
+                                        mutation_retry_context->BeginFailure(rm_terminal_error);
+                                    }
+                                    rm_failed.store(true, std::memory_order_release);
                                 } catch (...) {
                                     // In-memory route retirement cannot
                                     // environmentally fail; this is a bug.
-                                    std::cerr << "[tiering] FATAL: eager removal "
-                                                 "worker threw" << std::endl;
+                                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                                        log << "[tiering] FATAL: eager removal "
+                                                     "worker threw" << std::endl;
+                                    });
                                     std::abort();
                                 }
                             });
                     }
                     if (const char* trace = std::getenv("AXIOM_EAGER_TRACE");
                         trace != nullptr && trace[0] == '1') {
-                        std::ostringstream rmo;
-                        struct timespec ts_rm{};
-                        clock_gettime(CLOCK_MONOTONIC, &ts_rm);
-                        rmo << "[seal-rm] mono="
-                            << (ts_rm.tv_sec + ts_rm.tv_nsec / 1e9)
-                            << " out=" << output_bucket_id
-                            << " flipnum=" << flip_output_num
-                            << " sst=" << sstable_id << " csp=" << chunk_start_page
-                            << " frontier=" << frontier
-                            << " drained_batches=" << (pending_rm_next - rm_first)
-                            << " hashes=" << rm_hashes;
-                        if (rm_hashes > 0)
-                            rmo << " tags=[" << rm_tag_lo << "," << rm_tag_hi << "]";
-                        rmo << " pending=" << (pending_rm.size() - pending_rm_next)
-                            << " rmvals=[";
-                        for (uint16_t v : flip_input_numbers) rmo << " " << v;
-                        rmo << " ]\n";
-                        std::cerr << rmo.str();
+                        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                            struct timespec ts_rm{};
+                            clock_gettime(CLOCK_MONOTONIC, &ts_rm);
+                            log << "[seal-rm] mono="
+                                << (ts_rm.tv_sec + ts_rm.tv_nsec / 1e9)
+                                << " out=" << output_bucket_id
+                                << " flipnum=" << flip_output_num
+                                << " sst=" << sstable_id << " csp=" << chunk_start_page
+                                << " frontier=" << frontier
+                                << " drained_batches=" << (pending_rm_next - rm_first)
+                                << " hashes=" << rm_hashes;
+                            if (rm_hashes > 0)
+                                log << " tags=[" << rm_tag_lo << "," << rm_tag_hi << "]";
+                            log << " pending=" << (pending_rm.size() - pending_rm_next)
+                                << " rmvals=[";
+                            for (uint16_t v : flip_input_numbers) log << " " << v;
+                            log << " ]\n";
+                        });
                     }
                     // Drop the drained-husk prefix; only the (quantum-bounded)
                     // undrained tail carries live batches.
@@ -6474,10 +6740,12 @@ bool MergePartition(const std::string& data_directory,
                     // Partition overflowed its pre-assigned id block — never
                     // silently spill into a neighbor's ids. Loud abort; the
                     // caller retries unpartitioned.
-                    std::cerr << "[tiering] partition id-block OVERFLOW: " << output_bucket_id
-                              << " base=" << first_sstable_id << " block=" << max_sstables << std::endl;
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                        log << "[tiering] partition id-block OVERFLOW: " << output_bucket_id
+                                  << " base=" << first_sstable_id << " block=" << max_sstables << std::endl;
+                    });
                     error = std::make_error_code(std::errc::result_out_of_range);
-                    return false;
+                    FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
                 }
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
@@ -6491,8 +6759,10 @@ bool MergePartition(const std::string& data_directory,
                     }
                     const int e_ = errno ? errno : EIO;
                     if (IoErrnoIsBug(e_)) {
-                        std::cerr << "[compaction] FATAL bug-class open errno=" << e_
-                                  << " " << sstable_file_path << std::endl;
+                        axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                            log << "[compaction] FATAL bug-class open errno=" << e_
+                                      << " " << sstable_file_path << std::endl;
+                        });
                         std::abort();
                     }
                     IoRetryBackoff("sst-open", e_, ++attempt, data_directory.c_str());
@@ -6771,7 +7041,7 @@ bool MergePartition(const std::string& data_directory,
         if (merge && (covered || type != RecordType::kMerge)) {
             const auto value = cursors[winner_idx].Value();
             const Slice base(value.data, value.len);
-            if (!finish_merge(covered || IsDeletion(type) ? nullptr : &base, &consumed_by_merge)) return false;
+            if (!finish_merge(covered || IsDeletion(type) ? nullptr : &base, &consumed_by_merge)) FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
         }
         if (selected && !covered && !consumed_by_merge) {
             const auto value = transformed ? winning_value : cursors[winner_idx].Value();
@@ -6788,12 +7058,12 @@ bool MergePartition(const std::string& data_directory,
                 if (merge) {
                     const auto status = merge->AddOlder(Slice(value.data, value.len));
                     if (!status.ok()) {
-                        if (!merge->empty()) { if (!emit_operand()) return false; }
+                        if (!merge->empty()) { if (!emit_operand()) FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition"); }
                         else { merge.reset(); merge_operation.reset(); }
-                        if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
+                        if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
                     }
-                } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
-            } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) return false;
+                } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
+            } else if (!emit_version(winner_idx, value, version_sequence, type, !transformed)) FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
         }
         if (!retention) break;
         // All contributors were captured before advancing any input, so their
@@ -6810,9 +7080,7 @@ bool MergePartition(const std::string& data_directory,
                 CompareCursorBound(cursors[i], consumed_prefix, out.last_key) != 0) continue;
             if (cursors[i].Sequence() > version_sequence) {
                 error = std::make_error_code(std::errc::illegal_byte_sequence);
-                (void)page_writer.Drain();
-                axiom::storage::close(std::exchange(sstable_fd, -1));
-                return false;
+                FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
             }
             if (next_version == cursors.size() ||
                 cursors[i].Sequence() > cursors[next_version].Sequence() ||
@@ -6825,7 +7093,7 @@ bool MergePartition(const std::string& data_directory,
         }
         if (merge) {
             bool resolved;
-            if (!finish_merge(nullptr, &resolved)) return false;
+            if (!finish_merge(nullptr, &resolved)) FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
         }
         history_group_start_page = UINT64_MAX;
 
@@ -6894,9 +7162,7 @@ bool MergePartition(const std::string& data_directory,
     for (const auto& cursor : cursors) {
         if (cursor.reader && cursor.reader->Status()) {
             error = cursor.reader->Status();
-            (void)page_writer.Drain();
-            axiom::storage::close(std::exchange(sstable_fd, -1));
-            return false;
+            FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
         }
     }
 
@@ -6909,8 +7175,7 @@ bool MergePartition(const std::string& data_directory,
     if (chunk_valid_pages > 0) {
         if (!close_current_chunk(sstable_id * 16384 + total_pages_written + actual_pages)) {
             error = std::make_error_code(std::errc::invalid_argument);
-            axiom::storage::close(std::exchange(sstable_fd, -1));
-            return false;
+            FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
         }
         // The partition is complete, so its final chunk has no successor-page
         // tail. Keep its exact physical extent instead of naming a nonexistent
@@ -6926,9 +7191,11 @@ bool MergePartition(const std::string& data_directory,
         const auto tfd0 = std::chrono::steady_clock::now();
         if (int de = page_writer.Drain(); de != 0) {
             if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
-            std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
-                      << std::endl;
-            std::abort();
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[compaction] FATAL: async writer surfaced errno=" << de
+                          << std::endl;
+            });
+            FailIoTerminal(de ? de : EIO, "compaction-writer-drain");
         }
         out.t_drain += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - tfd0).count();
@@ -6952,39 +7219,31 @@ bool MergePartition(const std::string& data_directory,
     const auto te0 = std::chrono::steady_clock::now();
     if (int de = page_writer.Drain(); de != 0) {
             if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
-        std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
-                  << std::endl;
-        std::abort();
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+            log << "[compaction] FATAL: async writer surfaced errno=" << de
+                      << std::endl;
+        });
+        FailIoTerminal(de ? de : EIO, "compaction-writer-drain");
     }
     const auto te1 = std::chrono::steady_clock::now();
     out.t_drain += std::chrono::duration<double>(te1 - te0).count();
-    for (uint64_t attempt = 0;; ) {
-        if (!InjectIoFailure("sst-fsync") && axiom::storage::fsync(sstable_fd) == 0) break;
-        const int e_ = errno ? errno : EIO;
-        if (IoErrnoIsBug(e_)) {
-            std::cerr << "[compaction] FATAL bug-class fsync errno=" << e_ << std::endl;
-            std::abort();
-        }
-        IoRetryBackoff("sst-fsync", e_, ++attempt, data_directory.c_str());
-    }
+    detail::SyncUnreplayableFile(sstable_fd, "sst-fsync");
     const auto te2 = std::chrono::steady_clock::now();
     out.t_fsync += std::chrono::duration<double>(te2 - te1).count();
     flush_seg_hashes();
     // Residual inline-flip batch, then JOIN: the partition's routes are all
     // in (or the merge fails) before it reports success.
     if (!do_flip() || !join_flip() || !join_removal()) {
-        { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " inline flip failed" << std::endl; error = std::error_code(EIO, std::system_category()); }
-        axiom::storage::close(std::exchange(sstable_fd, -1));
-        return false;
+        { LogCurrentDiagnostic(LogLevel::Error, "compaction", [&](std::ostream& log) { log << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " inline flip failed" << std::endl; }); error = std::error_code(EIO, std::system_category()); }
+        FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
     }
     out.t_flip_worker = flip_worker_s;
     const auto te3 = std::chrono::steady_clock::now();
     if (emit_trl_segments) {
         if (!WriteSstableTrlSegment(trl_map, data_directory,
                                     current_sstable_segment_id,
-                                    zstd_compression_level, error)) {
-            axiom::storage::close(std::exchange(sstable_fd, -1));
-            return false;
+                                    zstd_compression_level, error, current_io_retry_context)) {
+            FailIoTerminal(error ? error.value() : EIO, "compaction-merge-partition");
         }
     }
     out.t_trlseg += std::chrono::duration<double>(
@@ -6998,8 +7257,10 @@ bool MergePartition(const std::string& data_directory,
                                  /*final_frontier=*/true);
         if (!inline_slices.empty() || !inline_hash_buffer.empty() ||
             (streaming_journal && streaming_journal->pending_records() != 0)) {
-            std::cerr << "[tiering] FATAL: in-band route journal did not drain"
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: in-band route journal did not drain"
+                          << std::endl;
+            });
             std::abort();
         }
     }
@@ -7147,27 +7408,26 @@ bool MergePartition(const std::string& data_directory,
         const double waits = out.t_flip + out.t_acquire + out.t_drain +
                              out.t_fsync + out.t_trlseg + out.t_refill +
                              out.t_route_scratch;
-        std::ostringstream line;
-        line << "[tiering] partition " << output_bucket_id << " base=" << first_sstable_id
-             << ": open=" << std::fixed << std::setprecision(2)
-             << std::chrono::duration<double>(t_open - t_enter).count()
-             << "s loop=" << loop_s
-             << "s keys=" << keys_emitted << " tombstones-dropped=" << out.tombstones_dropped
-             << " range-keys-dropped=" << out.range_keys_dropped
-             << " ssts=" << out.sstable_ids.size()
-             << " | waits flip=" << out.t_flip
-             << " (flipw=" << out.t_flip_worker << ")"
-             << " acq=" << out.t_acquire
-             << " drain=" << out.t_drain
-             << " fsync=" << out.t_fsync
-             << " trlseg=" << out.t_trlseg
-             << " refill=" << out.t_refill
-             << " routeio=" << out.t_route_scratch
-             << " sum=" << waits << " (" << std::setprecision(0)
-             << (loop_s > 0 ? 100.0 * waits / loop_s : 0.0)
-             << "% of loop)" << std::setprecision(2) << '\n';
-        std::lock_guard<std::mutex> log_lock(g_compaction_log_mutex);
-        std::cerr << line.str();
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] partition " << output_bucket_id << " base=" << first_sstable_id
+                 << ": open=" << std::fixed << std::setprecision(2)
+                 << std::chrono::duration<double>(t_open - t_enter).count()
+                 << "s loop=" << loop_s
+                 << "s keys=" << keys_emitted << " tombstones-dropped=" << out.tombstones_dropped
+                 << " range-keys-dropped=" << out.range_keys_dropped
+                 << " ssts=" << out.sstable_ids.size()
+                 << " | waits flip=" << out.t_flip
+                 << " (flipw=" << out.t_flip_worker << ")"
+                 << " acq=" << out.t_acquire
+                 << " drain=" << out.t_drain
+                 << " fsync=" << out.t_fsync
+                 << " trlseg=" << out.t_trlseg
+                 << " refill=" << out.t_refill
+                 << " routeio=" << out.t_route_scratch
+                 << " sum=" << waits << " (" << std::setprecision(0)
+                 << (loop_s > 0 ? 100.0 * waits / loop_s : 0.0)
+                 << "% of loop)" << std::setprecision(2) << '\n';
+        });
     }
     return true;
 }
@@ -7885,6 +8145,7 @@ std::optional<BucketMetadata> CompactRuns(
     const CompactionFilterRegistry* compaction_filters, bool rewrite_cohort,
     const std::function<void(MemtableBudgetController::WorkspaceReservation&&)>&
         retain_terminal_workspace) {
+    DiagnosticScope diagnostics(trl_map ? trl_map->Diagnostics() : current_diagnostic_context);
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -7899,7 +8160,27 @@ std::optional<BucketMetadata> CompactRuns(
     if (!ValidateFlushParams(pages_before_flush, error))
         return std::nullopt;
     const uint64_t output_file_number = file_numbers ? file_numbers->Allocate(error) : 0;
-    if (error) return std::nullopt;
+    if (error) {
+        // No output bucket or producer has been admitted. The DB caller's
+        // claim guard releases its sources, while the sticky identity error
+        // requires reopen rather than another candidate/whole-job retry.
+        if (current_io_retry_context)
+            FailIoDurability(error.value(), "compaction-file-number-reservation");
+        return std::nullopt;
+    }
+
+    // Legacy/direct callers also need one shared cancellation owner before
+    // any worker borrows their buffers. A checked terminal failure must wake
+    // sibling retained-I/O retries before the invocation can join them. Keep
+    // native callers' exact context and job; the fallback has no DB callback.
+    std::optional<IoRetryContext> standalone_retry_context;
+    if (current_io_retry_context == nullptr) {
+        standalone_retry_context.emplace();
+        standalone_retry_context->SetDiagnostics(current_diagnostic_context);
+        standalone_retry_context->SetMaxTransferBytes(storage::MaxTransferBytesForPath(data_directory));
+    }
+    IoRetryScope invocation_retry_scope(standalone_retry_context
+        ? &*standalone_retry_context : current_io_retry_context);
 
     CompactionDestinationFold rewrite_binding;
     if (rewrite_cohort) {
@@ -7952,7 +8233,9 @@ std::optional<BucketMetadata> CompactRuns(
     }
     if (destination_fold != nullptr && !rewrite_cohort) {
         auto reject = [&](const char* reason) -> std::optional<BucketMetadata> {
-            std::cerr << "[tiering] destination-fold rejected: " << reason << '\n';
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] destination-fold rejected: " << reason << '\n';
+            });
             error = std::make_error_code(std::errc::invalid_argument);
             return std::nullopt;
         };
@@ -8197,7 +8480,9 @@ std::optional<BucketMetadata> CompactRuns(
             std::errc::resource_unavailable_try_again);
         return std::nullopt;
     }
-    std::cerr << "[tiering] alloc-out " << output_bucket_id << std::endl;
+    axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+        log << "[tiering] alloc-out " << output_bucket_id << std::endl;
+    });
     const uint32_t output_id = bucket_id_allocator->ParseBucketId(output_bucket_id);
 
     // Seq range for the compacted run (union of input runs).
@@ -8207,10 +8492,12 @@ std::optional<BucketMetadata> CompactRuns(
         uint32_t id = bucket_id_allocator->ParseBucketId(bid);
         auto range = bucket_id_allocator->GetRunSeqRange(id);
         if (!range) {
-            std::cerr << "[compact-enoent] stage=seq-range input=" << bid
-                      << " id=" << id << " inputs=[";
-            for (const auto& x : input_bucket_ids) std::cerr << " " << x;
-            std::cerr << " ] output=" << output_bucket_id << std::endl;
+            LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[compact-enoent] stage=seq-range input=" << bid
+                          << " id=" << id << " inputs=[";
+                for (const auto& x : input_bucket_ids) log << " " << x;
+                log << " ] output=" << output_bucket_id << std::endl;
+            });
             error = std::make_error_code(std::errc::no_such_file_or_directory);
             return std::nullopt;
         }
@@ -8278,11 +8565,13 @@ std::optional<BucketMetadata> CompactRuns(
         }
         if (error || source_meta == nullptr ||
             (source_meta->sstable_ids.empty() && !source_meta->range_tombstones)) {
-            std::cerr << "[compact-enoent] stage=discover input=" << bucket_id
-                      << " inputs=[";
-            for (const auto& x : input_bucket_ids) std::cerr << " " << x;
-            std::cerr << " ] output=" << output_bucket_id
-                      << " error=" << error.message() << std::endl;
+            LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[compact-enoent] stage=discover input=" << bucket_id
+                          << " inputs=[";
+                for (const auto& x : input_bucket_ids) log << " " << x;
+                log << " ] output=" << output_bucket_id
+                          << " error=" << error.message() << std::endl;
+            });
             return std::nullopt;
         }
         run.vpmeta_path = data_directory + "/" + bucket_id + ".vpmeta";
@@ -8291,6 +8580,11 @@ std::optional<BucketMetadata> CompactRuns(
         run.page_format = source_meta->page_format;
         run.checksum_kind = source_meta->checksum_kind;
         run.record_base_seq = source_meta->record_base_seq;
+        auto source_extents = std::allocate_shared<SstableReadExtents>(
+            BucketMetadataAllocator<SstableReadExtents>{});
+        error = source_meta->BuildSstableReadExtents(source_extents.get());
+        if (error) return std::nullopt;
+        run.source_extents = std::move(source_extents);
         output_record_format = std::max(output_record_format, run.record_format);
         const auto source_sequence_range = bucket_id_allocator->GetRunSeqRange(
             bucket_id_allocator->ParseBucketId(bucket_id));
@@ -8405,7 +8699,16 @@ std::optional<BucketMetadata> CompactRuns(
     // any point hashes. Restrict it to complete ordinary source levels (and the
     // stable bottom, when included); a selected resident or fused memory cohort
     // keeps the normal exact-provenance merge. This changes no level geometry.
-    bool whole_run_deletion = !retention && range_coverage && trl_map && consumed_level_idx >= 0 &&
+    // A marker-only cohort has no point provenance to transfer, even while
+    // retention pins its range image. An earlier merge can also leave an empty
+    // SST after marker GC. Metadata only nominates that case; the bounded reader
+    // below verifies emptiness before selecting the durable empty-output path.
+    const bool empty_point_candidate = std::all_of(input_metadata.begin(), input_metadata.end(),
+        [](const auto& metadata) {
+            return metadata->chunks.empty() && metadata->fence_pointers_raw.empty();
+        });
+    bool whole_run_deletion = ((!retention && range_coverage) || empty_point_candidate) &&
+        trl_map && consumed_level_idx >= 0 &&
         !source_fusion && !destination_fold && !same_tier_coalescence &&
         input_bucket_ids.size() <= kMaxRunGenerationInputs &&
         (!memory_inputs || memory_inputs->empty());
@@ -8454,8 +8757,8 @@ std::optional<BucketMetadata> CompactRuns(
     }
     if (whole_run_deletion) {
         for (size_t i = 0; i < disk_input_count; ++i) {
-            if (!RangeCoversEntireRun(input_runs[i], *input_metadata[i],
-                    range_coverage->index(), optional_io,
+            if (!CanDiscardWholePointRun(input_runs[i], *input_metadata[i],
+                    range_coverage ? &range_coverage->index() : nullptr, retention != nullptr, optional_io,
                     whole_run_boundary_records, error)) {
                 if (error) return std::nullopt;
                 whole_run_deletion = false;
@@ -8493,8 +8796,10 @@ std::optional<BucketMetadata> CompactRuns(
         for (uint32_t source_level : consumed_source_levels)
             if (trl_map->MinLiveKnownBits(source_level) == 0 &&
                 trl_map->GetLevelPackedEntryCount(source_level) != 0) {
-                std::cerr << "[tiering] FATAL: upper source has no packed information"
-                          << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: upper source has no packed information"
+                              << std::endl;
+                });
                 std::abort();
             }
     }
@@ -8694,8 +8999,10 @@ std::optional<BucketMetadata> CompactRuns(
             }
         }
         if (resident_input_idx < 0) {
-            std::cerr << "[tiering] FATAL: resident bottom input not found"
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: resident bottom input not found"
+                          << std::endl;
+            });
             std::abort();
         }
     }
@@ -8773,13 +9080,15 @@ std::optional<BucketMetadata> CompactRuns(
             bottom_level, resident_routes, desired_keff,
             &established_keff);
         if (capacity != TRLMap::RegenerationCapacityResult::kReady) {
-            std::cerr << "[tiering] FATAL: bottom resident geometry is undersized"
-                      << " desired-keff=" << desired_keff
-                      << " status="
-                      << (capacity ==
-                                  TRLMap::RegenerationCapacityResult::kDeferred
-                              ? "deferred" : "impossible")
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: bottom resident geometry is undersized"
+                          << " desired-keff=" << desired_keff
+                          << " status="
+                          << (capacity ==
+                                      TRLMap::RegenerationCapacityResult::kDeferred
+                                  ? "deferred" : "impossible")
+                          << std::endl;
+            });
             std::abort();
         }
         // This merge re-witnesses every resident and incoming key from disk,
@@ -8799,37 +9108,43 @@ std::optional<BucketMetadata> CompactRuns(
                 static_cast<uint32_t>(consumed_level_idx));
             incoming_keff = source_keff;
             if (available_keff == 0 || (source_keff == 0 && source_routes != 0)) {
-                std::cerr << "[tiering] FATAL: bottom transfer generation has no "
-                             "packed information" << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: bottom transfer generation has no "
+                                 "packed information" << std::endl;
+                });
                 std::abort();
             }
             if (source_routes != 0)
                 available_keff = std::min(available_keff, source_keff);
         }
         const uint32_t keff = established_keff;
-        std::cerr << "[tiering] bottom live-stream contract resident="
-                  << resident_routes << " bound=" << contract_routes
-                  << " desired-keff=" << desired_keff
-                  << " resident-keff=" << resident_keff
-                  << " resident-bsp="
-                  << static_cast<unsigned>(bottom_geom[bottom_level].cfg.bitSpacePower)
-                  << " resident-field="
-                  << static_cast<unsigned>(bottom_geom[bottom_level].cfg.lookaheadBits)
-                  << " resident-width="
-                  << static_cast<unsigned>(trl_map->GetValueWidth(route_output_num))
-                  << " incoming-keff=" << incoming_keff
-                  << " available-keff=" << available_keff
-                  << " keff=" << keff << std::endl;
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] bottom live-stream contract resident="
+                      << resident_routes << " bound=" << contract_routes
+                      << " desired-keff=" << desired_keff
+                      << " resident-keff=" << resident_keff
+                      << " resident-bsp="
+                      << static_cast<unsigned>(bottom_geom[bottom_level].cfg.bitSpacePower)
+                      << " resident-field="
+                      << static_cast<unsigned>(bottom_geom[bottom_level].cfg.lookaheadBits)
+                      << " resident-width="
+                      << static_cast<unsigned>(trl_map->GetValueWidth(route_output_num))
+                      << " incoming-keff=" << incoming_keff
+                      << " available-keff=" << available_keff
+                      << " keff=" << keff << std::endl;
+        });
         if (keff > 0) trl_map->SetLevelEffectiveK(bottom_level, keff);
         const uint32_t widened_resident_keff = trl_map->MinLiveKnownBits(bottom_level);
         refresh_resident_routes =
             trl_map->ValueWidthRefreshActive(route_output_num);
         if (resident_routes != 0 && widened_resident_keff < keff && !refresh_resident_routes) {
             if (!trl_map->BeginValueWidthRefresh(route_output_num)) {
-                std::cerr << "[tiering] FATAL: cannot begin resident full-hash K refresh"
-                          << " value=" << route_output_num
-                          << " current-k=" << widened_resident_keff
-                          << " desired-k=" << keff << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: cannot begin resident full-hash K refresh"
+                              << " value=" << route_output_num
+                              << " current-k=" << widened_resident_keff
+                              << " desired-k=" << keff << std::endl;
+                });
                 std::abort();
             }
             refresh_resident_routes = true;
@@ -8923,14 +9238,16 @@ std::optional<BucketMetadata> CompactRuns(
             SortedRunReader::ResidentBufferBytes(false));
         if (reader_chunk_bytes == 0)
             throw std::length_error("unfused workspace cannot fund aligned fused readers");
-        std::cerr << (destination_fold != nullptr
-                          ? "[tiering] destination-fold-memory out="
-                          : "[tiering] upper-fusion-memory out=") << output_bucket_id
-                  << " ordinary-inputs=" << ordinary_inputs
-                  << " fused-inputs=" << disk_input_count
-                  << " ranges=" << desired_partitions
-                  << " reader-chunk-bytes=" << reader_chunk_bytes
-                  << " route-limit=" << route_epoch_memory_limit_bytes << '\n';
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << (destination_fold != nullptr
+                              ? "[tiering] destination-fold-memory out="
+                              : "[tiering] upper-fusion-memory out=") << output_bucket_id
+                      << " ordinary-inputs=" << ordinary_inputs
+                      << " fused-inputs=" << disk_input_count
+                      << " ranges=" << desired_partitions
+                      << " reader-chunk-bytes=" << reader_chunk_bytes
+                      << " route-limit=" << route_epoch_memory_limit_bytes << '\n';
+        });
     }
     if (external_route_candidate && shared_memory_budget != nullptr &&
         shared_memory_budget->GetSnapshot().total_bytes >
@@ -8987,18 +9304,20 @@ std::optional<BucketMetadata> CompactRuns(
         if (desired_partitions != unconstrained_partitions ||
             reader_prefetch != planned_prefetch) {
             const uint64_t per_range = bytes_per_range(reader_prefetch);
-            std::cerr << "[tiering] compaction-memory-plan out="
-                      << output_bucket_id
-                      << " requested-ranges=" << unconstrained_partitions
-                      << " admitted-ranges=" << desired_partitions
-                      << " reader-prefetch=" << (reader_prefetch ? 1 : 0)
-                      << " reader-bytes-per-range="
-                      << per_range - kCompactionWriteBytesPerRange
-                      << " writer-bytes-per-range="
-                      << kCompactionWriteBytesPerRange
-                      << " route-bytes=" << route_epoch_memory_limit_bytes
-                      << " workspace-capacity=" << workspace_capacity
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] compaction-memory-plan out="
+                          << output_bucket_id
+                          << " requested-ranges=" << unconstrained_partitions
+                          << " admitted-ranges=" << desired_partitions
+                          << " reader-prefetch=" << (reader_prefetch ? 1 : 0)
+                          << " reader-bytes-per-range="
+                          << per_range - kCompactionWriteBytesPerRange
+                          << " writer-bytes-per-range="
+                          << kCompactionWriteBytesPerRange
+                          << " route-bytes=" << route_epoch_memory_limit_bytes
+                          << " workspace-capacity=" << workspace_capacity
+                          << std::endl;
+            });
         }
     }
     if (route_epoch_transfer) {
@@ -9284,39 +9603,43 @@ std::optional<BucketMetadata> CompactRuns(
             return std::nullopt;
         }
         const auto after = shared_memory_budget->GetSnapshot();
-        std::cerr << "[tiering] compaction-memory-admission out="
-                  << output_bucket_id
-                  << " requested="
-                  << compaction_workspace_reservation.bytes()
-                  << " mode=dedicated-workspace"
-                  << " reader=" << compaction_reader_reservation_bytes
-                  << " writer=" << compaction_writer_reservation_bytes
-                  << " route=" << compaction_route_reservation_bytes
-                  << " memtable-reserved-before=" << before.reserved_bytes
-                  << " memtable-reserved-after=" << after.reserved_bytes
-                  << " workspace-reserved-after="
-                  << after.workspace_reserved_bytes
-                  << " waited=" << admission_wait_ns / 1e9 << "s"
-                  << std::endl;
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] compaction-memory-admission out="
+                      << output_bucket_id
+                      << " requested="
+                      << compaction_workspace_reservation.bytes()
+                      << " mode=dedicated-workspace"
+                      << " reader=" << compaction_reader_reservation_bytes
+                      << " writer=" << compaction_writer_reservation_bytes
+                      << " route=" << compaction_route_reservation_bytes
+                      << " memtable-reserved-before=" << before.reserved_bytes
+                      << " memtable-reserved-after=" << after.reserved_bytes
+                      << " workspace-reserved-after="
+                      << after.workspace_reserved_bytes
+                      << " waited=" << admission_wait_ns / 1e9 << "s"
+                      << std::endl;
+        });
     }
-    std::cerr << "[tiering] cooperative-plan out=" << output_bucket_id
-              << " tasks=" << P_eff
-              << " workers=" << (compaction_executor != nullptr
-                                      ? compaction_executor->thread_count()
-                                      : static_cast<size_t>(P_eff))
-              << " weighted-boundaries=" << splitters.size()
-              << " active-ranges="
-              << std::min(static_cast<size_t>(P_eff), aggregate_range_workers)
-              << " input-work-bytes=" << range_input_bytes
-              << " reader-prefetch="
-              << (reader_prefetch
-                      ? (cooperative_read_pipeline != nullptr
-                             ? "uring-shared" : "legacy")
-                      : "off")
-              << " async-depth="
-              << (cooperative_read_pipeline != nullptr
-                      ? cooperative_read_pipeline->GetStats().capacity : 0)
-              << std::endl;
+    axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+        log << "[tiering] cooperative-plan out=" << output_bucket_id
+                  << " tasks=" << P_eff
+                  << " workers=" << (compaction_executor != nullptr
+                                          ? compaction_executor->thread_count()
+                                          : static_cast<size_t>(P_eff))
+                  << " weighted-boundaries=" << splitters.size()
+                  << " active-ranges="
+                  << std::min(static_cast<size_t>(P_eff), aggregate_range_workers)
+                  << " input-work-bytes=" << range_input_bytes
+                  << " reader-prefetch="
+                  << (reader_prefetch
+                          ? (cooperative_read_pipeline != nullptr
+                                 ? "uring-shared" : "legacy")
+                          : "off")
+                  << " async-depth="
+                  << (cooperative_read_pipeline != nullptr
+                          ? cooperative_read_pipeline->GetStats().capacity : 0)
+                  << std::endl;
+    });
 
     // Id blocks: partition p writes sstable ids from p*id_block. Output
     // Dedup shrinks the record count, but typed headers can expand a legacy
@@ -9679,78 +10002,80 @@ std::optional<BucketMetadata> CompactRuns(
         bottom_epoch_transfer.pipeline->AccountRouteMemory(
             producer_reservation_bytes, 0, 0);
         bottom_epoch_transfer_ptr = &bottom_epoch_transfer;
-        std::cerr << "[tiering] route-epoch pipeline out="
-                  << output_bucket_id
-                  << " scope=" << (upper_route_transfer ? "upper" : "bottom")
-                  << " source-routes=" << upper_source_routes
-                  << " exact-journal-bytes=" << upper_route_journal_bytes
-                  << " involved-entries="
-                  << bottom_epoch_transfer.involved_entries
-                  << " transient-bits-per-entry="
-                  << kRouteTransientBitsPerEntry
-                  << " population-budget="
-                  << bottom_epoch_transfer.population_budget_bytes
-                  << " inline-journal-limit="
-                  << inline_journal_limit_bytes
-                  << " data-ranges=" << P_eff
-                  << " route-cohorts="
-                  << bottom_epoch_transfer.cohorts.size()
-                  << " hash-domains="
-                  << bottom_epoch_transfer.route_domain_count
-                  << " scheduler-domains="
-                  << bottom_epoch_transfer.domains.size()
-                  << " source-retirement-domains="
-                  << bottom_epoch_transfer.retirement_domains.size()
-                  << " mutation-domains-per-source-domain="
-                  << bottom_epoch_transfer
-                         .route_domains_per_retirement_domain
-                  << " physical-scratch-files="
-                  << bottom_epoch_transfer.cohorts.size()
-                  << " projected-route-lanes="
-                  << domain_plan.projected_lanes
-                  << " destination-bits-per-entry="
-                  << bottom_epoch_transfer.destination_bits_per_entry
-                  << " destination-chunks-per-domain="
-                  << bottom_epoch_transfer.destination_chunks_per_domain
-                  << " route-workers="
-                  << bottom_epoch_transfer.pipeline->worker_count()
-                  << " producer-write-task-limit="
-                  << bottom_epoch_transfer.producer_write_task_limit
-                  << " memory-admission=pre-submit-domain"
-                  << " route-parallelism=memory-adaptive"
-                  << " producer-buffer-per-cohort="
-                  << bottom_epoch_transfer.producer_buffer_bytes_per_cohort
-                  << " producer-stage-records="
-                  << kBottomEpochProducerStageRecords
-                  << " producer-stage-bytes-per-partition="
-                  << bottom_epoch_transfer.producer_staging_bytes_per_partition
-                  << " producer-block-records="
-                  << bottom_epoch_transfer.producer_block_records
-                  << " producer-direct-block-bytes="
-                  << bottom_epoch_transfer.direct_block_bytes
-                  << " consumer-direct-read-bytes="
-                  << bottom_epoch_transfer.direct_read_bytes
-                  << " extent-index-bytes="
-                  << bottom_epoch_transfer.extent_index_bytes
-                  << " scheduler-metadata-bytes="
-                  << bottom_epoch_transfer.scheduler_metadata_bytes
-                  << " extent-capacity="
-                  << bottom_epoch_transfer.extent_capacity
-                  << " scratch-io=direct"
-                  << " producer-reserved="
-                  << producer_reservation_bytes
-                  << " producer-budget=" << producer_budget
-                  << " consumer-admission-bytes="
-                  << (bottom_epoch_transfer.memory_limit_bytes -
-                      bottom_epoch_transfer.extent_index_bytes -
-                      bottom_epoch_transfer.scheduler_metadata_bytes)
-                  << " memory-limit-source="
-                  << (route_transient_budget.bytes >=
-                              kExternalRouteTransientMinimumBytes
-                          ? "population-bit"
-                          : "8MiB-fixed-floor")
-                  << " memory-limit="
-                  << bottom_epoch_transfer.memory_limit_bytes << std::endl;
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] route-epoch pipeline out="
+                      << output_bucket_id
+                      << " scope=" << (upper_route_transfer ? "upper" : "bottom")
+                      << " source-routes=" << upper_source_routes
+                      << " exact-journal-bytes=" << upper_route_journal_bytes
+                      << " involved-entries="
+                      << bottom_epoch_transfer.involved_entries
+                      << " transient-bits-per-entry="
+                      << kRouteTransientBitsPerEntry
+                      << " population-budget="
+                      << bottom_epoch_transfer.population_budget_bytes
+                      << " inline-journal-limit="
+                      << inline_journal_limit_bytes
+                      << " data-ranges=" << P_eff
+                      << " route-cohorts="
+                      << bottom_epoch_transfer.cohorts.size()
+                      << " hash-domains="
+                      << bottom_epoch_transfer.route_domain_count
+                      << " scheduler-domains="
+                      << bottom_epoch_transfer.domains.size()
+                      << " source-retirement-domains="
+                      << bottom_epoch_transfer.retirement_domains.size()
+                      << " mutation-domains-per-source-domain="
+                      << bottom_epoch_transfer
+                             .route_domains_per_retirement_domain
+                      << " physical-scratch-files="
+                      << bottom_epoch_transfer.cohorts.size()
+                      << " projected-route-lanes="
+                      << domain_plan.projected_lanes
+                      << " destination-bits-per-entry="
+                      << bottom_epoch_transfer.destination_bits_per_entry
+                      << " destination-chunks-per-domain="
+                      << bottom_epoch_transfer.destination_chunks_per_domain
+                      << " route-workers="
+                      << bottom_epoch_transfer.pipeline->worker_count()
+                      << " producer-write-task-limit="
+                      << bottom_epoch_transfer.producer_write_task_limit
+                      << " memory-admission=pre-submit-domain"
+                      << " route-parallelism=memory-adaptive"
+                      << " producer-buffer-per-cohort="
+                      << bottom_epoch_transfer.producer_buffer_bytes_per_cohort
+                      << " producer-stage-records="
+                      << kBottomEpochProducerStageRecords
+                      << " producer-stage-bytes-per-partition="
+                      << bottom_epoch_transfer.producer_staging_bytes_per_partition
+                      << " producer-block-records="
+                      << bottom_epoch_transfer.producer_block_records
+                      << " producer-direct-block-bytes="
+                      << bottom_epoch_transfer.direct_block_bytes
+                      << " consumer-direct-read-bytes="
+                      << bottom_epoch_transfer.direct_read_bytes
+                      << " extent-index-bytes="
+                      << bottom_epoch_transfer.extent_index_bytes
+                      << " scheduler-metadata-bytes="
+                      << bottom_epoch_transfer.scheduler_metadata_bytes
+                      << " extent-capacity="
+                      << bottom_epoch_transfer.extent_capacity
+                      << " scratch-io=direct"
+                      << " producer-reserved="
+                      << producer_reservation_bytes
+                      << " producer-budget=" << producer_budget
+                      << " consumer-admission-bytes="
+                      << (bottom_epoch_transfer.memory_limit_bytes -
+                          bottom_epoch_transfer.extent_index_bytes -
+                          bottom_epoch_transfer.scheduler_metadata_bytes)
+                      << " memory-limit-source="
+                      << (route_transient_budget.bytes >=
+                                  kExternalRouteTransientMinimumBytes
+                              ? "population-bit"
+                              : "8MiB-fixed-floor")
+                      << " memory-limit="
+                      << bottom_epoch_transfer.memory_limit_bytes << std::endl;
+        });
     }
     InlineRouteTransfer inline_transfer;
     StreamingRouteDomainPlan streaming_domain_plan;
@@ -9884,11 +10209,11 @@ std::optional<BucketMetadata> CompactRuns(
             producer_count);
         inline_transfer_ptr = &inline_transfer;
         if (PhaseTrace::Enabled()) {
-            std::ostringstream locks;
-            locks << "[tiering] in-band-route locks " << output_bucket_id
-                  << " publish-queue=" << inline_transfer.publication.mutex_address()
-                  << " admission=" << &inline_transfer.route_mutex << '\n';
-            std::cerr << locks.str();
+            LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] in-band-route log " << output_bucket_id
+                      << " publish-queue=" << inline_transfer.publication.mutex_address()
+                      << " admission=" << &inline_transfer.route_mutex << '\n';
+            });
         }
     }
     // Disk-only whole-level epochs can advance source frontiers behind their
@@ -9950,9 +10275,11 @@ std::optional<BucketMetadata> CompactRuns(
                         std::error_code mec = save();
                         if (!mec) return;
                         if (IoErrnoIsBug(mec.value())) {
-                            std::cerr << "[compaction] FATAL bug-class " << what
-                                      << " metadata errno=" << mec.value()
-                                      << std::endl;
+                            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                                log << "[compaction] FATAL bug-class " << what
+                                          << " metadata errno=" << mec.value()
+                                          << std::endl;
+                            });
                             std::abort();
                         }
                         IoRetryBackoff(what, mec.value(), ++attempt,
@@ -9972,9 +10299,11 @@ std::optional<BucketMetadata> CompactRuns(
                 const std::optional<uint64_t> flat_bytes =
                     snap.runmeta_encoded_bytes();
                 if (!fragment_bytes.has_value() || !flat_bytes.has_value()) {
-                    std::cerr << "[compaction] FATAL: fragment metadata size overflow"
-                              << std::endl;
-                    std::abort();
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                        log << "[compaction] FATAL: fragment metadata size overflow"
+                                  << std::endl;
+                    });
+                    FailIoTerminal(EOVERFLOW, "compaction-fragment-size");
                 }
                 persist(
                     [&] {
@@ -10012,10 +10341,12 @@ std::optional<BucketMetadata> CompactRuns(
                                 /*complete=*/false, std::nullopt, output_file_number))
                             break;
                         if (rec && rec != std::errc::io_error) {
-                            std::cerr << "[tiering] FATAL: fragment registration rejected for "
-                                      << output_bucket_id << ": " << rec.message()
-                                      << std::endl;
-                            std::abort();
+                            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                                log << "[tiering] FATAL: fragment registration rejected for "
+                                          << output_bucket_id << ": " << rec.message()
+                                          << std::endl;
+                            });
+                            FailIoTerminal(rec ? rec.value() : EIO, "compaction-fragment-registration");
                         }
                         IoRetryBackoff("fragment-register", rec ? rec.value() : EIO,
                                        ++attempt, data_directory.c_str());
@@ -10088,13 +10419,15 @@ std::optional<BucketMetadata> CompactRuns(
                     if (metadata_base > input_runs[i].sst_paths.size() ||
                         input_metadata[i]->sstable_ids.size() !=
                             input_runs[i].sst_paths.size() - metadata_base) {
-                        std::cerr << "[compaction] FATAL: progressive source "
-                                     "metadata frontier mismatch input="
-                                  << i << " base=" << metadata_base
-                                  << " retained="
-                                  << input_metadata[i]->sstable_ids.size()
-                                  << " physical="
-                                  << input_runs[i].sst_paths.size() << std::endl;
+                        axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                            log << "[compaction] FATAL: progressive source "
+                                         "metadata frontier mismatch input="
+                                      << i << " base=" << metadata_base
+                                      << " retained="
+                                      << input_metadata[i]->sstable_ids.size()
+                                      << " physical="
+                                      << input_runs[i].sst_paths.size() << std::endl;
+                        });
                         std::abort();
                     }
                     size_t candidate_page =
@@ -10132,13 +10465,15 @@ std::optional<BucketMetadata> CompactRuns(
                         continue;
                     if (trimmed->sstable_ids.size() !=
                         input_runs[i].sst_paths.size() - target) {
-                        std::cerr << "[compaction] FATAL: progressive source "
-                                     "metadata suffix mismatch input="
-                                  << i << " target=" << target
-                                  << " retained="
-                                  << trimmed->sstable_ids.size()
-                                  << " physical="
-                                  << input_runs[i].sst_paths.size() << std::endl;
+                        axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                            log << "[compaction] FATAL: progressive source "
+                                         "metadata suffix mismatch input="
+                                      << i << " target=" << target
+                                      << " retained="
+                                      << trimmed->sstable_ids.size()
+                                      << " physical="
+                                      << input_runs[i].sst_paths.size() << std::endl;
+                        });
                         std::abort();
                     }
 
@@ -10209,11 +10544,13 @@ std::optional<BucketMetadata> CompactRuns(
                     // producer boundary, including a partition's final seal.
                     current_io_retry_context->ThrowIfCompactionStopped();
                 }
-                std::cerr << "[tiering] fragment-commit out=" << output_bucket_id
-                          << " sealed-ssts=" << sealed_sstables
-                          << " source-view-updates=" << source_view_updates
-                          << " source-file-updates=" << source_file_updates
-                          << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] fragment-commit out=" << output_bucket_id
+                              << " sealed-ssts=" << sealed_sstables
+                              << " source-view-updates=" << source_view_updates
+                              << " source-file-updates=" << source_file_updates
+                              << std::endl;
+                });
                 // With whole-level retirement, the crash boundary is the
                 // durable output fragment itself: the source intentionally has
                 // no durable metadata update and remains completely
@@ -10246,10 +10583,12 @@ std::optional<BucketMetadata> CompactRuns(
                         (bottom_route_transfer &&
                          count_down(crash_bottom_countdown));
                     if (injected) {
-                        std::cerr << "[tiering] injected crash after durable "
-                                     "fragment commit scope="
-                                  << (bottom_route_transfer ? "bottom" : "upper")
-                                  << std::endl;
+                        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                            log << "[tiering] injected crash after durable "
+                                         "fragment commit scope="
+                                      << (bottom_route_transfer ? "bottom" : "upper")
+                                      << std::endl;
+                        });
                         _exit(86);
                     }
                 }
@@ -10301,6 +10640,9 @@ std::optional<BucketMetadata> CompactRuns(
     PhaseTrace producer_trace(output_bucket_id);
     producer_trace.Mark("merge.producers.begin");
     std::vector<PartitionOutput> parts;
+    if (current_io_retry_context != nullptr)
+        current_io_retry_context->NotifyForTesting(P_eff == 1
+            ? "compaction-range-unpartitioned" : "compaction-range-partitioned");
     if (P_eff == 1) {
         // Unpartitioned: one body call over the full range, id block base 0
         // — byte-identical to the pre-extraction merge.
@@ -10336,13 +10678,13 @@ std::optional<BucketMetadata> CompactRuns(
                                     route_epoch_transfer || exact_route_retirement) ? merge_before : 0,
                                 compaction_filters, output_tier >= 0 &&
                                     static_cast<size_t>(output_tier) + 1 == bucket_id_allocator->NumTiers())) {
-            // Environmental refusals block-and-retry INSIDE the body
-            // (io_retry.h), so a false return can only be a violated
-            // invariant. Removals may already have fired behind published
-            // snapshots; there is no consistent state to continue from.
-            std::cerr << "[tiering] FATAL: merge body failed (" << output_bucket_id
-                      << "): " << error.message() << std::endl;
-            std::abort();
+            // A defensive false result must not restart a partially published
+            // merge. Checked body failures normally throw after latching.
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: merge body failed (" << output_bucket_id
+                          << "): " << error.message() << std::endl;
+            });
+            FailIoTerminal(error ? error.value() : EIO, "compaction-merge-body");
         }
     } else {
         // Per-partition contiguous sstable subsets per input: records with
@@ -10400,6 +10742,7 @@ std::optional<BucketMetadata> CompactRuns(
             run.legacy_sequence = input_runs[i].legacy_sequence;
             run.skip_leading_partial = input_runs[i].skip_leading_partial || (s_lo > 0);
             run.source_sst_begin = s_lo;
+            run.source_extents = input_runs[i].source_extents;
             run.sst_paths.assign(paths.begin() + static_cast<ptrdiff_t>(s_lo),
                                  paths.begin() + static_cast<ptrdiff_t>(s_end + 1));
             // Skip straight to the page holding the lower bound instead of
@@ -10466,8 +10809,11 @@ std::optional<BucketMetadata> CompactRuns(
         std::atomic<uint64_t> first_start_ns{UINT64_MAX};
         std::atomic<uint64_t> last_start_ns{0};
         IoRetryContext* const merge_retry_context = current_io_retry_context;
+        IoRetryJob* const merge_retry_job = current_io_retry_job;
+        const DiagnosticContext merge_diagnostics = current_diagnostic_context;
         auto merge_task = [&](size_t ordinal) {
-          IoRetryScope retry_scope(merge_retry_context);
+          DiagnosticScope diagnostic_scope(merge_diagnostics);
+          IoRetryScope retry_scope(merge_retry_context, merge_retry_job);
           try {
             const uint64_t delay_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -10524,6 +10870,14 @@ std::optional<BucketMetadata> CompactRuns(
               perrs[ordinal] = std::make_error_code(std::errc::operation_canceled);
               pok[ordinal] = 0;
           }
+          // Wake a sibling retained I/O retry before the coordinator joins it.
+          // All MergePartition locals have already unwound; no request/queue
+          // mutex is held here; this typed failure does not escape a legacy
+          // std::thread. Generic mutation exceptions remain a separate audit.
+          if (!pok[ordinal] && perrs[ordinal] != std::errc::operation_canceled &&
+              merge_retry_context != nullptr) {
+              merge_retry_context->BeginFailure(perrs[ordinal] ? perrs[ordinal].value() : EIO);
+          }
         };
         if (compaction_executor != nullptr) {
             try {
@@ -10531,56 +10885,71 @@ std::optional<BucketMetadata> CompactRuns(
                 const auto work_class = optional_io && !io_gate_required_work
                     ? CompactionExecutor::WorkClass::kOptional
                     : CompactionExecutor::WorkClass::kRequired;
+                const CompactionExecutor::DispatchFailure dispatch_failure = [](std::exception_ptr failure) {
+                    FailCompactionException(failure, "compaction-range-dispatch");
+                };
                 if (range_dispatch_gate != nullptr && *range_dispatch_gate)
                     compaction_executor->RunGated(static_cast<size_t>(P_eff), merge_task,
-                        work_class, *range_dispatch_gate);
+                        work_class, *range_dispatch_gate, dispatch_failure);
                 else
                     compaction_executor->Run(static_cast<size_t>(P_eff), merge_task,
-                        work_class);
+                        work_class, dispatch_failure);
             } catch (const IoShutdownError&) {
                 throw;
             } catch (const CompactionStopped&) {
                 throw;
             } catch (const std::exception& ex) {
-                std::cerr << "[tiering] FATAL: cooperative merge executor: "
-                          << ex.what() << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: cooperative merge executor: "
+                              << ex.what() << std::endl;
+                });
                 std::abort();
             }
         } else {
             // Direct/legacy callers retain their former per-merge fan-out.
             std::vector<std::thread> workers;
             workers.reserve(static_cast<size_t>(P_eff));
-            for (int p = 0; p < P_eff; ++p)
-                workers.emplace_back(merge_task, static_cast<size_t>(p));
+            struct JoinRanges {
+                std::vector<std::thread>& workers;
+                ~JoinRanges() { for (auto& worker : workers) if (worker.joinable()) worker.join(); }
+            } join_ranges{workers};
+            try {
+                for (int p = 0; p < P_eff; ++p)
+                    workers.emplace_back(merge_task, static_cast<size_t>(p));
+            } catch (...) {
+                const auto failure = std::current_exception();
+                // Stop retained retries before joining the already-created
+                // prefix; thread creation failure cannot strand borrowers.
+                try { FailCompactionException(failure, "compaction-range-start"); }
+                catch (...) {
+                    for (auto& worker : workers) if (worker.joinable()) worker.join();
+                    throw;
+                }
+            }
             for (auto& worker : workers) worker.join();
         }
         {
-            std::ostringstream line;
-            line << "[tiering] range-queue out=" << output_bucket_id
-                 << " tasks=" << P_eff
-                 << " active-cap=" << std::min(static_cast<size_t>(P_eff),
-                                                aggregate_range_workers)
-                 << " first-start-us=" << first_start_ns.load() / 1000u
-                 << " last-start-us=" << last_start_ns.load() / 1000u << '\n';
-            std::lock_guard<std::mutex> log_lock(g_compaction_log_mutex);
-            std::cerr << line.str();
+            LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] range-queue out=" << output_bucket_id
+                     << " tasks=" << P_eff
+                     << " active-cap=" << std::min(static_cast<size_t>(P_eff),
+                                                    aggregate_range_workers)
+                     << " first-start-us=" << first_start_ns.load() / 1000u
+                     << " last-start-us=" << last_start_ns.load() / 1000u << '\n';
+            });
         }
-        // Environmental refusals block-and-retry INSIDE the body (io_retry.h),
-        // so a false return can only be a violated invariant (id-block
-        // overflow, a TRLMap worker exception). Removals may already have
-        // fired behind published snapshots; there is no consistent state to
-        // continue from, and the unpartitioned same-id retry that used to
-        // live here (with its removal-restoration hazard) is retired with
-        // the failure mode itself.
+        // Every range has joined. Preserve the concrete first failed result;
+        // a fresh whole-merge retry could replay already-published mutations.
         for (int p = 0; p < P_eff; ++p) {
             if (!pok[static_cast<size_t>(p)]) {
                 if (merge_retry_context != nullptr) merge_retry_context->ThrowIfCompactionStopped();
-                if (perrs[static_cast<size_t>(p)] == std::errc::illegal_byte_sequence)
-                    throw IoShutdownError(EILSEQ);
-                std::cerr << "[tiering] FATAL: merge partition " << p << " of "
-                          << P_eff << " failed (" << output_bucket_id << "): "
-                          << perrs[static_cast<size_t>(p)].message() << std::endl;
-                std::abort();
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: merge partition " << p << " of "
+                              << P_eff << " failed (" << output_bucket_id << "): "
+                              << perrs[static_cast<size_t>(p)].message() << std::endl;
+                });
+                const auto failure = perrs[static_cast<size_t>(p)];
+                FailIoTerminal(failure ? failure.value() : EIO, "compaction-merge-partition");
             }
         }
     }
@@ -10612,17 +10981,21 @@ std::optional<BucketMetadata> CompactRuns(
         } catch (const CompactionStopped&) {
             throw;
         } catch (const std::exception& ex) {
-            std::cerr << "[tiering] FATAL: route-epoch pipeline: "
-                      << ex.what() << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: route-epoch pipeline: "
+                          << ex.what() << std::endl;
+            });
             std::abort();
         }
         if (bottom_epoch_transfer.memory_peak_bytes >
             bottom_epoch_transfer.memory_limit_bytes) {
-            std::cerr << "[tiering] FATAL: route-epoch transient peak "
-                      << bottom_epoch_transfer.memory_peak_bytes
-                      << " exceeds shared route-memory gate "
-                      << bottom_epoch_transfer.memory_limit_bytes
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: route-epoch transient peak "
+                          << bottom_epoch_transfer.memory_peak_bytes
+                          << " exceeds shared route-memory gate "
+                          << bottom_epoch_transfer.memory_limit_bytes
+                          << std::endl;
+            });
             std::abort();
         }
         uint64_t omitted_routes = 0;
@@ -10664,123 +11037,125 @@ std::optional<BucketMetadata> CompactRuns(
         const uint64_t producer_close_ns =
             bottom_epoch_transfer.producer_close_ns.load(
                 std::memory_order_relaxed);
-        std::cerr << "[tiering] route-epoch profile "
-                  << output_bucket_id
-                  << " scope=" << (upper_route_transfer ? "upper" : "bottom")
-                  << " producer-partitions="
-                  << bottom_epoch_transfer.producer_partitions.load(
-                         std::memory_order_relaxed)
-                  << " route-cohorts="
-                  << bottom_epoch_transfer.key_epochs.load(
-                         std::memory_order_relaxed)
-                  << " work-items="
-                  << bottom_epoch_transfer.work_items.load(
-                         std::memory_order_relaxed)
-                  << " slices="
-                  << bottom_epoch_transfer.tasks.load(
-                         std::memory_order_relaxed)
-                  << " whole-slices="
-                  << bottom_epoch_transfer.whole_slices.load(
-                         std::memory_order_relaxed)
-                  << " peak-active-tasks="
-                  << bottom_epoch_transfer.peak_active_tasks
-                  << " peak-active-retirements="
-                  << bottom_epoch_transfer.peak_active_retirements
-                  << " peak-admitted-domains="
-                  << bottom_epoch_transfer.peak_admitted_domains
-                  << " partial-slices="
-                  << bottom_epoch_transfer.partial_slices.load(
-                         std::memory_order_relaxed)
-                  << " adaptive-slices="
-                  << bottom_epoch_transfer.adaptive_slices.load(
-                         std::memory_order_relaxed)
-                  << " target-tasks-peak="
-                  << bottom_epoch_transfer.target_tasks_peak.load(
-                         std::memory_order_relaxed)
-                  << " batches="
-                  << bottom_epoch_transfer.batches.load(
-                         std::memory_order_relaxed)
-                  << " output-routes="
-                  << bottom_epoch_transfer.output_routes.load(
-                         std::memory_order_relaxed)
-                  << " source-routes="
-                  << bottom_epoch_transfer.source_routes.load(
-                         std::memory_order_relaxed)
-                  << " inserted-routes="
-                  << bottom_epoch_transfer.inserted_routes.load(
-                         std::memory_order_relaxed)
-                  << " reused-routes="
-                  << bottom_epoch_transfer.reused_routes.load(
-                         std::memory_order_relaxed)
-                  << " refreshed-routes="
-                  << bottom_epoch_transfer.refreshed_routes.load(
-                         std::memory_order_relaxed)
-                  << " fused-routes="
-                  << bottom_epoch_transfer.fused_routes.load(
-                         std::memory_order_relaxed)
-                  << " removed-routes="
-                  << bottom_epoch_transfer.removed_routes.load(
-                         std::memory_order_relaxed)
-                  << " deferred-routes="
-                  << bottom_epoch_transfer.deferred_routes.load(
-                         std::memory_order_relaxed)
-                  << " retired-routes="
-                  << bottom_epoch_transfer.retired_routes.load(
-                         std::memory_order_relaxed)
-                  << " retired-domains="
-                  << bottom_epoch_transfer.retired_domains.load(
-                         std::memory_order_relaxed)
-                  << " retirement="
-                  << bottom_epoch_transfer.retirement_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s retirement-wall="
-                  << bottom_epoch_transfer.retirement_wall_ns / 1e9
-                  << "s retirement-reclaim="
-                  << bottom_epoch_transfer.retirement_reclaim_ns / 1e9
-                  << "s"
-                  << " omitted-routes=" << omitted_routes
-                  << " involved-entries="
-                  << bottom_epoch_transfer.involved_entries
-                  << " transient-bits-per-entry="
-                  << kRouteTransientBitsPerEntry
-                  << " population-budget-bytes="
-                  << bottom_epoch_transfer.population_budget_bytes
-                  << " memory-peak-bytes="
-                  << bottom_epoch_transfer.memory_peak_bytes
-                  << " map-debt-peak-bytes="
-                  << bottom_epoch_transfer.map_debt_peak_bytes
-                  << " map-transient-reserve-peak-bytes="
-                  << bottom_epoch_transfer
-                         .map_transient_reserve_peak_bytes
-                  << " destination-bits-per-entry="
-                  << bottom_epoch_transfer.destination_bits_per_entry
-                  << " scratch-peak-bytes="
-                  << bottom_epoch_transfer.scratch_peak_bytes.load(
-                         std::memory_order_relaxed)
-                  << " memory-limit-bytes="
-                  << bottom_epoch_transfer.memory_limit_bytes
-                  << " memory-deferrals="
-                  << bottom_epoch_transfer.memory_deferrals.load(
-                         std::memory_order_relaxed)
-                  << " memory-admission-wait="
-                  << bottom_epoch_transfer.memory_wait_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s read="
-                  << bottom_epoch_transfer.read_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s sort="
-                  << bottom_epoch_transfer.sort_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s insert="
-                  << bottom_epoch_transfer.insert_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s fused="
-                  << bottom_epoch_transfer.fused_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s remove="
-                  << bottom_epoch_transfer.remove_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s" << std::endl;
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] route-epoch profile "
+                      << output_bucket_id
+                      << " scope=" << (upper_route_transfer ? "upper" : "bottom")
+                      << " producer-partitions="
+                      << bottom_epoch_transfer.producer_partitions.load(
+                             std::memory_order_relaxed)
+                      << " route-cohorts="
+                      << bottom_epoch_transfer.key_epochs.load(
+                             std::memory_order_relaxed)
+                      << " work-items="
+                      << bottom_epoch_transfer.work_items.load(
+                             std::memory_order_relaxed)
+                      << " slices="
+                      << bottom_epoch_transfer.tasks.load(
+                             std::memory_order_relaxed)
+                      << " whole-slices="
+                      << bottom_epoch_transfer.whole_slices.load(
+                             std::memory_order_relaxed)
+                      << " peak-active-tasks="
+                      << bottom_epoch_transfer.peak_active_tasks
+                      << " peak-active-retirements="
+                      << bottom_epoch_transfer.peak_active_retirements
+                      << " peak-admitted-domains="
+                      << bottom_epoch_transfer.peak_admitted_domains
+                      << " partial-slices="
+                      << bottom_epoch_transfer.partial_slices.load(
+                             std::memory_order_relaxed)
+                      << " adaptive-slices="
+                      << bottom_epoch_transfer.adaptive_slices.load(
+                             std::memory_order_relaxed)
+                      << " target-tasks-peak="
+                      << bottom_epoch_transfer.target_tasks_peak.load(
+                             std::memory_order_relaxed)
+                      << " batches="
+                      << bottom_epoch_transfer.batches.load(
+                             std::memory_order_relaxed)
+                      << " output-routes="
+                      << bottom_epoch_transfer.output_routes.load(
+                             std::memory_order_relaxed)
+                      << " source-routes="
+                      << bottom_epoch_transfer.source_routes.load(
+                             std::memory_order_relaxed)
+                      << " inserted-routes="
+                      << bottom_epoch_transfer.inserted_routes.load(
+                             std::memory_order_relaxed)
+                      << " reused-routes="
+                      << bottom_epoch_transfer.reused_routes.load(
+                             std::memory_order_relaxed)
+                      << " refreshed-routes="
+                      << bottom_epoch_transfer.refreshed_routes.load(
+                             std::memory_order_relaxed)
+                      << " fused-routes="
+                      << bottom_epoch_transfer.fused_routes.load(
+                             std::memory_order_relaxed)
+                      << " removed-routes="
+                      << bottom_epoch_transfer.removed_routes.load(
+                             std::memory_order_relaxed)
+                      << " deferred-routes="
+                      << bottom_epoch_transfer.deferred_routes.load(
+                             std::memory_order_relaxed)
+                      << " retired-routes="
+                      << bottom_epoch_transfer.retired_routes.load(
+                             std::memory_order_relaxed)
+                      << " retired-domains="
+                      << bottom_epoch_transfer.retired_domains.load(
+                             std::memory_order_relaxed)
+                      << " retirement="
+                      << bottom_epoch_transfer.retirement_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s retirement-wall="
+                      << bottom_epoch_transfer.retirement_wall_ns / 1e9
+                      << "s retirement-reclaim="
+                      << bottom_epoch_transfer.retirement_reclaim_ns / 1e9
+                      << "s"
+                      << " omitted-routes=" << omitted_routes
+                      << " involved-entries="
+                      << bottom_epoch_transfer.involved_entries
+                      << " transient-bits-per-entry="
+                      << kRouteTransientBitsPerEntry
+                      << " population-budget-bytes="
+                      << bottom_epoch_transfer.population_budget_bytes
+                      << " memory-peak-bytes="
+                      << bottom_epoch_transfer.memory_peak_bytes
+                      << " map-debt-peak-bytes="
+                      << bottom_epoch_transfer.map_debt_peak_bytes
+                      << " map-transient-reserve-peak-bytes="
+                      << bottom_epoch_transfer
+                             .map_transient_reserve_peak_bytes
+                      << " destination-bits-per-entry="
+                      << bottom_epoch_transfer.destination_bits_per_entry
+                      << " scratch-peak-bytes="
+                      << bottom_epoch_transfer.scratch_peak_bytes.load(
+                             std::memory_order_relaxed)
+                      << " memory-limit-bytes="
+                      << bottom_epoch_transfer.memory_limit_bytes
+                      << " memory-deferrals="
+                      << bottom_epoch_transfer.memory_deferrals.load(
+                             std::memory_order_relaxed)
+                      << " memory-admission-wait="
+                      << bottom_epoch_transfer.memory_wait_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s read="
+                      << bottom_epoch_transfer.read_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s sort="
+                      << bottom_epoch_transfer.sort_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s insert="
+                      << bottom_epoch_transfer.insert_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s fused="
+                      << bottom_epoch_transfer.fused_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s remove="
+                      << bottom_epoch_transfer.remove_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s" << std::endl;
+        });
 
         const uint64_t activity_ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -10804,157 +11179,160 @@ std::optional<BucketMetadata> CompactRuns(
         const uint64_t fused_result_entries_written =
             bottom_epoch_transfer.fused_result_entries_written.load(
                 std::memory_order_relaxed);
-        std::ostringstream bottleneck;
-        bottleneck << "[tiering] route-epoch bottleneck "
-                   << output_bucket_id
-                   << " activity=" << activity_ns / 1e9 << "s"
-                   << " target-lanes="
-                   << bottom_epoch_transfer.activity_target
-                   << " average-lanes="
-                   << (activity_ns == 0 ? 0.0 :
-                       static_cast<double>(
-                           bottom_epoch_transfer.activity_lane_ns) /
-                           activity_ns)
-                   << " zero-active="
-                   << bottom_epoch_transfer.activity_zero_ns / 1e9 << "s"
-                   << " below-target="
-                   << bottom_epoch_transfer.activity_below_target_ns / 1e9
-                   << "s inner-parallel-domains="
-                   << bottom_epoch_transfer.inner_parallel_domains.load(std::memory_order_relaxed)
-                   << " inner-tasks="
-                   << bottom_epoch_transfer.inner_tasks.load(std::memory_order_relaxed)
-                   << " inner-peak-lanes="
-                   << bottom_epoch_transfer.inner_peak_lanes.load(std::memory_order_relaxed)
-                   << " inner-partition="
-                   << bottom_epoch_transfer.inner_partition_ns.load(std::memory_order_relaxed) / 1e9
-                   << "s producer-create-ops=" << producer_create_ops
-                   << " producer-create-open=" << producer_create_ns / 1e9
-                   << "s"
-                   << " producer-write-ops=" << producer_write_ops
-                   << " producer-physical-bytes=" << producer_write_bytes
-                   << " producer-payload-bytes=" << producer_payload_bytes
-                   << " producer-padding-bytes=" << producer_padding_bytes
-                   << " scratch-peak-bytes="
-                   << bottom_epoch_transfer.scratch_peak_bytes.load(
-                          std::memory_order_relaxed)
-                   << " producer-write=" << producer_write_ns / 1e9 << "s"
-                   << " producer-write-tasks=" << producer_write_tasks
-                   << " producer-write-task-limit="
-                   << bottom_epoch_transfer.producer_write_task_limit
-                   << " producer-write-tasks-peak="
-                   << bottom_epoch_transfer.producer_write_tasks_peak
-                   << " producer-write-queue-wait="
-                   << producer_write_queue_wait_ns / 1e9 << "s"
-                   << " producer-write-reuse-wait="
-                   << producer_write_reuse_wait_ns / 1e9 << "s"
-                   << " producer-write-final-drain="
-                   << producer_write_drain_ns / 1e9 << "s"
-                   << " producer-close=" << producer_close_ns / 1e9 << "s"
-                   << " producer-stage-flushes="
-                   << bottom_epoch_transfer.producer_stage_flushes.load(
-                          std::memory_order_relaxed)
-                   << " producer-stage-records="
-                   << bottom_epoch_transfer.producer_stage_records.load(
-                          std::memory_order_relaxed)
-                   << " producer-stage-deferred-flushes="
-                   << bottom_epoch_transfer
-                          .producer_stage_deferred_flushes.load(
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] route-epoch log "
+                       << output_bucket_id
+                       << " activity=" << activity_ns / 1e9 << "s"
+                       << " target-lanes="
+                       << bottom_epoch_transfer.activity_target
+                       << " average-lanes="
+                       << (activity_ns == 0 ? 0.0 :
+                           static_cast<double>(
+                               bottom_epoch_transfer.activity_lane_ns) /
+                               activity_ns)
+                       << " zero-active="
+                       << bottom_epoch_transfer.activity_zero_ns / 1e9 << "s"
+                       << " below-target="
+                       << bottom_epoch_transfer.activity_below_target_ns / 1e9
+                       << "s inner-parallel-domains="
+                       << bottom_epoch_transfer.inner_parallel_domains.load(std::memory_order_relaxed)
+                       << " inner-tasks="
+                       << bottom_epoch_transfer.inner_tasks.load(std::memory_order_relaxed)
+                       << " inner-peak-lanes="
+                       << bottom_epoch_transfer.inner_peak_lanes.load(std::memory_order_relaxed)
+                       << " inner-partition="
+                       << bottom_epoch_transfer.inner_partition_ns.load(std::memory_order_relaxed) / 1e9
+                       << "s producer-create-ops=" << producer_create_ops
+                       << " producer-create-open=" << producer_create_ns / 1e9
+                       << "s"
+                       << " producer-write-ops=" << producer_write_ops
+                       << " producer-physical-bytes=" << producer_write_bytes
+                       << " producer-payload-bytes=" << producer_payload_bytes
+                       << " producer-padding-bytes=" << producer_padding_bytes
+                       << " scratch-peak-bytes="
+                       << bottom_epoch_transfer.scratch_peak_bytes.load(
                               std::memory_order_relaxed)
-                   << " producer-stage-deferred-records="
-                   << bottom_epoch_transfer
-                          .producer_stage_deferred_records.load(
+                       << " producer-write=" << producer_write_ns / 1e9 << "s"
+                       << " producer-write-tasks=" << producer_write_tasks
+                       << " producer-write-task-limit="
+                       << bottom_epoch_transfer.producer_write_task_limit
+                       << " producer-write-tasks-peak="
+                       << bottom_epoch_transfer.producer_write_tasks_peak
+                       << " producer-write-queue-wait="
+                       << producer_write_queue_wait_ns / 1e9 << "s"
+                       << " producer-write-reuse-wait="
+                       << producer_write_reuse_wait_ns / 1e9 << "s"
+                       << " producer-write-final-drain="
+                       << producer_write_drain_ns / 1e9 << "s"
+                       << " producer-close=" << producer_close_ns / 1e9 << "s"
+                       << " producer-stage-flushes="
+                       << bottom_epoch_transfer.producer_stage_flushes.load(
                               std::memory_order_relaxed)
-                   << " producer-stage-backpressure-flushes="
-                   << bottom_epoch_transfer
-                          .producer_stage_backpressure_flushes.load(
+                       << " producer-stage-records="
+                       << bottom_epoch_transfer.producer_stage_records.load(
                               std::memory_order_relaxed)
-                   << " producer-lock-acquisitions="
-                   << bottom_epoch_transfer.producer_lock_acquisitions.load(
-                          std::memory_order_relaxed)
-                   << " producer-lock-contended="
-                   << bottom_epoch_transfer.producer_lock_contended.load(
-                          std::memory_order_relaxed)
-                   << " producer-lock-wait="
-                   << bottom_epoch_transfer.producer_lock_wait_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " consumer-open-ops="
-                   << bottom_epoch_transfer.read_open_ops.load(
-                          std::memory_order_relaxed)
-                   << " consumer-open="
-                   << bottom_epoch_transfer.read_open_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " consumer-read-ops="
-                   << bottom_epoch_transfer.read_ops.load(
-                          std::memory_order_relaxed)
-                   << " consumer-read-bytes="
-                   << bottom_epoch_transfer.read_bytes.load(
-                          std::memory_order_relaxed)
-                   << " consumer-read-syscall="
-                   << bottom_epoch_transfer.read_syscall_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " consumer-copy="
-                   << bottom_epoch_transfer.read_copy_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " consumer-alloc="
-                   << bottom_epoch_transfer.read_alloc_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " consumer-close="
-                   << bottom_epoch_transfer.read_close_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " insert-chunk-rebuilds="
-                   << bottom_epoch_transfer.insert_lock_acquisitions.load(
-                          std::memory_order_relaxed)
-                   << " insert-lock-contended="
-                   << bottom_epoch_transfer.insert_lock_contended.load(
-                          std::memory_order_relaxed)
-                   << " insert-lock-wait="
-                   << bottom_epoch_transfer.insert_lock_wait_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " insert-lock-hold="
-                   << bottom_epoch_transfer.insert_lock_hold_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " insert-resident-read=" << resident_entries_read
-                   << " insert-result-written=" << result_entries_written
-                   << " insert-rebuild-amp="
-                   << (inserted_routes == 0 ? 0.0 :
-                       static_cast<double>(result_entries_written) /
-                           inserted_routes)
-                   << " insert-allocated-bytes="
-                   << bottom_epoch_transfer.insert_allocated_bytes.load(
-                          std::memory_order_relaxed)
-                   << " insert-inplace-chunks="
-                   << bottom_epoch_transfer.insert_inplace_chunks.load(std::memory_order_relaxed)
-                   << " insert-inplace-newcomers="
-                   << bottom_epoch_transfer.insert_inplace_newcomers.load(std::memory_order_relaxed)
-                   << " insert-inplace-bytes-avoided="
-                   << bottom_epoch_transfer.insert_inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
-                   << " insert-stream-chunks="
-                   << bottom_epoch_transfer.insert_stream_chunks.load(std::memory_order_relaxed)
-                   << " fused-chunk-rebuilds="
-                   << bottom_epoch_transfer.fused_lock_acquisitions.load(
-                          std::memory_order_relaxed)
-                   << " fused-lock-contended="
-                   << bottom_epoch_transfer.fused_lock_contended.load(
-                          std::memory_order_relaxed)
-                   << " fused-lock-wait="
-                   << bottom_epoch_transfer.fused_lock_wait_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " fused-lock-hold="
-                   << bottom_epoch_transfer.fused_lock_hold_ns.load(
-                          std::memory_order_relaxed) / 1e9 << "s"
-                   << " fused-resident-read="
-                   << fused_resident_entries_read
-                   << " fused-result-written="
-                   << fused_result_entries_written
-                   << " fused-rebuild-amp="
-                   << (fused_routes == 0 ? 0.0 :
-                       static_cast<double>(fused_result_entries_written) /
-                           fused_routes)
-                   << " fused-allocated-bytes="
-                   << bottom_epoch_transfer.fused_allocated_bytes.load(
-                          std::memory_order_relaxed)
-                   << '\n';
-        std::cerr << bottleneck.str();
+                       << " producer-stage-deferred-flushes="
+                       << bottom_epoch_transfer
+                              .producer_stage_deferred_flushes.load(
+                                  std::memory_order_relaxed)
+                       << " producer-stage-deferred-records="
+                       << bottom_epoch_transfer
+                              .producer_stage_deferred_records.load(
+                                  std::memory_order_relaxed)
+                       << " producer-stage-backpressure-flushes="
+                       << bottom_epoch_transfer
+                              .producer_stage_backpressure_flushes.load(
+                                  std::memory_order_relaxed)
+                       << " producer-lock-acquisitions="
+                       << bottom_epoch_transfer.producer_lock_acquisitions.load(
+                              std::memory_order_relaxed)
+                       << " producer-lock-contended="
+                       << bottom_epoch_transfer.producer_lock_contended.load(
+                              std::memory_order_relaxed)
+                       << " producer-lock-wait="
+                       << bottom_epoch_transfer.producer_lock_wait_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " consumer-open-ops="
+                       << bottom_epoch_transfer.read_open_ops.load(
+                              std::memory_order_relaxed)
+                       << " consumer-open="
+                       << bottom_epoch_transfer.read_open_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " consumer-read-ops="
+                       << bottom_epoch_transfer.read_ops.load(
+                              std::memory_order_relaxed)
+                       << " consumer-read-peak-inflight="
+                       << bottom_epoch_transfer.read_requests_peak.load(
+                              std::memory_order_relaxed)
+                       << " consumer-read-bytes="
+                       << bottom_epoch_transfer.read_bytes.load(
+                              std::memory_order_relaxed)
+                       << " consumer-read-syscall="
+                       << bottom_epoch_transfer.read_syscall_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " consumer-copy="
+                       << bottom_epoch_transfer.read_copy_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " consumer-alloc="
+                       << bottom_epoch_transfer.read_alloc_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " consumer-close="
+                       << bottom_epoch_transfer.read_close_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " insert-chunk-rebuilds="
+                       << bottom_epoch_transfer.insert_lock_acquisitions.load(
+                              std::memory_order_relaxed)
+                       << " insert-lock-contended="
+                       << bottom_epoch_transfer.insert_lock_contended.load(
+                              std::memory_order_relaxed)
+                       << " insert-lock-wait="
+                       << bottom_epoch_transfer.insert_lock_wait_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " insert-lock-hold="
+                       << bottom_epoch_transfer.insert_lock_hold_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " insert-resident-read=" << resident_entries_read
+                       << " insert-result-written=" << result_entries_written
+                       << " insert-rebuild-amp="
+                       << (inserted_routes == 0 ? 0.0 :
+                           static_cast<double>(result_entries_written) /
+                               inserted_routes)
+                       << " insert-allocated-bytes="
+                       << bottom_epoch_transfer.insert_allocated_bytes.load(
+                              std::memory_order_relaxed)
+                       << " insert-inplace-chunks="
+                       << bottom_epoch_transfer.insert_inplace_chunks.load(std::memory_order_relaxed)
+                       << " insert-inplace-newcomers="
+                       << bottom_epoch_transfer.insert_inplace_newcomers.load(std::memory_order_relaxed)
+                       << " insert-inplace-bytes-avoided="
+                       << bottom_epoch_transfer.insert_inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
+                       << " insert-stream-chunks="
+                       << bottom_epoch_transfer.insert_stream_chunks.load(std::memory_order_relaxed)
+                       << " fused-chunk-rebuilds="
+                       << bottom_epoch_transfer.fused_lock_acquisitions.load(
+                              std::memory_order_relaxed)
+                       << " fused-lock-contended="
+                       << bottom_epoch_transfer.fused_lock_contended.load(
+                              std::memory_order_relaxed)
+                       << " fused-lock-wait="
+                       << bottom_epoch_transfer.fused_lock_wait_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " fused-lock-hold="
+                       << bottom_epoch_transfer.fused_lock_hold_ns.load(
+                              std::memory_order_relaxed) / 1e9 << "s"
+                       << " fused-resident-read="
+                       << fused_resident_entries_read
+                       << " fused-result-written="
+                       << fused_result_entries_written
+                       << " fused-rebuild-amp="
+                       << (fused_routes == 0 ? 0.0 :
+                           static_cast<double>(fused_result_entries_written) /
+                               fused_routes)
+                       << " fused-allocated-bytes="
+                       << bottom_epoch_transfer.fused_allocated_bytes.load(
+                              std::memory_order_relaxed)
+                       << '\n';
+        });
     }
 
     if (inline_route_transfer) {
@@ -10977,223 +11355,229 @@ std::optional<BucketMetadata> CompactRuns(
         const uint64_t working_live =
             inline_transfer.working_bytes.load(std::memory_order_relaxed);
         if (journal_live != 0 || working_live != 0) {
-            std::cerr << "[tiering] FATAL: in-band route memory remains journal="
-                      << journal_live << " working=" << working_live << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: in-band route memory remains journal="
+                          << journal_live << " working=" << working_live << std::endl;
+            });
             std::abort();
         }
         const uint64_t route_peak =
             inline_transfer.peak_total_route_bytes.load(
                 std::memory_order_relaxed);
         if (route_peak > inline_transfer.transient_limit_bytes) {
-            std::cerr << "[tiering] FATAL: in-band route transient peak "
-                      << route_peak
-                      << " exceeds population-derived limit "
-                      << inline_transfer.transient_limit_bytes
-                      << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: in-band route transient peak "
+                          << route_peak
+                          << " exceeds population-derived limit "
+                          << inline_transfer.transient_limit_bytes
+                          << std::endl;
+            });
             std::abort();
         }
         uint64_t omitted_routes = 0;
         for (const PartitionOutput& part : parts)
             omitted_routes += part.route_relocations_omitted;
         const auto publication_stats = inline_transfer.publication.GetStats();
-        std::cerr << "[tiering] in-band-route profile " << output_bucket_id
-                  << " streaming=" << (streaming_route_transfer ? 1 : 0)
-                  << " publish-wait=" << publication_stats.queue_wait_ns / 1e9 << "s"
-                  << " publish-hold="
-                  << (publication_stats.work_ns - inline_transfer.publish_enable_ns) / 1e9 << "s"
-                  << " publish-enable=" << inline_transfer.publish_enable_ns / 1e9 << "s"
-                  << " publish-requests=" << publication_stats.requests
-                  << " publish-cohorts=" << publication_stats.cohorts
-                  << " publish-max-cohort=" << publication_stats.max_cohort
-                  << " overlap-tasks="
-                  << inline_transfer.stream_overlapped_tasks.load(std::memory_order_relaxed)
-                  << " early-blocks=" << inline_transfer.stream_early_blocks.load()
-                  << " early-records=" << inline_transfer.stream_early_records.load()
-                  << " ram-tail-blocks=" << inline_transfer.stream_ram_tail_blocks
-                  << " opportunistic-tasks=" << inline_transfer.stream_partial_tasks
-                  << " opportunistic-records=" << inline_transfer.stream_partial_records
-                  << " peak-admitted=" << inline_transfer.stream_peak_active
-                  << " inner-batches=" << inline_transfer.stream_inner_batches.load()
-                  << " inner-tasks=" << inline_transfer.stream_inner_tasks.load()
-                  << " inner-expanded-batches="
-                  << inline_transfer.stream_inner_expanded_batches.load()
-                  << " inner-16-batches=" << inline_transfer.stream_inner_sixteen_batches.load()
-                  << " inner-max-lanes=" << inline_transfer.stream_inner_max_lanes.load()
-                  << " fill=" << inline_transfer.stream_fill_ns.load() / 1e9 << "s"
-                  << " fill-read=" << inline_transfer.stream_fill_read_ns.load() / 1e9 << "s"
-                  << " fill-transpose=" << inline_transfer.stream_fill_transpose_ns.load() / 1e9 << "s"
-                  << " fill-parallel-batches=" << inline_transfer.stream_parallel_fill_batches.load()
-                  << " fill-max-lanes=" << inline_transfer.stream_fill_max_lanes.load()
-                  << " fill-scratch-peak=" << inline_transfer.stream_fill_scratch_peak.load()
-                  << " fill-disk-bytes=" << inline_transfer.stream_fill_disk_bytes.load()
-                  << " inner-partition=" << inline_transfer.stream_inner_partition_ns.load() / 1e9 << "s"
-                  << " bound-calls=" << inline_transfer.stream_bound_calls
-                  << " bound=" << inline_transfer.stream_bound_ns / 1e9 << "s"
-                  << " scatter="
-                  << inline_transfer.stream_scatter_ns.load(std::memory_order_relaxed) / 1e9 << "s"
-                  << " scatter-wait="
-                  << inline_transfer.stream_scatter_wait_ns.load(std::memory_order_relaxed) / 1e9 << "s"
-                  << " frontiers="
-                  << inline_transfer.frontiers.load(std::memory_order_relaxed)
-                  << " output-routes="
-                  << inline_transfer.output_routes.load(std::memory_order_relaxed)
-                  << " source-routes="
-                  << inline_transfer.source_routes.load(std::memory_order_relaxed)
-                  << " inserted-routes="
-                  << inline_transfer.inserted_routes.load(
-                         std::memory_order_relaxed)
-                  << " reused-routes="
-                  << inline_transfer.reused_routes.load(
-                         std::memory_order_relaxed)
-                  << " refreshed-routes="
-                  << inline_transfer.refreshed_routes.load(
-                         std::memory_order_relaxed)
-                  << " fused-routes="
-                  << inline_transfer.fused_routes.load(
-                         std::memory_order_relaxed)
-                  << " removed-routes="
-                  << inline_transfer.removed_routes.load(
-                         std::memory_order_relaxed)
-                  << " deferred-routes="
-                  << inline_transfer.deferred_routes.load(
-                         std::memory_order_relaxed)
-                  << " omitted-routes=" << omitted_routes
-                  << " journal-peak-bytes="
-                  << inline_transfer.peak_journal_bytes.load(
-                         std::memory_order_relaxed)
-                  << " working-peak-bytes="
-                  << inline_transfer.peak_working_bytes.load(
-                         std::memory_order_relaxed)
-                  << " total-route-peak-bytes="
-                  << route_peak
-                  << " involved-entries="
-                  << inline_transfer.involved_entries
-                  << " transient-bits-per-entry="
-                  << kRouteTransientBitsPerEntry
-                  << " transient-limit-bytes="
-                  << inline_transfer.transient_limit_bytes
-                  << " working-fixed-reserve-bytes="
-                  << inline_transfer.working_fixed_reserve_bytes
-                  << " tasks="
-                  << inline_transfer.tasks.load(std::memory_order_relaxed)
-                  << " domain-bits=" << inline_transfer.domain_bits
-                  << " task-target-bytes="
-                  << inline_transfer.task_target_bytes
-                  << " journal-limit-bytes="
-                  << inline_transfer.journal_limit_bytes
-                  << " producer-slice-records="
-                  << inline_transfer.producer_slice_records
-                  << " backpressure="
-                  << inline_transfer.backpressure_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s width-freeze-wait="
-                  << inline_transfer.width_freeze_wait_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s domain-predecessor-waits="
-                  << inline_transfer.domain_predecessor_waits.load(
-                         std::memory_order_relaxed)
-                  << " domain-predecessor-wait="
-                  << inline_transfer.domain_predecessor_wait_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s drain-start-bytes="
-                  << inline_transfer.drain_start_bytes
-                  << " drain-start-domains="
-                  << inline_transfer.drain_start_domains
-                  << " drain=" << inline_transfer.drain_ns / 1e9
-                  << "s group="
-                  << inline_transfer.group_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s insert="
-                  << inline_transfer.insert_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s insert-locks="
-                  << inline_transfer.insert_locks.acquisitions.load(
-                         std::memory_order_relaxed)
-                  << " insert-contended="
-                  << inline_transfer.insert_locks.contended.load(
-                         std::memory_order_relaxed)
-                  << " insert-lock-wait="
-                  << inline_transfer.insert_locks.wait_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s insert-lock-hold="
-                  << inline_transfer.insert_locks.hold_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s insert-resident-read="
-                  << inline_transfer.insert_locks.resident_entries_read.load(std::memory_order_relaxed)
-                  << " insert-result-written="
-                  << inline_transfer.insert_locks.result_entries_written.load(std::memory_order_relaxed)
-                  << " insert-allocated-bytes="
-                  << inline_transfer.insert_locks.allocated_bytes.load(std::memory_order_relaxed)
-                  << " insert-inplace-chunks="
-                  << inline_transfer.insert_locks.inplace_chunks.load(std::memory_order_relaxed)
-                  << " insert-inplace-newcomers="
-                  << inline_transfer.insert_locks.inplace_newcomers.load(std::memory_order_relaxed)
-                  << " insert-inplace-bytes-avoided="
-                  << inline_transfer.insert_locks.inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
-                  << " insert-stream-chunks="
-                  << inline_transfer.insert_locks.stream_chunks.load(std::memory_order_relaxed)
-                  << " split-fused-parents="
-                  << inline_transfer.insert_locks.split_fused_parents.load(
-                         std::memory_order_relaxed)
-                  << " split-fused-newcomers="
-                  << inline_transfer.insert_locks.split_fused_newcomers.load(
-                         std::memory_order_relaxed)
-                  << " split-fused-resident="
-                  << inline_transfer.insert_locks.split_fused_resident_entries.load(
-                         std::memory_order_relaxed)
-                  << " split-fused-peak-bytes="
-                  << inline_transfer.insert_locks.split_fused_peak_bytes.load(
-                         std::memory_order_relaxed)
-                  << " split-fused-limit-bytes="
-                  << inline_transfer.insert_locks.split_fused_limit_bytes.load(
-                         std::memory_order_relaxed)
-                  << " fused="
-                  << inline_transfer.fused_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s fused-locks="
-                  << inline_transfer.fused_locks.acquisitions.load(
-                         std::memory_order_relaxed)
-                  << " fused-contended="
-                  << inline_transfer.fused_locks.contended.load(
-                         std::memory_order_relaxed)
-                  << " fused-lock-wait="
-                  << inline_transfer.fused_locks.wait_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s fused-lock-hold="
-                  << inline_transfer.fused_locks.hold_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s refresh="
-                  << inline_transfer.refresh_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s remove="
-                  << inline_transfer.remove_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s remove-locks="
-                  << inline_transfer.remove_locks.acquisitions.load(
-                         std::memory_order_relaxed)
-                  << " remove-contended="
-                  << inline_transfer.remove_locks.contended.load(
-                         std::memory_order_relaxed)
-                  << " remove-lock-wait="
-                  << inline_transfer.remove_locks.wait_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s remove-lock-hold="
-                  << inline_transfer.remove_locks.hold_ns.load(
-                         std::memory_order_relaxed) / 1e9
-                  << "s"
-                  << " remove-resident-read="
-                  << inline_transfer.remove_locks.resident_entries_read.load(std::memory_order_relaxed)
-                  << " remove-result-written="
-                  << inline_transfer.remove_locks.result_entries_written.load(std::memory_order_relaxed)
-                  << " remove-allocated-bytes="
-                  << inline_transfer.remove_locks.allocated_bytes.load(std::memory_order_relaxed)
-                  << " remove-inplace-chunks="
-                  << inline_transfer.remove_locks.inplace_chunks.load(std::memory_order_relaxed)
-                  << " remove-inplace-bytes-avoided="
-                  << inline_transfer.remove_locks.inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
-                  << " remove-stream-chunks="
-                  << inline_transfer.remove_locks.stream_chunks.load(std::memory_order_relaxed)
-                  << std::endl;
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] in-band-route profile " << output_bucket_id
+                      << " streaming=" << (streaming_route_transfer ? 1 : 0)
+                      << " publish-wait=" << publication_stats.queue_wait_ns / 1e9 << "s"
+                      << " publish-hold="
+                      << (publication_stats.work_ns - inline_transfer.publish_enable_ns) / 1e9 << "s"
+                      << " publish-enable=" << inline_transfer.publish_enable_ns / 1e9 << "s"
+                      << " publish-requests=" << publication_stats.requests
+                      << " publish-cohorts=" << publication_stats.cohorts
+                      << " publish-max-cohort=" << publication_stats.max_cohort
+                      << " overlap-tasks="
+                      << inline_transfer.stream_overlapped_tasks.load(std::memory_order_relaxed)
+                      << " early-blocks=" << inline_transfer.stream_early_blocks.load()
+                      << " early-records=" << inline_transfer.stream_early_records.load()
+                      << " ram-tail-blocks=" << inline_transfer.stream_ram_tail_blocks
+                      << " opportunistic-tasks=" << inline_transfer.stream_partial_tasks
+                      << " opportunistic-records=" << inline_transfer.stream_partial_records
+                      << " peak-admitted=" << inline_transfer.stream_peak_active
+                      << " inner-batches=" << inline_transfer.stream_inner_batches.load()
+                      << " inner-tasks=" << inline_transfer.stream_inner_tasks.load()
+                      << " inner-expanded-batches="
+                      << inline_transfer.stream_inner_expanded_batches.load()
+                      << " inner-16-batches=" << inline_transfer.stream_inner_sixteen_batches.load()
+                      << " inner-max-lanes=" << inline_transfer.stream_inner_max_lanes.load()
+                      << " fill=" << inline_transfer.stream_fill_ns.load() / 1e9 << "s"
+                      << " fill-read=" << inline_transfer.stream_fill_read_ns.load() / 1e9 << "s"
+                      << " fill-transpose=" << inline_transfer.stream_fill_transpose_ns.load() / 1e9 << "s"
+                      << " fill-parallel-batches=" << inline_transfer.stream_parallel_fill_batches.load()
+                      << " fill-max-lanes=" << inline_transfer.stream_fill_max_lanes.load()
+                      << " fill-scratch-peak=" << inline_transfer.stream_fill_scratch_peak.load()
+                      << " fill-disk-bytes=" << inline_transfer.stream_fill_disk_bytes.load()
+                      << " inner-partition=" << inline_transfer.stream_inner_partition_ns.load() / 1e9 << "s"
+                      << " bound-calls=" << inline_transfer.stream_bound_calls
+                      << " bound=" << inline_transfer.stream_bound_ns / 1e9 << "s"
+                      << " scatter="
+                      << inline_transfer.stream_scatter_ns.load(std::memory_order_relaxed) / 1e9 << "s"
+                      << " scatter-wait="
+                      << inline_transfer.stream_scatter_wait_ns.load(std::memory_order_relaxed) / 1e9 << "s"
+                      << " frontiers="
+                      << inline_transfer.frontiers.load(std::memory_order_relaxed)
+                      << " output-routes="
+                      << inline_transfer.output_routes.load(std::memory_order_relaxed)
+                      << " source-routes="
+                      << inline_transfer.source_routes.load(std::memory_order_relaxed)
+                      << " inserted-routes="
+                      << inline_transfer.inserted_routes.load(
+                             std::memory_order_relaxed)
+                      << " reused-routes="
+                      << inline_transfer.reused_routes.load(
+                             std::memory_order_relaxed)
+                      << " refreshed-routes="
+                      << inline_transfer.refreshed_routes.load(
+                             std::memory_order_relaxed)
+                      << " fused-routes="
+                      << inline_transfer.fused_routes.load(
+                             std::memory_order_relaxed)
+                      << " removed-routes="
+                      << inline_transfer.removed_routes.load(
+                             std::memory_order_relaxed)
+                      << " deferred-routes="
+                      << inline_transfer.deferred_routes.load(
+                             std::memory_order_relaxed)
+                      << " omitted-routes=" << omitted_routes
+                      << " journal-peak-bytes="
+                      << inline_transfer.peak_journal_bytes.load(
+                             std::memory_order_relaxed)
+                      << " working-peak-bytes="
+                      << inline_transfer.peak_working_bytes.load(
+                             std::memory_order_relaxed)
+                      << " total-route-peak-bytes="
+                      << route_peak
+                      << " involved-entries="
+                      << inline_transfer.involved_entries
+                      << " transient-bits-per-entry="
+                      << kRouteTransientBitsPerEntry
+                      << " transient-limit-bytes="
+                      << inline_transfer.transient_limit_bytes
+                      << " working-fixed-reserve-bytes="
+                      << inline_transfer.working_fixed_reserve_bytes
+                      << " tasks="
+                      << inline_transfer.tasks.load(std::memory_order_relaxed)
+                      << " domain-bits=" << inline_transfer.domain_bits
+                      << " task-target-bytes="
+                      << inline_transfer.task_target_bytes
+                      << " journal-limit-bytes="
+                      << inline_transfer.journal_limit_bytes
+                      << " producer-slice-records="
+                      << inline_transfer.producer_slice_records
+                      << " backpressure="
+                      << inline_transfer.backpressure_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s width-freeze-wait="
+                      << inline_transfer.width_freeze_wait_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s domain-predecessor-waits="
+                      << inline_transfer.domain_predecessor_waits.load(
+                             std::memory_order_relaxed)
+                      << " domain-predecessor-wait="
+                      << inline_transfer.domain_predecessor_wait_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s drain-start-bytes="
+                      << inline_transfer.drain_start_bytes
+                      << " drain-start-domains="
+                      << inline_transfer.drain_start_domains
+                      << " drain=" << inline_transfer.drain_ns / 1e9
+                      << "s group="
+                      << inline_transfer.group_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s insert="
+                      << inline_transfer.insert_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s insert-locks="
+                      << inline_transfer.insert_locks.acquisitions.load(
+                             std::memory_order_relaxed)
+                      << " insert-contended="
+                      << inline_transfer.insert_locks.contended.load(
+                             std::memory_order_relaxed)
+                      << " insert-lock-wait="
+                      << inline_transfer.insert_locks.wait_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s insert-lock-hold="
+                      << inline_transfer.insert_locks.hold_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s insert-resident-read="
+                      << inline_transfer.insert_locks.resident_entries_read.load(std::memory_order_relaxed)
+                      << " insert-result-written="
+                      << inline_transfer.insert_locks.result_entries_written.load(std::memory_order_relaxed)
+                      << " insert-allocated-bytes="
+                      << inline_transfer.insert_locks.allocated_bytes.load(std::memory_order_relaxed)
+                      << " insert-inplace-chunks="
+                      << inline_transfer.insert_locks.inplace_chunks.load(std::memory_order_relaxed)
+                      << " insert-inplace-newcomers="
+                      << inline_transfer.insert_locks.inplace_newcomers.load(std::memory_order_relaxed)
+                      << " insert-inplace-bytes-avoided="
+                      << inline_transfer.insert_locks.inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
+                      << " insert-stream-chunks="
+                      << inline_transfer.insert_locks.stream_chunks.load(std::memory_order_relaxed)
+                      << " split-fused-parents="
+                      << inline_transfer.insert_locks.split_fused_parents.load(
+                             std::memory_order_relaxed)
+                      << " split-fused-newcomers="
+                      << inline_transfer.insert_locks.split_fused_newcomers.load(
+                             std::memory_order_relaxed)
+                      << " split-fused-resident="
+                      << inline_transfer.insert_locks.split_fused_resident_entries.load(
+                             std::memory_order_relaxed)
+                      << " split-fused-peak-bytes="
+                      << inline_transfer.insert_locks.split_fused_peak_bytes.load(
+                             std::memory_order_relaxed)
+                      << " split-fused-limit-bytes="
+                      << inline_transfer.insert_locks.split_fused_limit_bytes.load(
+                             std::memory_order_relaxed)
+                      << " fused="
+                      << inline_transfer.fused_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s fused-locks="
+                      << inline_transfer.fused_locks.acquisitions.load(
+                             std::memory_order_relaxed)
+                      << " fused-contended="
+                      << inline_transfer.fused_locks.contended.load(
+                             std::memory_order_relaxed)
+                      << " fused-lock-wait="
+                      << inline_transfer.fused_locks.wait_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s fused-lock-hold="
+                      << inline_transfer.fused_locks.hold_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s refresh="
+                      << inline_transfer.refresh_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s remove="
+                      << inline_transfer.remove_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s remove-locks="
+                      << inline_transfer.remove_locks.acquisitions.load(
+                             std::memory_order_relaxed)
+                      << " remove-contended="
+                      << inline_transfer.remove_locks.contended.load(
+                             std::memory_order_relaxed)
+                      << " remove-lock-wait="
+                      << inline_transfer.remove_locks.wait_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s remove-lock-hold="
+                      << inline_transfer.remove_locks.hold_ns.load(
+                             std::memory_order_relaxed) / 1e9
+                      << "s"
+                      << " remove-resident-read="
+                      << inline_transfer.remove_locks.resident_entries_read.load(std::memory_order_relaxed)
+                      << " remove-result-written="
+                      << inline_transfer.remove_locks.result_entries_written.load(std::memory_order_relaxed)
+                      << " remove-allocated-bytes="
+                      << inline_transfer.remove_locks.allocated_bytes.load(std::memory_order_relaxed)
+                      << " remove-inplace-chunks="
+                      << inline_transfer.remove_locks.inplace_chunks.load(std::memory_order_relaxed)
+                      << " remove-inplace-bytes-avoided="
+                      << inline_transfer.remove_locks.inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
+                      << " remove-stream-chunks="
+                      << inline_transfer.remove_locks.stream_chunks.load(std::memory_order_relaxed)
+                      << std::endl;
+        });
     }
 
     if (refresh_resident_routes)
@@ -11294,7 +11678,10 @@ std::optional<BucketMetadata> CompactRuns(
                 tombstone_gc_before, &metadata.range_tombstones);
             if (!status.ok()) {
                 error = std::make_error_code(std::errc::not_enough_memory);
-                return std::nullopt;
+                // Producers may already have published readable fragments.
+                // Latch before route/workspace destructors, never return this
+                // as permission for the caller to restart the whole merge.
+                FailIoTerminal(error.value(), "compaction-range-gc");
             }
         }
     }
@@ -11324,9 +11711,11 @@ std::optional<BucketMetadata> CompactRuns(
                 WriteRunMetaFilesAtomic(data_directory, output_bucket_id, metadata, mec))
                 break;
             if (mec && IoErrnoIsBug(mec.value())) {
-                std::cerr << "[compaction] FATAL bug-class errno=" << mec.value()
-                          << " writing commit metadata for " << output_bucket_id
-                          << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[compaction] FATAL bug-class errno=" << mec.value()
+                              << " writing commit metadata for " << output_bucket_id
+                              << std::endl;
+                });
                 std::abort();
             }
             IoRetryBackoff("commit-meta", mec ? mec.value() : EIO, ++attempt,
@@ -11338,7 +11727,7 @@ std::optional<BucketMetadata> CompactRuns(
     if (range_coverage && metadata.range_tombstones != range_coverage) {
         error = BucketMetadata::remove_range_sidecars(
             data_directory, output_bucket_id, metadata.range_tombstones);
-        if (error) return std::nullopt;
+        if (error) FailIoTerminal(error.value(), "compaction-obsolete-range-sidecars");
     }
 
     if (whole_run_deletion || destination_fold != nullptr || same_tier_coalescence ||
@@ -11398,9 +11787,11 @@ std::optional<BucketMetadata> CompactRuns(
             // io_error = the marker write refused (the id returns to pending,
             // so the retry re-consumes it); anything else is a lifecycle bug.
             if (rec2 && rec2 != std::errc::io_error) {
-                std::cerr << "[tiering] FATAL: registration rejected for "
-                          << output_bucket_id << ": " << rec2.message() << std::endl;
-                std::abort();
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: registration rejected for "
+                              << output_bucket_id << ": " << rec2.message() << std::endl;
+                });
+                FailIoTerminal(rec2 ? rec2.value() : EIO, "compaction-registration");
             }
             IoRetryBackoff("register-run", EIO, ++attempt, data_directory.c_str());
         }
@@ -11471,13 +11862,17 @@ std::optional<BucketMetadata> CompactRuns(
         g_range_skipped_pages.fetch_add(whole_run_pages, std::memory_order_relaxed);
         g_range_boundary_records.fetch_add(whole_run_boundary_records, std::memory_order_relaxed);
         g_range_retired_routes.fetch_add(retired, std::memory_order_relaxed);
-        std::cerr << "[tiering] range-whole-run-deletion out=" << output_bucket_id
-                  << " runs=" << disk_input_count << " merge-pages-skipped=" << whole_run_pages
-                  << " boundary-records=" << whole_run_boundary_records
-                  << " routes-retired=" << retired << '\n';
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] range-whole-run-deletion out=" << output_bucket_id
+                      << " runs=" << disk_input_count << " merge-pages-skipped=" << whole_run_pages
+                      << " boundary-records=" << whole_run_boundary_records
+                      << " routes-retired=" << retired << '\n';
+        });
     }
 
     if (exact_route_retirement) {
+        if (current_io_retry_context != nullptr)
+            current_io_retry_context->NotifyForTesting("compaction-provenance-ready");
         const auto transfer_profile_start = std::chrono::steady_clock::now();
         double transfer_output_read_sec = 0.0;
         double transfer_insert_sec = 0.0;
@@ -11516,10 +11911,12 @@ std::optional<BucketMetadata> CompactRuns(
                 uint64_t{0});
             if (domain_outputs != part.output_hash_count ||
                 domain_sources != part_sources) {
-                std::cerr << "[tiering] FATAL: direct-domain provenance count mismatch"
-                          << " output=" << domain_outputs << "/"
-                          << part.output_hash_count << " source="
-                          << domain_sources << "/" << part_sources << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: direct-domain provenance count mismatch"
+                              << " output=" << domain_outputs << "/"
+                              << part.output_hash_count << " source="
+                              << domain_sources << "/" << part_sources << std::endl;
+                });
                 std::abort();
             }
             expected_sources += part_sources;
@@ -11536,19 +11933,21 @@ std::optional<BucketMetadata> CompactRuns(
                                      flip_inputs[i]) == source_values.end())
                 source_values.push_back(flip_inputs[i]);
         }
-        std::cerr << "[tiering] route-transfer sources " << output_bucket_id
-                  << " values=[";
-        for (uint16_t value : source_values) {
-            uint64_t count = 0;
-            for (const PartitionOutput& part : parts)
-                for (size_t i = 0; i < flip_inputs.size(); ++i)
-                    if (flip_inputs[i] == value && i < part.source_hash_counts.size())
-                        count += part.source_hash_counts[i];
-            std::cerr << " " << value << ":n=" << count
-                      << ",w=" << static_cast<unsigned>(
-                             trl_map->GetValueWidth(value));
-        }
-        std::cerr << " ]" << std::endl;
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] route-transfer sources " << output_bucket_id
+                      << " values=[";
+            for (uint16_t value : source_values) {
+                uint64_t count = 0;
+                for (const PartitionOutput& part : parts)
+                    for (size_t i = 0; i < flip_inputs.size(); ++i)
+                        if (flip_inputs[i] == value && i < part.source_hash_counts.size())
+                            count += part.source_hash_counts[i];
+                log << " " << value << ":n=" << count
+                          << ",w=" << static_cast<unsigned>(
+                                 trl_map->GetValueWidth(value));
+            }
+            log << " ]" << std::endl;
+        });
         uint64_t inserted = 0;
         uint64_t replayed = 0;
         auto width_freeze = trl_map->AcquireSweepWidthFreeze();
@@ -11572,65 +11971,68 @@ std::optional<BucketMetadata> CompactRuns(
         uint64_t transfer_memory_samples = 0;
         uint64_t transfer_memory_dirty_samples = 0;
         auto capture_transfer_memory = [&](const char* phase, size_t domain) {
-            const auto mb = trl_map->GetMemoryBreakdown();
-            ++transfer_memory_samples;
-            if (mb.mig_flips_walk != 0) {
-                ++transfer_memory_dirty_samples;
-                return;
-            }
-            const uint64_t accounting_entries =
-                mb.entries > mb.duplicate_entries
-                    ? mb.entries - mb.duplicate_entries : 0;
-            if (accounting_entries == 0) return;
-            const uint64_t bytes = mb.buffer_cap_bytes + mb.table_bytes +
-                                   mb.seg_slack_bytes + mb.lock_bytes;
-            const double bpe = 8.0 * static_cast<double>(bytes) /
-                               static_cast<double>(accounting_entries);
-            TransferMemorySample sample;
-            sample.bytes = bytes;
-            sample.entries = mb.entries;
-            sample.accounting_entries = accounting_entries;
-            sample.duplicate_entries = mb.duplicate_entries;
-            sample.retiring_entries = mb.retiring_entries;
-            sample.buffer_used_bytes = mb.buffer_used_bytes;
-            sample.buffer_cap_bytes = mb.buffer_cap_bytes;
-            sample.table_bytes = mb.table_bytes;
-            sample.empty_table_bytes = mb.empty_table_bytes;
-            sample.seg_slack_bytes = mb.seg_slack_bytes;
-            sample.lock_bytes = mb.lock_bytes;
-            sample.bpe = bpe;
-            sample.domain = domain;
-            sample.phase = phase;
-            const auto layout = trl_map->GetLevelLayout();
-            std::ostringstream level_detail;
-            for (size_t li = 0; li < mb.levels.size() && li < layout.size(); ++li) {
-                const auto& ml = mb.levels[li];
-                const auto& ll = layout[li];
-                if (ml.entries == 0 && ml.attached_chunks == 0) continue;
-                const uint64_t level_bytes = ml.cap_entry_bytes + ml.table_bytes;
-                const double level_bpe = ml.entries == 0 ? 0.0
-                    : 8.0 * static_cast<double>(level_bytes) /
-                          static_cast<double>(ml.entries);
-                level_detail << " L" << li
-                             << ":n=" << ml.entries
-                             << ",bsp=" << static_cast<unsigned>(ll.cfg.bitSpacePower)
-                             << ",la=" << static_cast<unsigned>(ll.cfg.lookaheadBits)
-                             << ",vb=" << static_cast<unsigned>(ll.cfg.valueBits)
-                             << ",w=" << static_cast<unsigned>(ll.minValueWidth)
-                             << "-" << static_cast<unsigned>(ll.maxValueWidth)
-                             << ",packed=" << ll.bitsPerEntry
-                             << ",used=" << ml.used_entry_bytes
-                             << ",cap=" << ml.cap_entry_bytes
-                             << ",table=" << ml.table_bytes
-                             << ",chunks=" << ml.attached_chunks << "/"
-                             << ml.nominal_chunks
-                             << ",bpe=" << std::fixed << std::setprecision(3)
-                             << level_bpe
-                             << ",retiring=" << (ml.retiring ? 1 : 0);
-            }
-            sample.levels = level_detail.str();
-            if (bytes > transfer_byte_peak.bytes) transfer_byte_peak = sample;
-            if (bpe > transfer_bpe_worst.bpe) transfer_bpe_worst = sample;
+            trl_map->Diagnostics().Prepare(LogLevel::Info, [&] {
+                const auto mb = trl_map->GetMemoryBreakdown();
+                ++transfer_memory_samples;
+                if (mb.mig_flips_walk != 0) {
+                    ++transfer_memory_dirty_samples;
+                    return;
+                }
+                const uint64_t accounting_entries =
+                    mb.entries > mb.duplicate_entries
+                        ? mb.entries - mb.duplicate_entries : 0;
+                if (accounting_entries == 0) return;
+                const uint64_t bytes = mb.buffer_cap_bytes + mb.table_bytes +
+                                       mb.seg_slack_bytes + mb.lock_bytes;
+                const double bpe = 8.0 * static_cast<double>(bytes) /
+                                   static_cast<double>(accounting_entries);
+                TransferMemorySample sample;
+                sample.bytes = bytes;
+                sample.entries = mb.entries;
+                sample.accounting_entries = accounting_entries;
+                sample.duplicate_entries = mb.duplicate_entries;
+                sample.retiring_entries = mb.retiring_entries;
+                sample.buffer_used_bytes = mb.buffer_used_bytes;
+                sample.buffer_cap_bytes = mb.buffer_cap_bytes;
+                sample.table_bytes = mb.table_bytes;
+                sample.empty_table_bytes = mb.empty_table_bytes;
+                sample.seg_slack_bytes = mb.seg_slack_bytes;
+                sample.lock_bytes = mb.lock_bytes;
+                sample.bpe = bpe;
+                sample.domain = domain;
+                sample.phase = phase;
+                const auto layout = trl_map->GetLevelLayout();
+                std::ostringstream level_detail;
+                level_detail.exceptions(std::ios::badbit | std::ios::failbit);
+                for (size_t li = 0; li < mb.levels.size() && li < layout.size(); ++li) {
+                    const auto& ml = mb.levels[li];
+                    const auto& ll = layout[li];
+                    if (ml.entries == 0 && ml.attached_chunks == 0) continue;
+                    const uint64_t level_bytes = ml.cap_entry_bytes + ml.table_bytes;
+                    const double level_bpe = ml.entries == 0 ? 0.0
+                        : 8.0 * static_cast<double>(level_bytes) /
+                              static_cast<double>(ml.entries);
+                    level_detail << " L" << li
+                                 << ":n=" << ml.entries
+                                 << ",bsp=" << static_cast<unsigned>(ll.cfg.bitSpacePower)
+                                 << ",la=" << static_cast<unsigned>(ll.cfg.lookaheadBits)
+                                 << ",vb=" << static_cast<unsigned>(ll.cfg.valueBits)
+                                 << ",w=" << static_cast<unsigned>(ll.minValueWidth)
+                                 << "-" << static_cast<unsigned>(ll.maxValueWidth)
+                                 << ",packed=" << ll.bitsPerEntry
+                                 << ",used=" << ml.used_entry_bytes
+                                 << ",cap=" << ml.cap_entry_bytes
+                                 << ",table=" << ml.table_bytes
+                                 << ",chunks=" << ml.attached_chunks << "/"
+                                 << ml.nominal_chunks
+                                 << ",bpe=" << std::fixed << std::setprecision(3)
+                                 << level_bpe
+                                 << ",retiring=" << (ml.retiring ? 1 : 0);
+                }
+                sample.levels = level_detail.str();
+                if (bytes > transfer_byte_peak.bytes) transfer_byte_peak = sample;
+                if (bpe > transfer_bpe_worst.bpe) transfer_bpe_worst = sample;
+            });
         };
         const unsigned domain_bits = std::min<unsigned>(
             kTransferBucketBits,
@@ -11671,9 +12073,11 @@ std::optional<BucketMetadata> CompactRuns(
                 header.record_bytes != record_bytes ||
                 header.capacity != capacity || header.count == 0 ||
                 header.count > capacity || header.count > left) {
-                std::cerr << "[tiering] FATAL: invalid direct " << what
-                          << " scratch block" << std::endl;
-                std::abort();
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: invalid direct " << what
+                              << " scratch block" << std::endl;
+                });
+                FailIoTerminal(EILSEQ, "compaction-provenance-block");
             }
             return static_cast<size_t>(header.count);
         };
@@ -11709,7 +12113,11 @@ std::optional<BucketMetadata> CompactRuns(
                     const std::string& path = part.output_domain_paths[b];
                     int fd = axiom::storage::open(path.c_str(),
                                   O_RDONLY | O_DIRECT | O_CLOEXEC);
-                    if (fd < 0) std::abort();
+                    if (fd < 0) {
+                        const int failure = errno ? errno : EIO;
+                        FailIoTerminal(failure == ENOENT ? EILSEQ : failure, "compaction-output-provenance-open");
+                    }
+                    detail::StorageFdGuard provenance_owner(fd);
                     uint64_t left = part.output_domain_counts[b];
                     while (left != 0) {
                         const auto read_begin = std::chrono::steady_clock::now();
@@ -11728,7 +12136,7 @@ std::optional<BucketMetadata> CompactRuns(
                         output_fill += n;
                         left -= n;
                     }
-                    axiom::storage::close(fd);
+                    axiom::storage::close(std::exchange(fd, -1));
                     axiom::storage::unlink(path.c_str());
                 }
             }
@@ -11766,7 +12174,11 @@ std::optional<BucketMetadata> CompactRuns(
                     const std::string& path = part.source_domain_paths[b];
                     int fd = axiom::storage::open(path.c_str(),
                                   O_RDONLY | O_DIRECT | O_CLOEXEC);
-                    if (fd < 0) std::abort();
+                    if (fd < 0) {
+                        const int failure = errno ? errno : EIO;
+                        FailIoTerminal(failure == ENOENT ? EILSEQ : failure, "compaction-source-provenance-open");
+                    }
+                    detail::StorageFdGuard provenance_owner(fd);
                     uint64_t left = part.source_domain_counts[b];
                     while (left != 0) {
                         const auto read_begin = std::chrono::steady_clock::now();
@@ -11786,7 +12198,7 @@ std::optional<BucketMetadata> CompactRuns(
                         source_fill += n;
                         left -= n;
                     }
-                    axiom::storage::close(fd);
+                    axiom::storage::close(std::exchange(fd, -1));
                     axiom::storage::unlink(path.c_str());
                 }
             }
@@ -11839,26 +12251,14 @@ std::optional<BucketMetadata> CompactRuns(
                     ? input_metadata_lookup(output_bucket_id) : nullptr;
                 if (on_output_rollback) on_output_rollback(metadata);
                 auto remove_output_artifact = [&](const std::string& path) {
-                    std::error_code ec;
-                    axiom::storage::fs::remove(path, ec);
-                    if (ec) {
-                        std::cerr << "[tiering] FATAL: cannot remove canceled-output "
-                                  << path << ": " << ec.message() << std::endl;
-                        std::abort();
-                    }
+                    RemoveCompactionArtifact(path, "compaction-rollback-artifact");
                 };
                 auto sync_output_directory = [&]() {
-                    const int dir_fd = axiom::storage::open(data_directory.c_str(),
-                                            O_RDONLY | O_DIRECTORY);
-                    if (dir_fd < 0 || axiom::storage::fsync(dir_fd) != 0) {
-                        const int saved_errno = errno;
-                        if (dir_fd >= 0) axiom::storage::close(dir_fd);
-                        std::cerr << "[tiering] FATAL: cannot sync rollback "
-                                     "directory: " << std::strerror(saved_errno)
-                                  << std::endl;
-                        std::abort();
-                    }
-                    axiom::storage::close(dir_fd);
+                    int dir_fd = detail::OpenFlushFile(data_directory,
+                        O_RDONLY | O_DIRECTORY | O_CLOEXEC, "rollback-directory-open");
+                    detail::StorageFdGuard directory_owner(dir_fd);
+                    detail::SyncUnreplayableFile(dir_fd, "rollback-directory-fsync");
+                    detail::CloseUnreplayableFile(dir_fd, "rollback-directory-close");
                 };
                 // Invalidate discoverability first.  If the process dies in
                 // the middle of rollback, allocator recovery treats a marker
@@ -11877,10 +12277,12 @@ std::optional<BucketMetadata> CompactRuns(
                         BucketMetadata::remove_runmeta_fragments(
                             data_directory, output_bucket_id);
                     fragment_ec) {
-                    std::cerr << "[tiering] FATAL: cannot remove canceled-output "
-                                 "metadata fragments: "
-                              << fragment_ec.message() << std::endl;
-                    std::abort();
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                        log << "[tiering] FATAL: cannot remove canceled-output "
+                                     "metadata fragments: "
+                                  << fragment_ec.message() << std::endl;
+                    });
+                    FailIoTerminal(fragment_ec.value(), "compaction-rollback-fragments");
                 }
                 for (uint64_t sid : metadata.sstable_ids) {
                     const std::string sst_path = SstablePath(data_directory, output_bucket_id,
@@ -11891,9 +12293,11 @@ std::optional<BucketMetadata> CompactRuns(
                 if (range_coverage) {
                     if (auto ec = BucketMetadata::remove_range_sidecars(
                             data_directory, output_bucket_id)) {
-                        std::cerr << "[tiering] FATAL: canceled range-sidecar cleanup failed: "
-                                  << ec.message() << std::endl;
-                        std::abort();
+                        axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                            log << "[tiering] FATAL: canceled range-sidecar cleanup failed: "
+                                      << ec.message() << std::endl;
+                        });
+                        FailIoTerminal(ec.value(), "compaction-rollback-ranges");
                     }
                 }
                 remove_output_artifact(
@@ -11902,18 +12306,22 @@ std::optional<BucketMetadata> CompactRuns(
                     data_directory + "/" + output_bucket_id + ".csmeta");
                 std::error_code remove_ec;
                 if (!bucket_id_allocator->RemoveRun(output_id, remove_ec) || remove_ec) {
-                    std::cerr << "[tiering] FATAL: cannot roll back canceled output "
-                              << output_bucket_id << ": " << remove_ec.message()
-                              << std::endl;
-                    std::abort();
+                    axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                        log << "[tiering] FATAL: cannot roll back canceled output "
+                                  << output_bucket_id << ": " << remove_ec.message()
+                                  << std::endl;
+                    });
+                    FailIoTerminal(remove_ec ? remove_ec.value() : EIO, "compaction-rollback-registry");
                 }
                 sync_output_directory();
                 error = std::make_error_code(std::errc::operation_canceled);
-                std::cerr << "[tiering] canceled exact transfer at durable domain "
-                          << (domain + 1) << "/" << domain_count
-                          << "; rolled back " << output_bucket_id
-                          << ", retained " << input_bucket_ids.size()
-                          << " source runs" << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] canceled exact transfer at durable domain "
+                              << (domain + 1) << "/" << domain_count
+                              << "; rolled back " << output_bucket_id
+                              << ", retained " << input_bucket_ids.size()
+                              << " source runs" << std::endl;
+                });
                 return std::nullopt;
             }
         }
@@ -11951,41 +12359,42 @@ std::optional<BucketMetadata> CompactRuns(
                       << " " << label << "-domain=" << sample.domain
                       << " " << label << "-levels=[" << sample.levels << " ]";
         };
-        // Compaction workers log concurrently and std::cerr's format flags are
-        // shared: format each line in its own stream, then write it in one call.
-        std::ostringstream transfer_memory_line;
-        transfer_memory_line << "[tiering] route-transfer-memory " << output_bucket_id
-                  << std::fixed << std::setprecision(3)
-                  << " samples=" << transfer_memory_samples
-                  << " dirty-samples=" << transfer_memory_dirty_samples
-                  << " fences-included=0";
-        print_transfer_memory_sample(transfer_memory_line, "byte-peak", transfer_byte_peak);
-        print_transfer_memory_sample(transfer_memory_line, "bpe-worst", transfer_bpe_worst);
-        transfer_memory_line << '\n';
-        std::cerr << transfer_memory_line.str() << std::flush;
-        std::ostringstream transfer_profile_line;
-        transfer_profile_line << "[tiering] route-transfer profile " << output_bucket_id
-                  << std::fixed << std::setprecision(3)
-                  << " direct-domain-spill=1"
-                  << " setup=" << elapsed_sec(transfer_profile_start,
-                                                transfer_domains_begin)
-                  << " output-read=" << transfer_output_read_sec
-                  << " insert=" << transfer_insert_sec
-                  << " source-read=" << transfer_source_read_sec
-                  << " group=" << transfer_group_sec
-                  << " remove=" << transfer_remove_sec
-                  << " release=" << transfer_release_sec
-                  << " domain-other="
-                  << std::max(0.0, transfer_domain_wall - transfer_domain_accounted)
-                  << " total=" << elapsed_sec(transfer_profile_start,
-                                                 transfer_domains_done)
-                  << " output-records=" << expected_outputs
-                  << " source-records=" << expected_sources << '\n';
-        std::cerr << transfer_profile_line.str() << std::flush;
+        // Keep each record's format flags local while concurrent workers log.
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] route-transfer-memory " << output_bucket_id
+                      << std::fixed << std::setprecision(3)
+                      << " samples=" << transfer_memory_samples
+                      << " dirty-samples=" << transfer_memory_dirty_samples
+                      << " fences-included=0";
+            print_transfer_memory_sample(log, "byte-peak", transfer_byte_peak);
+            print_transfer_memory_sample(log, "bpe-worst", transfer_bpe_worst);
+            log << '\n';
+        });
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] route-transfer profile " << output_bucket_id
+                      << std::fixed << std::setprecision(3)
+                      << " direct-domain-spill=1"
+                      << " setup=" << elapsed_sec(transfer_profile_start,
+                                                    transfer_domains_begin)
+                      << " output-read=" << transfer_output_read_sec
+                      << " insert=" << transfer_insert_sec
+                      << " source-read=" << transfer_source_read_sec
+                      << " group=" << transfer_group_sec
+                      << " remove=" << transfer_remove_sec
+                      << " release=" << transfer_release_sec
+                      << " domain-other="
+                      << std::max(0.0, transfer_domain_wall - transfer_domain_accounted)
+                      << " total=" << elapsed_sec(transfer_profile_start,
+                                                     transfer_domains_done)
+                      << " output-records=" << expected_outputs
+                      << " source-records=" << expected_sources << '\n';
+        });
         if (inserted != expected_outputs || replayed != expected_sources) {
-            std::cerr << "[tiering] FATAL: route-transfer provenance count mismatch"
-                      << " inserted=" << inserted << "/" << expected_outputs
-                      << " retired=" << replayed << "/" << expected_sources << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: route-transfer provenance count mismatch"
+                          << " inserted=" << inserted << "/" << expected_outputs
+                          << " retired=" << replayed << "/" << expected_sources << std::endl;
+            });
             std::abort();
         }
         // A recovered bottom fold can have two PHYSICAL bottom fragments.
@@ -12020,45 +12429,53 @@ std::optional<BucketMetadata> CompactRuns(
             const uint64_t source_tail =
                 trl_map->CountPackedEntriesForValuesWidthFrozen(source_values);
             if (source_tail != remaining) {
-                std::cerr << "[tiering] FATAL: consumed upper level contains "
-                          << (remaining - source_tail)
-                          << " foreign routes at exact-retirement commit: level="
-                          << consumed_level_idx << " total-tail=" << remaining
-                          << " source-tail=" << source_tail << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: consumed upper level contains "
+                              << (remaining - source_tail)
+                              << " foreign routes at exact-retirement commit: level="
+                              << consumed_level_idx << " total-tail=" << remaining
+                              << " source-tail=" << source_tail << std::endl;
+                });
                 std::abort();
             }
-            std::cerr << "[tiering] exact-retirement terminal source tail="
-                      << source_tail << " level=" << consumed_level_idx
-                      << " (verified source values only)" << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] exact-retirement terminal source tail="
+                          << source_tail << " level=" << consumed_level_idx
+                          << " (verified source values only)" << std::endl;
+            });
             trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
             remaining = trl_map->GetLevelPackedEntryCount(
                 static_cast<size_t>(consumed_level_idx));
         }
         if (remaining != 0) {
-            std::cerr << "[tiering] FATAL: exact source retirement left " << remaining
-                      << (upper_route_transfer ? " routes in consumed level "
-                                               : " routes for retired source values in level ")
-                      << consumed_level_idx
-                      << " expected-sources=" << expected_sources
-                      << " replayed=" << replayed
-                      << " expected-outputs=" << expected_outputs
-                      << " inserted=" << inserted
-                      << " domains=" << domain_count << " per-value=[";
-            for (uint16_t value : source_values) {
-                uint64_t count = 0;
-                for (const PartitionOutput& part : parts)
-                    for (size_t i = 0; i < flip_inputs.size(); ++i)
-                        if (flip_inputs[i] == value && i < part.source_hash_counts.size())
-                            count += part.source_hash_counts[i];
-                std::cerr << " " << value << ":" << count;
-            }
-            std::cerr << " ]" << std::endl;
+            LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: exact source retirement left " << remaining
+                          << (upper_route_transfer ? " routes in consumed level "
+                                                   : " routes for retired source values in level ")
+                          << consumed_level_idx
+                          << " expected-sources=" << expected_sources
+                          << " replayed=" << replayed
+                          << " expected-outputs=" << expected_outputs
+                          << " inserted=" << inserted
+                          << " domains=" << domain_count << " per-value=[";
+                for (uint16_t value : source_values) {
+                    uint64_t count = 0;
+                    for (const PartitionOutput& part : parts)
+                        for (size_t i = 0; i < flip_inputs.size(); ++i)
+                            if (flip_inputs[i] == value && i < part.source_hash_counts.size())
+                                count += part.source_hash_counts[i];
+                    log << " " << value << ":" << count;
+                }
+                log << " ]" << std::endl;
+            });
             std::abort();
         }
-        std::cerr << "[tiering] exact-route-retirement committed source-level="
-                  << consumed_level_idx << " retired=" << replayed
-                  << " inserted=" << inserted << " domains=" << domain_count
-                  << std::endl;
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] exact-route-retirement committed source-level="
+                      << consumed_level_idx << " retired=" << replayed
+                      << " inserted=" << inserted << " domains=" << domain_count
+                      << std::endl;
+        });
     }
 
     // Every emitted physical KV installed exactly one output route during the
@@ -12091,11 +12508,13 @@ std::optional<BucketMetadata> CompactRuns(
             deferred_routes > source_routes - reused_routes ||
             removed_routes !=
                 source_routes - reused_routes - deferred_routes) {
-            std::cerr << "[tiering] FATAL: bulk source accounting mismatch"
-                      << " source=" << source_routes
-                      << " reused=" << reused_routes
-                      << " removed=" << removed_routes
-                      << " deferred=" << deferred_routes << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: bulk source accounting mismatch"
+                          << " source=" << source_routes
+                          << " reused=" << reused_routes
+                          << " removed=" << removed_routes
+                          << " deferred=" << deferred_routes << std::endl;
+            });
             std::abort();
         }
         if (route_epoch_transfer) {
@@ -12110,21 +12529,25 @@ std::optional<BucketMetadata> CompactRuns(
             if (retired_routes != deferred_routes || remaining != 0 ||
                 retired_domains !=
                     bottom_epoch_transfer.retirement_domain_count) {
-                std::cerr
-                    << "[tiering] FATAL: source-domain retirement incomplete"
-                    << " level=" << consumed_level_idx
-                    << " retired=" << retired_routes << "/"
-                    << deferred_routes
-                    << " domains=" << retired_domains << "/"
-                    << bottom_epoch_transfer.retirement_domain_count
-                    << " remaining=" << remaining << std::endl;
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log
+                        << "[tiering] FATAL: source-domain retirement incomplete"
+                        << " level=" << consumed_level_idx
+                        << " retired=" << retired_routes << "/"
+                        << deferred_routes
+                        << " domains=" << retired_domains << "/"
+                        << bottom_epoch_transfer.retirement_domain_count
+                        << " remaining=" << remaining << std::endl;
+                });
                 std::abort();
             }
-            std::cerr
-                << "[tiering] source-domain-retirement committed level="
-                << consumed_level_idx << " retired=" << retired_routes
-                << " destination=" << inserted_routes
-                << " domains=" << retired_domains << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log
+                    << "[tiering] source-domain-retirement committed level="
+                    << consumed_level_idx << " retired=" << retired_routes
+                    << " destination=" << inserted_routes
+                    << " domains=" << retired_domains << std::endl;
+            });
         } else {
             const auto bulk_begin = std::chrono::steady_clock::now();
             const uint64_t retired =
@@ -12133,11 +12556,13 @@ std::optional<BucketMetadata> CompactRuns(
                     deferred_routes, inserted_routes);
             const double bulk_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - bulk_begin).count();
-            std::cerr
-                << "[tiering] bulk-source-retirement committed level="
-                << consumed_level_idx << " retired=" << retired
-                << " destination=" << inserted_routes
-                << " reset=" << bulk_seconds << "s" << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log
+                    << "[tiering] bulk-source-retirement committed level="
+                    << consumed_level_idx << " retired=" << retired
+                    << " destination=" << inserted_routes
+                    << " reset=" << bulk_seconds << "s" << std::endl;
+            });
         }
     } else if (streaming_route_transfer) {
         const uint64_t source = inline_transfer.source_routes.load();
@@ -12163,21 +12588,27 @@ std::optional<BucketMetadata> CompactRuns(
             for (const auto& part : parts) output_records += part.keys_flipped;
             if (source != upper_source_routes || reused != 0 || inserted != output_records ||
                 remaining != inserted) {
-                std::cerr << "[tiering] FATAL: same-tier route conservation failed source=" << source
-                          << " initial=" << upper_source_routes << " inserted=" << inserted
-                          << " output=" << output_records << " remaining=" << remaining << '\n';
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: same-tier route conservation failed source=" << source
+                              << " initial=" << upper_source_routes << " inserted=" << inserted
+                              << " output=" << output_records << " remaining=" << remaining << '\n';
+                });
                 std::abort();
             }
             remaining = 0; // Only the verified output remains, not old inputs.
-            std::cerr << "[tiering] same-tier route conservation out=" << output_bucket_id
-                      << " source=" << source << " removed=" << removed << " output=" << inserted
-                      << " level-preserved=1\n";
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] same-tier route conservation out=" << output_bucket_id
+                          << " source=" << source << " removed=" << removed << " output=" << inserted
+                          << " level-preserved=1\n";
+            });
         }
         if (remaining != 0 || reused > source || removed != source - reused ||
             inline_transfer.deferred_routes.load() != 0) {
-            std::cerr << "[tiering] FATAL: streaming source conservation failed"
-                      << " remaining=" << remaining << " source=" << source
-                      << " reused=" << reused << " removed=" << removed << '\n';
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: streaming source conservation failed"
+                          << " remaining=" << remaining << " source=" << source
+                          << " reused=" << reused << " removed=" << removed << '\n';
+            });
             std::abort();
         }
         if (destination_fold != nullptr) {
@@ -12192,20 +12623,24 @@ std::optional<BucketMetadata> CompactRuns(
                     expected_resident += part.keys_seen_for_overlap -
                         part.tombstones_dropped - part.range_keys_dropped;
             if (resident_remaining != expected_resident) {
-                std::cerr << "[tiering] FATAL: destination-fold resident retirement incomplete"
-                          << " resident=" << destination_fold->resident_value
-                          << " output=" << route_output_num
-                          << " remaining=" << resident_remaining
-                          << " expected=" << expected_resident << '\n';
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: destination-fold resident retirement incomplete"
+                              << " resident=" << destination_fold->resident_value
+                              << " output=" << route_output_num
+                              << " remaining=" << resident_remaining
+                              << " expected=" << expected_resident << '\n';
+                });
                 std::abort();
             }
-            std::cerr << "[tiering] destination-fold route conservation out="
-                      << output_bucket_id
-                      << " resident=" << destination_fold->resident_value
-                      << " source=" << source << " removed=" << removed
-                      << " resident-remaining=" << resident_remaining
-                      << " stable-value=" << stable_destination_fold
-                      << " destination-level-preserved=1\n";
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] destination-fold route conservation out="
+                          << output_bucket_id
+                          << " resident=" << destination_fold->resident_value
+                          << " source=" << source << " removed=" << removed
+                          << " resident-remaining=" << resident_remaining
+                          << " stable-value=" << stable_destination_fold
+                          << " destination-level-preserved=1\n";
+            });
         }
         // Only the empty skeleton remains. Never use reset to hide a missing
         // provenance retirement; conservation is proved before this call.
@@ -12249,16 +12684,19 @@ std::optional<BucketMetadata> CompactRuns(
         if (ovseen > 0) {
             // ESTIMATOR A result: exact overlap this merge saw. n_out/(n_res+n_batch) is the
             // ratio the NEXT birth should have used.
-            std::cerr << "[gb-overlap] exact: out=" << ovseen << " from_resident=" << ov
-                      << " overlap_frac=" << (double)ov / (double)ovseen << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[gb-overlap] exact: out=" << ovseen << " from_resident=" << ov
+                          << " overlap_frac=" << (double)ov / (double)ovseen << std::endl;
+            });
         }
-        std::ostringstream in_list;
-        for (const std::string& bid : input_bucket_ids)
-            in_list << " " << BucketIdToNumber(bid);
-        std::cerr << "[tiering] route-flip sweep: " << output_bucket_id << " keys="
-                  << flipped << " remove-values=[" << in_list.str()
-                  << " ] inputs=" << input_bucket_ids.size()
-                  << " insert=0.00s total=0.00s (inline)" << std::endl;
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] route-flip sweep: " << output_bucket_id << " keys="
+                << flipped << " remove-values=[";
+            for (const std::string& bid : input_bucket_ids)
+                log << " " << BucketIdToNumber(bid);
+            log << " ] inputs=" << input_bucket_ids.size()
+                      << " insert=0.00s total=0.00s (inline)" << std::endl;
+        });
     }
     retiring_level_guard.Retired();
     // Commit allocator visibility before physical retirement. Previously the
@@ -12273,10 +12711,16 @@ std::optional<BucketMetadata> CompactRuns(
         for (const std::string& bid : input_bucket_ids)
             retiring_ids.push_back(bucket_id_allocator->ParseBucketId(bid));
         std::error_code retire_ec;
-        if (!bucket_id_allocator->MarkRunsRetiring(retiring_ids, retire_ec)) {
-            std::cerr << "[tiering] FATAL: allocator retirement boundary failed: "
-                      << retire_ec.message() << std::endl;
-            std::abort();
+        const bool injected = InjectIoFailure("compaction-source-retirement");
+        if (injected) retire_ec = std::error_code(errno ? errno : EIO, std::system_category());
+        if (injected || !bucket_id_allocator->MarkRunsRetiring(retiring_ids, retire_ec)) {
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: allocator retirement boundary failed: "
+                          << retire_ec.message() << std::endl;
+            });
+            if (!injected && retire_ec == std::errc::state_not_recoverable)
+                FailInvariant("compaction-source-retirement-state");
+            FailIoTerminal(retire_ec ? retire_ec.value() : EIO, "compaction-source-retirement");
         }
     }
     // Routes now name the published output.  Readers that resolved an input
@@ -12286,54 +12730,56 @@ std::optional<BucketMetadata> CompactRuns(
     const auto t_input_quiesce_done = std::chrono::steady_clock::now();
     for (size_t j = 0; j < input_bucket_ids.size(); ++j) {
         const std::string& bucket_id = input_bucket_ids[j];
-        std::error_code ec;
         // Remove both recovery commit points first. If power fails after this
         // directory sync, allocator recovery treats the marker as orphaned and
         // never publishes a source whose SST deletion is only partly durable.
-        axiom::storage::fs::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);
-        axiom::storage::fs::remove(data_directory + "/" + bucket_id + ".rmeta", ec);
-        axiom::storage::fs::remove(data_directory + "/" + bucket_id + ".rmanifest", ec);
-        int dir_fd = axiom::storage::open(data_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dir_fd < 0 || axiom::storage::fsync(dir_fd) != 0) {
-            const int e = errno ? errno : EIO;
-            if (dir_fd >= 0) axiom::storage::close(dir_fd);
-            std::cerr << "[tiering] FATAL: source invalidation sync failed errno="
-                      << e << std::endl;
-            std::abort();
+        RemoveCompactionArtifact(data_directory + "/" + bucket_id + ".vpmeta", "compaction-source-commit-point");
+        RemoveCompactionArtifact(data_directory + "/" + bucket_id + ".rmeta", "compaction-source-commit-point");
+        RemoveCompactionArtifact(data_directory + "/" + bucket_id + ".rmanifest", "compaction-source-commit-point");
+        {
+            int dir_fd = detail::OpenFlushFile(data_directory,
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC, "source-directory-open");
+            detail::StorageFdGuard directory_owner(dir_fd);
+            detail::SyncUnreplayableFile(dir_fd, "source-directory-fsync");
+            detail::CloseUnreplayableFile(dir_fd, "source-directory-close");
         }
-        axiom::storage::close(dir_fd);
         if (std::error_code fragment_ec =
                 BucketMetadata::remove_runmeta_fragments(
                     data_directory, bucket_id);
             fragment_ec) {
-            std::cerr << "[tiering] FATAL: source fragment cleanup failed: "
-                      << fragment_ec.message() << std::endl;
-            std::abort();
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                log << "[tiering] FATAL: source fragment cleanup failed: "
+                          << fragment_ec.message() << std::endl;
+            });
+            FailIoTerminal(fragment_ec.value(), "compaction-source-fragments");
         }
         for (size_t s = 0; s < input_runs[j].sst_paths.size(); ++s)
             RetireSstAndTrl(input_runs[j].sst_paths[s], input_metadata[j]->physical_files);
         if (input_metadata[j]->range_tombstones) {
             if (auto range_ec = BucketMetadata::remove_range_sidecars(data_directory, bucket_id)) {
-                std::cerr << "[tiering] FATAL: source range-sidecar cleanup failed: "
-                          << range_ec.message() << std::endl;
-                std::abort();
+                axiom::LogCurrentDiagnostic(axiom::LogLevel::Error, "compaction", [&](std::ostream& log) {
+                    log << "[tiering] FATAL: source range-sidecar cleanup failed: "
+                              << range_ec.message() << std::endl;
+                });
+                FailIoTerminal(range_ec.value(), "compaction-source-ranges");
             }
         }
-        axiom::storage::fs::remove(data_directory + "/" + bucket_id + ".bmeta", ec);
-        axiom::storage::fs::remove(data_directory + "/" + bucket_id + ".csmeta", ec);
+        RemoveCompactionArtifact(data_directory + "/" + bucket_id + ".bmeta", "compaction-source-artifact");
+        RemoveCompactionArtifact(data_directory + "/" + bucket_id + ".csmeta", "compaction-source-artifact");
     }
 
     {
-        std::ostringstream fr;
-        for (const std::string& bid : input_bucket_ids) fr << " " << bid;
-        std::cerr << "[tiering] free-inputs" << fr.str() << " (out=" << output_bucket_id << ")" << std::endl;
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+            log << "[tiering] free-inputs";
+            for (const std::string& bid : input_bucket_ids) log << " " << bid;
+            log << " (out=" << output_bucket_id << ")" << std::endl;
+        });
     }
     for (const std::string& bid : input_bucket_ids) {
         uint32_t id = bucket_id_allocator->ParseBucketId(bid);
         std::error_code rec_ec;
         if (!bucket_id_allocator->RemoveRun(id, rec_ec)) {
-            error = rec_ec;
-            return std::nullopt;
+            FailIoTerminal(rec_ec ? rec_ec.value() : EIO, "compaction-source-registry");
         }
     }
 
@@ -12343,33 +12789,36 @@ std::optional<BucketMetadata> CompactRuns(
         auto sec = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double>(b - a).count();
         };
-        std::ostringstream phases_line;  // own format flags; see route-transfer-memory
-        phases_line << "[tiering] merge " << output_bucket_id << " phases:"
-                  << std::fixed << std::setprecision(2)
-                  << " prep=" << sec(t_f0, t_f1)
-                  << " body=" << sec(t_f1, t_f2)
-                  << " endw=" << sec(t_f2, t_f3)
-                  << " reg=" << sec(t_f3, t_f4)
-                  << " transfer=" << sec(t_f4, t_route_transfer_done)
-                  << " quiesce=" << sec(t_route_transfer_done, t_input_quiesce_done)
-                  << " delete=" << sec(t_input_quiesce_done, t_f5)
-                  << " sweep+del=" << sec(t_f4, t_f5)
-                  << " total=" << sec(t_f0, t_f5)
-                  << " P=" << P_eff << '\n';
-        std::cerr << phases_line.str() << std::flush;
+        LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+              // own format flags; see route-transfer-memory
+            log << "[tiering] merge " << output_bucket_id << " phases:"
+                      << std::fixed << std::setprecision(2)
+                      << " prep=" << sec(t_f0, t_f1)
+                      << " body=" << sec(t_f1, t_f2)
+                      << " endw=" << sec(t_f2, t_f3)
+                      << " reg=" << sec(t_f3, t_f4)
+                      << " transfer=" << sec(t_f4, t_route_transfer_done)
+                      << " quiesce=" << sec(t_route_transfer_done, t_input_quiesce_done)
+                      << " delete=" << sec(t_input_quiesce_done, t_f5)
+                      << " sweep+del=" << sec(t_f4, t_f5)
+                      << " total=" << sec(t_f0, t_f5)
+                      << " P=" << P_eff << '\n';
+        });
         if (fragment_image_writes != 0) {
             const uint64_t actual_bytes =
                 fragment_image_bytes + fragment_manifest_bytes;
             const uint64_t avoided_bytes = former_flat_image_bytes > actual_bytes
                 ? former_flat_image_bytes - actual_bytes : 0;
-            std::cerr << "[tiering] fragment-metadata " << output_bucket_id
-                      << " image-writes=" << fragment_image_writes
-                      << " image-bytes=" << fragment_image_bytes
-                      << " manifest-writes=" << fragment_manifest_writes
-                      << " manifest-bytes=" << fragment_manifest_bytes
-                      << " actual-bytes=" << actual_bytes
-                      << " former-flat-bytes=" << former_flat_image_bytes
-                      << " avoided-bytes=" << avoided_bytes << std::endl;
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "compaction", [&](std::ostream& log) {
+                log << "[tiering] fragment-metadata " << output_bucket_id
+                          << " image-writes=" << fragment_image_writes
+                          << " image-bytes=" << fragment_image_bytes
+                          << " manifest-writes=" << fragment_manifest_writes
+                          << " manifest-bytes=" << fragment_manifest_bytes
+                          << " actual-bytes=" << actual_bytes
+                          << " former-flat-bytes=" << former_flat_image_bytes
+                          << " avoided-bytes=" << avoided_bytes << std::endl;
+            });
         }
     }
     return metadata;

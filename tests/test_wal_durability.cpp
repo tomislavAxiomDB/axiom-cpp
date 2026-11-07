@@ -404,7 +404,9 @@ void SyncFailure(const fs::path& path, bool pool) {
     Check(db.Write({}, batch).IsIOError(), "WAL error was not sticky for later writes");
     axiom::WriteBatch empty;
     Check(db.Write(writes, empty).IsIOError(), "empty sync transaction hid previous WAL failure");
-    db.Shutdown();
+    bool close_failed = false;
+    try { db.Shutdown(); } catch (const std::system_error& error) { close_failed = error.code().value() == EIO; }
+    Check(close_failed, "failed WAL barrier became a successful shutdown");
     std::cout << "PASS failed barrier returns error and never acknowledges success pool=" << pool << '\n';
 }
 class AppendMerge final : public axiom::MergeOperator {

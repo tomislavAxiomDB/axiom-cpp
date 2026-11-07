@@ -1,6 +1,7 @@
 #ifndef TRL_MAP_H
 #define TRL_MAP_H
 
+#include "diagnostic.h"
 #include <chrono>
 #include <algorithm>
 #include <cstdint>
@@ -32,6 +33,7 @@
 namespace axiom {
 
 class CompactionRoutePipeline;
+class IoRetryContext;
 
 inline constexpr unsigned kTrlSlotsPerChunkLog2 =
     static_cast<unsigned>(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2);
@@ -331,7 +333,9 @@ public:
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
                     uint32_t regenerationKeffFloor = 0,
-                    size_t replayPipelineBytes = 0);
+                    size_t replayPipelineBytes = 0,
+                    DiagnosticContext diagnostics = {},
+                    IoRetryContext* owner = nullptr);
 
     // Segmented multi-level constructor.
     // NOTE: Persistence/checkpoint/replay is currently only supported for the single-level
@@ -342,9 +346,15 @@ public:
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
                     uint32_t regenerationKeffFloor = 0,
-                    size_t replayPipelineBytes = 0);
+                    size_t replayPipelineBytes = 0,
+                    DiagnosticContext diagnostics = {},
+                    IoRetryContext* owner = nullptr);
 
     ~TRLMap();
+    DiagnosticContext Diagnostics() const noexcept { return diagnostics_.context(); }
+    // Borrowed immutable owner for cold persistence helpers. An unbound map
+    // does not implicitly belong to another database's ambient thread scope.
+    IoRetryContext* IoRetryOwner() const noexcept { return io_retry_owner_; }
 
     TRLMap(const TRLMap&) = delete;
     TRLMap& operator=(const TRLMap&) = delete;
@@ -447,6 +457,13 @@ public:
                             bool replace = false, bool append_to_run = false,
                             bool presorted = false, bool width_frozen = false,
                             bool observe_cardinality = true);
+    // Import owns an unpublished, isolated generation. Observe the original
+    // witness stream before regrouping insertion by hash; sorting must not
+    // change the duplication sampler's arrival-order stride. The grouping
+    // path is unavailable when a configured insert delta owns observations.
+    bool CanGroupExternalHashInsertion() const { return delta_cap_ == 0; }
+    void ObserveExternalHashBatch(const uint64_t* hashes, size_t n, uint16_t value);
+    void PutObservedExternalHashBatch(uint64_t* hashes, size_t n, uint16_t value);
     // Compaction domain transfer variant. The caller must hold
     // AcquireSweepWidthFreeze(); this preserves ordinary live-entry accounting
     // without recursively acquiring the width freeze.
@@ -1298,10 +1315,14 @@ public:
     //       (packed_entries * bitsPerEntry) / (chunkCount * kTrlSlotsPerChunk) > threshold
     //     typical values ~6–8 (scales with bitsPerEntry as layout narrows).
     // Idempotent: stops any existing worker before starting. StopLevelLoadWorkers in destructor.
+    // terminal_failure runs after operation-local owners unwind, outside the
+    // context locks, to wake the embedding owner's waiters. It must not throw;
+    // its captured owner must remain alive until StopLevelLoadWorkers joins.
     void StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
                                double narrow_fill_threshold = 0.0,
                                double governor_fpr = 0.0,
-                               std::function<bool()> compaction_ok = nullptr);
+                               std::function<bool()> compaction_ok = nullptr,
+                               std::function<void()> terminal_failure = nullptr);
     void StopLevelLoadWorkers();
     // Use the database-wide route pool for cold-parent migration tails. The
     // owner must outlive this map and stop this map's load worker before
@@ -1380,6 +1401,16 @@ public:
         uint64_t total_elements);
 
 private:
+    DiagnosticOwner diagnostics_;
+    // Borrowed, immutable owner. Must outlive this map and all joined workers.
+    // Database declares its context before the map; standalone callers may
+    // leave it null for typed failures with the map's own diagnostic sink.
+    IoRetryContext* const io_retry_owner_;
+    [[noreturn]] void FailReadInvariant(const char* site) const;
+    template<class Formatter>
+    void LogDiagnostic(LogLevel level, std::string_view component, Formatter&& format) const noexcept {
+        diagnostics_.Log(level, component, std::forward<Formatter>(format));
+    }
     uint64_t lookaheadConsumed_;
 
     // Multi-level directory (level segmentation).
@@ -1436,7 +1467,8 @@ private:
     };
     static_assert(sizeof(PublishedSourceEncoding) == sizeof(uint32_t),
                   "published source metadata must retain its existing bound");
-    static uint8_t PublishedSourceWidth(const LevelState& level, uint16_t value);
+    static uint8_t PublishedSourceWidth(const LevelState& level, uint16_t value,
+                                        const DiagnosticContext& diagnostics);
 
     // Lookahead match honouring a live transition. w is the value's registry width; wAlt is
     // the level's alternate width. Never narrows the match set, so it cannot
@@ -1570,6 +1602,10 @@ private:
     };
     static_assert(sizeof(FlushBatchSectionStats) == 6u * sizeof(uint64_t),
                   "flush section diagnostics must remain fixed scalar state");
+    void PutHashBatchDirectImpl(uint64_t* hashes, size_t n, uint16_t value,
+                               const std::string& sstable_id, bool replace,
+                               bool append_to_run, bool presorted, bool width_frozen,
+                               bool observe_cardinality, bool observe_duplication);
     void PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
                                 bool replace, bool append_to_run,
                                 bool width_frozen, FlushBatchSectionStats* stats);
@@ -1577,6 +1613,7 @@ private:
     friend struct TRLMapInPlaceInsertTestAccess;
     friend struct TRLMapPackedRetireTestAccess;
     friend struct TRLMapValueVisibilityTestAccess;
+    friend struct TRLMapReadFailureTestAccess;
     friend struct TRLMapNarrowMigrationTestAccess;
     friend struct TRLMapDisjointMigrationTestAccess;
     friend struct TRLMapMigrationConcurrencyTestAccess;
@@ -1850,6 +1887,7 @@ private:
     // Returns true when compaction/flush is caught up (safe to migrate without
     // starving it). Set by the DB; null = always allowed (back-compat).
     std::function<bool()> level_load_compaction_ok_;
+    std::function<void()> level_load_terminal_failure_;
 
     std::thread level_load_thread_;
     std::atomic<bool> level_load_stop_{false};
@@ -2062,8 +2100,11 @@ private:
     void AppendL0LogEntry(const Layout& lay, uint64_t hash, uint16_t value);
     void AppendToSstableSegment(const Layout& lay, uint64_t hash, const std::string& sstable_id);
     bool LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels);
-    bool AppendLayoutLogRecord();
-    std::vector<uint8_t> EncodeLayoutLogRecord(uint64_t epoch) const;
+    // The prepared layout may not yet be visible to readers. Persistence
+    // failure is sticky until reconstruction, including on an unbound map.
+    void AppendLayoutLogRecord(const Layout* prepared = nullptr);
+    std::vector<uint8_t> EncodeLayoutLogRecord(uint64_t epoch, const Layout& layout) const;
+    int layout_log_error_ = 0;
     void RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs,
                                  bool enforce_uniform_k = true);
     bool ReplayLegacyCheckpointLog(const std::vector<std::string>& chk_paths,
@@ -2102,7 +2143,8 @@ private:
     // bitmap. Does not touch MigrationState. Safe only after no reader can hold
     // the snapshot (post-grace-period, destructor, or never-published).
     static void FreeLayoutTables(Layout* lay) noexcept;
-    static void FreeLayoutEntriesInAllocationOrder(Layout* lay) noexcept;
+    static void FreeLayoutEntriesInAllocationOrder(
+        Layout* lay, const DiagnosticContext& diagnostics) noexcept;
     // Drops staging level-store references and frees the changed level's
     // authority array. Shared stores survive in any published successor.
     static void FreeMigrationState(MigrationState* mig) noexcept;

@@ -230,3 +230,13 @@ include_directories(HdrHistogram_c/include)
 add_compile_definitions(HDRMEASUREMENT)
 add_dependencies(ycsb hdr_histogram_static)
 target_link_libraries(ycsb PRIVATE hdr_histogram_static)
+
+# Explicit fixture target; excluded from benchmark builds and linked only to
+# the fake adapter used by the append driver's ownership/coverage checks.
+add_executable(test_growth_driver EXCLUDE_FROM_ALL
+    "${AXIOM_BUNDLED_ROOT}/tests/test_growth_driver.cpp"
+    core/growth_driver.cc core/core_workload.cc
+    core/acknowledged_counter_generator.cc core/db_factory.cc core/basic_db.cc
+    core/measurements.cc core/phase_metrics.cc)
+target_include_directories(test_growth_driver PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(test_growth_driver PRIVATE hdr_histogram_static Threads::Threads)

@@ -1,0 +1,134 @@
+{
+  "recorded_utc": "2026-11-07T20:52:36.801062+00:00",
+  "purpose": "Index of retained qualification for the user-requested main integration; each receipt retains its actual coverage and prior failed attempts.",
+  "production_complete": false,
+  "confirmed_evidence": [
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/local-finish-v1/status.json",
+      "sha256": "1bdb20e61b42aa61d09a7d64dc0e4c20dff5a61653ffe3e067ce2941d0062bb1",
+      "recorded_state": "PASS_LOCAL_SEQUENCE_REVIEW_REQUIRED",
+      "scope": "Recorded native/concurrency/compatibility continuation checks; retain individual scopes."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/concurrency-ae-assessment-v1/assessment.json",
+      "sha256": "254ee6aa489933a8a066005105401d81b82700f6b736f1f3a737617e5933fb8a",
+      "recorded_state": "REVIEW_COMPLETE_WITH_LIMITS",
+      "scope": "Completed 1B A/E attribution review with recorded run-to-run and resource limitations; not a universal performance win."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/namespace-administration-v1/assessment-v2.json",
+      "sha256": "43ff244cddfeb36f8d3cc319863a4b08dbe8350511b867fd86fd0ba36a3cfabd",
+      "recorded_state": "PASS_FOCUSED_NAMESPACE_QUALIFICATION",
+      "scope": "Independent database namespace administration and API qualification."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/sdk-preparation-v1/assessment-v1.json",
+      "sha256": "b670d3043c4dd54500ea16899b6b57e1c63f2244547c9ab2340861a49bc98df5",
+      "recorded_state": "PASS_SDK_IMPLEMENTATION_AND_FOCUSED_QUALIFICATION",
+      "scope": "Python/Go SDK contracts and actual RPC restart checks."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/shell-v1/assessment-v1.json",
+      "sha256": "071c935d6fa1e655751345e58c857adb74c4174fba50ef837e411e7b9a90b335",
+      "recorded_state": "PASS_SHELL_AND_INSTALLED_ENTRYPOINT",
+      "scope": "Shell contracts and installed entrypoint integration."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/logging-reload-v1/status.json",
+      "sha256": "5bb3a95beb6d3efacff78451d250e5699fed88ed15dd6963150f5a2b04931259",
+      "recorded_state": "PASS",
+      "scope": "Runtime logging configuration reload."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/certificate-restart-v1/status.json",
+      "sha256": "f4d584aff6e1b1e9d98b114bf06559ed339d50b7be2a1acd3a6b3448bd2d39cc",
+      "recorded_state": "PASS",
+      "scope": "Certificate replacement through documented service restart."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/assessment-v1.json",
+      "sha256": "b55a5f5ac6bfc23a693f878ed62e8a65c504c234be1db8753d3018e65668a6b7",
+      "recorded_state": "PASS_PINNED_MAIN_LEGACY_UPGRADE",
+      "scope": "Pinned-main legacy format upgrade and exact model/reopen checks."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/status.json",
+      "sha256": "8389a6e998609dca78cdf4f5157999a91db96247eb820e6842a5137aeb5d8c6f",
+      "recorded_state": "PASS_REVIEW_REQUIRED",
+      "scope": "Six retained interrupted upgrade cases; bounded failure boundaries."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/mixed-stress-v4/assessment.json",
+      "sha256": "0e04e8c6e4cf72e14f4df2639a0a2a83d40f0bae7fab9b4b8e218ba133ba34c2",
+      "recorded_state": "PASS_30_MINUTE_MIXED_CORRECTNESS",
+      "scope": "30-minute 32-caller mixed correctness test and final model/reopen verification."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/api-model-input-v2/status.json",
+      "sha256": "c155982134e8d0cd117bafbbc0063f614359a1c9b9d9096d656761d1dd9f27fb",
+      "recorded_state": "PASS",
+      "scope": "Bounded generated API input programs."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/flush-power-loss-v2/status.json",
+      "sha256": "054281edf888af8c21878fb8c47db5b167f6d0757bf5293d2e251d8d989ab0f5",
+      "recorded_state": "PASS",
+      "scope": "Selected actual SST page-loss recovery during flush."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/registry-power-loss-v1/status.json",
+      "sha256": "98ac906d0e0eea691bd49db08a92774e1a2362b521806d6fe11d9ab723734690",
+      "recorded_state": "PASS",
+      "scope": "Selected column-family registry page-loss boundaries."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/compaction-power-loss-v1/status.json",
+      "sha256": "2bf98fa7fb4ad113fa59f77f83081e7662c38284268eab2a54b491f9e9c1224c",
+      "recorded_state": "PASS",
+      "scope": "Six compaction output-loss boundaries and retained flush cases."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/metadata-input-v1/status.json",
+      "sha256": "b117dd03818629600772b62e822ea07d127bd50f69e132e1f0b2e7fd3bc49295",
+      "recorded_state": "PASS",
+      "scope": "Generated metadata inputs with stated instrumentation limits."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/historical-runmeta-corpus-v2/status.json",
+      "sha256": "7d9c3f35ecafbb1fb4d080cad7e7ad2a7ea69580c4b2a85522affd4749ee1355",
+      "recorded_state": "PASS",
+      "scope": "24 historical/current seeds accepted plus 100,000 generated inputs."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/record-reader-qualification-v3/status.json",
+      "sha256": "6ecade8936c9fe7acd916366a70846c978df3ea6d4c579b493f0b8dfee0ea038",
+      "recorded_state": "PASS",
+      "scope": "Record length/padding cases and generated inputs; final reader implementation."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/growth-driver-final-v1/status.json",
+      "sha256": "e8be8965078e3a0977998d08863dc33446564d464bdfdb2da0b7e6f4e981ef5f",
+      "recorded_state": "PASS",
+      "scope": "Growth driver delayed/error/range tests and final binary reopen of all fixture keys."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/packaging-v7/status.json",
+      "sha256": "a196e63793c51346313973e1450eab40dfbdbe427a219af2a0c54d29a4067700",
+      "recorded_state": "PASS",
+      "scope": "Native Ubuntu tar/deb payload, relocated loader, shell and service integration; unsigned."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/transaction-production-3h-v2/qualification.json",
+      "sha256": "44e959333e271410dc2cd69b2b2d9703988ba799e99572135893d951921e8871",
+      "recorded_state": "PASS",
+      "scope": "Sustained-duration guard, retained business-model parity and empty-pool/reopen fixture; multi-hour run still in progress."
+    }
+  ],
+  "open_work": [
+    "Remote sustained 1B -> 5B -> conditional 10B campaign is running; no 24-hour or 5B/10B success claimed.",
+    "Local three-hour durable transaction run v2 is loading/running under the tracked service; no completed sustained result yet.",
+    "Historical 40M restart-heavy model volume is deferred by user direction, not marked passed.",
+    "Portable release/distribution/signing/license decisions remain outside native Ubuntu package qualification."
+  ],
+  "machine_shutdown_allowed": false
+}

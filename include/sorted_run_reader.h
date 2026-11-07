@@ -10,16 +10,20 @@
 #include <thread>
 #include <system_error>
 #include "record_format.h"
+#include "diagnostic.h"
+#include "bucket_metadata.h"
+#include <optional>
 
 namespace axiom {
 
 class CompactionReadPipeline;
 class OptionalCompactionIo;
+class IoRetryContext;
 
 // Reads a sorted run from one or more SSTables. All pages reserve a 2-byte
-// header; the stream skips those bytes directly. `vpmeta_path` remains in the
-// public Open signature for call-site compatibility, but the bitmap is not
-// needed to decode this format and is deliberately not loaded per cursor.
+// header; the stream skips those bytes directly. The metadata stem identifies
+// the persisted codec and committed minimum SST extents when the caller does
+// not supply an immutable extent snapshot. No bitmap is needed for decoding.
 class SortedRunReader {
 public:
     SortedRunReader() = default;
@@ -60,7 +64,20 @@ public:
               // legacy decoding for raw SST fixtures without metadata.
               uint32_t record_format = 0,
               uint64_t record_base_seq = 0, uint64_t legacy_sequence = 0,
-              uint32_t page_format = 0, uint32_t checksum_kind = 0);
+              uint32_t page_format = 0, uint32_t checksum_kind = 0,
+              DiagnosticContext diagnostics = current_diagnostic_context,
+              // One compact snapshot per source run, shared by its callers.
+              // Borrowed only during Open; no fence metadata stays resident in
+              // the reader. source_sst_begin identifies sst_paths[0] within
+              // this immutable ordinal map, including sparse physical IDs.
+              // Without a snapshot, existing persisted metadata is discovered
+              // even when the caller supplies an explicit codec.
+              const SstableReadExtents* committed_extents = nullptr,
+              size_t source_sst_begin = 0,
+              // Explicit asynchronous failure owner, borrowed through Close.
+              // Default null preserves standalone scopes: PrimePrefetch never
+              // retains an ambient retry context on the caller's behalf.
+              IoRetryContext* completion_owner = nullptr);
 
     // Issue the first chunk without consuming it. Cooperative MergePartition
     // calls this on every opened cursor before asking any cursor for its first
@@ -159,6 +176,12 @@ public:
     }
 
 private:
+    std::optional<DiagnosticOwner> diagnostics_;
+    template<class Formatter>
+    void LogDiagnostic(LogLevel level, std::string_view component, Formatter&& format) const noexcept {
+        if (diagnostics_) diagnostics_->Log(level, component, std::forward<Formatter>(format));
+        else LogCurrentDiagnostic(level, component, std::forward<Formatter>(format));
+    }
     static constexpr size_t kPageSize = 4096;
     static constexpr size_t kPagesPerSstable = 16384;
     // 1MB read chunks: merge reads are sequential, and the old 16KB requests
@@ -239,12 +262,14 @@ private:
     bool pf_done_ = false;       // result ready to collect
     bool pf_valid_ = false;      // a prefetch was issued and not yet consumed
     CompactionReadPipeline* read_pipeline_ = nullptr;  // range-task lifetime
+    IoRetryContext* completion_owner_ = nullptr; // explicit; outlives Close
     OptionalCompactionIo* optional_io_ = nullptr; // owner drains every range
     uint64_t pf_token_ = 0;
     ssize_t pf_n_ = 0;
     int pf_fd_ = -1;
     off_t pf_off_ = 0;
     size_t pf_bytes_ = 0;
+    size_t pf_max_transfer_bytes_ = 0;
     void StartPrefetchWorker();
     void StopPrefetchWorker();
     void IssuePrefetch(int fd, off_t off, size_t bytes);
@@ -252,6 +277,7 @@ private:
 
     size_t current_sst_index_ = 0;
     int current_fd_ = -1;
+    size_t current_max_transfer_bytes_ = 0;
     uint64_t global_page_ = 0;
     size_t last_record_sst_index_ = 0;
     size_t last_record_page_ = 0;

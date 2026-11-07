@@ -1,4 +1,5 @@
 #include "bucket_metadata.h"
+#include "metadata_sst_fixture.h"
 #include "fence_restart.h"
 
 #include <cstdint>
@@ -146,8 +147,8 @@ int main() {
                   << '\n';
         return 1;
     }
-    std::ofstream(data_dir / "bucket-23-0000.sst", std::ios::binary).put('\0');
-    std::ofstream(data_dir / "bucket-23-0001.sst", std::ios::binary).put('\0');
+    WriteMetadataFixtureSst((data_dir / "bucket-23-0000.sst").string(), 16384);
+    WriteMetadataFixtureSst((data_dir / "bucket-23-0001.sst").string(), 16384);
 
     std::vector<uint8_t> empty_fence;
     if (!axiom::BuildFenceBlob(nullptr, 0, 0, 1, true, &empty_fence)) {

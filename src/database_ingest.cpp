@@ -1,11 +1,13 @@
 #include "database.h"
 #include "column_family_registry.h"
 #include "external_run.h"
+#include "external_hash_partitions.h"
 #include "file_number_allocator.h"
 #include "sorted_run_reader.h"
 #include "ttl_value.h"
 
 #include <array>
+#include <chrono>
 #include <set>
 #include <thread>
 #include <atomic>
@@ -15,12 +17,16 @@
 
 namespace axiom {
 namespace {
+// Preserve the established import batch allowance. Partitioning borrows it;
+// neither the input population nor the partition fanout enlarges it.
+constexpr uint64_t kRouteBatch = uint64_t{1} << 20;
 Status Io() { return Status::FromError({errno ? errno : EIO, std::system_category()}); }
 // One compressed and one decoded chunk per open witness, independent of run
 // size. Only fresh, full-width offline witnesses are accepted here (OPS-2);
 // ordinary live compaction never consumes persistence witnesses.
 class WitnessReader {
 public:
+    static constexpr size_t kBufferBytes = 65536;
     explicit WitnessReader(const std::string& path) : fd_(storage::open(path.c_str(), O_RDONLY | O_CLOEXEC)),
         stream_(ZSTD_createDStream()) {
         if (fd_ < 0) status_ = Io();
@@ -86,7 +92,7 @@ private:
     int fd_;
     ZSTD_DStream* stream_;
     Status status_;
-    std::array<uint8_t, 65536> compressed_{}, decoded_{};
+    std::array<uint8_t, kBufferBytes> compressed_{}, decoded_{};
     ZSTD_inBuffer input_{nullptr, 0, 0};
     size_t out_pos_ = 0, out_size_ = 0;
     bool finished_ = false;
@@ -105,6 +111,7 @@ void Crash(const char* name) { if (const char* value = std::getenv(name); value 
 
 PreparedExternalRun::~PreparedExternalRun() {
     try {
+        route_partitions.reset();
         if (directory.empty()) return;
         for (const auto& file : manifest.files) {
             std::error_code ignored; storage::fs::remove(directory + "/" + file.name, ignored);
@@ -117,6 +124,7 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
                                      std::unique_ptr<PreparedExternalRun>* output) {
     if (directory.empty() || directory.find('\0') != std::string::npos || !output)
         return Status::InvalidArgument("invalid external source or output");
+    if (const auto admission = CheckWriteAdmission(); !admission.ok()) return admission;
     if (!config_.size_tiered || !config_.rolling_bottom || !config_.column_family_key_space)
         return Status::NotSupported("ingestion requires the public graded-bottom family layout");
     try {
@@ -128,19 +136,61 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
             return Status::InvalidArgument("external family id or TTL does not match its destination");
         std::error_code error;
         prepared->file_number = file_numbers_->Allocate(error);
-        if (error) return Status::FromError(error);
+        if (error) {
+            // No staging directory exists yet. The identity allocator itself
+            // is poisoned by this uncertain reservation, so other producers
+            // must observe the same terminal error instead of accepting more
+            // writes that can never flush in this process.
+            IoRetryScope owner(&shutdown_io_);
+            FailIoDurability(error.value(), "ingest-file-number-reservation");
+        }
         const std::string staging = config_.data_directory + "/.ingest-" + std::to_string(prepared->file_number);
         if (!storage::fs::create_directories(staging, error))
             return error ? Status::FromError(error) : Status::Corruption("external staging identity already exists");
         prepared->directory = staging;
         uint64_t total_bytes = 0;
+        size_t sst_count = 0;
         for (const auto& file : manifest.files) {
             if (file.bytes > UINT64_MAX - total_bytes) return Status::Corruption("external byte count overflow");
             total_bytes += file.bytes;
-            status = ExternalRun::Copy(directory + "/" + file.name, staging + "/" + file.name, file);
-            if (!status.ok()) return status;
+            sst_count += file.name.compare(file.name.size() - 4, 4, ".sst") == 0;
         }
         if (total_bytes != manifest.info.data_bytes) return Status::Corruption("external byte count mismatch");
+        {
+            // The verified manifest supplies the same SST count used by the
+            // validation worker bound below. Range-only bundles stay serial.
+            // All files must exist before loading metadata: that load itself
+            // checks physical SST extents, and later readers cross SST bounds.
+            const size_t threads = std::min<size_t>(std::max<size_t>(1, sst_count),
+                std::max(1u, std::thread::hardware_concurrency()));
+            std::vector<Status> copies(manifest.files.size());
+            std::atomic<size_t> next{0};
+            const auto worker = [&] {
+                for (size_t index; (index = next.fetch_add(1)) < manifest.files.size();) {
+                    try {
+                        const auto& file = manifest.files[index];
+                        copies[index] = ExternalRun::Copy(directory + "/" + file.name,
+                            staging + "/" + file.name, file);
+                    } catch (const std::bad_alloc&) { copies[index] = Status::Busy("external copy allocation failed"); }
+                      catch (const std::system_error& e) { copies[index] = Status::FromError(e.code()); }
+                      catch (const std::exception& e) { copies[index] = Status::Corruption(e.what()); }
+                }
+            };
+            std::vector<std::thread> pool;
+            pool.reserve(threads - 1);
+            try { for (size_t t = 1; t < threads; ++t) pool.emplace_back(worker); }
+            catch (...) { worker(); for (auto& thread : pool) thread.join(); throw; }
+            worker();
+            for (auto& thread : pool) thread.join();
+            // Keep the first manifest-order failure, and join every accepted
+            // worker before returning or destroying private staging. Thread
+            // startup failure uses the same drain/join rule as validation.
+            for (const auto& copied : copies) if (!copied.ok()) return copied;
+            // Copy buffers and result slots die before metadata/validation.
+            // Each worker uses the unchanged 64KiB digest buffer plus at most
+            // one 64KiB raw-I/O bounce buffer; validation already has two
+            // 64KiB witness buffers per worker plus its reader and decoder.
+        }
         auto& md = prepared->metadata;
         error = md.load_from_disk(staging, "bucket-0");
         if (error) return Status::Corruption("invalid external run metadata: " + error.message());
@@ -166,16 +216,34 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
                 return Status::Corruption("external SST has invalid page geometry");
         }
         const auto prefix = ColumnFamilyRegistry::Prefix(family);
+        bool have_bounds = false;
+        const auto include_bounds = [&](Slice first, Slice last, bool inclusive_last) {
+            if (!have_bounds || first.compare(prepared->affected_begin) < 0)
+                prepared->affected_begin.assign(first.data(), first.size());
+            const int upper = last.compare(prepared->affected_end);
+            if (!have_bounds || upper > 0 || (inclusive_last && upper == 0)) {
+                prepared->affected_end.assign(last.data(), last.size());
+                // Appending NUL is the immediate bytewise successor of a
+                // finite key. It owns that point without owning extensions.
+                if (inclusive_last) prepared->affected_end.push_back('\0');
+            }
+            have_bounds = true;
+        };
         if (md.range_tombstones) {
             const auto& ranges = md.range_tombstones->index();
             for (size_t i = 0; i < ranges.size(); ++i) {
                 const auto marker = ranges.Entry(i);
                 if (marker->sequence != 0 || !FamilyKey(marker->begin, prefix) || !FamilyKey(marker->end, prefix))
                     return Status::Corruption("external range escaped its family or sequence");
+                include_bounds(marker->begin, marker->end, false);
             }
         }
         uint64_t count = 0; bool deleted = false;
         if (!paths.empty()) {
+            if (ingest_test_hook_) ingest_test_hook_("before_validation");
+            SstableReadExtents read_extents;
+            const auto extent_error = md.BuildSstableReadExtents(&read_extents);
+            if (extent_error) return Status::FromError(extent_error);
             // Each SST file is validated on its own thread with the same
             // per-record checks: family, sequence, type, order, TTL, page
             // location and witness hash. A file's reader starts at the file's
@@ -192,7 +260,8 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
                 SortedRunReader reader;
                 if (!reader.Open(paths, staging + "/bucket-0.vpmeta", index != 0,
                                  static_cast<uint64_t>(index) * BucketMetadata::PAGES_PER_SSTABLE, false, nullptr, 0, {},
-                                 kTypedRecordFormat, 0, 0, md.page_format, md.checksum_kind))
+                                 kTypedRecordFormat, 0, 0, md.page_format, md.checksum_kind,
+                                 current_diagnostic_context, &read_extents))
                     return Status::Corruption("cannot open external SST reader");
                 std::vector<uint8_t> key, value, seek;
                 SortedRunReader::RecordView record;
@@ -255,27 +324,71 @@ Status Database::PrepareExternalFile(const std::string& directory, uint32_t fami
                 if (!result.any) continue;
                 if (previous && Slice(*previous).compare(result.first) >= 0)
                     return Status::Corruption("external records have invalid keys, tags or order");
+                include_bounds(result.first, result.last, true);
                 previous = &result.last;
             }
         }
         if (count != manifest.info.point_records || deleted != (md.has_point_deletions != 0))
             return Status::Corruption("external point count or deletion flag mismatch");
+        if (count > kRouteBatch && trl_map_->CanGroupExternalHashInsertion()) {
+            // Validation has joined and released its readers. This first pass
+            // owns no L0 generation, sequence, range lock or write admission.
+            prepared->route_partitions = std::make_unique<detail::ExternalHashPartitions>(
+                staging, kRouteBatch, WitnessReader::kBufferBytes);
+            const auto partition_started = std::chrono::steady_clock::now();
+            if (ingest_test_hook_) ingest_test_hook_("before_route_partition");
+            status = prepared->route_partitions->Prepare(count, [&](const auto& emit) {
+                for (const auto& path : paths) {
+                    WitnessReader witness(Witness(path));
+                    for (;;) {
+                        uint64_t hash; bool end;
+                        const auto next = witness.Next(&hash, &end);
+                        if (!next.ok()) return next;
+                        if (end) break;
+                        emit(hash);
+                    }
+                }
+                return Status{};
+            });
+            if (!status.ok()) return status;
+            const double elapsed = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - partition_started).count();
+            LogDiagnostic(LogLevel::Info, "ingest", [&](std::ostream& log) {
+                log << "[ingest-route-prepare] records=" << count
+                    << " seconds=" << elapsed << " batch_records=" << kRouteBatch << '\n';
+            });
+        }
         *output = std::move(prepared); return {};
+    } catch (const IoShutdownError& error) {
+        NotifyShutdownIoFailure();
+        return Status::FromError(error.code());
     } catch (const std::bad_alloc&) { return Status::Busy("external validation allocation failed"); }
       catch (const std::system_error& error) { return Status::FromError(error.code()); }
       catch (const std::exception& error) { return Status::Corruption(error.what()); }
 }
 
 Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
+    if (const auto admission = CheckWriteAdmission(); !admission.ok()) return admission;
     if (prepared.manifest.info.point_records == 0 && prepared.manifest.info.range_tombstones == 0) return {};
     std::unique_lock<std::mutex> manual(manual_compaction_mutex_);
     bool durable = false;
     uint32_t bucket = UINT32_MAX, level = UINT32_MAX;
     bool routes = false, pending = false;
+    uint64_t predecessor_to_close = UINT64_MAX;
+    MemtableSet* retired_empty = nullptr;
     std::vector<std::string> owned_files;
     // Roll back only the private generation. A renamed commit marker instead
     // transfers authority to recovery, even when the following fsync fails.
     const auto cleanup = [&] {
+        if (retired_empty) {
+            WaitForMemtableSetUsers(retired_empty);
+            delete retired_empty; retired_empty = nullptr;
+        }
+        if (predecessor_to_close != UINT64_MAX) {
+            flush_backlog_cv_.notify_all();
+            MaybeCloseSealedL0Predecessors();
+            predecessor_to_close = UINT64_MAX;
+        }
         if (durable || bucket == UINT32_MAX) return;
         if (routes) {
             std::lock_guard<std::mutex> birth(trl_generation_birth_mutex_);
@@ -292,23 +405,47 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
     };
     struct Rollback { const decltype(cleanup)& run; ~Rollback() { try { run(); } catch (...) {} } } rollback{cleanup};
     try {
-        // Family exclusion is held by the facade, so this publishes every
-        // overlapping memtable before assigning the new import's sequence.
-        uint64_t closed_before = 0; ForceFlushImpl(true, &closed_before);
+        shutdown_io_.ThrowIfFailed();
+        if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
+        // The hull owner excludes overlapping publication. Seal the memory
+        // boundary but let preceding SST work continue while installing files.
         auto batch = LockBatchPreparation();
-        std::unique_lock<std::shared_mutex> active(active_set_mutex_);
+        struct AdmissionDrain {
+            Database& db;
+            bool previous, active = true;
+            explicit AdmissionDrain(Database& database) : db(database),
+                previous(db.batch_write_active_.exchange(true, std::memory_order_acq_rel)) {
+                db.flush_backlog_cv_.notify_all();
+            }
+            void Restore() {
+                if (!active) return;
+                db.batch_write_active_.store(previous, std::memory_order_release);
+                db.flush_backlog_cv_.notify_all(); active = false;
+            }
+            ~AdmissionDrain() { Restore(); }
+        } admission(*this);
+        ActiveSetLock active(shutdown_io_, active_set_mutex_);
+        if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
         if (shutdown_flag_.load(std::memory_order_acquire)) return Status::ShutdownInProgress("database is closing");
-        MemtableSet* empty = nullptr;
         uint64_t generation = 0;
+        bool rotate_wal = false;
         if (auto* previous = active_memtable_set_.load(std::memory_order_relaxed)) {
             if (previous->L0GenerationSeq() >= UINT64_MAX / config_.k_l0 - 1)
                 return Status::InvalidArgument("L0 generation clock exhausted");
-            previous->Lock(); WaitForWriterSlots(previous);
+            previous->Lock();
+            struct Reopen {
+                MemtableSet* set;
+                ~Reopen() { if (set) set->ReopenAfterFailedSeal(); }
+            } reopen{previous};
+            WaitForWriterSlots(previous);
             generation = previous->L0GenerationSeq();
             if (previous->GetSequenceRange()) {
+                WaitForImmutableMemtableSlot();
+                if (shutdown_flag_.load(std::memory_order_acquire))
+                    return Status::ShutdownInProgress("database is closing");
                 previous->SetL0SpanOverride(config_.k_l0 - previous->L0GenerationSlot());
                 previous->RequestImmediateFlush();
-                try {
+                {
                     std::string wal_path;
                     { std::lock_guard<std::mutex> wal(wal_mutex_); if (wal_) wal_path = current_wal_file_path_; }
                     std::lock_guard<std::mutex> queue(flush_queue_mutex_);
@@ -317,14 +454,15 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
                     readable.Commit();
                     AccountImmutableMemtableSet();
                     flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
-                } catch (...) { previous->ReopenAfterFailedSeal(); throw; }
+                }
                 ++generation;
             } else {
-                empty = previous;
+                retired_empty = previous;
                 if (previous->L0GenerationSlot() != 0) ++generation;
             }
             active_memtable_set_.store(nullptr, std::memory_order_release);
-            RotateWALAsync();
+            reopen.set = nullptr;
+            rotate_wal = true;
         } else {
             const uint64_t ordinal = next_l0_set_ordinal_.load(std::memory_order_relaxed);
             generation = ordinal / config_.k_l0 + (ordinal % config_.k_l0 != 0);
@@ -334,14 +472,26 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
         // One whole generation, one global sequence, no global publication
         // fence across disk I/O. Later independent writers use the next cohort.
         next_l0_set_ordinal_.store((generation + 1) * config_.k_l0, std::memory_order_relaxed);
+        sealed_l0_before_.store(generation, std::memory_order_release);
+        if (generation != 0) predecessor_to_close = generation - 1;
+        if (rotate_wal) RotateWALAsync();
+        const uint64_t wal_mark = wal_ring_enq_.position.load(std::memory_order_acquire);
         WriteSequenceDomain::Lease lease;
         auto reservation = write_sequences_.Reserve(next_sequence_number_, lease);
-        active.unlock(); batch.unlock();
-        if (empty) { WaitForMemtableSetUsers(empty); delete empty; }
+        active.unlock(); admission.Restore(); batch.unlock();
+        if (retired_empty) {
+            WaitForMemtableSetUsers(retired_empty);
+            delete retired_empty; retired_empty = nullptr;
+        }
+        if (predecessor_to_close != UINT64_MAX) {
+            MaybeCloseSealedL0Predecessors();
+            predecessor_to_close = UINT64_MAX;
+        }
         flush_backlog_cv_.notify_all(); compaction_cv_.notify_all();
         if (reservation.first() > kMaxRecordSequence) return Status::InvalidArgument("record sequence space exhausted");
         std::error_code error; std::string id;
         for (;;) {
+            if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
             id = bucket_id_allocator_->AllocateForL0(reservation.first(), reservation.first(), generation,
                 0, config_.k_l0, config_.k_l0, config_.l0_max_generations, error, prepared.file_number, true);
             if (!error && !id.empty()) break;
@@ -351,7 +501,7 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
             compaction_cv_.notify_all();
             std::unique_lock<std::mutex> wait(tier_ids_mutex_); tier_ids_cv_.wait_for(wait, std::chrono::milliseconds(10));
         }
-        bucket = bucket_id_allocator_->ParseBucketId(id); level = L0RoutingLevel(generation);
+        bucket = bucket_id_allocator_->ParseBucketId(id); level = L0RoutingLevelForBucket(bucket);
         {
             std::lock_guard<std::mutex> claim(compacting_mutex_);
             pending_flush_buckets_.insert(static_cast<uint16_t>(bucket)); pending = true;
@@ -409,16 +559,25 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
             }
             trl_map_->NotifyBucketCreated(bucket); routes = true;
         }
-        // PutHashBatch rebuilds every routing chunk a batch touches once, so
-        // tiny batches rebuild the same chunks over and over. Batches span
-        // the run's witness files, bounded at 1M hashes (8 MiB): 20M routes
-        // ingested in 34.0 s with 4,096-hash batches, 11.8 s at 1M, 11.5 s
-        // at 8M (range_move_bench, 2026-11-03).
-        constexpr uint64_t kRouteBatch = uint64_t{1} << 20;
+        const auto route_started = std::chrono::steady_clock::now();
+        // Preserve arrival-order observations, including the carried sampling
+        // phase, before consuming grouped batches. Only insertion order changes;
+        // full hashes, route multiplicity, widths and visibility remain native.
+        // Release this original-order buffer before partition buffers or leaf
+        // insertion scratch are allocated.
+        {
         std::vector<uint64_t> hashes(static_cast<size_t>(std::min<uint64_t>(kRouteBatch,
             std::max<uint64_t>(1, prepared.manifest.info.point_records))));
         size_t count = 0;
-        const auto put = [&] { if (count) trl_map_->PutHashBatch(hashes.data(), count, bucket); count = 0; };
+        uint64_t observed = 0;
+        const auto put = [&] {
+            if (count) {
+                if (prepared.route_partitions)
+                    trl_map_->ObserveExternalHashBatch(hashes.data(), count, bucket);
+                else trl_map_->PutHashBatch(hashes.data(), count, bucket);
+            }
+            count = 0;
+        };
         for (const auto& path : witnesses) {
             WitnessReader witness(path); bool end = false;
             for (;;) {
@@ -426,17 +585,55 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
                 auto status = witness.Next(&hashes[count], &end);
                 if (!status.ok()) return status;
                 if (end) break;
+                if (observed == prepared.manifest.info.point_records)
+                    return Status::Corruption("external routing witness count grew");
+                ++observed;
                 ++count;
             }
         }
+        if (observed != prepared.manifest.info.point_records)
+            return Status::Corruption("external routing witness count changed");
         put();
+        }
+        const auto observed_at = std::chrono::steady_clock::now();
+        const bool grouped_routes = bool(prepared.route_partitions);
+        uint64_t route_batches = 0;
+        if (prepared.route_partitions) {
+            if (ingest_test_hook_) ingest_test_hook_("before_grouped_routes");
+            prepared.route_partitions->Consume([&](uint64_t* hashes, size_t count) {
+                trl_map_->PutObservedExternalHashBatch(hashes, count, bucket);
+            });
+            route_batches = prepared.route_partitions->batches();
+            prepared.route_partitions.reset();
+        }
+        const double first_seconds = std::chrono::duration<double>(observed_at - route_started).count();
+        const double grouped_seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - observed_at).count();
+        LogDiagnostic(LogLevel::Info, "ingest", [&](std::ostream& log) {
+            log << "[ingest-routing] records=" << prepared.manifest.info.point_records
+                << " grouped=" << grouped_routes
+                << " witness_and_observation_seconds=" << (grouped_routes ? first_seconds : 0.0)
+                << " original_interleaved_seconds=" << (grouped_routes ? 0.0 : first_seconds)
+                << " grouped_insert_seconds=" << grouped_seconds
+                << " grouped_batches=" << route_batches << '\n';
+        });
+        if (ingest_test_hook_) ingest_test_hook_("before_durability");
+        // Preserve the prior completed-write persistence boundary before the
+        // import marker. WAL coverage is still owned by actual SST flushes.
+        const auto persisted = config_.disable_wal
+            ? WaitForPreIngestFlushes(generation) : WaitForWal(wal_mark);
+        if (!persisted.ok()) return persisted;
+        shutdown_io_.ThrowIfFailed();
+        if (shutdown_flag_.load(std::memory_order_acquire))
+            return Status::ShutdownInProgress("database is closing");
         if (ingest_test_hook_) ingest_test_hook_("before_commit");
+        if (const auto status = CheckWriteAdmission(); !status.ok()) return status;
         Crash("AXIOM_CRASH_INGEST_BEFORE_COMMIT");
         if (!bucket_id_allocator_->CommitL0(bucket, durable, error))
             return durable ? Status::Incomplete("external commit durability is uncertain; reopen required") : Status::FromError(error);
         Crash("AXIOM_CRASH_INGEST_AFTER_COMMIT");
         if (ingest_test_hook_) ingest_test_hook_("after_commit");
-        {
+        try {
             std::lock_guard<std::mutex> handoff(range_publication_mutex_);
             auto epoch = range_write_epoch_.Begin();
             {
@@ -447,6 +644,13 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
             std::lock_guard<std::mutex> claim(compacting_mutex_);
             pending_flush_buckets_.erase(bucket); pending = false;
             MetadataWriteGuard metadata(*this); read_pending_flush_.erase(bucket);
+        } catch (const IoShutdownError&) {
+            // The import marker already owns these files. Release the range
+            // and metadata locks before waking native waiters; the outer
+            // catch preserves the existing postcommit Incomplete result and
+            // durable rollback leaves the imported authority for recovery.
+            NotifyShutdownIoFailure();
+            throw;
         }
         reservation.Complete();
         NoteWriteActivity(); ObserveL0LogicalRuns();

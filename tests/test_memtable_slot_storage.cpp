@@ -31,6 +31,51 @@ bool fail_next_map = false;
 void Check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
+
+void OwnedRecyclers() {
+    using namespace axiom;
+    auto a = std::make_shared<MemtableRecyclers>();
+    auto b = std::make_shared<MemtableRecyclers>();
+    a->tables.SetCapCount(1); a->slabs.SetRetentionCap(1u << 20);
+    b->tables.SetCapCount(2); b->slabs.SetRetentionCap(2u << 20);
+    const uint8_t key[] = {1, 2}, value[] = {3, 4};
+    Memtable* original = nullptr;
+    {
+        MemtableSet first(1, 64u << 10, 128, 0, {}, 0, a);
+        original = first.GetMemtables()[0];
+        Check(original->Put(key, sizeof key, value, sizeof value, 1) == Memtable::PutResult::kInserted,
+              "owner A seed failed");
+        MemtableSet second(2, 64u << 10, 128, 0, {}, 0, b);
+        for (auto* table : second.GetMemtables())
+            Check(table->Put(key, sizeof key, value, sizeof value, 1) == Memtable::PutResult::kInserted,
+                  "owner B seed failed");
+    }
+    Check(a->tables.GetMemoryStats().objects == 1 && a->slabs.HeldBytes() == (1u << 20) &&
+          b->tables.GetMemoryStats().objects == 2 && b->slabs.HeldBytes() == (2u << 20),
+          "live owners did not retain separate object/slab pools");
+    auto* retained = a->tables.Get();
+    Check(retained == original && !b->tables.Put(retained) && a->tables.Put(retained),
+          "a pooled table crossed its arena owner's lifetime boundary");
+    b->tables.SetCapCount(0); b->slabs.SetRetentionCap(0);
+    Check(b->tables.GetMemoryStats().objects == 0 && b->slabs.HeldBytes() == 0 &&
+          a->tables.GetMemoryStats().objects == 1 && a->slabs.HeldBytes() == (1u << 20),
+          "changing owner B's retention changed owner A");
+    {
+        MemtableSet reused(1, 64u << 10, 128, 0, {}, 0, a);
+        Check(reused.GetMemtables()[0] == original && original->GetEntryCount() == 0,
+              "same-owner generation did not reuse the empty table");
+        Check(original->Put(key, sizeof key, value, sizeof value, 2) == Memtable::PutResult::kInserted,
+              "same-owner recycled slab write failed");
+        Check(a->slabs.HeldBytes() == 0, "same-owner write did not reuse its slab");
+    }
+    std::weak_ptr<MemtableRecyclers> lifetime = a;
+    auto surviving_set = std::make_unique<MemtableSet>(1, 64u << 10, 128, 0,
+        MemtableBudgetController::Reservation{}, 0, a);
+    a.reset();
+    Check(!lifetime.expired(), "live set lost the recycler borrowed by its arena");
+    surviving_set.reset();
+    Check(lifetime.expired(), "pooled table formed a recycler ownership cycle");
+}
 }
 
 extern "C" void* __real_mmap(void*, size_t, int, int, int, off_t);
@@ -55,6 +100,7 @@ extern "C" int __wrap_munmap(void* p, size_t n) {
 
 int main() {
     try {
+        OwnedRecyclers();
         using axiom::Memtable;
         using axiom::MemtableSet;
         using Peer = axiom::MemtableSlotStorageTestPeer;

@@ -1,11 +1,20 @@
 #include "axiom/backup.h"
 #include "axiom/db.h"
+#include "db_options.h"
 #include "storage_io.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sys/wait.h>
 #include <unistd.h>
+
+namespace axiom {
+struct ShutdownTestPeer {
+    static bool AbortOnInvariantViolation(DB& db) {
+        return db.NativeForTesting()->shutdown_io_.abort_on_invariant_violation();
+    }
+};
+}
 
 namespace {
 void Require(bool condition, const std::string& why) { if (!condition) throw std::runtime_error(why); }
@@ -34,24 +43,36 @@ void RoundTrip(const std::string& root, bool pool) {
     }
     axiom::storage::Mount mount(root + "/db", storage);
     auto options = Fixture(); std::unique_ptr<axiom::DB> db;
+    Require(!options.abort_on_invariant_violation, "public invariant policy default is not false");
+    axiom::DatabaseConfig mapped;
+    Require(!mapped.abort_on_invariant_violation, "native invariant policy default is not false");
+    Ok(axiom::BuildPublicDatabaseConfig(options, root + "/db", &mapped));
+    Require(!mapped.abort_on_invariant_violation, "default invariant policy mapping changed");
     Ok(axiom::DB::Open(options, root + "/db", &db));
+    Require(!axiom::ShutdownTestPeer::AbortOnInvariantViolation(*db), "default policy was not bound to native owner");
     Ok(db->Put({}, "anchor", "value"));
     const auto identity = Read(root + "/db/IDENTITY");
     Require(identity.size() == 33, "database identity was not persisted");
     axiom::Options loaded;
     Ok(axiom::LoadOptions(root + "/db", &loaded));
+    Require(!loaded.abort_on_invariant_violation, "loading options enabled invariant abort");
+    loaded.abort_on_invariant_violation = true;
+    Ok(axiom::LoadOptions(root + "/db", &loaded));
+    Require(loaded.abort_on_invariant_violation, "loading options replaced runtime invariant policy");
     Require(loaded.memory_budget_bytes == options.memory_budget_bytes && loaded.memtable_bytes == options.memtable_bytes &&
             loaded.memtable_shards == 2 && !loaded.adaptive_memtable_shards && loaded.disable_wal &&
             loaded.flush_threads == 2 && loaded.compaction_threads == 2 && loaded.routing_bits == 12 &&
             loaded.k_l0 == 2 && loaded.k_general == 2, "recorded configuration changed");
     Ok(db->CreateCheckpoint(root + "/checkpoint"));
     Ok(axiom::LoadOptions(root + "/checkpoint", &loaded));
-    Require(loaded.memory_budget_bytes == options.memory_budget_bytes, "checkpoint lost options");
+    Require(loaded.memory_budget_bytes == options.memory_budget_bytes && loaded.abort_on_invariant_violation,
+            "checkpoint lost options or replaced runtime policy");
     std::unique_ptr<axiom::BackupEngine> backup; Ok(axiom::BackupEngine::Open(root + "/repo", &backup));
     axiom::BackupCreateInfo info; Ok(backup->CreateNewBackup(*db, &info));
     Ok(backup->RestoreDBFromBackup(info.backup.id, root + "/restored"));
     Ok(axiom::LoadOptions(root + "/restored", &loaded));
-    Require(loaded.routing_bits == options.routing_bits, "backup lost options");
+    Require(loaded.routing_bits == options.routing_bits && loaded.abort_on_invariant_violation,
+            "backup lost options or replaced runtime policy");
     Ok(db->Close()); db.reset();
     const auto before = Read(root + "/db/CURRENT_OPTIONS");
     for (unsigned which = 0; which < 3; ++which) {
@@ -69,8 +90,19 @@ void RoundTrip(const std::string& root, bool pool) {
     Require(Read(root + "/db/IDENTITY") == identity, "database identity changed on reopen");
     std::vector<uint8_t> value; Ok(db->Get({}, "anchor", &value)); Ok(db->Close()); db.reset();
     const auto unchanged = Read(root + "/db/CURRENT_OPTIONS");
-    Ok(axiom::DB::Open(options, root + "/db", &db)); Ok(db->Close()); db.reset();
-    Require(Read(root + "/db/CURRENT_OPTIONS") == unchanged, "unchanged options created a new version");
+    options.abort_on_invariant_violation = true;
+    Ok(axiom::BuildPublicDatabaseConfig(options, root + "/db", &mapped));
+    Require(mapped.abort_on_invariant_violation, "explicit invariant policy mapping was dropped");
+    Ok(axiom::DB::Open(options, root + "/db", &db));
+    Require(axiom::ShutdownTestPeer::AbortOnInvariantViolation(*db), "explicit policy was not bound to native owner");
+    Ok(db->Close()); db.reset();
+    Require(Read(root + "/db/CURRENT_OPTIONS") == unchanged, "runtime invariant policy created an options version");
+    const auto filename = unchanged.substr(0, unchanged.size() - 1);
+    Require(Read(root + "/db/" + filename).find("abort_on_invariant_violation") == std::string::npos,
+            "runtime invariant policy was persisted");
+    loaded.abort_on_invariant_violation = false;
+    Ok(axiom::LoadOptions(root + "/db", &loaded));
+    Require(!loaded.abort_on_invariant_violation, "loading options inherited prior owner's runtime policy");
     if (pool) Require(!std::filesystem::exists(root + "/db"), "options escaped storage mount");
 }
 void Failures(const std::string& root) {

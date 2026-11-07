@@ -1527,6 +1527,17 @@ void AxiomDB::Init() {
             << " lazy_segments=" << (lazy_segments ? 1 : 0)
             << " memory_sample_ms=" << memory_sample_ms
             << " memory_sampler=" << memory_sampler << '\n';
+  std::string effective_configuration = config_line.str();
+  effective_configuration.pop_back();  // The comparison excludes the log newline.
+  const std::string expected_configuration =
+      props_->GetProperty("axiom.expected_configuration", "");
+  if (!expected_configuration.empty() &&
+      effective_configuration != expected_configuration) {
+    // Reject drift before mounting the pool or creating any database files.
+    throw std::invalid_argument(
+        "Axiom configuration mismatch before database open\nexpected: " +
+        expected_configuration + "\nactual: " + effective_configuration);
+  }
   std::cerr << config_line.str();
   const std::string storage_namespace = props_->GetProperty("axiom.storage_namespace", "");
   if (!storage_namespace.empty()) {
@@ -1763,50 +1774,20 @@ void AxiomDB::Cleanup() {
               << " input_sets=" << db_->GetCoalescedL0InputSetCount()
               << " max_batch=" << db_->GetCoalescedL0MaxBatch() << '\n';
     const bool routing_requires_reopen = db_->RoutingStateRequiresReopen();
-    // Shutdown drains foreground storage work, but the independent routing
-    // governor may still be inside its debounce/cooldown window. Capturing its
-    // layout immediately stranded a transient field/registry mismatch (for
-    // example L4 26/6 with live widths at 5) and made an otherwise durable load
-    // fail K_FIELD_DRIFT_LEVELS. Match the standalone benchmark's completion
-    // boundary: require five consecutive settled observations, then stop/join
-    // the worker so the final metrics cannot race a new governor pass.
+    // Shutdown now joins the routing governor as well as storage workers.
+    // Its final pass may not have reached the target geometry, but no later
+    // pass can run. Polling GovernorSettled here would therefore wait until
+    // timeout on an immutable false value. Preserve convergence as a separate
+    // observation; a stopped, unconverged governor is not a settled governor.
     bool governor_settled = false;
-    bool governor_timed_out = false;
-    uint64_t governor_wait_ms = 0;
-    // The wait is BOUNDED. Completed benchmarks used to sit here indefinitely
-    // when the governor never reported five consecutive settled polls (three
-    // Workload E processes had to be frozen and later stopped by hand on
-    // 2026-09-03). Storage work is already drained by Shutdown(); a settle
-    // timeout only means the final routing metrics are captured mid-governor
-    // and must be read with that caveat, which the state line records.
+    bool governor_available = false;
+    // Keep the configured field in the diagnostic record for old consumers;
+    // there is no post-Shutdown wait or restart of background work.
     const uint64_t governor_settle_timeout_ms =
         U64(*props_, "axiom.governor_settle_timeout_ms", 120000);
     if (auto* trl = db_->GetTRLMap()) {
-      if (!routing_requires_reopen) {
-        constexpr uint64_t kPollMs = 100;
-        constexpr uint64_t kProgressMs = 10000;
-        int stable = 0;
-        while (stable < 5) {
-          stable = trl->GovernorSettled() ? stable + 1 : 0;
-          if (stable < 5) {
-            if (governor_settle_timeout_ms != 0 &&
-                governor_wait_ms >= governor_settle_timeout_ms) {
-              governor_timed_out = true;
-              break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
-            governor_wait_ms += kPollMs;
-            if (governor_wait_ms % kProgressMs == 0) {
-              std::cerr << "[axiom-governor-settle] state=waiting"
-                        << " waited_ms=" << governor_wait_ms
-                        << " timeout_ms=" << governor_settle_timeout_ms
-                        << '\n';
-            }
-          }
-        }
-        governor_settled = !governor_timed_out;
-      }
-      trl->StopLevelLoadWorkers();
+      governor_available = true;
+      governor_settled = trl->GovernorSettled();
     }
     cleanup_memory_sampler_stop.store(true, std::memory_order_release);
     if (cleanup_memory_sampler.joinable()) cleanup_memory_sampler.join();
@@ -1815,8 +1796,8 @@ void AxiomDB::Cleanup() {
                       ? "skipped-reopen"
                       : (governor_settled
                              ? "settled"
-                             : (governor_timed_out ? "timeout" : "unavailable")))
-              << " waited_ms=" << governor_wait_ms
+                             : (governor_available ? "stopped-unsettled" : "unavailable")))
+              << " waited_ms=0"
               << " timeout_ms=" << governor_settle_timeout_ms
               << " routing_requires_reopen=" << (routing_requires_reopen ? 1 : 0)
               << '\n';

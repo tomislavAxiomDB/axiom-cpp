@@ -1,6 +1,7 @@
 #include "parallel_flush.h"
 
 #include "flush_range_writer.h"
+#include "flush_io_retry.h"
 #include "flush_sort_executor.h"
 #include "flush_witness_coordinator.h"
 #include "flush_workspace.h"
@@ -135,12 +136,14 @@ std::optional<BucketMetadata> FlushSortedRanges(
         for (auto& range : ranges) decltype(ranges)::value_type{}.swap(range);
     }
     if (PhaseTrace::Enabled()) {
-        std::fprintf(stderr,
-            "[axiom-flush-workspace] subject=%s lanes=%zu reserved_bytes=%zu "
-            "limit_bytes=%zu required_bytes=%llu input_bytes=%llu\n",
-            bucket_id.c_str(), lanes, reserved_workspace_bytes, workspace_limit,
-            static_cast<unsigned long long>(workspace_required),
-            static_cast<unsigned long long>(input_bytes));
+        axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "flush", [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                "[axiom-flush-workspace] subject=%s lanes=%zu reserved_bytes=%zu "
+                "limit_bytes=%zu required_bytes=%llu input_bytes=%llu\n",
+                bucket_id.c_str(), lanes, reserved_workspace_bytes, workspace_limit,
+                static_cast<unsigned long long>(workspace_required),
+                static_cast<unsigned long long>(input_bytes));
+        });
     }
     if (lanes == 0) return std::nullopt;
 
@@ -180,6 +183,18 @@ std::optional<BucketMetadata> FlushSortedRanges(
         }
     }
     selected = true;
+        // Establish the exact cancellation owner before any producer borrows
+        // our arrays. Unbound standalone maps must not inherit another DB's
+        // ambient scope; the local owner lives through RunCoordinated's join.
+        std::optional<IoRetryContext> standalone_retry_context;
+        IoRetryContext* retry_owner = trl_map->IoRetryOwner();
+        if (!retry_owner) {
+            standalone_retry_context.emplace();
+            standalone_retry_context->SetDiagnostics(trl_map->Diagnostics());
+            retry_owner = &*standalone_retry_context;
+        }
+        IoRetryScope invocation_retry_scope(retry_owner,
+            retry_owner == current_io_retry_context ? current_io_retry_job : nullptr);
         FlushHashStorage hashes(hash_capacity);
         detail::FlushWitnessCoordinator witnesses(lanes);
         std::array<FlushRangeWriteResult, 4> results;
@@ -252,7 +267,7 @@ std::optional<BucketMetadata> FlushSortedRanges(
                     profile.route_witness_ns += Since(append_begin);
                     const auto persist_begin = std::chrono::steady_clock::now();
                     const bool ok = WriteSstableTrlSegment(trl_map, data_directory,
-                        segment, zstd_compression_level, error);
+                        segment, zstd_compression_level, error, retry_owner);
                     profile.trl_segment_ns += Since(persist_begin);
                     return ok;
                 });
@@ -299,26 +314,28 @@ std::optional<BucketMetadata> FlushSortedRanges(
         }
         if (PhaseTrace::Enabled()) {
             const uint64_t elapsed = Since(produce_begin);
-            std::fprintf(stderr,
-                "[axiom-flush-ranges] subject=%s begin_unix_us=%llu end_unix_us=%llu "
-                "elapsed_ns=%llu producer_cpu_valid=%u producer_cpu_ns=%llu "
-                "acquire_ns=%llu drain_ns=%llu witness_wait_ns=%llu records=%llu "
-                "lanes=%zu pages_per_lane=%zu writer_depth_max=%llu writer_depth_final_min=%llu "
-                "queue_wait_ns=%llu queue_wait_max_ns=%llu\n",
-                bucket_id.c_str(), static_cast<unsigned long long>(produce_unix_us),
-                static_cast<unsigned long long>(produce_unix_us + elapsed / 1000),
-                static_cast<unsigned long long>(elapsed), producer_cpu_valid ? 1u : 0u,
-                static_cast<unsigned long long>(producer_cpu_ns),
-                static_cast<unsigned long long>(profile.page_acquire_ns),
-                static_cast<unsigned long long>(profile.page_drain_ns),
-                static_cast<unsigned long long>(witness_wait_ns),
-                static_cast<unsigned long long>(profile.records_emitted),
-                lanes, pages_per_lane,
-                static_cast<unsigned long long>(writer_depth_max),
-                static_cast<unsigned long long>(
-                    writer_depth_final_min == UINT64_MAX ? 0 : writer_depth_final_min),
-                static_cast<unsigned long long>(queue_wait_total_ns),
-                static_cast<unsigned long long>(queue_wait_max_ns));
+            axiom::LogCurrentDiagnostic(axiom::LogLevel::Info, "flush", [&](std::ostream& log) {
+                axiom::DiagnosticPrintf(log,
+                    "[axiom-flush-ranges] subject=%s begin_unix_us=%llu end_unix_us=%llu "
+                    "elapsed_ns=%llu producer_cpu_valid=%u producer_cpu_ns=%llu "
+                    "acquire_ns=%llu drain_ns=%llu witness_wait_ns=%llu records=%llu "
+                    "lanes=%zu pages_per_lane=%zu writer_depth_max=%llu writer_depth_final_min=%llu "
+                    "queue_wait_ns=%llu queue_wait_max_ns=%llu\n",
+                    bucket_id.c_str(), static_cast<unsigned long long>(produce_unix_us),
+                    static_cast<unsigned long long>(produce_unix_us + elapsed / 1000),
+                    static_cast<unsigned long long>(elapsed), producer_cpu_valid ? 1u : 0u,
+                    static_cast<unsigned long long>(producer_cpu_ns),
+                    static_cast<unsigned long long>(profile.page_acquire_ns),
+                    static_cast<unsigned long long>(profile.page_drain_ns),
+                    static_cast<unsigned long long>(witness_wait_ns),
+                    static_cast<unsigned long long>(profile.records_emitted),
+                    lanes, pages_per_lane,
+                    static_cast<unsigned long long>(writer_depth_max),
+                    static_cast<unsigned long long>(
+                        writer_depth_final_min == UINT64_MAX ? 0 : writer_depth_final_min),
+                    static_cast<unsigned long long>(queue_wait_total_ns),
+                    static_cast<unsigned long long>(queue_wait_max_ns));
+            });
         }
         trace.Mark("flush.produce");
 
@@ -363,13 +380,19 @@ std::optional<BucketMetadata> FlushSortedRanges(
         // SSTs and witnesses are already durable; pending-flush read fencing,
         // metadata publication and WAL retirement remain the caller's job.
         const auto metadata_begin = std::chrono::steady_clock::now();
-        const bool persisted = WriteRunMetaFilesAtomic(data_directory, bucket_id,
-            metadata, error);
+        error = detail::PublishFlushMetadata("flush-parallel-meta", data_directory, [&] {
+            std::error_code failure;
+            if (!WriteRunMetaFilesAtomic(data_directory, bucket_id, metadata, failure) &&
+                !failure) failure = std::make_error_code(std::errc::io_error);
+            return failure;
+        });
         profile.metadata_fsync_ns += Since(metadata_begin);
-        if (!persisted) return std::nullopt;
+        if (error) return std::nullopt;
         trace.Mark("flush.commit");
         profile.successful_flushes = 1;
         return metadata;
+    } catch (const IoShutdownError&) {
+        throw;
     } catch (const std::bad_alloc&) {
         selected = true;
         error = std::make_error_code(std::errc::not_enough_memory);

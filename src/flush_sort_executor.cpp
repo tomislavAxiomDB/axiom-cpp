@@ -189,7 +189,7 @@ void FlushSortExecutor::WorkerMain() {
                 task.batch->queue_wait_ns[task.output_index] =
                     std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now() - task.batch->enqueued_at).count();
-            IoRetryScope retry_scope(task.batch->retry_context);
+            IoRetryScope retry_scope(task.batch->retry_context, task.batch->retry_job);
             // The parent flush scope already accounts this interval's wall
             // time. Charge only delegated on-CPU time here so nested parallel
             // work is visible without double-counting wall time.

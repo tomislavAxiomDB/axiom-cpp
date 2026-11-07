@@ -28,7 +28,8 @@ public:
     // Source yields strictly increasing user keys. Borrowed bytes survive
     // until its next invocation. Set end=true for EOF; errors abort the file.
     using Source = std::function<Status(Record* record, bool* end)>;
-    // Creates a new Directory-backend bundle containing native SSTs, metadata
+    // Creates a new bundle on the selected storage mount (directory or pool),
+    // containing native SSTs, metadata
     // and full-width routing witnesses. No DB or live routing map is needed.
     // A completed bundle has a checksummed EXTERNAL manifest; a failed write
     // leaves an uncommitted directory for inspection and is never ingestible.

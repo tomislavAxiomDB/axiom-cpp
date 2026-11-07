@@ -47,10 +47,16 @@ struct Config {
   std::vector<Phase> schedule;
   uint64_t records, insert_budget, seed, sample_ms;
   int load_threads, run_threads;
+  bool resume;
   explicit Config(utils::Properties &p) : schedule(ParseSchedule(p.GetProperty("phase.schedule"))) {
     auto number = [&](const char *k, const char *d) { return Integer(p.GetProperty(k, d), k); };
-    if (p.GetProperty("doload") != "true" || p.GetProperty("dotransaction") != "true")
-      throw utils::Exception("initial phase evaluation requires combined fresh -load -run");
+    const auto resume_text = p.GetProperty("phase.resume", "false");
+    if (resume_text != "false" && resume_text != "true")
+      throw utils::Exception("phase.resume must be true or false");
+    resume = resume_text == "true";
+    if (p.GetProperty("dotransaction") != "true" ||
+        (p.GetProperty("doload") == "true") == resume)
+      throw utils::Exception("phases require -load -run, or -run with phase.resume=true for an existing keyspace");
     if (number("limit.ops", "0") || !p.GetProperty("limit.file").empty() ||
         number("sleepafterload", "0"))
       throw utils::Exception("phased mode is continuous closed-loop; no rate limiter or load sleep");
@@ -162,6 +168,7 @@ int RunChecked(utils::Properties &props) {
   }
   std::ostringstream header;
   header << "{\"event\":\"config\",\"version\":1,\"seed\":" << config.seed
+         << ",\"resume\":" << (config.resume ? "true" : "false")
          << ",\"recordcount\":" << config.records << ",\"insert_budget\":" << config.insert_budget
          << ",\"load_clients\":" << config.load_threads << ",\"run_clients\":" << config.run_threads
          << ",\"generator_init_us\":" << generator_init_us
@@ -199,8 +206,12 @@ int RunChecked(utils::Properties &props) {
             Metrics::active_slot = 0;
             handles.dbs[i]->Init();
             handles.initialized[i] = true;
-            const uint64_t n = config.records / config.load_threads +
-                               (uint64_t(i) < config.records % config.load_threads);
+            // Reopening must never insert or overwrite the caller's existing
+            // keyspace. The acknowledged frontier starts at recordcount - 1,
+            // exactly as it does after the fresh load completes.
+            const uint64_t n = config.resume ? 0 :
+                config.records / config.load_threads +
+                (uint64_t(i) < config.records % config.load_threads);
             for (uint64_t j = 0; j < n && !load.stop.load(); ++j) {
               if (!workload.DoInsert(*handles.dbs[i])) {
                 load.Fail("load Insert returned failure");
@@ -213,17 +224,19 @@ int RunChecked(utils::Properties &props) {
         });
       } catch (...) { load.active.fetch_sub(1); throw; }
     }
-    Monitor(output, metrics, load, config.sample_ms, load_start, "load_sample");
+    Monitor(output, metrics, load, config.sample_ms, load_start,
+            config.resume ? "reopen_sample" : "load_sample");
     workers.Join();
   }
   const auto load_us = Micros(Clock::now() - load_start);
-  Sample(output, metrics, "load_final", load_us, true);
-  std::cout << "Load runtime(sec): " << double(load_us) / 1e6 << '\n'
+  Sample(output, metrics, config.resume ? "reopen_final" : "load_final", load_us, true);
+  if (!config.resume) std::cout << "Load runtime(sec): " << double(load_us) / 1e6 << '\n'
             << "Load operations(ops): " << metrics.Count(0, INSERT, false) << '\n'
             << "Load throughput(ops/sec): " << metrics.Count(0, INSERT, false) * 1e6 / load_us
             << std::endl;
-  if (!load.error.empty() || !metrics.Valid() || metrics.Count(0, INSERT, false) != config.records)
-    throw utils::Exception("phase load invalid: " + load.error);
+  if (!load.error.empty() || !metrics.Valid() ||
+      metrics.Count(0, INSERT, false) != (config.resume ? 0 : config.records))
+    throw utils::Exception("phase initialization invalid: " + load.error);
 
   const auto prepare_start = Clock::now();
   handles.dbs.front()->PrepareForRun();

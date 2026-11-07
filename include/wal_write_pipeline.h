@@ -29,7 +29,8 @@ public:
     static constexpr size_t kPage = 4096;
     static constexpr size_t kPayloadBytes = (kSlots + 1) * kBlock;
 
-    explicit WalWritePipeline(int fd) : fd_(fd) {
+    explicit WalWritePipeline(int fd, size_t max_transfer_bytes = 0)
+        : fd_(fd), max_transfer_bytes_(max_transfer_bytes) {
         void* allocated = nullptr;
         const int allocation_error = ::posix_memalign(&allocated, kPage, kPayloadBytes);
         if (allocation_error) throw std::system_error(allocation_error, std::system_category(), "WAL pipeline allocation");
@@ -146,22 +147,23 @@ public:
         detached_ = true;
         return Error();
     }
-    std::error_code AdoptFile(int fd) {
+    std::error_code AdoptFile(int fd, size_t max_transfer_bytes = 0) {
         if (auto error = Error()) return error;
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             if (!detached_ && (staged_ || outstanding_)) return Remember(EBUSY); // previous file not detached
             fd_ = fd;
+            max_transfer_bytes_ = max_transfer_bytes;
         }
         detached_ = false;
         return LoadTail();
     }
     bool detached() const { return detached_; }
-    // Wait until no outstanding block targets `fd` (or the pipeline failed).
+    // Lifetime boundary: even after failure, every accepted job must release
+    // this descriptor before its owner may close/reuse it.
     std::error_code WaitFdIdle(int fd) {
         std::unique_lock<std::mutex> lock(queue_mutex_);
         available_.wait(lock, [this, fd] {
-            if (error_.load(std::memory_order_relaxed)) return true;
             for (const auto& slot : slots_)
                 if (!slot.free && slot.fd == fd) return false;
             return true;
@@ -200,6 +202,7 @@ private:
     struct Slot {
         uint8_t* data = nullptr; off_t offset = 0; bool free = true; uint64_t index = 0; int fd = -1;
         size_t from = 0, length = kBlock;   // a detached tail is a short final block
+        size_t max_transfer_bytes = 0;     // retained with the descriptor across rotation
     };
     struct Counters {
         std::atomic<uint64_t> submitted{0}, completed{0}, active{0}, peak_active{0};
@@ -219,6 +222,7 @@ private:
         auto& slot = slots_[index];
         slot.free = false; slot.offset = stage_offset_; slot.index = submit_seq_++; slot.fd = fd_;
         slot.from = from; slot.length = length;
+        slot.max_transfer_bytes = max_transfer_bytes_;
         std::swap(slot.data, stage_); // transfer ownership, no second 64KiB copy
         staged_ = 0; published_ = 0; stage_offset_ += advance;
         ready_[(head_ + ready_count_) % kSlots] = index;
@@ -228,15 +232,16 @@ private:
         return {};
     }
     std::error_code WriteAll(const uint8_t* data, size_t bytes, off_t offset) {
-        return WriteAllTo(fd_, data, bytes, offset);
+        return WriteAllTo(fd_, data, bytes, offset, max_transfer_bytes_);
     }
-    std::error_code WriteAllTo(int fd, const uint8_t* data, size_t bytes, off_t offset) {
+    std::error_code WriteAllTo(int fd, const uint8_t* data, size_t bytes, off_t offset,
+                              size_t max_transfer_bytes) {
         size_t done = 0;
         while (done < bytes) {
             ssize_t written;
             int write_errno = 0;
             {
-                IoScope io(IoAccount::kWalWrite, bytes - done);
+                IoScope io(IoAccount::kWalWrite, bytes - done, 1, max_transfer_bytes);
                 written = storage::pwrite(fd, data + done, bytes - done, offset + done);
                 if (written < 0) write_errno = errno;
                 io.Settle(written);
@@ -265,7 +270,8 @@ private:
                 try {
                     const auto& slot = slots_[index];
                     success = !WriteAllTo(slot.fd, slot.data + slot.from, slot.length,
-                                          slot.offset + static_cast<off_t>(slot.from));
+                                          slot.offset + static_cast<off_t>(slot.from),
+                                          slot.max_transfer_bytes);
                 }
                 catch (const std::system_error& e) { Remember(e.code().value()); }
                 catch (const std::bad_alloc&) { Remember(ENOMEM); }
@@ -302,6 +308,7 @@ private:
         for (auto& worker : workers_) if (worker.joinable()) worker.join();
     }
     int fd_;
+    size_t max_transfer_bytes_;
     std::unique_ptr<uint8_t, Free> memory_;
     std::array<Slot, kSlots> slots_{};
     std::array<std::thread, kWorkers> workers_;

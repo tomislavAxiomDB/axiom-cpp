@@ -67,6 +67,7 @@ public:
 private:
     struct Batch {
         IoRetryContext* retry_context = current_io_retry_context;
+        IoRetryJob* retry_job = current_io_retry_job;
         std::mutex mutex;
         std::condition_variable completed;
         size_t remaining = 0;

@@ -156,8 +156,44 @@ preferences as hypotheses; preserve measured facts and project invariants.
 - Leave complete, reviewable work. Do not commit unless requested; when asked
   to commit, include tests and benchmark tooling needed to reproduce the claim.
 
+## Raw benchmark device lifecycle
+
+- All representative Axiom database runs use the dedicated raw `/dev/nvme2n1`,
+  including public-API import/compaction comparisons. Filesystem-backed small
+  correctness fixtures are separate; their backend is not a representative
+  benchmark configuration. Artifact filesystem capacity never authorizes moving
+  Axiom database storage onto nvme1. Wire the existing raw backend into a missing
+  harness before representative execution; reject filesystem fallback.
+- The user's 2026-11-04 direction requires the raw benchmark NVMe device to be
+  completely cleared between independent benchmark lifecycles. Deleting only
+  the previous run's namespace or retaining an otherwise idle catalog is not a
+  complete reset. This supersedes historical instructions to preserve completed
+  raw-pool namespaces between runs.
+- Load, workload, verification and reopen of the same database form one
+  lifecycle. Preserve its database through those phases; fully reset the device
+  before the next independent lifecycle, including the next benchmark arm.
+- Keep only the active lifecycle's database storage on the raw device. Store
+  logs, reports, results, source, builds, binaries and diagnostic artifacts
+  elsewhere, and preserve that evidence before resetting the database device.
+- Serialize reset and execution with the benchmark lock. Verify the exact
+  device identity and exclusive access before reset, record reset evidence, and
+  verify an empty start before creating the database. Reject dirty starts;
+  never silently reuse retained namespaces or payloads.
+- Preserve the validated raw backend/device and its 2 TiB logical capacity
+  (2,199,023,255,552 bytes). Clearing the device does not authorize allocator,
+  worker, memory, routing, compaction or other configuration changes. Routine
+  resets required by this direction are already authorized within this scope.
+
 ## Tracked benchmark lifecycle
 
+- Never shut down/power off a machine, stop a cloud instance, or schedule those
+  actions as part of benchmarks, evidence collection, cleanup, failure handling
+  or cost control. Only a new explicit instruction for that specific machine
+  action authorizes it. The user's 2026-11-07 prohibition supersedes earlier
+  automatic-shutdown plans, including the remote machine-budget timer. Cancel
+  assistant-created pending shutdowns/timers when the host is reachable; verify
+  their cancellation before restarting tests. Preserve workload time limits
+  separately and never claim cancellation on an unreachable host.
 - Bind every stop request, when it is received, to the exact tracked-service
   status path, systemd unit, main PID, and request UTC timestamp. A stop request
   applies only to the run that existed at that time.

@@ -235,19 +235,24 @@ void CheckDatabaseRecovery(const std::filesystem::path& directory, bool rollover
     // Persist the same generation identity as normal flush admission; a
     // compacted-run marker alone deliberately has no .l0gen record.
     const auto config = RecoveryConfig(directory);
-    // The allocator takes the highest free ID in a range. Reserve the other
-    // IDs briefly so the injected bucket-0 payload receives the matching ID.
+    // The allocator takes the highest free ID in a range. Bind the generation
+    // with real L0 siblings before reserving its other IDs. Generic reservations
+    // leave no generation owner, so the whole-range allocator correctly chooses
+    // another free range instead of the partially reserved one.
     std::vector<uint32_t> reserved;
-    for (size_t i = 1; i < config.k_l0; ++i) {
-        const auto id = allocator.AllocateBucketInTier(0, error, config.k_l0);
+    for (uint32_t slot = 0; slot + 1 < config.k_l0; ++slot) {
+        const auto id = allocator.AllocateForL0(1, 1, 0, slot, 1,
+            config.k_l0, config.l0_max_generations, error);
         Require(!id.empty() && !error, "cannot reserve fixture's unused L0 IDs");
         reserved.push_back(allocator.ParseBucketId(id));
     }
-    Require(allocator.AllocateForL0(1, 2 * kRecords, 0, 0, 1,
+    Require(allocator.AllocateForL0(1, 2 * kRecords, 0, config.k_l0 - 1, 1,
                 config.k_l0, config.l0_max_generations, error) == "bucket-0" &&
                 !error, "cannot register recovery fixture's L0 run");
     allocator.NotifyL0Complete(0);
-    for (uint32_t id : reserved) allocator.ReleaseBucket(id);
+    for (uint32_t id : reserved)
+        Require(allocator.RemoveRun(id, error) && !error,
+                "cannot retire fixture's unused L0 siblings");
     axiom::Database reopened(RecoveryConfig(directory));
     Require(reopened.GetTRLMap()->ReplaySucceeded(),
             "routing replay failed; recency fallback must not hide missing witnesses");

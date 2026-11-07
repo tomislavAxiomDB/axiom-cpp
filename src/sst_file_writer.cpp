@@ -158,7 +158,7 @@ Status SstFileWriter::WriteParallel(const SstFileOptions& options, const std::st
     for (const auto& source : sources) if (!source) return Status::InvalidArgument("invalid external writer options");
     try {
         std::error_code error;
-        if (!std::filesystem::create_directory(directory, error))
+        if (!storage::fs::create_directory(directory, error))
             return error ? Status::FromError(error) : Status::InvalidArgument("external output already exists");
         const std::string prefix = ColumnFamilyRegistry::Prefix(options.column_family_id);
         const uint64_t write_time = options.ttl_seconds ? ClockMicros(options.clock) : 0;
@@ -289,7 +289,7 @@ Status SstFileWriter::WriteParallel(const SstFileOptions& options, const std::st
             for (const char* suffix : {".sst", ".trl"}) {
                 auto from = SstablePath(directory, "bucket-0", id), to = SstablePath(directory, "bucket-0", dense);
                 from.replace(from.size() - 4, 4, suffix); to.replace(to.size() - 4, 4, suffix);
-                std::filesystem::rename(from, to, error);
+                storage::fs::rename(from, to, error);
                 if (error && !(std::string(suffix) == ".trl" && error == std::errc::no_such_file_or_directory))
                     return Status::FromError(error);
                 error.clear();
@@ -306,7 +306,7 @@ Status SstFileWriter::WriteParallel(const SstFileOptions& options, const std::st
             if (!status.ok()) return status;
         }
         if (const auto ec = metadata.save_runmeta_atomic(directory)) return Status::FromError(ec);
-        for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        for (const auto& entry : storage::fs::directory_iterator(directory)) {
             ExternalRun::File file; file.name = entry.path().filename().string();
             auto status = ExternalRun::Inspect(entry.path().string(), &file); if (!status.ok()) return status;
             manifest.info.data_bytes += file.bytes; manifest.files.push_back(std::move(file));

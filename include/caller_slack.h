@@ -39,33 +39,37 @@ public:
     class Scope {
     public:
         Scope() = default;
-        Scope(CallerSlack* owner, bool outermost) : owner_(owner), outermost_(outermost) {}
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;
-        Scope(Scope&& other) noexcept : owner_(other.owner_), outermost_(other.outermost_) {
+        // Scopes are thread-affine, including moves. Relink the final address
+        // so moving an outer scope cannot strand a nested database's frame.
+        Scope(Scope&& other) noexcept
+            : owner_(other.owner_), older_(other.older_), newer_(other.newer_),
+              slot_(other.slot_), outermost_(other.outermost_), enter_wall_(other.enter_wall_) {
+            if (owner_) {
+                if (older_) older_->newer_ = this;
+                if (newer_) newer_->older_ = this;
+                else ActiveScope() = this;
+            }
             other.owner_ = nullptr;
         }
         Scope& operator=(Scope&&) = delete;
-        ~Scope() { if (owner_) owner_->Exit(outermost_); }
+        ~Scope() { if (owner_) owner_->Exit(*this); }
     private:
+        friend class CallerSlack;
+        explicit Scope(CallerSlack* owner) : owner_(owner) { owner_->EnterScope(*this); }
         CallerSlack* owner_ = nullptr;
+        Scope* older_ = nullptr;
+        Scope* newer_ = nullptr;
+        uint32_t slot_ = 0;
         bool outermost_ = false;
+        uint64_t enter_wall_ = 0;
     };
 
-    Scope Enter() {
-        ThreadState& s = State();
-        if (s.depth++ != 0) return Scope{this, false};
-        Slot& slot = slots_[s.slot];
-        slot.active.fetch_add(1, std::memory_order_relaxed);
-        if (!measure_time_) return Scope{this, true};
-        const uint64_t wall = MonotonicNs(), cpu = ThreadCpuNs();
-        if (s.exit_wall != 0 && wall >= s.exit_wall && cpu >= s.exit_cpu) {
-            slot.outside_ns.fetch_add(wall - s.exit_wall, std::memory_order_relaxed);
-            slot.outside_cpu_ns.fetch_add(cpu - s.exit_cpu, std::memory_order_relaxed);
-        }
-        s.enter_wall = wall;
-        return Scope{this, true};
-    }
+    // Guaranteed copy elision links the scope at its final address. The live
+    // chain is funded entirely by callers' scopes; no per-thread owner map or
+    // allocation is needed, regardless of cross-database nesting depth.
+    Scope Enter() { return Scope{this}; }
 
     Totals Sum() const {
         Totals t;
@@ -88,41 +92,73 @@ private:
         // sum is exact even though one slot can be shared by several threads.
         std::atomic<int64_t> active{0};
     };
-    struct ThreadState {
+    struct CompletedCall {
         uint64_t owner = 0;            // database instance id, never reused
-        uint32_t depth = 0;
         uint32_t slot = 0;
-        uint64_t enter_wall = 0, exit_wall = 0, exit_cpu = 0;
+        uint64_t exit_wall = 0, exit_cpu = 0;
     };
 
-    ThreadState& State() {
-        thread_local ThreadState s;
-        if (s.owner != id_) {
-            // First call on this thread for this database (or a different
-            // database instance): no previous exit to measure from.
-            s = ThreadState{};
-            s.owner = id_;
-            s.slot = next_slot_.fetch_add(1, std::memory_order_relaxed) % kSlots;
-        }
-        return s;
+    static Scope*& ActiveScope() {
+        thread_local Scope* head = nullptr;
+        return head;
     }
-    void Exit(bool outermost) {
-        ThreadState& s = State();
-        if (s.depth != 0) --s.depth;
-        if (!outermost) return;
-        Slot& slot = slots_[s.slot];
-        if (!measure_time_) {
-            slot.active.fetch_sub(1, std::memory_order_relaxed);
-            slot.calls.fetch_add(1, std::memory_order_relaxed);
-            return;
+    static CompletedCall& LastCall() {
+        // Preserve consecutive-call idle timing without an unbounded history
+        // per database. Another owner's completion replaces this cache only;
+        // it can never replace a live scope's counter or timing ownership.
+        thread_local CompletedCall last;
+        return last;
+    }
+    void EnterScope(Scope& scope) {
+        scope.older_ = ActiveScope();
+        Scope* same = scope.older_;
+        // Same-database nesting checks only the head. A/B/A searches the
+        // already-live frames and counts this thread once for each owner.
+        while (same && same->owner_ != this) same = same->older_;
+        if (same) {
+            scope.slot_ = same->slot_;
+        } else {
+            const CompletedCall& last = LastCall();
+            scope.slot_ = last.owner == id_ ? last.slot
+                : next_slot_.fetch_add(1, std::memory_order_relaxed) % kSlots;
+            scope.outermost_ = true;
+            Slot& slot = slots_[scope.slot_];
+            slot.active.fetch_add(1, std::memory_order_relaxed);
+            if (measure_time_) {
+                const uint64_t wall = MonotonicNs(), cpu = ThreadCpuNs();
+                if (last.owner == id_ && last.exit_wall != 0 &&
+                    wall >= last.exit_wall && cpu >= last.exit_cpu) {
+                    slot.outside_ns.fetch_add(wall - last.exit_wall, std::memory_order_relaxed);
+                    slot.outside_cpu_ns.fetch_add(cpu - last.exit_cpu, std::memory_order_relaxed);
+                }
+                scope.enter_wall_ = wall;
+            }
         }
-        const uint64_t wall = MonotonicNs(), cpu = ThreadCpuNs();
+        if (scope.older_) scope.older_->newer_ = &scope;
+        ActiveScope() = &scope;
+    }
+    void Exit(Scope& scope) {
+        if (scope.older_) scope.older_->newer_ = scope.newer_;
+        if (scope.newer_) scope.newer_->older_ = scope.older_;
+        else ActiveScope() = scope.older_;
+        if (!scope.outermost_) return;
+        // A moved/optional outer scope may die before its nested scopes. Keep
+        // the original interval and active charge until the last one leaves.
+        for (Scope* remaining = ActiveScope(); remaining; remaining = remaining->older_) {
+            if (remaining->owner_ == this) {
+                remaining->outermost_ = true;
+                remaining->enter_wall_ = scope.enter_wall_;
+                return;
+            }
+        }
+        Slot& slot = slots_[scope.slot_];
+        const uint64_t wall = measure_time_ ? MonotonicNs() : 0;
+        const uint64_t cpu = measure_time_ ? ThreadCpuNs() : 0;
         slot.active.fetch_sub(1, std::memory_order_relaxed);
         slot.calls.fetch_add(1, std::memory_order_relaxed);
-        if (wall >= s.enter_wall)
-            slot.inside_ns.fetch_add(wall - s.enter_wall, std::memory_order_relaxed);
-        s.exit_wall = wall;
-        s.exit_cpu = cpu;
+        if (measure_time_ && wall >= scope.enter_wall_)
+            slot.inside_ns.fetch_add(wall - scope.enter_wall_, std::memory_order_relaxed);
+        LastCall() = {id_, scope.slot_, wall, cpu};
     }
     static uint64_t MonotonicNs() {
         timespec ts{};

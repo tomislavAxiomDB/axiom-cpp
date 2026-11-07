@@ -1,0 +1,442 @@
+{
+  "old_commit": "2acfe68e0e8397decf969c46c7cfc0e9e1d6255b",
+  "artifact_root": "/mnt/nvme1/axiom-production-continuation-20261104",
+  "files": [
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-10.rmeta",
+      "source_sha256": "ecca868ec7ad8ed77bfae874b2b1393d2bcb4df67050b25bea0655b923820435",
+      "bytes": 6918,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-10-raw",
+          "sha256": "35752728f0a580d58033c6c8678854de2233167c7fbdc480ffb1b4fa4c3a71bb"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-10-checksum-repaired",
+          "sha256": "f0ed141b8f6ea3164334ae85b29b8744d7d843fb22b6ca4a8e3f1fd11f802499"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-13.rmeta",
+      "source_sha256": "462d96a1e6eeb8f58da2bf6c177ece0e77b1724a6ee7ab5bd1e33a7092e2bbb1",
+      "bytes": 7154,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-13-raw",
+          "sha256": "931433d4d568cda836e126bd28ce0c120247d2d51f829740bd22cbee75010fbe"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-13-checksum-repaired",
+          "sha256": "51c79877724aa0080bb316d638810bfaed94eb4f59cdb2c69be8e389d44d61a0"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-14.rmeta",
+      "source_sha256": "1dcd4f02e566ba961c114ce4b43dea39c094b5720b224e776ec642b43b218ff7",
+      "bytes": 7796,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-14-raw",
+          "sha256": "0610e683eab7b4b7c9adfab8d2d2ac0876b800d0549b2cfdf2fbdbc0bb4fbe93"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-14-checksum-repaired",
+          "sha256": "15b924e14d57fe47229d5b2382ab18b87834d7a8d79449e41f0275c9cbd43e60"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-15.rmeta",
+      "source_sha256": "149312ef7b27b39353cdcc72ba67ad38c173a671e58940091d381e649977b6f8",
+      "bytes": 7797,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-15-raw",
+          "sha256": "7bbae383721dc8692d25735eef6b27772b6d579bc2e5acd7f810abb51538606e"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-15-checksum-repaired",
+          "sha256": "e0fc1992b15ac3e4707ef58ca6dcbe24c06a379baff6e45243e7649806a49f3d"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-18.rmeta",
+      "source_sha256": "f7fd575bfef4155cf39109a0a232475a822e3bee96b05886ce34e5baf3496e34",
+      "bytes": 11638,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-18-raw",
+          "sha256": "99c0183eb57a812292f0aec5d57fc6723b6103fb8e073a7c3a99586b99a7e77e"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-18-checksum-repaired",
+          "sha256": "9c4e35f30d56bc72240c1a58c99fffb5ca31cbd888f3468fd65ed8026feb144e"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-19.rmeta",
+      "source_sha256": "6a81926b144e9044345b48f4ba1582133d025737982c645c131dc319fc2fde4f",
+      "bytes": 11637,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-19-raw",
+          "sha256": "b7fd530d2f32ede18e4c9cbd5cd2ab2429dbf3f6386f94cebc369e16b30a6efc"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-19-checksum-repaired",
+          "sha256": "f1a1570fe262b14c52c44f707739b26bdc881ddb78175e809a51346e0f02df28"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-8.rmeta",
+      "source_sha256": "4cf64c13a367bc5e9ae06cd39a57b12ea26ff4d6437bd1a416273b504088829d",
+      "bytes": 6747,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-8-raw",
+          "sha256": "3b837d3019fa6134e0321cbba74263f867c851ddae2cd990c6110fddd21831a0"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-8-checksum-repaired",
+          "sha256": "06aebd65e99d2dc0ba467b4ce5d1fc3edcbaac8b7a02d151a19597b856bc1965"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-9.rmeta",
+      "source_sha256": "9c3540bbee1583dbcc325eb9e099cf4b983de6f40d35fdba410299d2c6dbea25",
+      "bytes": 6573,
+      "version": 3,
+      "seeds": [
+        {
+          "name": "pinned-main-2acfe68-bucket-9-raw",
+          "sha256": "5882ed0b2633dd9309e741b9c5613697e4aed53d1e4d9afdc59aa8529d106c85"
+        },
+        {
+          "name": "pinned-main-2acfe68-bucket-9-checksum-repaired",
+          "sha256": "f05f1e8e763d8d10cadeaada97be69ce7190e8ec7de62bf9ced393da64804eca"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/current/db/bucket-65533.rmeta",
+      "source_sha256": "ba09901be2c69771fdd735683dec0c404a669c774b574f785081d65e210d943f",
+      "bytes": 32443,
+      "version": 8,
+      "seeds": [
+        {
+          "name": "current-clean-raw",
+          "sha256": "3073f0c9de5892f4bbf36662adcd5d8a936e162d6e428a996d3abbd3b8280552"
+        },
+        {
+          "name": "current-clean-checksum-repaired",
+          "sha256": "da72ef0f7c0f5a2c6d5ee93fb8db6bc57c138d55bab41e66258c41c42f2ce2c4"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-before/current/db/bucket-65533.rmeta",
+      "source_sha256": "4667cfd116ede432282e4d01e31619957eacc3ab713494679a4cc9401b8eaa7f",
+      "bytes": 32456,
+      "version": 8,
+      "seeds": [
+        {
+          "name": "current-interrupted-before-raw",
+          "sha256": "bb4d51af12363f3fb8a98ea580fe656a70300b64809f0fb260b455f2a226a2d5"
+        },
+        {
+          "name": "current-interrupted-before-checksum-repaired",
+          "sha256": "510070e6822fc06c62f17b37b3da5067a27e436d1fea2ad14e21293153dbe3bf"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-after/current/db/bucket-65533.rmeta",
+      "source_sha256": "b0aeec67cdb50a9a7e798fa4ee1459c8f3c2dfeef1d7764e864e86b861ece763",
+      "bytes": 32482,
+      "version": 8,
+      "seeds": [
+        {
+          "name": "current-interrupted-after-raw",
+          "sha256": "9e3a8bbd42db1bc9883b99dde3537ae5e8779843c16912b69e5d4b179d6b3efe"
+        },
+        {
+          "name": "current-interrupted-after-checksum-repaired",
+          "sha256": "43520d8d1a695a40cf09245a8af422e970deb2fde070e6e3ece1632ebad7b050"
+        }
+      ]
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-l0/current/db/bucket-65533.rmeta",
+      "source_sha256": "4d92642b63494811061611225d8ea3e2a40538ed0b2b440e964fd9851fc9ef7a",
+      "bytes": 32442,
+      "version": 8,
+      "seeds": [
+        {
+          "name": "current-interrupted-open-l0-raw",
+          "sha256": "39a0d0beb9f727721c71cf973658c22dfbc9b754d4243aa55a791889c90d84f6"
+        },
+        {
+          "name": "current-interrupted-open-l0-checksum-repaired",
+          "sha256": "ffeb46bfa7986047b63010a9f907377862bd8bd4bcf46f90a8803b66b377e514"
+        }
+      ]
+    }
+  ],
+  "extent_fixture": "runmeta_extents.txt",
+  "extent_sources": [
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-10-0010.sst",
+      "bytes": 192512,
+      "fixture_name": "bucket-7-0010.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-10-0000.sst",
+      "bytes": 196608,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-10-0020.sst",
+      "bytes": 200704,
+      "fixture_name": "bucket-7-0020.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-10-0030.sst",
+      "bytes": 196608,
+      "fixture_name": "bucket-7-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-13-0030.sst",
+      "bytes": 393216,
+      "fixture_name": "bucket-7-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-13-0010.sst",
+      "bytes": 389120,
+      "fixture_name": "bucket-7-0010.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-13-0000.sst",
+      "bytes": 393216,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-13-0020.sst",
+      "bytes": 397312,
+      "fixture_name": "bucket-7-0020.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-14-0000.sst",
+      "bytes": 786432,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-14-0010.sst",
+      "bytes": 782336,
+      "fixture_name": "bucket-7-0010.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-14-0030.sst",
+      "bytes": 782336,
+      "fixture_name": "bucket-7-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-14-0020.sst",
+      "bytes": 786432,
+      "fixture_name": "bucket-7-0020.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-15-0030.sst",
+      "bytes": 782336,
+      "fixture_name": "bucket-7-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-15-0010.sst",
+      "bytes": 782336,
+      "fixture_name": "bucket-7-0010.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-15-0000.sst",
+      "bytes": 786432,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-15-0020.sst",
+      "bytes": 786432,
+      "fixture_name": "bucket-7-0020.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-18-0010.sst",
+      "bytes": 3125248,
+      "fixture_name": "bucket-7-0010.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-18-0020.sst",
+      "bytes": 3141632,
+      "fixture_name": "bucket-7-0020.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-18-0030.sst",
+      "bytes": 3129344,
+      "fixture_name": "bucket-7-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-18-0000.sst",
+      "bytes": 3137536,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-19-0010.sst",
+      "bytes": 3125248,
+      "fixture_name": "bucket-7-0010.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-19-0020.sst",
+      "bytes": 3141632,
+      "fixture_name": "bucket-7-0020.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-19-0000.sst",
+      "bytes": 3137536,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-19-0030.sst",
+      "bytes": 3129344,
+      "fixture_name": "bucket-7-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-8-0000.sst",
+      "bytes": 98304,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-8-000a.sst",
+      "bytes": 94208,
+      "fixture_name": "bucket-7-000a.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-8-0014.sst",
+      "bytes": 102400,
+      "fixture_name": "bucket-7-0014.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-8-001e.sst",
+      "bytes": 98304,
+      "fixture_name": "bucket-7-001e.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-9-0000.sst",
+      "bytes": 20480,
+      "fixture_name": "bucket-7-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-9-0009.sst",
+      "bytes": 20480,
+      "fixture_name": "bucket-7-0009.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-9-001b.sst",
+      "bytes": 20480,
+      "fixture_name": "bucket-7-001b.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/golden/db/bucket-9-0012.sst",
+      "bytes": 20480,
+      "fixture_name": "bucket-7-0012.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/current/db/bucket-65533-f000000000000000c-0090.sst",
+      "bytes": 7884800,
+      "fixture_name": "bucket-7-f000000000000000c-0090.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/current/db/bucket-65533-f000000000000000c-0000.sst",
+      "bytes": 14053376,
+      "fixture_name": "bucket-7-f000000000000000c-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/current/db/bucket-65533-f000000000000000c-0030.sst",
+      "bytes": 7024640,
+      "fixture_name": "bucket-7-f000000000000000c-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/upgrade-main-v1/qualification-v2/directory/current/db/bucket-65533-f000000000000000c-0060.sst",
+      "bytes": 9363456,
+      "fixture_name": "bucket-7-f000000000000000c-0060.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-before/current/db/bucket-65533-f0000000000000011-0090.sst",
+      "bytes": 8372224,
+      "fixture_name": "bucket-7-f0000000000000011-0090.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-before/current/db/bucket-65533-f0000000000000011-0060.sst",
+      "bytes": 8876032,
+      "fixture_name": "bucket-7-f0000000000000011-0060.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-before/current/db/bucket-65533-f0000000000000011-0030.sst",
+      "bytes": 7024640,
+      "fixture_name": "bucket-7-f0000000000000011-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-before/current/db/bucket-65533-f0000000000000011-0000.sst",
+      "bytes": 14053376,
+      "fixture_name": "bucket-7-f0000000000000011-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-after/current/db/bucket-65533-f0000000000000012-0030.sst",
+      "bytes": 7024640,
+      "fixture_name": "bucket-7-f0000000000000012-0030.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-after/current/db/bucket-65533-f0000000000000012-0000.sst",
+      "bytes": 14053376,
+      "fixture_name": "bucket-7-f0000000000000012-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-after/current/db/bucket-65533-f0000000000000012-0060.sst",
+      "bytes": 8712192,
+      "fixture_name": "bucket-7-f0000000000000012-0060.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-after/current/db/bucket-65533-f0000000000000012-0090.sst",
+      "bytes": 8536064,
+      "fixture_name": "bucket-7-f0000000000000012-0090.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-l0/current/db/bucket-65533-f000000000000000e-0000.sst",
+      "bytes": 14053376,
+      "fixture_name": "bucket-7-f000000000000000e-0000.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-l0/current/db/bucket-65533-f000000000000000e-0090.sst",
+      "bytes": 7876608,
+      "fixture_name": "bucket-7-f000000000000000e-0090.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-l0/current/db/bucket-65533-f000000000000000e-0060.sst",
+      "bytes": 9371648,
+      "fixture_name": "bucket-7-f000000000000000e-0060.sst"
+    },
+    {
+      "source": "/mnt/nvme1/axiom-production-continuation-20261104/interrupted-upgrade-v5/qualification/directory-l0/current/db/bucket-65533-f000000000000000e-0030.sst",
+      "bytes": 7024640,
+      "fixture_name": "bucket-7-f000000000000000e-0030.sst"
+    }
+  ],
+  "scope": "Unmodified metadata bytes from qualified one-million-key old/current and interrupted-upgrade fixtures. Sparse extent files allow real stat validation; they do not contain SST record payloads."
+}

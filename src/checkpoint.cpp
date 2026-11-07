@@ -182,7 +182,10 @@ Status Database::CaptureCheckpoint(CheckpointImage* image) {
         for (const char* name : {"layout.meta", "CFREGISTRY"}) {
             const auto status = captured.ReadControl(name); if (!status.ok()) return status;
         }
-        for (const char* name : {FileNumberAllocator::kStateFile, "IDENTITY", "CURRENT_OPTIONS"}) {
+        // The server ownership record is immutable and bound to IDENTITY.
+        // Capture it with the database so restored private families retain
+        // their owner; ordinary databases do not have this optional sidecar.
+        for (const char* name : {FileNumberAllocator::kStateFile, "IDENTITY", "SERVER_IDENTITY", "CURRENT_OPTIONS"}) {
             const auto status = captured.ReadControl(name, false); if (!status.ok()) return status;
         }
         std::string options_file;

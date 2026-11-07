@@ -1,4 +1,5 @@
 #include "bucket_metadata.h"
+#include "metadata_sst_fixture.h"
 
 #include <cerrno>
 #include <filesystem>
@@ -172,8 +173,8 @@ void FragmentsAndRetirement(const fs::path& dir, uint64_t file_number = 0) {
     first.sstable_ids = {0};
     first.valid_pages_bitmap.resize(BucketMetadata::PAGES_PER_SSTABLE / 8);
     first.published_key_ranges = {{{'a'}, {'b'}}};
-    std::ofstream(axiom::SstablePath(dir.string(), first.bucket_id, 0, file_number)).put('\0');
-    std::ofstream(axiom::SstablePath(dir.string(), first.bucket_id, 1, file_number)).put('\0');
+    WriteMetadataFixtureSst(axiom::SstablePath(dir.string(), first.bucket_id, 0, file_number), 1);
+    WriteMetadataFixtureSst(axiom::SstablePath(dir.string(), first.bucket_id, 1, file_number), 1);
     auto second = first;
     second.point_max_seq = 12;
     second.sstable_ids = {1};
@@ -285,7 +286,7 @@ void PhysicalIdentities(const fs::path& root) {
                 "legacy SST pathname changed");
         md.file_number = UINT64_C(0x1000000000009);
         for (uint64_t sid : md.sstable_ids)
-            std::ofstream(axiom::SstablePath(dir.string(), md.bucket_id, sid, md.file_number)).put('\0');
+            WriteMetadataFixtureSst(axiom::SstablePath(dir.string(), md.bucket_id, sid, md.file_number), 1);
         Check(md.save_runmeta_atomic(dir.string()));
         BucketMetadata loaded;
         Check(loaded.load_from_disk(dir.string(), md.bucket_id));

@@ -10,6 +10,7 @@
 #include <memory>
 #include <system_error>
 #include "mmap_large_allocator.h"
+#include "diagnostic.h"
 
 namespace axiom {
 
@@ -94,7 +95,7 @@ struct WALBuffer {
 class WAL {
 public:
     // Initialize WAL with configuration
-    explicit WAL(const WALConfig& config);
+    explicit WAL(const WALConfig& config, DiagnosticContext diagnostics = {});
     
     // Destructor: ensures all buffered writes are flushed
     ~WAL();
@@ -140,6 +141,16 @@ public:
 
     // Flush buffered bytes to the file; fsync iff fsync_now.
     std::error_code FlushRaw(bool fsync_now);
+    // A failed append may have written an unknown prefix. Never replay its
+    // serialization buffer on a later Flush/Close; retain the first failure.
+    std::error_code RememberError(std::error_code error) noexcept {
+        if (error) {
+            int expected = 0;
+            stream_error_.compare_exchange_strong(expected, error.value(), std::memory_order_acq_rel);
+        }
+        return std::error_code(stream_error_.load(std::memory_order_acquire), std::system_category());
+    }
+    std::shared_ptr<WalWritePipeline> SharedPipeline() const { return write_pipeline_; }
 
     // Return a duplicate descriptor for an asynchronous durability barrier.
     // The duplicate keeps the current WAL inode alive across rotation/close;
@@ -217,6 +228,7 @@ public:
 
 private:
     // Configuration
+    DiagnosticOwner diagnostics_;
     WALConfig config_;
     
     // WAL buffer for batching
@@ -224,6 +236,7 @@ private:
     
     // File descriptor for WAL file
     int wal_fd_;
+    const size_t max_transfer_bytes_;
 
     // Pool mode only: four concurrent 64KiB jobs and one 64KiB packing stage.
     // Explicit publication boundaries drain jobs and publish the exact partial
@@ -238,6 +251,7 @@ private:
     std::error_code WaitRetiredBlocksLocked();
     void EncodeFooter(uint8_t* footer_buf) const;
     std::error_code pipeline_open_error_;
+    std::atomic<int> stream_error_{0};
     bool closed_ = false;
     std::error_code close_error_;
     
@@ -291,11 +305,12 @@ private:
                                  const uint8_t* value, size_t value_len,
                                  uint64_t sequence_number, bool fsync_on_flush);
     std::error_code FlushFlatLocked(bool fsync_now, bool defer_pool_drain = false);
+    std::error_code FlushFlatImpl(bool fsync_now, bool defer_pool_drain);
     std::error_code EnsureWritePipelineLocked();
     std::error_code SyncFile();
     std::error_code WriteHeader(uint64_t first_sequence_number);
     std::error_code OpenWALFile();
-    void CloseWALFile();
+    std::error_code CloseWALFile();
 };
 
 } // namespace axiom

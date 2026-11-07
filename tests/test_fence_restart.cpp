@@ -1,4 +1,5 @@
 #include "bucket_metadata.h"
+#include "metadata_sst_fixture.h"
 #include "fence_restart.h"
 #include "varint.h"
 
@@ -286,7 +287,7 @@ int main() {
     } cleanup{data_dir};
     std::error_code ec;
     std::filesystem::create_directories(data_dir, ec);
-    std::ofstream(data_dir / "bucket-19-0000.sst", std::ios::binary).put('\0');
+    WriteMetadataFixtureSst((data_dir / "bucket-19-0000.sst").string(), fixed.size() + 1);
 
     axiom::BucketMetadata durable;
     durable.bucket_id = "bucket-19";

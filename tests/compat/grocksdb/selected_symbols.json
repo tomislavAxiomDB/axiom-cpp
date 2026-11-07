@@ -1,0 +1,152 @@
+[
+  {
+    "source": "db.go",
+    "function": "OpenDb",
+    "sha256": "8a514011bdec346282f249f014b23f48edf28efbd903fc3e9f6cd8212a606e25"
+  },
+  {
+    "source": "db.go",
+    "function": "Put",
+    "sha256": "196724a421b16c3aefc7957d193d937d36dccb13b0fd20c334a0a382718e1eec"
+  },
+  {
+    "source": "db.go",
+    "function": "Get",
+    "sha256": "55169e1483412e60ddf1aa82eaa34e5d620111287147db6652ebfba2dd3dd1d8"
+  },
+  {
+    "source": "db.go",
+    "function": "Delete",
+    "sha256": "09dc0fa83c1a859080284765a39641d0e18ec8ab0fe213047c4796ef3ca6f65c"
+  },
+  {
+    "source": "db.go",
+    "function": "Write",
+    "sha256": "388e53807e748b8f7260e526db380c29e11d2a4524b3cb733da41d5571fb3689"
+  },
+  {
+    "source": "db.go",
+    "function": "Close",
+    "sha256": "39c5edf387311f0616675d78db6e8919211199e237199a93b704821e3f3cecef"
+  },
+  {
+    "source": "options.go",
+    "function": "NewDefaultOptions",
+    "sha256": "3df57240e18480f81c2be97e9f7edaf7d07de0569bff9fc6d95ae839f7d91c4e"
+  },
+  {
+    "source": "options.go",
+    "function": "newNativeOptions",
+    "sha256": "eb238c445a08ece53fa4113e1f8c41f2edd6cc872cb533eb6fe2e9922096785b"
+  },
+  {
+    "source": "options.go",
+    "function": "SetCreateIfMissing",
+    "sha256": "5ad69f5da7be306773e5a2f4ca24bb34335ea3e6e736baba6c048b7cf77d6030"
+  },
+  {
+    "source": "options_read.go",
+    "function": "NewDefaultReadOptions",
+    "sha256": "0dcb0472a05b955a9b5f12ae6bee7ba5f67cd0df78b7aa12fd52b86a62481e46"
+  },
+  {
+    "source": "options_read.go",
+    "function": "newNativeReadOptions",
+    "sha256": "97719ffb8195441f6c76b04940bd5189e1bddddc7861810662dde465c9a2f0b2"
+  },
+  {
+    "source": "options_read.go",
+    "function": "Destroy",
+    "sha256": "9b5e21d82d17ab8e19d438ae4ac2fc6fc1f8af10dce8850d4943903a06827891"
+  },
+  {
+    "source": "options_write.go",
+    "function": "NewDefaultWriteOptions",
+    "sha256": "c6744a35bacfe7a570e68a96dcabcd45606b1f91b30ff38578ff2bc503bd797d"
+  },
+  {
+    "source": "options_write.go",
+    "function": "newNativeWriteOptions",
+    "sha256": "34cbfcd30f41bfb084474d795713c282ebe983a5118aa3fccb454507f4183561"
+  },
+  {
+    "source": "options_write.go",
+    "function": "Destroy",
+    "sha256": "6d2602fa8471f62af9834ad76e3aa3c11a1be015b1890bf651d5ead231f62bf9"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "NewWriteBatch",
+    "sha256": "ceb083382514ee3312877c22a87b7f0944138ea170987263903ed53e1538169e"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "newNativeWriteBatch",
+    "sha256": "f70f5e4c22d9819d65d69737772272dd606e3e3e99d5ef506bea83c03dd0378f"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "WriteBatchFrom",
+    "sha256": "6d741fb6b608f9ea08a01281133825824d8f5c65afc502bdd733dbbac2b80785"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "Put",
+    "sha256": "e2a8000c9ffc5ba25ac6c08e5a5036d232d6df20e72923bcd90890af6b201358"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "Delete",
+    "sha256": "f9f6518c81a3b1da2c86fc0c1fc3d68efd03a524b567e6777094e56f9e674cc4"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "DeleteRange",
+    "sha256": "a5a7d79702e4b103c6674d69c7fa8b4f6d24d1b1fe82607e5fa0d840a13edbc4"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "Data",
+    "sha256": "d2070ebd39d53d6cc0e95479aa8c8f5ec14cb0d4e45ba1755beaa4f1551f1cab"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "Count",
+    "sha256": "083046ce1f7d7f2fe379e2d8329baa4eed1e4d73e70ea4f3edef23e379ac3c40"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "NewIterator",
+    "sha256": "bee3470b9b144c418d2c5d94a5846299ad340fcaaba0fb889d747a30dddfd4a1"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "Clear",
+    "sha256": "20032d50b205046af9eab41321675191d354797afd61fe89aa6e5ad6ddb2ee14"
+  },
+  {
+    "source": "write_batch.go",
+    "function": "Destroy",
+    "sha256": "c5c8a042f9f4b3b917f857f8bbd2c1f759db9514154ab5f4ec6fb93727d8fbc7"
+  },
+  {
+    "source": "write_batch.go",
+    "region": "type WriteBatchRecordType through EOF",
+    "sha256": "9defc8ad20edece581ba56fd46be69285aa64a31ef5e9e9e61ad6851e36a142e"
+  },
+  {
+    "source": "write_batch_test.go",
+    "function": "TestWriteBatch",
+    "sha256": "bd52542951a4dace6ce0cc1521368d11971fffba83434a68324814d52c4641d2"
+  },
+  {
+    "source": "write_batch_test.go",
+    "function": "TestWriteBatchIterator",
+    "sha256": "4d92bf69b1ae5f4f56ac046049c0aec888a8fcda8a60eaf2d37d10a1fee103a9"
+  },
+  {
+    "source": "write_batch_test.go",
+    "function": "TestDecodeVarint_ISSUE131",
+    "sha256": "16d619e5edb8a052b635591dc4f644dc12ebcc469839ba7f3f9bbf5cf9be7302"
+  }
+]

@@ -27,6 +27,7 @@
 #include "phase_driver.h"
 #include "offered_driver.h"
 #include "utils/countdown_latch.h"
+#include "growth_driver.h"
 #include "utils/rate_limit.h"
 #include "utils/timer.h"
 #include "utils/utils.h"
@@ -120,6 +121,10 @@ void RateLimitThread(std::vector<std::pair<int64_t, int64_t>> rate_schedule,
 int main(const int argc, const char *argv[]) {
   ycsbc::utils::Properties props;
   ParseCommandLine(argc, argv, props);
+
+  if (props.ContainsKey("growth.records")) {
+    return ycsbc::RunGrowthEvaluation(props);
+  }
 
   if (props.ContainsKey("offered.rates")) {
     return ycsbc::RunOfferedEvaluation(props);

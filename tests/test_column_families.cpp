@@ -156,6 +156,44 @@ void ModelAndReopen(const std::string& path) {
     file.seekp(9); file.put('\xff'); file.close();
     Require(axiom::DB::Open(options, path, &db).IsCorruption(), "corrupt family registry accepted");
 }
+void ConditionalCatalog(const std::string& path) {
+    std::unique_ptr<axiom::DB> db;
+    Ok(axiom::DB::Open(Options(), path, &db));
+    uint64_t next = 0;
+    Require(db->GetIntProperty("axiom.next-column-family-id", &next) && next == 1, "initial catalog identity");
+    std::unique_ptr<axiom::ColumnFamilyHandle> first, replay, second;
+    Require(db->EnsureColumnFamily("conditional", {}, 2, &first).code() == axiom::Status::Code::kAborted, "conditional create skipped an identity");
+    Require(db->EnsureColumnFamily("conditional", {}, 0, &first).IsInvalidArgument(), "conditional create accepted default id");
+    Ok(db->EnsureColumnFamily("conditional", {}, 1, &first));
+    Ok(db->Put({}, *first, "key", "original"));
+    Ok(db->CreateColumnFamily("other", {}, &second));
+    Ok(db->EnsureColumnFamily("conditional", {}, 1, &replay));
+    Require(replay->id() == first->id(), "creation replay changed identity");
+    Check(*db, *replay, {{"key", "original"}});
+    axiom::ColumnFamilyOptions different; different.ttl_seconds = 1;
+    Require(db->EnsureColumnFamily("conditional", different, 1, &replay).IsInvalidArgument(), "creation replay changed options");
+    Require(db->EnsureColumnFamilyDropped("other", 1).code() == axiom::Status::Code::kAborted, "conditional drop ignored name/id pairing");
+    Require(db->EnsureColumnFamilyDropped("default", 0).IsInvalidArgument(), "conditional drop accepted default");
+    Ok(db->EnsureColumnFamilyDropped("conditional", 1));
+    Ok(db->CreateColumnFamily("conditional", {}, &second));
+    const auto replacement_id = second->id();
+    Require(replacement_id > 1, "conditional drop recycled an identity");
+    Ok(db->Put({}, *second, "key", "replacement"));
+    Ok(db->EnsureColumnFamilyDropped("conditional", 1));
+    Check(*db, *second, {{"key", "replacement"}});
+    Require(db->EnsureColumnFamily("conditional", {}, 1, &replay).code() == axiom::Status::Code::kAborted, "creation replay adopted replacement");
+    Require(db->EnsureColumnFamilyDropped("conditional", UINT32_MAX).code() == axiom::Status::Code::kAborted, "drop invented historical identity");
+    Ok(db->Close()); db.reset();
+    Ok(axiom::DB::Open(Options(), path, &db));
+    Ok(db->EnsureColumnFamilyDropped("conditional", 1));
+    Ok(db->GetColumnFamily("conditional", &second));
+    Require(second->id() == replacement_id, "restart changed replacement identity");
+    Check(*db, *second, {{"key", "replacement"}});
+    Require(db->GetIntProperty("axiom.next-column-family-id", &next) && next == uint64_t{replacement_id} + 1,
+            "conditional replay allocated an identity");
+    Ok(db->Close());
+}
+
 void AtomicFamilies(const std::string& path) {
     std::unique_ptr<axiom::DB> db, other;
     Ok(axiom::DB::Open(Options(), path, &db));
@@ -207,6 +245,7 @@ int main(int argc, char** argv) {
     const auto root = std::filesystem::temp_directory_path() / ("axiom-families-" + std::to_string(getpid()));
     try {
         Prefixes(); ModelAndReopen((root / "model").string()); AtomicFamilies((root / "atomic").string());
+        ConditionalCatalog((root / "conditional").string());
         std::cout << "PASS family isolation, atomicity, iterators, drop, recovery and registry validation\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << " evidence=" << root << '\n'; return 1;

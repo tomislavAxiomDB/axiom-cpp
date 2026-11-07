@@ -8,6 +8,7 @@
 #include <set>
 #include <fcntl.h>
 #include <unistd.h>
+#include <utility>
 
 namespace axiom {
 
@@ -85,7 +86,7 @@ uint32_t BucketIdAllocator::AddTier(uint32_t range_size) {
 
 uint32_t BucketIdAllocator::insertTierAtLocked(uint32_t logical_tier,
                                                uint32_t range_size) {
-  if (logical_tier > tier_ranges_.size() || range_size == 0 ||
+  if (expansion_pending_ || logical_tier > tier_ranges_.size() || range_size == 0 ||
       max_bucket_id_ > UINT32_MAX - range_size)
     return UINT32_MAX;
   const uint32_t lo = max_bucket_id_ + 1;
@@ -97,6 +98,10 @@ uint32_t BucketIdAllocator::insertTierAtLocked(uint32_t logical_tier,
       }) || std::any_of(pending_ids_.begin(), pending_ids_.end(), [lo, hi](uint32_t id) {
         return id >= lo && id <= hi;
       })) return UINT32_MAX;
+  // Both vectors must have room before either logical range or free ID is
+  // published. A refused allocation leaves the allocator image unchanged.
+  tier_ranges_.reserve(tier_ranges_.size() + 1);
+  free_set_.reserve(free_set_.size() + static_cast<size_t>(range_size));
   tier_ranges_.insert(tier_ranges_.begin() +
                           static_cast<std::vector<std::pair<uint32_t, uint32_t>>::difference_type>(logical_tier),
                       {lo, hi});
@@ -106,6 +111,80 @@ uint32_t BucketIdAllocator::insertTierAtLocked(uint32_t logical_tier,
   }
   max_bucket_id_ = hi;
   return logical_tier;
+}
+
+BucketIdAllocator::TierExpansion::TierExpansion(TierExpansion&& other) noexcept
+    : owner_(std::exchange(other.owner_, nullptr)), logical_(other.logical_),
+      lo_(other.lo_), hi_(other.hi_), keep_(other.keep_) {}
+
+BucketIdAllocator::TierExpansion::~TierExpansion() {
+  if (owner_ && !keep_) owner_->CancelTierExpansion(*this);
+}
+
+uint32_t BucketIdAllocator::TierExpansion::Commit() noexcept {
+  if (!owner_) return UINT32_MAX;
+  const uint32_t result = owner_->CommitTierExpansion(*this);
+  if (result != UINT32_MAX) owner_ = nullptr;
+  return result;
+}
+
+BucketIdAllocator::TierExpansion BucketIdAllocator::PrepareTierExpansion(
+    uint32_t logical_tier, uint32_t range_size, std::error_code& error) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  error.clear();
+  if (expansion_pending_) {
+    error = std::make_error_code(std::errc::device_or_resource_busy);
+    return {};
+  }
+  if (logical_tier > tier_ranges_.size() || range_size == 0) {
+    error = std::make_error_code(std::errc::invalid_argument);
+    return {};
+  }
+  if (max_bucket_id_ > UINT32_MAX - range_size) {
+    error = std::make_error_code(std::errc::value_too_large);
+    return {};
+  }
+  const uint32_t lo = max_bucket_id_ + 1, hi = max_bucket_id_ + range_size;
+  if (std::any_of(runs_.begin(), runs_.end(), [lo, hi](const RunInfo& run) {
+        return run.id >= lo && run.id <= hi;
+      }) || std::any_of(pending_ids_.begin(), pending_ids_.end(), [lo, hi](uint32_t id) {
+        return id >= lo && id <= hi;
+      })) {
+    error = std::make_error_code(std::errc::value_too_large);
+    return {};
+  }
+  // Other jobs may return every existing routing ID while persistence runs.
+  // Reserve that derived maximum plus the proposed range, not a tuned cap.
+  tier_ranges_.reserve(tier_ranges_.size() + 1);
+  free_set_.reserve(static_cast<size_t>(hi) + 1);
+  expansion_logical_ = logical_tier; expansion_lo_ = lo; expansion_hi_ = hi;
+  expansion_pending_ = true;
+  return TierExpansion(this, logical_tier, lo, hi);
+}
+
+void BucketIdAllocator::CancelTierExpansion(const TierExpansion& expansion) noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (expansion_pending_ && expansion.logical_ == expansion_logical_ &&
+      expansion.lo_ == expansion_lo_ && expansion.hi_ == expansion_hi_)
+    expansion_pending_ = false;
+}
+
+uint32_t BucketIdAllocator::CommitTierExpansion(const TierExpansion& expansion) noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!expansion_pending_ || expansion.logical_ != expansion_logical_ ||
+      expansion.lo_ != expansion_lo_ || expansion.hi_ != expansion_hi_)
+    return UINT32_MAX;
+  // Preparation reserved both arrays. Between preparation and commit, no
+  // other expansion can run and detached generation allocation skips the range.
+  tier_ranges_.insert(tier_ranges_.begin() + expansion.logical_,
+                      {expansion.lo_, expansion.hi_});
+  for (uint32_t id = expansion.lo_;; ++id) {
+    free_set_.push_back(id);
+    if (id == expansion.hi_) break;
+  }
+  max_bucket_id_ = expansion.hi_;
+  expansion_pending_ = false;
+  return expansion.logical_;
 }
 
 uint32_t BucketIdAllocator::InsertTierAt(uint32_t logical_tier,
@@ -256,9 +335,7 @@ bool BucketIdAllocator::CloseRecoveredL0Cohorts(
         static_cast<uint64_t>(run.id) - lo >= range ||
         *run.generation_slot >= slots || run.generation_span == 0 ||
         run.generation_span > slots - *run.generation_slot ||
-        *run.generation_seq > UINT64_MAX / slots - 1u ||
-        *run.generation_seq % max_generations !=
-            (static_cast<uint64_t>(run.id) - lo) / slots) {
+        *run.generation_seq > UINT64_MAX / slots - 1u) {
       ec = std::make_error_code(std::errc::state_not_recoverable);
       return false;
     }
@@ -279,6 +356,14 @@ bool BucketIdAllocator::CloseRecoveredL0Cohorts(
     const uint64_t physical =
         (static_cast<uint64_t>(recovered[begin]->id) - lo) / slots;
     const uint64_t generation = *recovered[begin]->generation_seq;
+    // A logical cohort owns exactly one physical range. Its persisted age
+    // need not equal that range modulo the configured number of generations.
+    for (size_t i = 0; i < begin; ++i) {
+      if (*recovered[i]->generation_seq == generation) {
+        ec = std::make_error_code(std::errc::state_not_recoverable);
+        return false;
+      }
+    }
     uint64_t previous_end = 0;
     size_t end = begin;
     while (end < recovered.size() &&
@@ -315,6 +400,96 @@ bool BucketIdAllocator::CloseRecoveredL0Cohorts(
     }
     begin = end;
   }
+  return true;
+}
+
+std::optional<uint64_t> BucketIdAllocator::L0GenerationAtOrAfter(uint64_t first) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier_ranges_.empty()) return {};
+  const auto [lo, hi] = tier_ranges_[0];
+  std::optional<uint64_t> result;
+  for (const auto& run : runs_)
+    if (run.id >= lo && run.id <= hi && run.generation_seq &&
+        *run.generation_seq >= first && (!result || *run.generation_seq < *result))
+      result = run.generation_seq;
+  return result;
+}
+
+bool BucketIdAllocator::CloseSealedL0Cohort(
+    uint64_t generation, uint32_t slots, uint32_t max_generations,
+    std::error_code& ec) {
+  ec.clear();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (slots == 0 || max_generations == 0 || tier_ranges_.empty()) {
+    ec = std::make_error_code(std::errc::invalid_argument);
+    return false;
+  }
+  const auto [lo, hi] = tier_ranges_[0];
+  if (uint64_t(slots) * max_generations > uint64_t(hi) - lo + 1) {
+    ec = std::make_error_code(std::errc::invalid_argument);
+    return false;
+  }
+  size_t count = 0;
+  std::optional<uint64_t> owned_range;
+  for (const auto& run : runs_) {
+    if (run.id < lo || run.id > hi || run.generation_seq != generation) continue;
+    const uint64_t physical = (uint64_t(run.id) - lo) / slots;
+    const uint64_t first = uint64_t(lo) + physical * slots;
+    if (physical >= max_generations || (owned_range && *owned_range != first)) {
+      ec = std::make_error_code(std::errc::state_not_recoverable);
+      return false;
+    }
+    owned_range = first;
+    ++count;
+  }
+  if (count == 0) return true; // Already compacted, or an entirely empty cohort.
+  const uint64_t first_id = *owned_range;
+  for (const auto& run : runs_) {
+    if (run.id < first_id || run.id >= first_id + slots) continue;
+    if (run.generation_seq != generation || !run.generation_slot ||
+        *run.generation_slot >= slots || run.generation_span == 0 ||
+        run.generation_span > slots - *run.generation_slot) {
+      ec = std::make_error_code(std::errc::state_not_recoverable);
+      return false;
+    }
+    if (!run.complete) return false;
+  }
+  // Ordered scans over the bounded live-run list avoid an allocation failure
+  // after the generation clock has advanced. Validate all spans before edits.
+  const auto next = [&](uint64_t lower) -> RunInfo* {
+    RunInfo* found = nullptr;
+    for (auto& run : runs_) {
+      if (run.id < lo || run.id > hi || run.generation_seq != generation) continue;
+      if (!run.generation_slot || *run.generation_slot < lower) continue;
+      if (!found || *run.generation_slot < *found->generation_slot) found = &run;
+    }
+    return found;
+  };
+  uint64_t lower = 0, previous_end = 0;
+  size_t seen = 0;
+  while (auto* run = next(lower)) {
+    if (run->id < first_id || run->id >= first_id + slots ||
+        *run->generation_slot < previous_end) {
+      ec = std::make_error_code(std::errc::state_not_recoverable);
+      return false;
+    }
+    lower = uint64_t(*run->generation_slot) + 1;
+    previous_end = uint64_t(*run->generation_slot) + run->generation_span;
+    ++seen;
+  }
+  if (seen != count) { // Duplicate/missing logical slots are not a closure proof.
+    ec = std::make_error_code(std::errc::state_not_recoverable);
+    return false;
+  }
+  RunInfo* previous = nullptr;
+  lower = 0;
+  while (auto* run = next(lower)) {
+    lower = uint64_t(*run->generation_slot) + 1;
+    if (previous) previous->generation_span = *run->generation_slot - *previous->generation_slot;
+    else run->generation_slot = 0;
+    previous = run;
+  }
+  if (previous) previous->generation_span = slots - *previous->generation_slot;
   return true;
 }
 
@@ -420,9 +595,46 @@ std::string BucketIdAllocator::AllocateForL0(
     ec = std::make_error_code(std::errc::invalid_argument);
     return "";
   }
-  const uint32_t physical_generation =
-      static_cast<uint32_t>(generation_seq % generations);
-  const uint32_t lo = tier_lo + physical_generation * runs;
+  // Age and physical capacity are separate. A slow import may own one level
+  // while ordinary completed cohorts recycle the others many times. Requiring
+  // the next age to use its modulo level would stall those independent writes
+  // even with an entirely free level. Keep modulo as the preferred placement,
+  // but bind a new age to any wholly free configured range. Existing siblings
+  // (including incomplete/retiring runs) always retain their original binding.
+  std::optional<uint32_t> physical_generation;
+  for (const RunInfo& live : runs_) {
+    if (live.id < tier_lo || live.id > tier_hi || live.generation_seq != generation_seq)
+      continue;
+    const uint32_t physical = (live.id - tier_lo) / runs;
+    if (physical >= generations ||
+        (physical_generation && *physical_generation != physical)) {
+      ec = std::make_error_code(std::errc::state_not_recoverable);
+      return "";
+    }
+    physical_generation = physical;
+  }
+  if (!physical_generation) {
+    const uint32_t preferred = static_cast<uint32_t>(generation_seq % generations);
+    for (uint32_t offset = 0; offset < generations; ++offset) {
+      const uint32_t physical = static_cast<uint32_t>(
+          (uint64_t(preferred) + offset) % generations);
+      const uint32_t first = tier_lo + physical * runs;
+      const uint32_t last = first + runs - 1;
+      // Free IDs exclude every live, incomplete and reserved physical owner.
+      // Reuse requires the WHOLE range, never just a hole in another cohort.
+      const auto free = std::count_if(free_set_.begin(), free_set_.end(),
+          [first, last](uint32_t id) { return id >= first && id <= last; });
+      if (static_cast<uint64_t>(free) == runs) {
+        physical_generation = physical;
+        break;
+      }
+    }
+  }
+  if (!physical_generation) {
+    ec = std::make_error_code(std::errc::resource_unavailable_try_again);
+    return "";
+  }
+  const uint32_t lo = tier_lo + *physical_generation * runs;
   const uint32_t hi = lo + runs - 1;
   // A routing level belongs to one logical generation until ALL its old
   // physical runs retire, including incomplete/pending L0 publications.
@@ -576,6 +788,7 @@ std::string BucketIdAllocator::AllocateRunGeneration(uint32_t tier,
   // UINT16_MAX unused so cast error sentinels cannot name a detached run.
   if (detached) {
     for (uint32_t physical = UINT16_MAX - 1u; physical > max_bucket_id_; --physical) {
+      if (expansion_pending_ && physical >= expansion_lo_ && physical <= expansion_hi_) continue;
       if (pending_ids_.count(physical) || std::any_of(runs_.begin(), runs_.end(),
           [physical](const RunInfo& run) { return run.id == physical; })) continue;
       id = BucketIdToString(physical);

@@ -42,12 +42,14 @@
 // and a batch never returns before all of its completions are consumed.
 // tests/test_uring_eintr.cpp storms the scan threads with signals.
 //
-// FAILURE IS ALWAYS A FALLBACK, NEVER AN ERROR. If the ring cannot be created,
-// no SQE is available, or submit fails, this returns a plain pread on the same
-// fd/buffer/offset. A missing ring must never turn into a missing key.
+// An unavailable ring or a never-accepted submission falls back to plain pread
+// on the same fd/buffer/offset. Already accepted or SQPOLL-published reads retain
+// their buffers until their own completions are consumed. Environmental
+// completion-transport refusals back off and retry, never producing a false miss.
 #include <liburing.h>
 #include "storage_io.h"
 #include "read_stage_timing.h"
+#include "io_retry.h"
 
 #include <cerrno>
 #include <array>
@@ -90,7 +92,7 @@ public:
         void* buf = nullptr;
         size_t len = 0;
         off_t off = 0;
-        ssize_t result = -1;   // pread(2) semantics; errno-negative on failure
+        ssize_t result = -1;   // pread(2) semantics: nonnegative bytes or -1
     };
 private:
     struct OverlapWork {
@@ -111,20 +113,31 @@ public:
         }();
         return on;
     }
-    static void PreadBatch(Request* reqs, size_t n) {
-        PreadBatchWithWork(reqs, n, nullptr, nullptr);
+    // Integrity failure is separate from an ordinary read errno: a caller
+    // must not expose a cached/speculative prefix or issue a later wave after
+    // an unidentified completion. The explicit owner is never taken from TLS.
+    static void PreadBatch(Request* reqs, size_t n, const DiagnosticContext* diagnostics = nullptr,
+                           bool* integrity_failure = nullptr, IoRetryContext* completion_owner = nullptr) {
+        PreadBatchWithWork(reqs, n, nullptr, nullptr, diagnostics, integrity_failure, completion_owner);
     }
     // Execute independent CPU preparation once after the first actual submit,
     // before waiting for its completions. The callback must not use this
     // thread's ring or throw. All requests still drain before this returns;
     // fallback/empty batches execute the work once without promising overlap.
     static void PreadBatchWithWork(Request* reqs, size_t n,
-                                  void (*function)(void*) noexcept, void* context) {
+                                  void (*function)(void*) noexcept, void* context,
+                                  const DiagnosticContext* diagnostics = nullptr,
+                                  bool* integrity_failure = nullptr, IoRetryContext* completion_owner = nullptr) {
+        if (integrity_failure) *integrity_failure = false;
         AXIOM_READ_STAGE_SCOPE(extent_stage, RawExtentMapping);
         OverlapWork work{function, context};
         bool pooled = false;
         for (size_t i = 0; i < n; ++i) pooled |= storage::IsPoolFd(reqs[i].fd);
-        if (!pooled) { PreadBatchNativeImpl(reqs, n, work); return; }
+        if (!pooled) {
+            const bool intact = PreadBatchNativeImpl(reqs, n, work, diagnostics, completion_owner);
+            if (integrity_failure) *integrity_failure = !intact;
+            return;
+        }
         // Keep the same bounded ring depth and batch concurrency. Logical
         // requests crossing fragmented extents continue in subsequent waves;
         // never pass virtual fds or logical offsets to the kernel.
@@ -153,7 +166,13 @@ public:
                     pieces[active++] = {extent.fd, static_cast<char*>(q.buf) + done[i], extent.bytes, extent.offset, -1};
                 }
                 if (!active) break;
-                PreadBatchNativeImpl(pieces.data(), active, work);
+                if (!PreadBatchNativeImpl(pieces.data(), active, work, diagnostics, completion_owner)) {
+                    // All accepted physical pieces drained, but no subsequent
+                    // extent or logical batch may publish partial success.
+                    FailRequests(reqs, n);
+                    if (integrity_failure) *integrity_failure = true;
+                    return;
+                }
                 for (size_t piece = 0; piece < active; ++piece) {
                     const size_t i = owners[piece]; auto& q = reqs[base + i];
                     const auto result = pieces[piece].result;
@@ -167,14 +186,21 @@ public:
         }
         work.Run();
     }
-    static void PreadBatchNative(Request* reqs, size_t n) {
+    static void PreadBatchNative(Request* reqs, size_t n, const DiagnosticContext* diagnostics = nullptr,
+                                 bool* integrity_failure = nullptr, IoRetryContext* completion_owner = nullptr) {
         OverlapWork work;
-        PreadBatchNativeImpl(reqs, n, work);
+        const bool intact = PreadBatchNativeImpl(reqs, n, work, diagnostics, completion_owner);
+        if (integrity_failure) *integrity_failure = !intact;
     }
 private:
-    static void PreadBatchNativeImpl(Request* reqs, size_t n, OverlapWork& work) {
+    static void FailRequests(Request* reqs, size_t n) noexcept {
+        for (size_t i = 0; i < n; ++i) reqs[i].result = -1;
+        errno = EILSEQ;
+    }
+    static bool PreadBatchNativeImpl(Request* reqs, size_t n, OverlapWork& work,
+                                     const DiagnosticContext* diagnostics, IoRetryContext* completion_owner) {
         AXIOM_READ_STAGE_SCOPE(native_stage, ReadSubmission);
-        if (n == 0) { work.Run(); return; }
+        if (n == 0) { work.Run(); return true; }
         Ring& r = Tl();
         if (!BatchEnabled() || !r.ok) {
             AXIOM_READ_STAGE_BATCH_ISSUED(reqs, n, false);
@@ -182,14 +208,15 @@ private:
             work.Run();
             for (size_t i = 0; i < n; ++i)
                 reqs[i].result = axiom::storage::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
-            return;
+            return true;
         }
         size_t issued = 0;
+        int completion_error = 0;
         while (issued < n) {
             AXIOM_READ_STAGE_SWITCH(native_stage, ReadSubmission);
             // One ring-depth group at a time; a scan touching more runs than
             // the depth simply takes several submissions.
-            const uint64_t seq = ++r.batch_seq;
+            const uint64_t seq = NextSequence(r);
             size_t group = 0;
             while (issued + group < n && group < kRingDepth) {
                 io_uring_sqe* sqe = io_uring_get_sqe(&r.ring);
@@ -209,15 +236,24 @@ private:
                 ++issued;
                 continue;
             }
-            if (!SubmitAll(r, group)) {
-                // Nothing of ours is in flight (the ring is drained between
-                // groups), so the prepared-but-unsubmitted SQEs are discarded
-                // with the ring and the group is served synchronously.
-                ResetRing(r);
-                AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued, group, false);
+            const Submission submission = SubmitAll(r, group);
+            if (submission.owned < group) {
+                // A short successful submit followed by a refusal still owns
+                // its accepted prefix. Only that prefix may be harvested:
+                // WaitGroup would submit the rejected suffix as a side effect.
+                AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued, submission.owned, true);
+                AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued + submission.owned,
+                                             group - submission.owned, false);
                 AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
                 work.Run();
-                for (size_t i = 0; i < group; ++i) {
+                const bool intact = HarvestAcceptedGroup(r, reqs, issued, submission.owned,
+                    seq, completion_error, diagnostics, completion_owner);
+                // Every accepted read has now relinquished its caller buffer.
+                // The remaining SQEs were never accepted or published to an
+                // SQPOLL owner, so teardown only discards unused submissions.
+                ResetRing(r);
+                if (!intact) { FailRequests(reqs, n); return false; }
+                for (size_t i = submission.owned; i < group; ++i) {
                     Request& q = reqs[issued + i];
                     q.result = axiom::storage::pread(q.fd, q.buf, q.len, q.off);
                 }
@@ -226,7 +262,8 @@ private:
                     AXIOM_READ_STAGE_BATCH_ISSUED(reqs + issued, n - issued, false);
                     for (size_t i = issued; i < n; ++i)
                         reqs[i].result = axiom::storage::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
-                    return;
+                    if (completion_error != 0) errno = completion_error;
+                    return true;
                 }
                 continue;
             }
@@ -243,33 +280,26 @@ private:
             // drains. Ask the kernel for that actual completion count once,
             // instead of sleeping and waking at each intermediate CQE. CPU
             // overlap above still executes immediately after submission.
-            WaitGroup(r, static_cast<unsigned>(group));
-            size_t harvested = 0;
-            while (harvested < group) {
-                io_uring_cqe* cqe = nullptr;
-                WaitCqe(r, &cqe);
-                const uint64_t data = io_uring_cqe_get_data64(cqe);
-                if (TagSeq(data) != seq) FatalForeignCompletion(data, seq);
-                const size_t idx = TagIndex(data);
-                if (idx >= issued && idx < issued + group)
-                    reqs[idx].result = cqe->res;
-                io_uring_cqe_seen(&r.ring, cqe);
-                ++harvested;
+            WaitGroup(r, static_cast<unsigned>(group), diagnostics);
+            if (!HarvestAcceptedGroup(r, reqs, issued, group, seq, completion_error,
+                                      diagnostics, completion_owner)) {
+                FailRequests(reqs, n);
+                return false;
             }
             issued += group;
         }
-        for (size_t i = 0; i < n; ++i) {
-            if (reqs[i].result < -1) {   // io_uring negative errno -> pread form
-                errno = static_cast<int>(-reqs[i].result);
-                reqs[i].result = -1;
-            }
-        }
+        // Successful cleanup/fallback syscalls need not preserve errno. Keep
+        // a kernel failure visible even after ring reset or a successful suffix.
+        if (completion_error != 0) errno = completion_error;
+        return true;
     }
 
 public:
     // pread(2)-identical contract.
-    static ssize_t Pread(int fd, void* buf, size_t len, off_t off) {
-        if (!storage::IsPoolFd(fd)) return PreadNative(fd, buf, len, off);
+    static ssize_t Pread(int fd, void* buf, size_t len, off_t off,
+                         const DiagnosticContext* diagnostics = nullptr,
+                         IoRetryContext* completion_owner = nullptr) {
+        if (!storage::IsPoolFd(fd)) return PreadNative(fd, buf, len, off, diagnostics, completion_owner);
         size_t done = 0;
         while (done < len) {
             storage::ReadExtent extent;
@@ -279,25 +309,28 @@ public:
                 std::memset(static_cast<char*>(buf) + done, 0, extent.bytes);
                 done += extent.bytes; continue;
             }
-            const auto result = PreadNative(extent.fd, static_cast<char*>(buf) + done, extent.bytes, extent.offset);
+            const auto result = PreadNative(extent.fd, static_cast<char*>(buf) + done, extent.bytes, extent.offset, diagnostics, completion_owner);
             if (result < 0) return -1;
             done += static_cast<size_t>(result);
             if (size_t(result) < extent.bytes) break;
         }
         return static_cast<ssize_t>(done);
     }
-    static ssize_t PreadNative(int fd, void* buf, size_t len, off_t off) {
+    static ssize_t PreadNative(int fd, void* buf, size_t len, off_t off,
+                               const DiagnosticContext* diagnostics = nullptr,
+                               IoRetryContext* completion_owner = nullptr) {
         AXIOM_READ_STAGE_SCOPE(native_stage, ReadSubmission);
         Ring& r = Tl();
         if (!r.ok) { AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait); return axiom::storage::pread(fd, buf, len, off); }
 
         io_uring_sqe* sqe = io_uring_get_sqe(&r.ring);
         if (sqe == nullptr) { AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait); return axiom::storage::pread(fd, buf, len, off); }
-        const uint64_t seq = ++r.batch_seq;
+        const uint64_t seq = NextSequence(r);
         io_uring_prep_read(sqe, fd, buf, static_cast<unsigned>(len), off);
         io_uring_sqe_set_data64(sqe, Tag(seq, 0));
 
-        if (!SubmitAll(r, 1)) {
+        const Submission submission = SubmitAll(r, 1);
+        if (submission.owned == 0) {
             ResetRing(r);
             AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
             return axiom::storage::pread(fd, buf, len, off);
@@ -307,14 +340,19 @@ public:
         // buffer belongs to the caller and the ring must be empty for the next
         // read on this thread (same invariant as PreadBatch).
         AXIOM_READ_STAGE_SWITCH(native_stage, ReadCompletionWait);
-        io_uring_cqe* cqe = nullptr;
-        Harvest(r, &cqe);
-        const uint64_t data = io_uring_cqe_get_data64(cqe);
-        if (TagSeq(data) != seq) FatalForeignCompletion(data, seq);
-        const int res = cqe->res;
-        io_uring_cqe_seen(&r.ring, cqe);
-        if (res < 0) { errno = -res; return -1; }
-        return static_cast<ssize_t>(res);
+        // SQPOLL can observe a published SQE even when its wake syscall fails.
+        // Retry that wake while retaining ownership; a CQE-only wait does not
+        // wake the SQ thread. Never reset a ring which may own this buffer.
+        if (!submission.complete) WaitGroup(r, 1, diagnostics);
+        Request request{fd, buf, len, off, -1};
+        int completion_error = 0;
+        if (!HarvestAcceptedGroup(r, &request, 0, 1, seq, completion_error,
+                                  diagnostics, completion_owner, true)) {
+            errno = EILSEQ;
+            return -1;
+        }
+        if (completion_error != 0) errno = completion_error;
+        return request.result;
     }
 
 private:
@@ -340,6 +378,13 @@ private:
             ok = io_uring_queue_init(kRingDepth, &ring, flags) == 0;
         }
     };
+
+    static uint64_t NextSequence(Ring& r) {
+        // Tags dedicate 32 bits to the generation. Every prior group is fully
+        // drained, so wrapping that generation cannot alias an owned request.
+        r.batch_seq = static_cast<uint32_t>(r.batch_seq + 1);
+        return r.batch_seq;
+    }
 
     static uint64_t Tag(uint64_t seq, size_t idx) {
         return (seq << 32) | static_cast<uint64_t>(idx & 0xFFFFFFFFu);
@@ -367,45 +412,107 @@ private:
         return r;
     }
 
-    // Submits `want` prepared SQEs, retrying the transient errnos. Returns
-    // false only when the kernel refused outright (nothing was submitted).
-    // io_uring_submit returns the count actually handed to the kernel; a short
-    // count leaves the remainder in the SQ ring and the next call submits it.
-    static bool SubmitAll(Ring& r, size_t want) {
+    struct Submission {
+        size_t owned = 0;
+        bool complete = false;
+    };
+
+    // Ordinary rings own the positive accepted prefix, even if a later call
+    // fails. SQPOLL instead owns every SQE published by liburing: the SQ thread
+    // may consume it before (or despite an error from) the wake syscall. Its
+    // submit return count is not an accurate accepted-request count.
+    static Submission SubmitAll(Ring& r, size_t want) {
+        const bool sqpoll = (r.ring.flags & IORING_SETUP_SQPOLL) != 0;
+        const unsigned initial_published = r.ring.sq.sqe_head;
         size_t done = 0;
         int transient = 0;
         while (done < want) {
             const int sub = io_uring_submit(&r.ring);
-            if (sub > 0) { done += static_cast<size_t>(sub); transient = 0; continue; }
-            if (sub == 0) { if (++transient > 1000) return false; Pause(); continue; }
+            if (sqpoll) {
+                done = static_cast<unsigned>(r.ring.sq.sqe_head - initial_published);
+                if (done == want) return {done, sub >= 0};
+            } else if (sub > 0) {
+                done += static_cast<size_t>(sub);
+            }
+            // liburing cannot publish/accept more than this prepared group.
+            if (done > want) std::abort();
+            if (sub > 0) { transient = 0; continue; }
+            if (sub == 0) { if (++transient > 1000) return {done, false}; Pause(); continue; }
             if (sub == -EINTR || sub == -EAGAIN || sub == -EBUSY) {
-                if (++transient > 1000) return false;
+                if (++transient > 1000) return {done, false};
                 Pause();
                 continue;
             }
-            return false;
+            return {done, false};
         }
-        return true;
+        return {done, true};
+    }
+
+    // Consume only the owned prefix without submitting any prepared suffix.
+    // Each distinct token proves that exactly one borrowed buffer is released.
+    static bool HarvestAcceptedGroup(Ring& r, Request* reqs, size_t first,
+                                     size_t count, uint64_t seq, int& completion_error,
+                                     const DiagnosticContext* diagnostics,
+                                     IoRetryContext* completion_owner, bool point = false) {
+        uint64_t seen = 0;
+        size_t harvested = 0;
+        bool intact = true;
+        for (;;) {
+            io_uring_cqe* cqe = nullptr;
+            if (harvested < count) {
+                if (point) Harvest(r, &cqe, diagnostics);
+                else WaitCqe(r, &cqe, diagnostics);
+            } else {
+                // Consume any already-ready extra completion even when it
+                // follows the final authentic read. Never wait for nonexistent
+                // work or resubmit a never-accepted suffix here.
+                if (io_uring_peek_cqe(&r.ring, &cqe) != 0 || cqe == nullptr) break;
+            }
+            const uint64_t data = io_uring_cqe_get_data64(cqe);
+            const size_t index = TagIndex(data);
+            const bool valid = TagSeq(data) == seq && index >= first && index - first < count;
+            const uint64_t bit = valid ? uint64_t{1} << (index - first) : 0;
+            if (!valid || (seen & bit) != 0) {
+                // This entry proves no release of an accepted caller buffer.
+                // Publish the explicit owner's failure before continuing the
+                // genuine drain. No exception may unwind borrowed memory.
+                if (intact) CompletionIntegrityFailure(data, seq, diagnostics, completion_owner);
+                intact = false;
+                io_uring_cqe_seen(&r.ring, cqe);
+                continue;
+            }
+            seen |= bit;
+            ++harvested;
+            const int result = cqe->res;
+            io_uring_cqe_seen(&r.ring, cqe);
+            // Normalize while the kernel result is identifiable, including
+            // -EPERM == -1. An unrelated CQE never supplies this result.
+            if (result < 0) {
+                completion_error = -result;
+                reqs[index].result = -1;
+            } else {
+                reqs[index].result = result;
+            }
+        }
+        return intact;
     }
 
     // Blocks until one completion is available. -EINTR (a signal, a ptrace
     // attach, SIGSTOP/SIGCONT: the kernel does NOT restart io_uring_enter) and
     // -EAGAIN are retried indefinitely: our I/O is in flight into the caller's
-    // buffers, so returning without it is never an option. Any other error
-    // leaves the ring unusable with I/O outstanding; there is no way to make
-    // that safe, so it is fatal rather than a silently wrong read.
-    static void WaitCqe(Ring& r, io_uring_cqe** cqe) {
+    // buffers, so returning without it is never an option. Other environmental
+    // failures keep those buffers owned while the completion transport retries.
+    static void WaitCqe(Ring& r, io_uring_cqe** cqe, const DiagnosticContext* diagnostics) {
         int consecutive = 0;
+        uint64_t backoffs = 0;
         for (;;) {
             *cqe = nullptr;
             const int rc = io_uring_wait_cqe(&r.ring, cqe);
             if (rc == 0 && *cqe != nullptr) return;
-            if (rc == -EINTR || rc == -EAGAIN || rc == 0) { consecutive = 0; continue; }
-            if (++consecutive < 1000) { Pause(); continue; }
-            std::fprintf(stderr,
-                "[uring] FATAL: io_uring_wait_cqe failed persistently rc=%d "
-                "with reads in flight; cannot continue safely\n", rc);
-            std::abort();
+            if (rc == -EINTR || rc == -EAGAIN || rc == 0) { consecutive = 0; backoffs = 0; continue; }
+            if (consecutive < 1000) ++consecutive;
+            if (consecutive < 1000) { Pause(); continue; }
+            RetryCompletionFailure("uring-wait-cqe", -rc, ++backoffs, diagnostics);
         }
     }
 
@@ -414,24 +521,41 @@ private:
     // thread's ring. Returning early cannot help a caller which needs every
     // page, so retain all ready CQEs until the group is complete. No new batch
     // capacity, polling budget, timeout or worker is introduced.
-    static void WaitGroup(Ring& r, unsigned count) {
+    static void WaitGroup(Ring& r, unsigned count, const DiagnosticContext* diagnostics) {
         int consecutive = 0;
+        uint64_t backoffs = 0;
         while (io_uring_cq_ready(&r.ring) < count) {
             const int rc = io_uring_submit_and_wait(&r.ring, count);
             if (rc >= 0 || rc == -EINTR || rc == -EAGAIN) {
                 consecutive = 0;
+                backoffs = 0;
                 continue;
             }
-            if (++consecutive < 1000) { Pause(); continue; }
-            std::fprintf(stderr,
-                "[uring] FATAL: io_uring_submit_and_wait failed persistently rc=%d "
-                "with reads in flight; cannot continue safely\n", rc);
-            std::abort();
+            if (consecutive < 1000) ++consecutive;
+            if (consecutive < 1000) { Pause(); continue; }
+            RetryCompletionFailure("uring-wait-group", -rc, ++backoffs, diagnostics);
         }
     }
 
+    static void RetryCompletionFailure(const char* site, int error, uint64_t attempt,
+                                       const DiagnosticContext* diagnostics) {
+        if (IoErrnoIsBug(error)) {
+            LogFailure(diagnostics, [&](std::ostream& log) {
+                DiagnosticPrintf(log, "[uring] FATAL: %s bug-class errno=%d with reads in flight\n",
+                                 site, error);
+            });
+            std::abort();
+        }
+        // This scope exists only on the cold failure path. Terminal close may
+        // interrupt data-file retry after its owners join, but must not throw
+        // out of completion retry while the kernel still borrows caller memory.
+        DiagnosticScope diagnostic_scope(diagnostics ? *diagnostics : current_diagnostic_context);
+        IoRetryScope completion_retry(nullptr);
+        IoRetryBackoff(site, error, attempt);
+    }
+
     // Spin for the configured budget, then block (WaitCqe semantics).
-    static void Harvest(Ring& r, io_uring_cqe** cqe) {
+    static void Harvest(Ring& r, io_uring_cqe** cqe, const DiagnosticContext* diagnostics) {
         const uint64_t budget = SpinNs();
         if (budget > 0) {
             // IOPOLL requires the ring to be pumped for completions to land at
@@ -453,27 +577,39 @@ private:
                 Pause();
             }
         }
-        WaitCqe(r, cqe);
+        WaitCqe(r, cqe, diagnostics);
     }
 
-    // Discards a ring that holds only unsubmitted SQEs (nothing in flight)
-    // and creates a fresh one. Called only from the submit-failure path,
-    // where that precondition holds by construction.
+    // The caller has harvested every accepted/published SQE before this call.
+    // Only never-owned submissions may remain. queue_exit is not a completion
+    // barrier and must never be used to release a still-borrowed read buffer.
     static void ResetRing(Ring& r) {
         if (r.ok) io_uring_queue_exit(&r.ring);
         r.ok = false;
         r.Init();
     }
 
-    [[noreturn]] static void FatalForeignCompletion(uint64_t data, uint64_t seq) {
-        std::fprintf(stderr,
-            "[uring] FATAL: completion from another batch (tag seq=%llu idx=%llu, "
-            "expected seq=%llu): the per-thread ring lost a completion; "
-            "continuing would deliver bytes to the wrong buffer\n",
-            static_cast<unsigned long long>(TagSeq(data)),
-            static_cast<unsigned long long>(TagIndex(data)),
-            static_cast<unsigned long long>(seq));
-        std::abort();
+    static void CompletionIntegrityFailure(uint64_t data, uint64_t seq,
+                                           const DiagnosticContext* diagnostics,
+                                           IoRetryContext* completion_owner) noexcept {
+        if (completion_owner) completion_owner->BeginFailure(EILSEQ);
+        const DiagnosticContext* owned = completion_owner ? &completion_owner->diagnostics() : diagnostics;
+        LogFailure(owned, [&](std::ostream& log) {
+            axiom::DiagnosticPrintf(log,
+                "[uring] foreign, out-of-range or duplicate completion "
+                "(tag seq=%llu idx=%llu, expected seq=%llu); "
+                "retaining accepted buffers through authentic completion; reopen required\n",
+                static_cast<unsigned long long>(TagSeq(data)),
+                static_cast<unsigned long long>(TagIndex(data)),
+                static_cast<unsigned long long>(seq));
+        });
+        if (completion_owner && completion_owner->abort_on_invariant_violation()) std::abort();
+    }
+
+    template<class Formatter>
+    static void LogFailure(const DiagnosticContext* diagnostics, Formatter&& format) noexcept {
+        if (diagnostics) diagnostics->Log(LogLevel::Error, "uring", std::forward<Formatter>(format));
+        else LogCurrentDiagnostic(LogLevel::Error, "uring", std::forward<Formatter>(format));
     }
 
     static void Pause() {

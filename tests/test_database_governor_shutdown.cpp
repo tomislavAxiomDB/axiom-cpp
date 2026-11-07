@@ -12,6 +12,18 @@
 
 namespace axiom {
 struct ShutdownTestPeer {
+    static void KeepGovernorUnsettled(Database& db) {
+        auto* const map = db.trl_map_.get();
+        map->StopLevelLoadWorkers();
+        auto callback = map->level_load_compaction_ok_;
+        map->MarkMergeTransition({}, {0});
+        map->StartLevelLoadWorkers(0.0, std::chrono::milliseconds(1),
+                                  0.0, 0.05, std::move(callback));
+    }
+    static void RequireGovernorJoined(const Database& db) {
+        if (db.trl_map_->level_load_thread_.joinable())
+            throw std::runtime_error("Shutdown left the governor worker running");
+    }
     static std::future<bool> HoldGovernorCallbackUntilStop(Database& db) {
         TRLMap* const map = db.trl_map_.get();
         map->StopLevelLoadWorkers();
@@ -59,7 +71,16 @@ int main() {
             config.trlmap_bit_space_power = 12;
             config.disable_wal = true;
             auto db = std::make_unique<axiom::Database>(config);
+            // A pending transition deliberately prevents convergence. Shutdown
+            // must join the worker without claiming that it reached its target.
+            // Post-Shutdown observers cannot poll this immutable false value.
+            auto* const map = db->GetTRLMap();
+            axiom::ShutdownTestPeer::KeepGovernorUnsettled(*db);
             db->Shutdown();
+            axiom::ShutdownTestPeer::RequireGovernorJoined(*db);
+            if (map->GovernorSettled())
+                throw std::runtime_error("stopped governor falsely reported convergence");
+            map->UnmarkMergeTransition({}, {0});
             auto callback = axiom::ShutdownTestPeer::HoldGovernorCallbackUntilStop(*db);
             if (explicit_retirement) axiom::ShutdownTestPeer::Retire(*db);
             else db.reset();

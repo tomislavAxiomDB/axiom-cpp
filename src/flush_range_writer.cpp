@@ -1,4 +1,5 @@
 #include "flush_range_writer.h"
+#include "flush_io_retry.h"
 #include "storage_io.h"
 
 #include "async_page_writer.h"
@@ -60,17 +61,14 @@ bool ThreadCpuTime(uint64_t* ns) {
     throw std::system_error(std::make_error_code(code));
 }
 
-[[noreturn]] void FailErrno() {
-    throw std::system_error(errno ? errno : EIO, std::system_category());
-}
-
 struct OwnedFd {
     int value = -1;
     ~OwnedFd() { if (value >= 0) (void)axiom::storage::close(value); }
     void Close() {
         const int closing = value;
         value = -1;
-        if (closing >= 0 && axiom::storage::close(closing) != 0) FailErrno();
+        if (closing >= 0 && axiom::storage::close(closing) != 0)
+            FailIoDurability(errno ? errno : EIO, "flush-sst-close");
     }
 };
 
@@ -225,8 +223,8 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         // truncating another lane's (or an existing authoritative) file.
         if (result.metadata.sstable_ids.size() == result.metadata.sstable_ids.capacity())
             result.metadata.sstable_ids.reserve(result.metadata.sstable_ids.size() + 1);
-        sstable.value = axiom::storage::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_DIRECT, 0644);
-        if (sstable.value < 0) FailErrno();
+        sstable.value = detail::OpenFlushFile(path,
+            O_WRONLY | O_CREAT | O_EXCL | O_DIRECT, "flush-sst-open");
         result.metadata.sstable_ids.push_back(sstable_id);
     };
     open_sstable();
@@ -236,7 +234,9 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
     // its zeros after completion and releases idle pages at every SST Drain.
     AsyncPageWriter writer(buffer_bytes, RangeWriteBuffers(),
         IoAccount::kFlushWrite, AsyncPageWriter::RecyclePolicy::kReuseUntilDrain,
-        AsyncPageWriter::WriteMode::kDisjointOffsets);
+        AsyncPageWriter::WriteMode::kDisjointOffsets, nullptr,
+        current_io_retry_context, current_io_retry_job,
+        storage::MaxTransferBytesForPath(o.data_directory));
     if (writer.alloc_failed()) Fail(std::errc::not_enough_memory);
     auto& profile = result.telemetry;
     const auto acquire = [&] {
@@ -295,9 +295,8 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         if (drain_error != 0)
             throw std::system_error(drain_error, std::system_category());
         start = Clock::now();
-        const int sync_result = axiom::storage::fsync(sstable.value);
+        detail::SyncUnreplayableFile(sstable.value, "flush-sst-fsync");
         profile.sstable_fsync_ns += Elapsed(start);
-        if (sync_result != 0) FailErrno();
         // Only ordinary input has outer-owned hash storage that survives this
         // worker. Streaming hashes are local and must be acknowledged here.
         const bool handoff = !Streaming && final && o.submit_final_witness;
@@ -557,6 +556,8 @@ bool WriteFlushRange(const FlushRangeWriteOptions& options,
         if (options.next_record) WriteRange<true>(options, *result);
         else WriteRange<false>(options, *result);
         return true;
+    } catch (const IoShutdownError&) {
+        throw;
     } catch (const std::system_error& failure) {
         error = failure.code();
     } catch (const std::bad_alloc&) {

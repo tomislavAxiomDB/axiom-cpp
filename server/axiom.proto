@@ -1,0 +1,287 @@
+syntax = "proto3";
+
+package axiom.rpc.v1;
+
+// Native, binary-safe, single-node KV API. An empty namespace_name selects
+// "default". Data calls require an existing namespace.
+//
+// Writes use a registered principal-bound session and an ordered request number.
+// Retry the identical request with the same token after a lost response. Never
+// invent a fresh token to resolve an uncertain write: that can apply it again.
+service Axiom {
+  rpc OpenSession(OpenSessionRequest) returns (OpenSessionResponse);
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+  rpc ListNamespaces(ListNamespacesRequest) returns (ListNamespacesResponse);
+  rpc CreateNamespace(CreateNamespaceRequest) returns (WriteResponse);
+  rpc DropNamespace(DropNamespaceRequest) returns (WriteResponse);
+  rpc BeginTransaction(BeginTransactionRequest) returns (BeginTransactionResponse);
+  rpc TransactionGet(TransactionGetRequest) returns (TransactionGetResponse);
+  rpc TransactionWrite(TransactionWriteRequest) returns (TransactionWriteResponse);
+  rpc TransactionScan(TransactionScanRequest) returns (stream ScanItem);
+  rpc CommitTransaction(CommitTransactionRequest) returns (WriteResponse);
+  rpc AbortTransaction(AbortTransactionRequest) returns (AbortTransactionResponse);
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Put(PutRequest) returns (WriteResponse);
+  rpc Delete(DeleteRequest) returns (WriteResponse);
+  rpc DeleteRange(DeleteRangeRequest) returns (WriteResponse);
+  rpc Write(WriteRequest) returns (WriteResponse);
+  rpc MultiGet(MultiGetRequest) returns (MultiGetResponse);
+  rpc Scan(ScanRequest) returns (stream ScanItem);
+  rpc Health(HealthRequest) returns (HealthResponse);
+  rpc Metrics(MetricsRequest) returns (MetricsResponse);
+}
+
+// These codes preserve the public engine Status without lossy gRPC mapping.
+// gRPC status instead describes authentication, request validation, admission,
+// cancellation, and transport errors. A gRPC OK response must still be checked.
+enum ResultCode {
+  RESULT_OK = 0;
+  RESULT_NOT_FOUND = 1;
+  RESULT_CORRUPTION = 2;
+  RESULT_IO_ERROR = 3;
+  RESULT_INVALID_ARGUMENT = 4;
+  RESULT_BUSY = 5;
+  RESULT_TIMED_OUT = 6;
+  RESULT_ABORTED = 7;
+  RESULT_INCOMPLETE = 8;
+  RESULT_SHUTDOWN_IN_PROGRESS = 9;
+  RESULT_NOT_SUPPORTED = 10;
+}
+
+message Outcome {
+  ResultCode code = 1;
+  string message = 2;
+  // Only meaningful for writes submitted to the engine. False is not a retry
+  // guarantee when the transport itself fails or its response is unavailable.
+  bool outcome_uncertain = 3;
+}
+
+enum Durability {
+  DURABILITY_UNSPECIFIED = 0;
+  // Visible on success; a crash can lose writes not yet synced to the WAL.
+  DURABILITY_ASYNC = 1;
+  // Success waits for this write's complete WAL image to be durable.
+  DURABILITY_SYNC = 2;
+}
+
+message WritePolicy {
+  Durability durability = 1; // Required; UNSPECIFIED is rejected.
+  // Avoid waiting for engine admission; this is not an execution deadline.
+  bool no_slowdown = 2;
+}
+
+message RetryToken {
+  string session_id = 1;
+  // Start at 1; advance only after a confirmed result. Only the latest receipt
+  // can be replayed. Older numbers and gaps are rejected without execution.
+  uint64 request_number = 2;
+}
+message OpenSessionRequest { uint64 lifetime_ms = 1; }
+message OpenSessionResponse {
+  Outcome outcome = 1;
+  string session_id = 2;
+  uint64 expires_unix_ms = 3;
+  uint32 server_api_version = 4;
+}
+message CloseSessionRequest { string session_id = 1; }
+message CloseSessionResponse { Outcome outcome = 1; }
+
+// Administrator-only catalog operations, available from server API version 3.
+// Create/drop share the session's ordered retry numbers with data writes. They
+// always acknowledge synchronous durability. A lost response must be retried
+// with the identical request/token. Names are nonempty UTF-8, without NUL;
+// "default" and the server's reserved namespace prefix cannot be mutated.
+message NamespaceDescriptor { string name = 1; uint32 id = 2; }
+message ListNamespacesRequest {
+  optional uint32 after_id = 1; // Absent starts before the default namespace.
+  uint64 limit = 2; // Positive and bounded by the configured scan row limit.
+}
+message ListNamespacesResponse {
+  Outcome outcome = 1;
+  repeated NamespaceDescriptor namespaces = 2;
+  optional uint32 next_after_id = 3; // Present only if this page has a successor.
+}
+// Each page is one catalog snapshot; separate pages can observe catalog changes.
+// Internal server families are excluded. IDs are never recycled.
+message CreateNamespaceRequest {
+  string namespace_name = 1;
+  uint64 ttl_seconds = 2; // Zero disables TTL; persisted at creation.
+  RetryToken retry = 3;
+}
+message DropNamespaceRequest {
+  string namespace_name = 1;
+  uint32 expected_id = 2; // Required, nonzero; protects a recreated namespace.
+  RetryToken retry = 3;
+}
+
+// Transactions belong to one principal, session and namespace. Private state
+// expires and is discarded on restart. Commit's durable receipt survives.
+enum TransactionMode {
+  TRANSACTION_MODE_UNSPECIFIED = 0;
+  TRANSACTION_OPTIMISTIC = 1;
+  TRANSACTION_PESSIMISTIC = 2;
+}
+message BeginTransactionRequest {
+  string namespace_name = 1;
+  string session_id = 2;
+  WritePolicy policy = 3;
+  TransactionMode mode = 4;
+  bool serializable = 5;
+  uint64 lock_wait_ms = 6; // Zero means do not wait; bounded by server limits.
+}
+message BeginTransactionResponse { Outcome outcome = 1; string transaction_id = 2; }
+message TransactionRef {
+  string namespace_name = 1;
+  string session_id = 2;
+  string transaction_id = 3;
+}
+message TransactionGetRequest {
+  TransactionRef transaction = 1;
+  bytes key = 2;
+  bool for_update = 3;
+}
+message TransactionGetResponse { Outcome outcome = 1; bytes value = 2; }
+enum TransactionMutationKind {
+  TRANSACTION_MUTATION_UNSPECIFIED = 0;
+  TRANSACTION_PUT = 1;
+  TRANSACTION_DELETE = 2;
+  TRANSACTION_INSERT = 3;
+  TRANSACTION_MERGE = 4;
+}
+message TransactionWriteRequest {
+  TransactionRef transaction = 1;
+  // Starts at 1; advance only when operation_recorded is true (even on error).
+  // Retry only the latest identical operation. Staging receipts are ephemeral.
+  uint64 operation_number = 2;
+  TransactionMutationKind kind = 3;
+  bytes key = 4;
+  bytes value = 5; // Empty for DELETE.
+}
+message TransactionWriteResponse {
+  Outcome outcome = 1;
+  bool replayed = 2;
+  bool operation_recorded = 3;
+}
+message TransactionScanRequest {
+  TransactionRef transaction = 1;
+  optional bytes begin = 2;
+  optional bytes end = 3;
+  bool reverse = 4;
+  uint64 limit = 5;
+}
+message CommitTransactionRequest {
+  TransactionRef transaction = 1;
+  // Uses the parent session's next request number, shared with ordinary writes.
+  uint64 request_number = 2;
+  WritePolicy policy = 3; // Must match BeginTransaction, including no_slowdown.
+}
+message AbortTransactionRequest { TransactionRef transaction = 1; }
+message AbortTransactionResponse { Outcome outcome = 1; }
+
+message GetRequest {
+  string namespace_name = 1;
+  bytes key = 2;
+}
+message GetResponse {
+  Outcome outcome = 1;
+  bytes value = 2;
+  uint64 sequence = 3; // Meaningful only when outcome is RESULT_OK.
+}
+message PutRequest {
+  string namespace_name = 1;
+  bytes key = 2;
+  bytes value = 3;
+  WritePolicy policy = 4;
+  RetryToken retry = 5;
+}
+message DeleteRequest {
+  string namespace_name = 1;
+  bytes key = 2;
+  WritePolicy policy = 3;
+  RetryToken retry = 4;
+}
+message DeleteRangeRequest {
+  string namespace_name = 1;
+  bytes begin = 2; // Inclusive; begin must sort before end.
+  bytes end = 3;   // Exclusive.
+  WritePolicy policy = 4;
+  RetryToken retry = 5;
+}
+message WriteResponse {
+  Outcome outcome = 1;
+  bool replayed = 2;
+}
+
+message PutMutation { bytes key = 1; bytes value = 2; }
+message DeleteMutation { bytes key = 1; }
+message DeleteRangeMutation { bytes begin = 1; bytes end = 2; }
+message Mutation {
+  oneof operation {
+    PutMutation put = 1;
+    DeleteMutation delete = 2;
+    DeleteRangeMutation delete_range = 3;
+  }
+}
+message WriteRequest {
+  string namespace_name = 1;
+  // One atomic, ordered batch within one namespace. Empty batches are rejected.
+  repeated Mutation mutations = 2;
+  WritePolicy policy = 3;
+  RetryToken retry = 4;
+}
+
+message MultiGetRequest {
+  string namespace_name = 1;
+  repeated bytes keys = 2;
+}
+message ReadResult {
+  Outcome outcome = 1;
+  bytes value = 2;
+}
+message MultiGetResponse {
+  Outcome outcome = 1; // Overall setup/execution status.
+  // Same order and count as keys when overall setup succeeds; duplicates stay.
+  // All entries are read at one snapshot. Check each entry's outcome.
+  repeated ReadResult results = 2;
+}
+
+message ScanRequest {
+  string namespace_name = 1;
+  // Presence matters: an absent bound is unbounded; present empty is a key.
+  optional bytes begin = 2;
+  optional bytes end = 3;
+  bool reverse = 4;
+  uint64 limit = 5; // Required, positive, and within the server's row cap.
+}
+message Record { bytes key = 1; bytes value = 2; }
+message ScanSummary {
+  Outcome outcome = 1;
+  uint64 rows = 2;
+  // The requested row limit was reached; more records may exist. A new Scan
+  // creates a new snapshot; this is not a resumable cross-request snapshot.
+  bool limit_reached = 3;
+}
+message ScanItem {
+  oneof item {
+    Record record = 1;
+    ScanSummary summary = 2;
+  }
+}
+// Scan is snapshot-consistent, half-open [begin, end), and backpressured. A
+// normal completion includes exactly one terminal summary. Treat any stream
+// lacking an OK summary AND gRPC OK as incomplete, even if records arrived.
+// Resource exhaustion can terminate a partially delivered stream.
+
+message HealthRequest {}
+message HealthResponse {
+  Outcome outcome = 1;
+  bool ready = 2;
+  uint64 active_calls = 3;
+  uint64 admitted_calls_total = 4;
+  uint64 rejected_calls_total = 5;
+}
+message MetricsRequest {}
+message MetricsResponse {
+  Outcome outcome = 1;
+  string prometheus_text = 2;
+}

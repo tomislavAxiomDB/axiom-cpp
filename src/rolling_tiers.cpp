@@ -78,8 +78,9 @@ void Database::InitializeRollingTierLayout() {
         return static_cast<uint32_t>(ids - 1u);
     };
     maximum_id(tiers);
-    if (record.empty() && !PersistTierLayout(tiers))
-        throw std::runtime_error("could not persist initial rolling-bottom layout");
+    if (record.empty())
+        if (const auto error = PersistTierLayout(tiers))
+            throw std::system_error(error, "persist initial rolling-bottom layout");
 
     std::vector<TRLMap::LevelConfig> seeds;
     auto add = [&](uint32_t base, uint32_t count) {
@@ -97,7 +98,8 @@ void Database::InitializeRollingTierLayout() {
         add(static_cast<uint32_t>(l0_ids) + (tier - 1u) * config_.k_general,
             RunsPerMergeForTierOf(tier, tiers));
     trl_map_ = std::make_unique<TRLMap>(seeds, 1, config_.data_directory, false,
-        config_.trlmap_governor_fpr, 0, config_.memtable_pipeline_budget_bytes);
+        config_.trlmap_governor_fpr, 0, config_.memtable_pipeline_budget_bytes,
+        shutdown_io_.diagnostics(), &shutdown_io_);
     const auto actual = trl_map_->GetLevelLayout();
     if (actual.size() < seeds.size() || actual.size() > kTrlMaxLevels)
         throw std::runtime_error("rolling-bottom scalar depth is ahead of durable TRL layout");
@@ -122,8 +124,8 @@ void Database::InitializeRollingTierLayout() {
             !valid_span || cfg.valueBits != RunBits(span))
             throw std::runtime_error("invalid rolling-bottom persisted routing window");
     }
-    if (!PersistTierLayout(tiers))
-        throw std::runtime_error("could not reconcile rolling-bottom durable depth");
+    if (const auto error = PersistTierLayout(tiers))
+        throw std::system_error(error, "reconcile rolling-bottom durable depth");
     size_t delta_cap = 0;
     if (const char* value = std::getenv("AXIOM_TRL_DELTA_CAP")) {
         const long parsed = std::atol(value);
@@ -225,7 +227,7 @@ bool Database::RollingTiersSettled(uint32_t feeder_tier) const {
     return true;
 }
 
-bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) {
+bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) try {
     if (!config_.rolling_bottom) return false;
     std::lock_guard<std::mutex> grow(tier_grow_mutex_);
     std::lock_guard<std::mutex> claim(compacting_mutex_);
@@ -249,10 +251,10 @@ bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) {
         if (compacting_ids_.count(run.id) != 0) return false;
     const auto layout = trl_map_->GetLevelLayout();
     if (layout.size() >= kTrlMaxLevels)
-        throw std::runtime_error("rolling-bottom depth exhausted TRL level capacity");
+        FailIoTerminal(EOVERFLOW, "rolling-depth-capacity", &shutdown_io_);
     const uint32_t max_id = bucket_id_allocator_->TierRange(source).second;
     if (config_.k_general > uint32_t{UINT16_MAX} - max_id)
-        throw std::runtime_error("rolling-bottom depth exhausted uint16 route identities");
+        FailIoTerminal(EOVERFLOW, "rolling-value-capacity", &shutdown_io_);
 
     const uint32_t source_level = RoutingLevelForTier(source);
     const auto& source_cfg = layout.at(source_level).cfg;
@@ -270,24 +272,36 @@ bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) {
     // Only an empty directory of routing chunks is born here. Normal
     // empty-destination sizing establishes geometry from the exact source
     // population before any run output is produced.
+    std::error_code expansion_error;
+    auto expansion = bucket_id_allocator_->PrepareTierExpansion(
+        old_tiers, config_.k_general, expansion_error);
+    if (!expansion)
+        FailIoTerminal(expansion_error.value(), "rolling-range-reservation", &shutdown_io_);
+    expansion.MayBeDurable();
     if (!trl_map_->AddLevel(cfg))
-        throw std::runtime_error("could not durably append rolling-bottom routing level");
+        FailInvariant("rolling-invalid-level", &shutdown_io_);
     if (const char* crash = std::getenv("AXIOM_TEST_ROLLING_CRASH_AFTER_LAYOUT_APPEND");
         crash != nullptr && std::string(crash) == "1") {
-        std::cerr << "[rolling-bottom-test] crash after durable routing append\n";
+        LogDiagnostic(axiom::LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[rolling-bottom-test] crash after durable routing append\n";
+        });
         ::_exit(87);
     }
-    if (bucket_id_allocator_->AddTier(config_.k_general) != old_tiers)
-        throw std::runtime_error("rolling-bottom allocator append changed tier identity");
-    if (!PersistTierLayout(old_tiers + 1u))
-        throw std::runtime_error("could not persist rolling-bottom depth");
+    if (expansion.Commit() != old_tiers)
+        FailIoTerminal(EOVERFLOW, "rolling-allocator-refusal", &shutdown_io_);
+    if (const auto error = PersistTierLayout(old_tiers + 1u))
+        FailIoTerminal(error.value(), "rolling-layout-publication", &shutdown_io_);
     tier_geometry_epoch_.fetch_add(1, std::memory_order_release);
     geometric_deepenings_.fetch_add(1, std::memory_order_relaxed);
-    std::cerr << "[tiering] rolling-bottom-deepen source-tier=" << source
-              << " new-tier=" << old_tiers << " source-runs=" << runs.size()
-              << " concurrent-merges=" << in_flight_compactions_.load(std::memory_order_relaxed)
-              << " existing-levels-unchanged=1 whole-tree-rewrite=0\n";
+    LogDiagnostic(axiom::LogLevel::Info, "database", [&](std::ostream& log) {
+        log << "[tiering] rolling-bottom-deepen source-tier=" << source
+                  << " new-tier=" << old_tiers << " source-runs=" << runs.size()
+                  << " concurrent-merges=" << in_flight_compactions_.load(std::memory_order_relaxed)
+                  << " existing-levels-unchanged=1 whole-tree-rewrite=0\n";
+    });
     return true;
+} catch (const std::bad_alloc&) {
+    FailIoTerminal(ENOMEM, "rolling-layout-allocation", &shutdown_io_);
 }
 
 } // namespace axiom

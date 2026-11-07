@@ -781,10 +781,19 @@ void FillStat(const Inode& n, struct ::stat* st) {
 }  // namespace
 
 struct Mount::State { std::string root; std::shared_ptr<Volume> volume; };
+size_t MaxTransferBytesForPath(const std::string& logical_path) {
+    const auto enclosing = FindVolume(logical_path);
+    return MaximumTransferBytes(enclosing ?
+        "/proc/self/fd/" + std::to_string(enclosing->fd.fd) : logical_path);
+}
 Mount::Mount(const std::string& logical_root, const Options& options) {
-    max_transfer_bytes_ = MaximumTransferBytes(
-        options.backend == Backend::Directory ? logical_root : options.path);
-    if (options.backend == Backend::Directory) return;
+    if (options.backend == Backend::Directory) {
+        // Child databases in an enclosing pool still use its physical device.
+        // Their logical names need not exist on the host filesystem at all.
+        max_transfer_bytes_ = MaxTransferBytesForPath(logical_root);
+        return;
+    }
+    max_transfer_bytes_ = MaximumTransferBytes(options.path);
     if (options.path.empty()) Fail(EINVAL, "pool backing path is empty");
     auto s = std::make_unique<State>(); s->root = Absolute(logical_root);
     if (s->root == "/") Fail(EINVAL, "pool logical root cannot be /");
@@ -801,7 +810,11 @@ Mount::Mount(const std::string& logical_root, const Options& options) {
 Mount::~Mount() {
     if (!state_) return;
     try { state_->volume->Sync(); }
-    catch (const std::exception& e) { std::cerr << "[storage] close sync failed: " << e.what() << '\n'; }
+    catch (const std::exception& e) {
+        diagnostics_.Log(LogLevel::Error, "storage", [&](std::ostream& log) {
+            log << "[storage] close sync failed: " << e.what() << '\n';
+        });
+    }
     std::lock_guard<std::mutex> lock(mounts_mutex);
     mounts.erase(state_->root);
 }
@@ -1229,6 +1242,33 @@ bool is_directory(const path& p, std::error_code& ec) {
     struct ::stat st{}; return Status(p, st, ec) && S_ISDIR(st.st_mode);
 }
 bool is_directory(const path& p) { std::error_code ec; const bool b = fs::is_directory(p, ec); Throw(ec, "is_directory", p); return b; }
+bool create_directory(const path& p, std::error_code& ec) {
+    ec.clear();
+    std::string name; auto v = FindVolume(p, &name);
+    if (!v) return std::filesystem::create_directory(p, ec);
+    try {
+        std::lock_guard<std::mutex> lock(v->mutex);
+        const auto found = v->names.find(name);
+        if (found != v->names.end()) {
+            if (!found->second->directory) Fail(EEXIST, "pool create_directory");
+            return false;
+        }
+        const auto parent = path(name).parent_path().string();
+        const auto owner = v->names.find(parent.empty() ? "." : parent);
+        if (owner == v->names.end()) Fail(ENOENT, "pool create_directory parent");
+        if (!owner->second->directory) Fail(ENOTDIR, "pool create_directory parent");
+        auto n = std::make_shared<Inode>(); n->id = v->next_id++; n->name = name; n->directory = true;
+        // Publish the namespace entry under the same lock as its parent check.
+        // A failed allocation must leave no partial directory/catalog entry.
+        try {
+            v->nodes.emplace(n->id, n); v->names.emplace(name, n); v->Dirty(*n);
+        } catch (...) {
+            v->dirty.erase(n->id); v->names.erase(name); v->nodes.erase(n->id); throw;
+        }
+        return true;
+    } catch (const std::system_error& e) { ec = e.code(); return false; }
+}
+bool create_directory(const path& p) { std::error_code ec; const bool b = fs::create_directory(p, ec); Throw(ec, "create_directory", p); return b; }
 bool create_directories(const path& p, std::error_code& ec) {
     ec.clear();
     std::string name; auto v = FindVolume(p, &name);

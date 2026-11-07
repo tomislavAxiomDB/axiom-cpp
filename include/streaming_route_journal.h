@@ -69,6 +69,8 @@ public:
                           bool ordered_pages = true, size_t producers = 0)
         : path_(std::move(path)), mask_bytes_(mask_bytes), pipeline_(pipeline),
           retry_context_(current_io_retry_context),
+          retry_job_(current_io_retry_job),
+          max_transfer_bytes_(storage::MaxTransferBytesForPath(path_)),
           ordered_pages_(ordered_pages), producers_(producers) {
         if (mask_bytes == 0 || mask_bytes > kBlockBytes - sizeof(Header) - 8)
             throw std::invalid_argument("invalid streaming provenance width");
@@ -97,7 +99,7 @@ public:
     ~StreamingRouteJournal() {
         // Every producer and read helper must have joined before destruction.
         if (write_pending_) std::abort();
-        IoRetryScope retry_scope(retry_context_);
+        IoRetryScope retry_scope(retry_context_, retry_job_);
         if (fd_ >= 0) axiom::storage::close(fd_);
         bool unlinked = false;
         for (uint64_t attempt = 0;;) {
@@ -111,7 +113,14 @@ public:
                 retry_context_->RecordCloseError(error);
                 break;
             }
-            IoRetryBackoff("stream-route-unlink", error, ++attempt, path_.c_str());
+            try {
+                IoRetryBackoff("stream-route-unlink", error, ++attempt, path_.c_str());
+            } catch (const IoShutdownError&) {
+                // Close can start between the check above and the timed wait.
+                // Cleanup must retain the sticky error and finish unmapping,
+                // not throw through this noexcept destructor.
+                break;
+            }
         }
         if (pipeline_ != nullptr && unlinked)
             pipeline_->AccountScratchUnlink(physical_written_.load(std::memory_order_relaxed));
@@ -690,7 +699,7 @@ private:
     }
     void Transfer(uint8_t* buffer, uint64_t offset, bool writing,
                   size_t transfer_bytes = kBlockBytes) const {
-        IoRetryScope retry_scope(retry_context_);
+        IoRetryScope retry_scope(retry_context_, retry_job_);
         ValidateTransferOffset(offset, transfer_bytes);
         size_t done = 0;
         for (uint64_t attempt = 0; done != transfer_bytes;) {
@@ -698,7 +707,7 @@ private:
             const bool refused = InjectIoFailure(writing ? "stream-route-write" : "stream-route-read");
             // Route scratch is merge I/O: outstanding background pressure.
             IoScope io(writing ? IoAccount::kCompactWrite : IoAccount::kCompactRead,
-                       transfer_bytes - done);
+                       transfer_bytes - done, 1, max_transfer_bytes_);
             const ssize_t bytes = refused ? -1 : writing
                 ? axiom::storage::pwrite(fd_, buffer + done, transfer_bytes - done,
                            static_cast<off_t>(offset + done))
@@ -726,6 +735,8 @@ private:
     size_t mask_bytes_;
     CompactionRoutePipeline* pipeline_;
     IoRetryContext* retry_context_;
+    IoRetryJob* retry_job_;
+    const size_t max_transfer_bytes_;
     bool ordered_pages_;
     size_t producers_;
     size_t header_bytes_;

@@ -36,5 +36,10 @@ struct Result {
 Result Read(const std::string& path, size_t maximum_payload,
             const std::function<void(uint64_t, const WriteBatch&)>& apply = {},
             bool tolerate_corrupted_tail = false);
+// Recovery reuses its configured WAL read-workspace allowance. Zero retains
+// direct reads; the buffer never exceeds this allowance or the file length.
+Result Read(const std::string& path, size_t maximum_payload,
+            const std::function<void(uint64_t, const WriteBatch&)>& apply,
+            bool tolerate_corrupted_tail, size_t read_buffer_bytes);
 
 } // namespace axiom::wal_frame

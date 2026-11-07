@@ -1,3 +1,1776 @@
+2026-11-07T20:53:40.833893+00:00: USER AUTHORIZED COMMIT TO MAIN; LOCAL THREE-HOUR TRANSACTION RUN LAUNCHED.
+
+Remote A at 1B remains RUNNING in the same v6 unit/PID11352/worker11674:
+5743169888 ops / 3749.000077 s, 1531920.450798113 ops/s
+(provisional). Three-hour A -> 5B -> conditional10B progression remains automatic.
+
+Local transaction production lifecycle: /mnt/nvme1/axiom-production-continuation-20261104/transaction-production-3h-v2
+unit axiom-ycsb-eval-relational-production-3h-v2-20261107.service, controller 555251/ticks 449519140,
+invocation 1a22ac860ec740ccb6bc60fc3880c48c, boot 76719836-41fb-42f6-85ec-126b4e77e315.
+Native PID 555313/ticks 449519939. Fresh full-device reset
+on raw /dev/nvme2n1, serial AWS648C7147E0B6DA632, existing 2 TiB pool. Actual
+profile unchanged: 999,561,142 initial entries, 16 loaders, 96 transaction callers,
+600 s warmup, durable five-business-operation mix, rolling bottom, cache/memory/
+routing/workers/allocator unchanged. Explicit sustained duration 10,800 s; one
+final close/reopen with existing exact commit totals and sampled business checks.
+RuntimeMaxSec21600 limits this workload service only; never machine shutdown.
+No local run completion/performance claim yet. Final binary SHA
+5eca6939f81159d8083135d0ab80ba24e5555b1ff6f3de993007c436f54b6658.
+
+New harness qualification: 16 real-native configuration cases PASS; recorded
+complete business-state trace and concurrent/reopen fixture PASS; bounded pool
+fixture proves empty start, dirty pool/capacity refusal and data-preserving reopen.
+First v1 launch refused an obsolete retained-root-metadata guard BEFORE data
+creation; reset PASS, failure evidence retained. Fixed shared workload guard to
+require empty fresh pool and only its own namespace on reopen. v2 replaces v1;
+no stop request applies. Core changes were not needed for this harness correction.
+Native build consistently AXIOM_INSTRUMENT=0, Release O3/march=native/glibc.
+
+User requests all validated advances committed to main. Main is an ancestor of
+this branch; preserve unrelated untracked files in its /home/ubuntu/axiom-cpp
+worktree. Integrate by commit plus fast-forward, no push. Qualification index:
+bench/checkpoints/20261107-production-readiness/validation.json. Ongoing sustained
+runs, deferred 40M model volume and wider release decisions remain explicitly open.
+
+2026-11-07T20:19:12.601835+00:00: SUSTAINED TEST DIRECTION CLARIFIED; RESTART-HEAVY 40M MATRIX DEFERRED.
+
+User asks to run production traffic for hours with only a few database closes
+and reopens overall. The short randomized model intentionally gives lifecycle
+operations high frequency; multiplying that mix into 40M steps is not the
+sustained production acceptance approach. Updated production_readiness_plan.md
+section 6.2 and model-testing.md: retain bounded model/directed recovery tests;
+defer the historical 40M volume target, without marking it completed. Do not
+reintroduce the one-sample 15-day estimate as a prerequisite/resource blocker.
+Normal traffic cannot establish rare transaction/snapshot/crash semantics;
+retain their focused checks and address concrete gaps rather than repeat counts.
+
+The active remote campaign already matches the requested pattern. Same unit
+axiom-ycsb-eval-static-production-scale-v6-20261107.service, PID 11352,
+worker 11674/start ticks 3856124 on 54.165.139.5. State RUNNING, phase a-1b:
+2615446164 completed operations in 1719.00008 seconds,
+1521492.7529264572 ops/s cumulative; provisional, not final acceptance.
+Requested 3h A at 1B -> grow to 5B -> conditional 10B and sustained traffic
+continue automatically, with database closes only at stage boundaries.
+Local collector remains tracked as axiom-production-evidence-v6-20261107.service.
+No runtime code/profile changes, interruption, extra benchmark, raw reset or
+machine power action. The machine must remain running. Parent production open.
+
+2026-11-07T19:50:38.849541+00:00: FRESH 1B LOAD PASS; REMOTE SCALE CONTROLLER ACTIVE.
+
+Load completed exactly 1,000,000,000 successful inserts, native exit zero,
+3,905,490 inserts/s, 258.685 s including cleanup. Full-device reset and empty
+2 TiB pool verified; effective configuration matched the retained baseline.
+Load evidence copied locally and its command/log/reset hashes verified.
+
+Remote root /home/ubuntu/axiom-production-scale-v6-20261107 on 54.165.139.5.
+Scale unit axiom-ycsb-eval-static-production-scale-v6-20261107.service; main PID 11352,
+start ticks 3854290, invocation 1b41ee1c045a4b80a1e9fee60c33e6c2,
+boot f45bbe5a-3592-468b-b813-279ec2654660, started 2026-11-07T19:49:58Z.
+Handoff verification PASS: 10,000 reads, 13.483 s including reopen/cleanup.
+Three-hour A at 1B is RUNNING, worker PID 11674/start ticks 3856124. First
+9-second sample: 14,152,507 operations, 1,572,487 ops/s; provisional only.
+Next automatically grow to 5B, conditional 10B and remaining sustained workload.
+No full campaign result yet. Same database preserved across all these stages.
+
+Tracked local evidence collector axiom-production-evidence-v6-20261107.service,
+PID 550335, invocation f7bb321557784baa89f21a26d669323a, is active.
+Local receipts and live status: remote-production-v1/restart-v6 under the
+continuation artifact root. The workload deadline remains Nov 8 23:35 UTC;
+NO shutdown/poweroff/cloud-instance stop is authorized, including on failure.
+The running controller advances the campaign and the collector copies evidence;
+this is an actual tracked continuation, not a promise of unstarted work.
+Parent production remains open. Full model matrix remains unexecuted; its
+single-sample serial estimate is not an established runtime requirement.
+
+2026-11-07T19:47:05.785134+00:00: REMOTE RESTART LAUNCHED; MACHINE MUST REMAIN RUNNING.
+
+Remote ubuntu@54.165.139.5 is reachable using the previously verified host key.
+Prior assistant-created shutdown timer/service are absent, and the pending OS
+shutdown was canceled and its absence verified before launch. No machine power
+action is authorized. The workload-only deadline remains 2026-11-08T23:35:00Z.
+
+The instance restart replaced raw /dev/nvme2n1 (serial AWSA6DB90CDF490F1E86);
+both old pool header pages were zero. Started a fresh lifecycle with full physical
+discard, the established 2 TiB pool, and unchanged validated engine/profile.
+Root /home/ubuntu/axiom-production-scale-v6-20261107; initial load unit
+axiom-ycsb-eval-static-production-load-v6-20261107.service
+PID 3402, start ticks 3827233, invocation
+30638ebde92442c2a8a3081bcdf9975b, boot f45bbe5a-3592-468b-b813-279ec2654660.
+Native binary SHA e2791f9a0b4c8ac719462c37665dafab75f02ba15b17fa1444ca380474eab32e.
+Local receipt: remote-production-v1/restart-v6/bootstrap-launch.json under the
+continuation artifact root. Initial 1B load RUNNING; not yet a completed result.
+After exact successful load, bootstrap automatically starts the qualified scale
+controller: 3h A at 1B, grow to 5B, conditional 10B within existing capacity,
+remaining sustained workload and final bounded reopen check. Database retained.
+
+User asked about the reference model and 15-day estimate. Clarification: model
+is test-only C++ ordered maps. The 15.3676-day number is a linear serial estimate
+from ONE 2,002-step/66.388-second sample, not an established required duration.
+That sample includes 179 reopens, 149 flushes, 149 compactions, 130 family
+recreations and repeated full-key/snapshot/iterator checks. No per-step timing
+attributes the total cost. Do not claim 40M ordinary database calls take 15 days,
+or treat this single-sample projection as a demonstrated resource blocker.
+Full matrix remains unexecuted; acceptance criteria have not been reduced.
+Parent production objective remains open. No commits, pushes or subagents.
+
+2026-11-07T09:42:31.553017+00:00: ADDITIONAL LOCAL PRODUCTION COVERAGE DELIVERED; ENGINE/PROFILE UNCHANGED.
+
+historical-runmeta-corpus-v2 PASS:24new corpus seeds from12unchanged real metadata
+files:8version3 pinned-main2acfe68 and4version8 current clean/interrupted rewrites.
+Native verify_runmeta_corpus accepts all24;26total corpus seeds plus100000generated
+inputs PASS metadata/codec/heap ASanUBSan, other dependencies native.26recorded
+sparse SST extent fixtures support actual metadata stat checks; no record payload
+or physical-device simulation claim. tests/fuzz/runmeta.cpp only fixture extension;
+new helper, verifier, provenance+extenttable andoptionalCMake target added to
+worktree. Originalgolden/crash/rewrite hashes unchanged. v1failedfixture lacked
+required SST extents and correctly rejected firstseed; originalfailure preserved.
+FinalinputbinarySHA c0b571da81aeea1b1094131d2d63e89302fa4e12fde9a0ed94e8eed4d34a2e15.
+
+compaction-power-loss-v1 PASS sixnew actual-SST-output loss cases using finalnative
+core7c577beb25accd6c7c24964efde92aca50b0143498bcf34c23d7a6ed2b726eba.
+Drop/subset/tear atdirtydata sync1/2: restoreddata pages21/6,11/4,1/1 respectively.
+Setupacknowledges3family puts/deletes/merge/range-delete/reinsert, thenflush+close+
+reopen BEFORE arming; active memtable empty, so postarmSSTwrites arecompaction.
+Allacknowledged state andsecondreopen PASS. ThreeexistingFlushloss cases PASS
+on samebinary (9/6/1actualdatapages restored). Selectedoutputsyncsonly, not every
+source-retirement/directory/device failure. Extendedtest_flush_power_loss.cpp,
+wrapperoperation/boundaryargs andsixnewCTestentries. CMake9registrations verified,
+wrappercompactiontearboundary2 executedPASS. Existingfixture/resource settings
+unchanged; no rawdevice touched. No broadsanitizer/benchmarkrerun.
+
+Scalecontroller12testsPASS/current restart-v5 remainsprepared/notdeployed,
+binarye2791f9a unchanged. Packagesv7 remainqualified (onlytest/controller/docs
+changed thisturn). Remote54.175.191.160 stillSSHtimeouts; attemptedcancellation
+connection didnotreachhost. Neverclaim remote machinebudgettimer canceled.
+Oldlocalpowerautomationdisabled; latestuserNOAUTOMATICMACHINESHUTDOWN overrides
+allolderhardoffinstructions. Firstremoteaction requiresverifiedtimer/pending
+shutdowncancellation; thenboot/device/rawstate/knownkeyspacechecks beforetests.
+No currentbuild/test/benchmark/collector active. No commits,pushes,subagents,
+engine,allocator,workers,memory,cache,routing,compaction orstorageprofilechange.
+
+Parentproduction OPEN. Localboundedupgrades/concurrency/parser/powerloss/package
+checks delivered with scopes above; no exhaustivecrash guarantee. Outstanding
+remote1B→5B/conditional10B sustainedscale result (prior1B3hPASS earlierbinary;
+growthfailed), full40Mmodel matrix~15.37serialdays/resource decision, wider
+portableCPU/distributions/licenseownership/signing decisions. Reuseaccepted
+checks; do not manufactureanotherbroad rerun or start15dayexclusivejob silently.
+Next executable remoteaction needsinstance/currentIP. Relevantindependentlocal
+coverage completedabove; remaininglarge-campaign/releasechoices require concrete
+resources/ownerinput. Currentstatus summaryadded atopproduction_readiness_plan.md.
+
+2026-11-07T09:28:57.756888+00:00: SCALE CONTROLLER DELIVERED/LOCALLY QUALIFIED; REMOTE STILL UNREACHABLE.
+
+New bench/production_scale_protocol.py and bench/run_production_scale.py use
+explicit growth JSONL, exact count/frontier validation and successful native
+exit before progression. Twelve protocol/process tests PASS in
+production-scale-controller-v1; retained native131077insert output accepted.
+Configuration drift, staleboot, partial growth, active/enabled shutdown timer,
+incomplete/duplicate output, failed process and exhausted budget are rejected.
+Requested1B3h→5B→conditional10B order and existing capacity policy preserved.
+No engine/native binary change, no benchmark, raw reset, shutdown, retry or
+remote deployment. Controller keeps database on success/failure. Older known
+shutdown scripts remain disabled; remote timer cancellation STILL UNVERIFIED.
+
+Current restart-v5 archiveSHA4ad9975c03fb6fedade77b4cfa1dbf36bd5bddd12608631b14fe9d2f18210e5e, binary unchanged
+e2791f9a0b4c8ac719462c37665dafab75f02ba15b17fa1444ca380474eab32e.
+restart-v4 nowSUPERSEDED_DO_NOT_DEPLOY. v5 plan requires fresh currentboot,
+shutdown-cancellation and known1Bkeyspace evidence before any native launch;
+no initialload or launchwrapper fabricated while remote state is unknown.
+LatestSSH54.175.191.160 timedout. No active remote/local test currently.
+
+Next independent local task: extend run-metadata input corpus with retained
+pinned-main and current rewrite files from already-qualified upgrade fixtures,
+then bounded input qualification. Existing TSan lock-order warning already has
+mutual-exclusion proof in tombstone-gc-progress-v1/tsan/lock-order-assessment.json;
+do not reopen it or suppress/relabel its original failure. Parent production
+OPEN: remote scale and larger model/resource/release choices remain outstanding.
+No commits,pushes,subagents or validated-setting changes.
+
+2026-11-07T09:12:55.125080+00:00: USER PROHIBITS AUTOMATIC MACHINE SHUTDOWN; OVERRIDES EARLIER DEADLINE-POWEROFF INSTRUCTIONS.
+
+Never power off/stop a machine or cloud instance, or schedule that action, without
+a new explicit user instruction for that specific action. Recorded in home and
+repository AGENTS.md. A runtime/cost limit does not authorize machine shutdown.
+Keep existing workload time bounds; do not infer permission to extend workloads.
+
+Local prior collectors/launch scripts disabled at remote-production-v1/collect.py,
+launch-remote.py andscale-v2/collect.py; their exact former source and hashes retained
+in no-machine-shutdown-20261107/status.json. Original collector unit is inactive,
+MainPID0/loadnotfound; no local shutdown timer found in checked system/user units.
+Remote54.175.191.160 still times out overSSH. Prior assistant-created remote
+axiom-machine-budget-20261107.timer(service /usr/sbin/poweroff atNov8 23:35UTC)
+MUST BE CANCELLED and cancellation verified before any test restart. Cannot claim
+remote cancellation while host unreachable. Latestuser prohibition supersedes
+all earlier instructions to preserve/recreate that machine-shutdown timer.
+
+restart-v3 is SUPERSEDED_DO_NOT_DEPLOY. Current restart-v4 prepared, not deployed,
+archiveSHA 69235280a0ab40fec97fa8dc6cadaca28b59e85d07cd6f999845075db6c828ad.
+Qualified binary unchangedSHA e2791f9a0b4c8ac719462c37665dafab75f02ba15b17fa1444ca380474eab32e; no new build/test needed.
+Profile forbids machine shutdown and keeps deadline as workload deadline only.
+Includes syntax-checked cancellation helper and collector with no shutdown path.
+Next: externalinstance start/newIP; cancel and verify earlier shutdown timer and
+pending OS shutdown FIRST; then inspect boot/device/database state and establish
+known keyspace before resuming requested scale stages. No benchmark is active,
+no stop request targets a benchmark, no raw reset or engine/config changes.
+Parent production work remains OPEN with the prior recorded passed/unfinished
+gates. This user instruction is a machine-control constraint, not cancellation
+of the production objective. No untracked background execution promised.
+
+2026-11-07T05:05:44.342278+00:00: LOCAL COMPLETION CHECKS PASS; REMOTE SCALE BLOCKED ON INSTANCE START.
+
+Parent production objective remains OPEN. No benchmark, build, test or collector
+is currently running. No user stop request applies. No commit, push, deployment,
+subagent, allocator/worker/memory/cache/routing/compaction/storage change.
+
+- Old-format work: interrupted-upgrade-v5 PASS all six Directory/pool cases,
+  full one-million-key verification and current rewrite/reopen. Flush loss v2,
+  focused final concurrency TSan and 30-minute mixed stress remain qualified.
+- Final SST reader qualification v3 PASS:16 allocation-bound cases,8 cross-file,
+  32 padding cases and60seed corpus plus100000generated inputs. Six native gates
+  passed on the preceding bounds fix; final padding change has directed/generated
+  coverage. Reader/parser ASanUBSan, remaining dependencies native. Failed
+  allocation control, old archive-member mistake, link-only failure and six-byte
+  zero counterexample remain preserved. Final core SHA 7c577beb25accd6c7c24964efde92aca50b0143498bcf34c23d7a6ed2b726eba.
+- Final growth driver: growth-driver-final-v1 PASS. Explicit CMake fixture target,
+  delayed caller beyond old65536 window, uint64 bounds/error cleanup, loader and
+  final binary reopen/read all132077 fixture keys. Prior native append of131077
+  to1000 also PASS. Final YCSB SHA e2791f9a0b4c8ac719462c37665dafab75f02ba15b17fa1444ca380474eab32e.
+- Packaging v7 PASS, version0.1.0+local20261107.5, final reader core included.
+  Identical tar/deb payload, relocated loader, shell, reload/certificate restart.
+  Daemon7335088bytes; tar6348925/deb5008834. Native CPU/Ubuntu qualification only.
+  Tar SHA08842d93e402a24c1fa556b9f22183a636b9ef8cb5fc960f03dba229b87d7bf0;
+  deb SHA731168e9741146f0c00c58d526b8c62059e8a3a81fe5bd893aa649d6b2c1966b.
+- A/E comparison closed with limits in concurrency-ae-assessment-v1/assessment.json
+  and20261107-concurrency-performance-review.md. A1548470/s(-0.793%). E current
+  172498/172704vs historical182071; exact old executable now168393. Recent fixes
+  not isolated as cause; no all-axis non-regression/speedup claim. Original failed
+  guards remain failed, latency/RSS/routing/FPR/I/O/cleanup visible. Latest reader
+  corrections postdate those measurements. No additional A/E reruns queued.
+
+Remote54.175.191.160: three hours at1B passed16,416,340,154 reads/updates(~1.520M/s)
+then grow5B failed after acknowledgement-window exceptions and signal11. Not a
+5B/10B/24h PASS. That remote binary predates later concurrency/reader changes.
+Collector copied and verified55,401,515B archiveSHA
+9ceb96b0985cedfe480fa297f51765fbd82cedf6a82b53a23c33a8596c4d0305 then scheduled
+shutdown04:43:45UTC. Collector now inactive. Latest SSH check timed out(port22).
+Partial growth may have written records; raw persistence and contiguous keyspace
+are unknown. Do not assume untouched1B, reset blindly, or reuse old stop requests.
+
+Concrete restart payload PREPARED, NOT DEPLOYED:
+remote-production-v1/restart-v3/axiom-scale-restart-v3.tar.gz,
+SHA 16a858a48ef7b883bef521e00eb60e283083da6c92ccc3ee3fb9319dfef4cdc9, bytes27941919.
+Contains final tested executable/runtime, unchanged profile, source/evidence and
+replacement collector which never issues a power command. Syntax/loader checked;
+collector not remotely exercised. No launcher/reset included pending known state.
+Original hard deadline2026-11-08 23:35UTC remains unchanged. External instance
+start is necessary; SSH cannot power on the stopped host and no cloud-control
+access is available. New IP may be required. NEXT after start: verify newboot,
+CPU/runtime/device serialAWS852839EEBB55A42C8/physical3750000000000/logical2TiB,
+existing deadline timer and raw/database state; establish a known keyspace before
+same-lifecycle1B→5B/conditional10B continuation. If new lifecycle is necessary,
+use existing full physical reset/empty-start protocol and requested stage order.
+
+Remaining acceptance: remote sustained scale/resource result; full40M model
+matrix not launched(estimated15.37serialdays, resource decision outstanding),
+broader historical/layout and crash-boundary coverage not claimed exhaustive;
+portableCPU/distributions, source/license ownership and signing/release choices.
+Bounded production checks do not mark the parent complete. User-facing next step
+is external instance start/newIP; do not promise untracked background execution.
+
+2026-11-07T04:49:15.512782+00:00: REMOTE 1B PASSED THREE HOURS; GROWTH HARNESS FAILED; HOST SHUTDOWN SCHEDULED AFTER COLLECTION.
+Remote v2 completed exactly10800.004369s: READ8,208,122,768 + UPDATE8,208,217,386,
+16,416,340,154 operations (~1.520M/s), valid true, cleanup2.89803s; still1Brecords.
+Next grow-5b worker172747/ticks1771332 exited-11 at04:42:03Z. Log contains repeated
+"Not enough window size" from legacy YCSB AcknowledgedCounterGenerator (65536 slots).
+ClientThread catches utils::Exception and calls exit(1) while other threads run;
+segfault follows exceptions, exact signal attribution not proven without core.
+No growth completion; final observed progress0, not proof no inserts reached DB.
+Controller preserved DB/no reset, restored root:disk0660 and stopped. Collector
+copied55,401,515-byte archive and verifiedSHA9ceb96b0985cedfe480fa297f51765fbd82cedf6a82b53a23c33a8596c4d0305,
+then scheduled remote shutdown04:43:45Z. SSH attempt rejected by pam_nologin.
+Collector inactive/MONITORING ended COLLECTED_SHUTDOWN_SCHEDULED. Raw DB persistence
+across host shutdown NOT established. Do not assume remote active or restart old
+collector/old stop requests. Restart needs external instance action/newboot check.
+Original hard machine budget Nov8 23:35UTC must not be extended.
+Local archive remote-production-v1/scale-v2/production-evidence.tar.gz and
+collected-grow-5b.log/command.json; earlier sealed remote binary lacks3concurrencyfixes.
+
+New growth driver PREPARED live third_party/YCSB-cpp/core/growth_driver.{h,cc},
+ycsbc main opt-in growth.records dispatch, tests/test_growth_driver.cpp. Exact
+uint64 disjoint per-caller append ranges, ordinary adapterInsert, no intermediate
+readable-key frontier/window, workersjoin beforecleanup onfailure. Preserves96
+clients/engineprofile. Needs compilation/directedfake delayed>65536,overflow/error
+checks andnativeappend/reopen qualification; no remote restart/newbundle yet.
+
+Erepeat finished172704/s (-5.145% oldbaseline),RSS+0.947%,routingBPE+0.02843,
+physicalreadbytes-0.076%,scanmean+1.215%,p99+4.819%,p99.9+9.543%,cleanup+0.355%.
+Mostworkersfinishedbeforetail~8active ycsbthreads; compactionidle. FirstEhad+29%
+postloadmergeinputs. completion-thread-review-v2 corrects v1zero-line alignment;
+neveruse v1baseline(loadmisaligned). Bothcandidate guardsremainvisible.
+ACTIVE exact retained oldbinary control: concurrency-e-old-control-v1,
+unitaxiom-ycsb-eval-static-concurrency-e-old-control-v1-20261107.service,
+PID518533/ticks443686621,start04:41:04Z,invocation2b3045f883804355b01799d588826309.
+Sameacceptedoldbuild/profiles/fullrawresets, no source changes. Purpose distinguish
+old/new code vs current compaction/finalworker variability. Finishreview, no broader
+rerun campaign. No stoprequest, no concurrentheavytests.
+
+record-input-bounds-v1 negative CONFIRMED16attempted4GiB allocations from4KiB SSTs,
+interceptedbeforeallocation. Live sorted_run_reader CopyStreamBytes nowbounds count
+bybuffered+remainingrunpayload withoverflow-safe pagecomparison; borrowedfastpath
+untouched. Initialfixcontrollerwrong archive membername leftoldobjectfirst; record
+FAILED preserved. fixed-v2 correctly replaces sorted_run_reader.cpp.o; PASS16negative
++8validcrossfile cases,coreSHA c3a00f698ee8c57c04dba245db698f8703929c6d148682b9b2efd2ce6d7eba82.
+New fullrecord fuzz target prepared tests/fuzz/sst_record.cpp+CMake. Broadernative/
+ASanUBSan generatedqualification andpackage refresh pending. Latestpackagingv6 still
+priorqualifiedcore, doesnotinclude readerfix. ParentOPEN; full40Mmatrix/resource,
+broadercoverage/releasescope ownerdecisions remain. No commits/pushes/subagents.
+
+2026-11-07T04:34:19.640466+00:00: SIX INTERRUPTED UPGRADES + FLUSH LOSS + FOCUSED TSAN PASS; E REPEAT ACTIVE.
+First concurrency-ae-v3 finished both raw lifecycles/reopens/full physical resets.
+Overall sequence FAILED performance guards; do not relabel it PASS. A 1,548,470/s
+vs 1,560,850 (-0.793%), RSS -3.175%; E 172,498/s vs 182,071 (-5.258%), RSS +6.101%.
+measurement-review.json retains latency, routing BPE/FPR, physical I/O and cleanup.
+E post-load completed merge inputs 919,356,954 vs 712,498,550 (+29%); middle merge
+15.84s vs 6.07s. Physical scan bytes +0.69%; supports timing explanation, not proof.
+13 routing/governor/allocator files identical to accepted source; final layouts differ.
+
+local-finish-v1 PASS_LOCAL_SEQUENCE_REVIEW_REQUIRED, PID499012/ticks443607613,
+unit axiom-production-local-finish-v1-20261107.service,
+invocation56454e128e2f4d728016652ba085f093, start04:27:54.378874Z, finish04:30:26.973187Z.
+Independent correctness proceeded with performance_accepted=false. Original waiting
+flush-v1/TSan-v1/upgrade-v4 controllers failed upstream gate, ran no checks, preserved.
+flush-power-loss-v2 PASS: 3 actual SST-loss modes (9/6/1 data pages restored),
+all acknowledged values + second reopen; 6 overlay contracts, 18 WAL +18 registry PASS.
+manual-generation-closure-v1/tsan-final-v2 PASS all3directed concurrency cases,
+whole-engine TSan/no suppressions. Prior unrelated full-suite warning not relabeled.
+interrupted-upgrade-v5/qualification/status.json PASS all6 Directory/pool cases:
+before/after early fragment registration plus one completed L0 slot0/span1 in K2.
+Unmodified pinned old archive; full1M-key model/current rewrite/reopen, golden/crash
+images unchanged. Selected boundaries only. Packages v6 and mixed30min remain PASS.
+
+ACTIVE axiom-ycsb-eval-static-concurrency-e-repeat-v1-20261107.service,
+invocation04ae91ed84a7497c8e80a1dec61ddf34, PID508759/ticks443617365,
+start2026-11-07T04:29:31Z; sequence-status.json and tracked-service.status under
+concurrency-e-repeat-v1. Exact same binary326b677597d09bc829c9a6524ca87e8606acca80ec4fa7eb1cc5d4abc830a5fb,
+no rebuild/tuning, unchanged 1B/30M E and full raw nvme2 physical resets. One repeat
+tests reproducibility; final MEASURED_REVIEW_REQUIRED requires manual all-axis review.
+No benchmark stop request applies. No concurrent heavy local work.
+
+Remote scale-v2 remains RUNNING phase a-1b, sample 2026-11-07T04:33:31.683835+00:00,
+15689909041 reads/updates at 1519015/s, still1Brecords.
+Exact unit/PID69928/ticks687895/boot unchanged; collector active. 3h1B ends~04:41:16Z,
+then sameDB growth5B/conditional10B, unchanged2TiB. Nov8 23:35UTC hardoff retained.
+Remote earlier binary does not contain later3concurrency fixes. Parent OPEN.
+Next finish E repeat review, remote growth/resource assessment, remaining production
+coverage. Full40M model matrix (~15day serial estimate) not launched; broader
+parser/crash states and portableCPU/license/signing/distribution decisions remain.
+No commits/pushes/subagents/settings changes.
+
+2026-11-07T04:15:55.895623+00:00: FOLLOW-UP CHECKS QUEUED BEHIND ACTIVE A/E.
+Local A/E v3 exact identity and raw lifecycle from previous entry unchanged.
+A load completed3,893,720/s versus3,898,650/s baseline (-0.126%); run latest
+755,188,375/1B at490s (~1.541M/s). Provisional, not final acceptance.
+
+After A/E: existing flush-power-loss-v1 waits exact v3 PASS, then compiles/runs
+new3actual-SST-loss cases,6overlaycontracts and retained18WAL+18registry cases.
+After flush PASS: axiom-final-concurrency-tsan-v1-20261107.service,
+invocation71ede156fde64872aa9deb11ef0bb5b1,PID487539/ticks443486920,
+start2026-11-07T04:07:47.459122Z. manual-generation-closure-v1/tsan-final-v1/status.json
+WAITING_FOR_FLUSH_RECOVERY. Reuse full-instrumented prior archive,refresh only
+finaldatabase.cpp and directedtest,run3newconcurrencychecks without suppressions.
+Do not call previous full TSan suite PASS; its old lock-order report is retained.
+
+Then axiom-interrupted-upgrade-v4-20261107.service,
+invocationabbe6c16fe41401b992ef84890d8517c,PID488549/ticks443505255,
+start2026-11-07T04:10:50.807560Z,interrupted-upgrade-v4/status.json waits exact
+TSanidentity/PASS. Extend qualified test-only oldprobe wrapper to NotifyL0Complete:
+one same-valuewrite+ForceFlush yields slot0/span1 in unchangedK2; receipt requires
+onlyonecomplete slot beforeexit90. Sixcases total: prior4before/afterfragment plus
+Directory/pool openL0. Source/commands frozen, notyetcompiled/tested. Pinnedold
+archive andfixture unchanged. No heavy jobs overlap benchmark lock.
+
+Remote v2 unchanged RUNNING A1B, last13.824B operations at1.516M/s; same1Brecords.
+Collector+Nov8 23:35UTC hardoff remain active. Next finishA/E comparison,queued
+checks,thenremote1B→5B/conditional10B resource/scale result. ParentOPEN. No commits,
+pushes,subagents,tuning or benchmarkstop request.
+
+2026-11-07T04:06:31.996526+00:00: CURRENT/LEGACY RECOVERY AND PACKAGES PASS; LOCAL A/E ACTIVE.
+api-model-input-v2 PASS: 146 valid byte programs,1052model steps,all12classes,
+whole-engine ASan/UBSan; original link-only failure retained. poolregistry18PASS,
+Directoryregistry8PASS with actual new/old rename outcomes. packaging-v6 PASS,
+version0.1.0+local20261107.4 includes all3concurrencyfixes; tar/deb identical,
+relocated loader/shell/reload/certificate restart integration PASS. No deployment.
+
+interrupted-upgrade-v2 FAILED_UNREACHED: fold-specific crash hook not entered by
+ordinary fixture compaction. v3 replaces only test interception with GNU ld wrapper
+of exact pinned RegisterCompactedRun ABI; old engine archive/settings unchanged.
+interrupted-upgrade-v3/qualification/status.json PASS four Directory/pool before/
+after cases at actual fragment registration (complete=false), full1Mkeychecks,
+currentrewrite/update/addition/reopen; sealedgolden+crashimages unchanged. Not all
+fragment/source-retirement/openL0 boundaries. v3unitb6a459d863374720a2ee75e3171ef384
+completed. post-mixed-v2 status remains FAILED at originallegacyattempt; preceding
+individual passes valid. No failed record overwritten/relabelled.
+
+ACTIVE local axiom-ycsb-eval-static-concurrency-ae-v3-20261107.service,
+invocation69195f6dc0be4b1d8f0c30dc9c586063,PID476894/ticks443442964,
+start2026-11-07T04:00:27.891660Z. concurrency-ae-v3/sequence-status.json;
+tracked-service.status exactstopguard. Top tracked timestamp normalized to the
+existing helper's UTC whole-second Z format, receipt retained, identity unchanged.
+VerifiedRelease buildPASS;YCSBSHA326b677597d09bc829c9a6524ca87e8606acca80ec4fa7eb1cc5d4abc830a5fb.
+Astarted04:01:33,worker479470/ticks443450475; last878.5M/1Bloaded at230s.
+A1Bops thenE1B/30Mops,retainedacceptedcontrols;unchangedprofile/rawnvme2/2TiB.
+Pre-lifecyclefullphysicaldiscard+emptyformat receipts retained;no stoprequest.
+Failedv1/v2waitcontrollers never started builds/raw runs; stops don't applyv3.
+
+ACTIVE waiting axiom-flush-power-loss-v1-20261107.service,
+invocation33df7caeb384482694f8f49f452cf3a6,PID485335/ticks443471569,
+start04:05:13.945611Z; flush-power-loss-v1/status.json WAITING_FOR_AE exactidentity.
+Preparedtest-onlySSTlogicalwrite tags+physicaloverlay mustproveactualSSTpageslost;
+then3Flushdrop/subset/tearcases,6overlaycontracts,18retainedWAL+18registrycases,
+CTestregistration. OwnsbenchmarklockonlyafterA/Efinishes. NOTyetcompiled/tested.
+No enginechanges. Sourceinspection confirmscurrentio_uringpaths READonly; SST
+asynchronouswritersuseordinarywrite/pwrite. Don'tlistnonexistentwritepathasgate.
+
+Remotev2unchangedunit/PID69928/ticks687895/boot1c3834c2-4be0-438f-bee2-461000fa01fe,
+collectoractive. Last13.086Bops,1.515M/s,still1Brecords.3hphaseends~04:41:16then
+sameDB5B/conditional10B;hardoffNov8 23:35UTCretained. ParentOPEN;nextreviewlocalA/E,
+qualifynewflushcoverage,completefocusedfinalconcurrencychecksandremoteresource/
+scaleassessment. Full40Mmodelmatrix~15dayserialresourceissueandreleaseownerchoices
+remain; no tuning,commits,pushes,subagents or remote reset.
+
+2026-11-07T03:55:36.910392+00:00: MIXED30MIN PASS; API LINK FIX QUALIFYING; RECOVERY/PACKAGES/A&E TRACKED.
+Mixed-stress-v4 PASS: 1,195,654 checked steps,642 concurrent maintenance cycles,
+32 callers,1800s requested/1809.07s including final model+reopen. All12 operation
+classes per caller; no worker or maintenance errors. Sampled RSS after5min
+116440–136988KiB, sampled HWM143692KiB. assessment.json records bounded scope.
+Latest native core remains manual-generation-closure-v1/libaxiom_core.a; no
+production/config changes since qualification. Remote binary lacks these fixes.
+
+API v1 FAILED AT LINK before test execution: missing C++ UBSan runtime symbols
+__ubsan_vptr_type_cache and __ubsan_handle_dynamic_type_cache_miss_abort.
+All compiled objects succeeded; v2 reuses sealed objects and explicitly links
+matching Clang21 C++ runtime. No sanitizer checks disabled. Link and seed corpus
+now PASS; generated programs active. V1 failure/logs and failed dependent
+controllers preserved. No v1 local raw run/reset occurred.
+
+ACTIVE sequence axiom-production-post-mixed-v2-20261107.service,
+invocation e2922bf92d1841a78ff2be6e20c3ffbb,PID435811/ticks443407856,
+started2026-11-07T03:54:36.805948Z. post-mixed-v2/status.json gates v4 identity
+then api-model-input-v2,registry-power-loss-v1,production-registration-v2,
+package-concurrency-link-v1,source-notices-v3,packaging-v6,
+registry-directory-loss-v2,interrupted-upgrade-v2. Stops on first failure.
+Current-format recovery precedes interrupted pinned-main compatibility; no raw
+storage in these small correctness fixtures. All heavy work uses benchmark lock.
+
+ACTIVE waiting benchmark axiom-ycsb-eval-static-concurrency-ae-v2-20261107.service,
+invocation5b7c9cc04734499c9bd7dd5066633f9d,PID439567/ticks443410253,
+started2026-11-07T03:55:00.781236Z. concurrency-ae-v2/sequence-status.json;
+tracked-service.status is exact stop guard. Requires exact post-mixed-v2 PASS,
+then unchanged Release profile,1B A/1B ops and1B E/30M ops, retained accepted
+pressure-snapshot A/E controls. Full raw nvme2 physical discard between independent
+lifecycles, same2TiB pool. No local benchmark/reset started yet. Old failed v1
+identities/any previous stop request never apply to these replacement services.
+
+Remote axiom-ycsb-eval-static-production-scale-v2-20261107.service unchanged
+PID69928/ticks687895,invocation43783aac40c04bddb5c7427332e2441f;collector active.
+Last12.047B operations at1.512M/s; still1B records. Expected3h stage end04:41:16Z,
+then sameDB5B/conditional10B. Hard poweroff Nov8 23:35UTC unchanged.
+NEXT review API result, advance/debug queued recovery and compatibility tests,
+review packages and localA/E; monitor remote growth/resources. Parent remainsOPEN:
+full40M modelmatrix(~15dayserialestimate),broaderphysical-loss/historical-layout
+coverage and finalrelease decisions remain. No commits,pushes,subagents or tuning.
+
+2026-11-07T03:30:42.326673+00:00: MANUAL GENERATION FIX QUALIFIED; V4 MIXED RUN AND FOLLOW-UP CONTROLLERS ACTIVE.
+manual-generation-closure-v1/qualification-status.json PASS: four directed
+empty/absent active-buffer cases with WAL on/off, forced writer-lock independence,
+full publication suite, ingestion closure, manual compaction, and separate
+manual-wal-status.json PASS. Prior-core negative and v3 failed database preserved.
+Latest native core manual-generation-closure-v1/libaxiom_core.a contains snapshot
+rotation, GC progress and manual generation closure. No configuration changes.
+
+ACTIVE local correctness: axiom-mixed-correctness-32-v4-20261107.service,
+invocation 8c68f1ae9bf94a228751d6d66ba217c7, controller3985999/ticks443165445,
+worker3986000/ticks443165484, start2026-11-07T03:14:13.051486Z. Same32callers,
+seed29,1800s,16keys/caller,12000maxvalue,8MiBfixture. Status mixed-stress-v4/
+long-status.json; resources.jsonl sampler. Expected end03:44:13 plus verification.
+Last601040 checked steps/322maintenancecycles at912s, still progressing.
+V3 stop request belongs only to FAILED v3; no stop request applies to v4.
+
+ACTIVE post sequence: axiom-production-post-mixed-v1-20261107.service,
+invocation7f79ce6518e44a0d9a95b1cc01d49d25, PID4115573/ticks443202096,
+start03:20:19.217300Z. post-mixed-v1/status.json WAITING_FOR_MIXED, exact v4
+identity required. On PASS runs: API/model ASan/UBSan inputs; 18 pool registry
+create/drop-intent page-loss cases; native/fuzzer registration; server relink;
+new source notices; packaging-v6/version0.1.0+local20261107.4 qualification.
+Each failure stops sequence, no retry. Package source snapshot includes latest
+qualified core sources. The API/registry targets remain UNQUALIFIED until run.
+
+ACTIVE additional Directory registry controller:
+axiom-registry-directory-loss-v1-20261107.service,
+invocation05a47ebd2fbd4845b4b6932b8489979c, PID112078/ticks443255875,
+registry-directory-loss-v1/after-post.py waits for exact post sequence success,
+then compiles/runs8temporary-loss/truncation and pre/post-rename recovery cases.
+Both source wrappers are test-only. No claim of general namespace/flush/io_uring
+power-loss coverage. No representative benchmark configuration or raw changes.
+
+Remote v2 unchanged RUNNING a-1b: PID69928/ticks687895, existing exact unit and
+boot identity. Last9.810B reads/updates at1.521Mops/s, one-billion-record DB.
+Expected1B stage end04:41:16; then same-database5B/conditional10B growth.
+Collector and2026-11-08T23:35UTC hard poweroff retained. Remote binary lacks the
+three new local concurrency fixes: its performance does not qualify them.
+Parent production OPEN. Large40M model matrix (~15dayserial estimate), broader
+power-loss/upgrade/performance gates and release decisions remain. No commits,
+pushes, subagents, config drift or local raw resets.
+
+2026-11-07T03:11:21.523715+00:00: MIXED30MIN FAILED_STALLED; MANUAL GENERATION CLOSURE FIX BUILDING.
+Local correctness v3 stalled at195765 modelsteps/104maintenancecycles, unchanged
+for>10minutes. Exact unit axiom-mixed-correctness-32-20261107.service stopped after
+PID3856040/ticks443031395, worker3856041/ticks443031433 and invocation
+ec6b08e2879e4d9aaa8d818d97c9e29b verification. Evidence/DB preserved under
+mixed-stress-v3; long-status=FAILED_STALLED, failed-stop-request.json records
+request UTC. This was a small correctness fixture, not a representative benchmark.
+Stacks+live state: oldestL0gen15990 onlyslot0/span1; newer15991..15993 full,
+flusher15994 waitsallocation, closed_before15991 butsealed_l0_before0; no manual
+scheduler pause (manual_compaction_active=false). ForceFlush closing empty/absent
+active skipped trailing positions without publishing/normalizing sealed cohort.
+Directed previous-core negative reproduces exact missingclosure failure at
+manual-generation-closure-v1/negative.log. Fix publishes seal underactiveownership,
+uses existing hazard+queue census forclosure independent of blocked writer,
+normalizes before waitingfor successorallocation. No config/budget/TRLMap change.
+ACTIVE build manual-generation-closure-v1/build-fix.py: directedempty/absent×
+WALon/off+reopen, thenfullownedpublication suite. Next qualifyMixedv4shortDir/pool,
+thenactual30min32caller. Never call v3 accepted. API model remainsunqualified;
+update its source+long gate tofinalfix beforeexecution. Packagesv5 omitconcurrencyfixes.
+Remotev2 remainsRUNNINGa-1b, exactPID69928/start687895/unit unchanged. Last8.127B
+read/updateops5358s,1.517Mops/s,RSS2570256KiB. Same1BDB, later5B/conditional10B;
+no stop/reset applies. Collector+Nov8 23:35UTC hardpoweroff unchanged.
+ParentproductionOPEN; full40Mmodelmatrix notlaunched (~15dayserialestimate).
+
+2026-11-07T02:57:34.831662+00:00: BOTH MIXED BLOCKERS FIXED; ACTUAL30MIN RUN ACTIVE.
+Native GC independence and full publication suite PASS at tombstone-gc-progress-v1/
+fix-status.json. Prior-core directed GC negative preserved. mixed-stress-v3 short
+Directory PASS10,866steps/5maintenancecycles/25.510s and pool PASS15,395steps/
+8cycles/21.448s including reopen. Same32callers15s, existing fixture unchanged.
+TSan refreshed all6 changed core TUs on qualified full-instrumented base. New
+snapshot-rotation and GC-progress tests PASS without suppressions. Full-suite
+exit66 lock-order warning in UNCHANGED IndependentSnapshotReaders seed setup;
+reproduced on prior namespace core. Outer batch_write_mutex_ shared/exclusive
+ownership excludes the reported opposite inner orders. Evidence in tsan/status,
+focused-status,lock-order-assessment and prior-independent-readers.log.
+Do not call full TSan suite PASS; no production workaround/suppression applied.
+
+ACTIVE local user unit axiom-mixed-correctness-32-20261107.service,
+invocation ec6b08e2879e4d9aaa8d818d97c9e29b, start2026-11-07T02:51:52Z.
+MainPID3856040/ticks443031395, workerPID3856041/ticks443031433.
+Controller mixed-stress-v3/run.py long; long-status.json; seed29,1800s,32callers,
+16keys/caller,12000maxvalue,Directory,existing8MiB fixture. Internal deadline+120s
+watchdog, unit RuntimeMax1930s. Holds benchmark lock. Expected end~03:21:52Z plus
+verification. Preserve first failure; no automatic retry. Latest162,565steps/
+236s,87concurrent maintenance cycles; NOT final PASS.
+Native5new CTest registrations and parent Clang parser targets registered PASS
+at mixed-registration-v1/status.json. Initial runner lacked clang in PATH;
+retained failure, used existing pinned clang++21. No install or repeated tests.
+
+NEXT light preparation of API byte-program/model target while long test holds
+lock. New tests/fuzz/api_model.cpp + parent CMake target,16seed programs; frozen
+at api-model-input-v1/source, NOT compiled/tested. Fixed16byte instructions map
+operations/fields, existing16key/2snapshot/12000byte fixture with WAL/Directory;
+retains input+replay trace+database on failure and removes only own successful
+fixture. After long PASS qualify API target, refresh packages with new core and
+complete remaining relevant production coverage/resource/performance gates.
+Remote v2 unchanged A1B unit/PID69928, collector active; last6.744Bops/4448s,
+1.516Mops/s. Same3h1B->5Bnormalgrowth->conditional10B,hardoffNov8 23:35Z.
+No stop/reset request. Parent OPEN; no commits/pushes/subagents. Full40M model
+matrix remains unlaunched/resource decision pending. Latestpackagesv5 do not
+contain the two new concurrency fixes; refresh only after qualification.
+
+2026-11-07T02:47:13.144373+00:00: SECOND MIXED-TEST BLOCKER CONFIRMED; GC PROGRESS FIX BUILDING.
+Snapshot fix directed/fullpublication PASS; mixed-stress-v2 then reached2154ops,
+manualmaintenance0 and stalled. Original qualification timeout135s preserved.
+Captures stall-stacks-root.log: manualCompactRange->TombstoneGcBefore waits
+active_set_mutex; range-delete holds it inTakePreparedMemtableSet awaiting
+preparer memory; flush needs fullL0 drained; background merges paused bymanual.
+Firstunprivilegedattachdenied; sudo read-only stackcapture succeeded. Follow-up
+owner-field capture lost racewithwatchdog, not useful evidence; no extra rerun.
+New --tombstone-gc-progress-only forced ownership test FAILS on snapshot-onlycore
+exactly "tombstone collection waited for writer admission ownership".
+Candidate src/database.cpp uses existing hazard/refcount pin foractiveGCcensus,
+retainsqueue/metadata order and oldsequencebound. Vectorappend precedesAddReader,
+RAIIclearhazard protectsallocationfailure. No tuning/memorybounds/TRLMchange.
+ACTIVE exec57990 tombstone-gc-progress-v1/build-fix.py; onlydatabase.cpp.o replaced,
+then directedGC andfullownedpublication suite. NEXT ifPASS linkmixed-stress-v3,
+shortDirectory+pool qualification, then30min32caller workload; failures mustbe
+resolvedbeforelongrun/packages. Currentpackagesv5 lackthese2newconcurrencyfixes.
+Remotev2 unchangedactive3hA1B; last5,814,903,699ops/3848s,1,511,149.5ops/s,
+RSS2,472,636KiB,noerror. BinaryremainsoldWALqualified; nonewfixdeployedmidrun.
+Collector/hardpoweroff2026-11-08T23:35Z retained; no stop/reset applies.
+ParentproductionOPEN; large40Mmodelmatrixnotlaunched/resourceissuepending.
+
+2026-11-07T02:40:02.720834+00:00: MIXED TEST EXPOSED SNAPSHOT ROTATION BUG; DIRECTED FIX PASS.
+Original mixed-stress-v1/short-directory exitedSIGABRT1.917s. GDB reproduced
+snapshot4151 in table[4150,4163], protected floor4164. Original failure/database
+and snapshot-capture.log retained. Earlier point reservation can finish in an
+unprotected successor after non-fencing snapshot's pre-drain owner check.
+New deterministic test uses existing cut hook, realForceFlush, delayed test-peer
+point reservation/installation; prior engine fails exactly "snapshot kept a cut
+whose successor has no protected history". Negative executable/log preserved.
+Fix src/database.cpp rechecks active owner AFTER earlier-writer drain; changed
+owner releases tentative cut/pin then uses existing fresh fenced initialization.
+No writer hot-path, engine settings, memory layout or TRLMap change.
+snapshot-rotation-v1/fix-status.json PASS directed0.115s +existing full owned
+publication/snapshot suite1.467s. Onlydatabase.cpp.o replaced in latestcore.
+New docs decision and CTestsnapshot_rotation; newstressdriver test-only.
+ACTIVE exec26656, mixed-stress-v2/run.py qualification:32callers15sDirectory then
+pool; after PASS start30minDirectory with exactsame fixture/qualifiedcore.
+Do not launch long run or package this fix until its qualifications pass.
+Earlier GDB attempt timedout in a different paused-progress schedule; preserved,
+not called PASS. Mixed test still NOT accepted; productionparent remainsOPEN.
+Remotev2 remainsRUNNINGa-1b, unchangedunit/PID69928/start687895; no stop/reset.
+Last5,223,141,819ops/3418s,1,528,128ops/s,RSS2,761,372KiB. v2collector active,
+3h1B then5B/conditional10B, hardpoweroff2026-11-08T23:35Z. No commits/subagents.
+
+2026-11-07T02:32:27.571169+00:00: PACKAGES AND COMPLETE METADATA INPUT TARGETS PASS; MIXED TEST BUILDING.
+- metadata-input-v1/status.json PASS100k range-sidecar and100k complete runmeta
+  inputs. Parser/codec/heap objects instrumented; remaining engine dependencies
+  native. No broader instrumentation claim.
+- package-metadata-link-v1/status.json PASS full runtime log reload/certificate
+  replacement/restart integration against qualified metadata-count/WAL/logger core.
+- packaging-v5/status.json PASS, version0.1.0+local20261107.3; same relocated
+  loader/shell/reload/restart checks. Daemon7,335,088bytes. NativeCPU local unsigned
+  artifacts, no deployment/publication. source-notices-v2 records21 components,
+  Axiom/Rinne missing license declarations remain explicit.
+  TarSHA42230f3711c88d2ab320a8ce0f8d432c91cdc002bc0e74fb0f0f32d925c001fd
+  debSHA202c0d4d4d189a287c8734200c664e954dbedd516eb3c7eb5a09d087c0437c5d
+- model-scale-v1/status.json PASS seed10001,2000requested+2final checked steps,
+  66.388077sec. Full40million-step serial matrix projects15.3676days from this
+  one sample; estimate only. Matrix NOT LAUNCHED, gate remains open. User told.
+- ACTIVE mixed-stress-v1/build.py (exec78277): test-only32-caller mixed driver,
+  disjoint independent models, cross-thread monotonic version reads, snapshots,
+  iterators, batches, two transaction modes, concurrent flush/compaction, reopen.
+  Same existing small fixture; no raw access/representative settings changes.
+  Next qualify short Directory+pool cases, then tracked30min32-caller check;
+  finish CMake registration. This does not replace conflict-model coverage.
+
+Remote v2 same unit/PID69928/start687895/inv43783aac40c04bddb5c7427332e2441f,
+worker71033, a-1b: 4662345265ops/3058.000196s,
+1524638.6ops/s, no reported error. 3hA1B then normal inserts
+through5B, conditional10B within same2TiB. Collector remains MONITORING;
+hardpoweroff2026-11-08T23:35Z unchanged. No stop/reset request applies.
+Parent production objective OPEN; no commit/push/subagent. Continue remaining
+bounded coverage, resource assessment and release gaps without repeating accepted
+benchmark/sanitizer suites. Legacy-upgrade interruption remains lower priority.
+
+2026-11-07T02:17Z: CURRENT FILE-READER HARDENING CONTINUES; REMOTE A1B ACTIVE.
+Delivered since prior checkpoint:
+- certificate-restart-v1/assessment.json accepted: packaged daemon planned restart
+  replaced server certificate/key and client CA; same named principal retains
+  data/namespaces/session/transaction/retry receipts; removed issuer rejected.
+  This is the documented restart workflow, NOT online certificate rotation.
+- registry-input-v1/registration/status.json PASS five changed CTest registrations.
+- options-input-v1/status.json PASS100k complete OPTIONS envelope/payload/pointer
+  inputs, focused ASan/UBSan; short/EINTR equivalence, all failed output fields
+  preserved, runtime clock/policy preserved, registry TTL authoritative, writer
+  roundtrip. No production OPTIONS change. Seed corpus and docs added.
+- source-notices-v1 collected21 components/source-file manifests/runtime notices.
+  Missing top-level license declarations for Axiom/Rinne are recorded, never
+  inferred. New server/packaging/collect_notices.py; optional --source-notices
+  validates executable/runtime/tree hashes. packaging-v4/status.json PASS,
+  executable/runtime/protocol identical to v3; metadata payload only changed.
+  TarSHA cc138a1e7399d49db27b2ec34c60897863afbb5ead642bccf6044bc0ccc04ea4;
+  debSHA d2beff34814c29b22b6465cabbbd2b61f6d319092a8c71480b4939a11033c40f.
+  These packages precede the metadata fix below and need refresh after acceptance.
+
+Confirmed NEW-TO-INVESTIGATION preexisting recovery bug: checksummed tiny .rmeta
+could advertise format-valid huge counts before vector allocation. Directed
+new-wrapper negative proof intercepted32GiB SST-id,160GiB chunk,96GiB separator,
+48MiB range allocations before actual allocation; old output remained unchanged.
+Evidence runmeta-input-bounds-v1/{decision.json,negative-2.log,negative-fixture}.
+Fix src/bucket_metadata.cpp checks conservative encoded minima against actual
+remaining file bytes before reservations. No allocator/settings/TRLMAP change.
+New tests/test_runmeta_input_bounds.cpp + CMake; expanded file-input model count
+cases. runmeta-input-bounds-v1/status.json PASS: directed case,7 metadata/range/
+physical-extent fixtures, Directory+pool200-case complete-file inputs. First
+runner only lacked old test objects; compile-from-frozen-source continuation
+passed. Qualified archive at same root/libaxiom_core.a; incorporates WAL+logging.
+
+ACTIVE local exec55144, metadata-input-v1/run.py:100k range-sidecar +100k complete
+runmeta generated inputs. Parser/codec/heap objects instrumented; unchanged
+qualified native engine filesystem dependencies not instrumented. Live sources
+new tests/fuzz/{range_tombstone,runmeta}.cpp and CMake wiring; not yet accepted.
+NEXT: reap55144, fix demonstrated failures if any; finalize docs/registration;
+relink daemon/package against metadata-fixed core only after acceptance. Continue
+production parent: broader model/stress and remaining crash coverage, resource
+qualification. Do not claim full plan complete from these bounded checks.
+
+Remote remains same v2 unit/PID69928, worker71033, same1B database and config;
+3hA1B then5B growth and conditional10B within existing2TiB. Collector v2 and hard
+poweroff2026-11-08T23:35Z unchanged. No stop request or raw reset applies.
+Latest observed2,431,281,491operations/1598s at1,521,453/s with no reported errors.
+No full24h PASS yet. No commits/pushes/subagents or new permission request.
+
+2026-11-07T01:57Z: RUNTIME LOG RELOAD AND UPDATED LOCAL PACKAGES VERIFIED.
+logging-reload-v1/status.json PASS: server logging/config, pure-C callbacks,
+core logger and real-daemon integration. Focused TSan logging reload PASS with
+no suppressions. First C-test link attempt put C API object in the wrong archive;
+original failure retained; corrected separate libaxiom_c.a passed. No engine
+failure was hidden. Reconfigure validates before atomic updates, retains sink,
+and accepts only level/slow threshold; SIGHUP rejects every other config change.
+Current log/CAPI source docs updated. No remote benchmark configuration change.
+packaging-v3/status.json PASS: WAL reader + logging core, identical extracted
+native-CPU tar/deb, relocated loader, installed shell lifecycle and runtime reload.
+Daemon7,335,088bytes. TarSHA763749dbd52cd23e681e4ced8e94d50ea3a0c12c161b42478ed596117c40f7d6;
+debSHAa9841004c25315f3867d3bd827222291bb762d89fd0666e81bddc7a6e3fe2c4f.
+Local unsigned packages; no install/deploy/publish/commit.
+Current registry input target PASS100k Clang ASan/UBSan inputs at registry-input-v1/
+status.json. Actual full reader; current-format checksum repair reaches semantic
+validation; full/short+EINTR reads agree, rejected input preserves old state,
+accepted registry roundtrips through actual writer/reopen. No production code
+change; current CMake registration/doc updates in progress.
+Remote v2 A1B remains active, same unit/PID69928 and collector as preceding entry;
+latest captured1,132,881,353ops/758s at1,494,566/s, no reported error. Same3h1B->5B
+normal insert growth->conditional10B plan and hardpoweroff2026-11-08T23:35Z.
+Parent production objective OPEN. Next finish registration/docs, then remaining
+server certificate lifecycle/release work and bounded coverage as needed. Avoid
+repeating accepted benchmarks/broad sanitizers. Remote test result still pending.
+
+2026-11-07T01:49Z: CURRENT RECOVERY FIX QUALIFIED; SERVER LOG RELOAD IN PROGRESS.
+WAL buffered reader PASS: directed 20,003 -> 31 reads on 1,977,051 bytes;
+native WAL tail/coverage/replay, Directory+pool crash model, 100k differential
+buffered/unbuffered ASan+UBSan parser inputs. Evidence root/wal-read-buffer-v1/
+qualification.json. Test-link setup failures retained, final qualification PASS.
+Same remote 1B DB handoff improved from 501.814s to 16.938s (retained WAL differed:
+299,352,064 vs 233,885,696 bytes; not an exact matched speedup comparison).
+Scale-v1 unit PID63219 was guarded-stopped at request2026-11-07T01:40:40Z;
+stop-for-scale.json says STOPPED_FOR_RECOVERY_READER_FIX. Evidence archive SHA
+89ef3f4bf03e2af7d0aa31eada2d279bfbe7fd96281dd9850d528f41116b9a82 verified locally.
+No device reset: same loaded lifecycle preserved.
+
+ACTIVE remote: /home/ubuntu/axiom-production-scale-v2-20261107,
+unit axiom-ycsb-eval-static-production-scale-v2-20261107.service,
+PID69928/start687895/invocation43783aac40c04bddb5c7427332e2441f,
+launched2026-11-07T01:40:52.126006Z, worker71033 (a-1b).
+Binary SHA2d6992a66d4f1b24f32c9116e48fca11f02a1256cfcebfbb08684a9aae3ca89b.
+Bundle SHA0f8a5117fb9e25c060c20957a7e5f69005c5bb492125d4dfd38ee0c0253ab21d.
+3h A1B in progress, then normal INSERT growth to5B, conditional10B capacity
+check inside unchanged2TiB pool, remaining24h wall campaign, final bounded
+reopen and full raw reset. Configuration unchanged. No stale stop applies.
+Local collector axiom-production-scale-v2-collector-20261107.service ACTIVE,
+invocationd5455c8033134f5eac750e1661d5e971; older collectors deliberately stopped.
+Hard remote poweroff remains2026-11-08T23:35Z; normal verified-copy shutdown
+is earlier. This is an active test, not a completed24h PASS.
+
+Local next: finish/test runtime logging SIGHUP reload (only level/slow threshold,
+all other settings rejected and existing sink retained). Files logger.h/c.h,
+logger.cpp/c_api.cpp, server config/logging/daemon and directed tests edited.
+Then refresh packages with qualified WAL+logging core and continue remaining
+production work. Existing packaging-v2 is stale for these new changes.
+Legacy-format interruption checks remain lower priority per user steering.
+Parent production objective remains OPEN. No commits/pushes/subagents.
+
+2026-11-07T01:37:44.562491+00:00: USER STEERING AND ACTIVE RECOVERY FIX.
+User changed remote campaign to a few hours at1B then grow sameDB to5B,
+possibly10B; machine budgetstill1-2days. Also approved continuing local current-
+format recovery, then remaining production work. Legacy format upgrade crash
+checks are explicitly lower priority; do NOT resume that proposed task first.
+
+Original24h A fullyloaded1B then ran~349s/~539Mops at~1.548M/s before authorized
+schedule handoff. Old exactunitPID49341/start552825/invocationa743062c1cfc47abaee4dcfbdb83a548
+stopped via bench/stop_tracked_ycsb_run.sh atrequest2026-11-07T01:28:53Z.
+RawDB preserved as SAME lifecycle. Originalpartialrun/archive SHA checked local
+remote-production-v1/production-evidence.tar.gz; stop-for-scale.json overrides
+controller's expected SIGTERM FAILED state. Do not call partialrun24hPASS.
+
+ACTIVE remote replacement: /home/ubuntu/axiom-production-scale-20261107,
+user unitaxiom-ycsb-eval-static-production-scale-20261107.service,
+PID63219/start618044/invocation649c9a745e324fb7a7ff24efce9b32f1,
+started2026-11-07T01:29:13Z. Worker63236 startedhandoff-verify01:29:14Z.
+Same original1B namespace/rawNVMe2 remote serialAWS852839EEBB55A42C8.
+Stageplan:10kreadhandoffcheck,3hA1B,4BnormalINSERTs->5B,then capacitydecision;
+10B requires room for projectedallocateddata+fullcompactionoutput+observedoverhead
+withinexisting2TiB; ifnot,continueA5Bforrest24hcampaign. Final10kreadreopen,
+postrunfullphysicalreset. No engine/configchanges forscale.
+Existing timedphase driver gained explicit phase.resume=true opt-in; defaultfresh
+pathunchanged, no reinsertion. Directedguards/64bitfrontier andnative1000+4000
+insert/reopen/all5000readfixturePASS. Binary81db9315bfc355758a017a783363dea30ffa69f75d8082c7bc567fd0d02ec233.
+Local newcollectoraxiom-production-scale-collector-20261107.service active,
+invocation0f830bf6b28f49ca915668b32210fa13; oldcollector stopped deliberately.
+Both root-level hardpowerofftimer2026-11-08T23:35Z andnormalcopied-evidence-poweroff
+remainactive. Oldstoprequest neverappliestonewunit.
+
+CONCRETEBLOCKER: handoffreopen spendsminutes beforeforegroundwork onretainedWAL
+validation/replay. Catalogshows2WALfiles total299352064bytes. Readonly GDBstack
+in remote-production-v1/scale-v1/reopen-stack.txt identifies thread63241:
+WalFlushCoverage::ValidateRetainedLogs -> wal_frame::Read -> File::ReadAt
+32-byteheaders/recordpayload -> storage::pread -> rawpool4KiBbounce ExactIO.
+9.56GBphysicalreads/2.28Msyscalls observed for~299MBWAL, laterRSS~1.7GiB.
+This is not completed workload time. Debugger copiedwithprivate libraries;
+no remotehostpackage upgrades orbenchmarkconfigchanges.
+
+FIX IMPLEMENTED locally, building/qualifying before remotehandoff:
+include/wal_frame.h,src/wal_frame.cpp: additive5argRead withboundedsequentialcache;
+existing4argsymbol preserved; rounddownfromcallerreadallowance/filelength.
+src/wal_flush_coverage.cpp andsrc/database_wal.cpp pass EXISTING configured
+wal_max_bytes_threshold (65536representative). Checksums/callbacks/tailrepair
+semantics unchanged; no TRLMap/hotwrite/defaultconfigchange.
+Newtests/test_wal_read_buffer.cpp + CMake registration; tests/fuzz/wal_frame.cpp
+buffered/unbuffered differentialoutcomes+callbackdigest,100kinputsplanned.
+root/wal-read-buffer-v1/build-status.json PASS; nativearchive/ycsb ready.
+DirectedtestPASS1,977,051bytes:20,003directreads->31bufferedreads; exactinput
+once, identicalrecords, shortreads/EINTR andchecksumrejectionPASS.
+Qualification exec11067 ACTIVE: native WALtail/coverage/replay + Directory/pool
+SIGKILLmodel + focusedClang100kASanUBSan differentialparserinputs. Firstattempt
+onlytestlinkfailed because oldtestobjectabsent; failure retained, testobjectsnow
+compiledexplicitly; directedPASS reused, no repeated broadsuite.
+NEXT: reap11067; fixanyactualfailure; qualify anddeploybufferedreader intoNEW
+sealedreplacementbundle/unit, guardedstopexactcurrent63219 onlyifstillneeded,
+preserveDB/evidence. Verify actualsame1BstartupI/O/recovery and3hloadstage start,
+then continue current-format recovery/server/release productionparent (OPEN).
+
+2026-11-07T01:18:48Z: USER AUTHORIZED IMMEDIATE PRODUCTION LOAD; replacement launched.
+The previous sequential small reliability fixture was explicitly stopped by user
+direction, NOT completed for 24 hours and NOT an unexplained test failure.
+Old unit axiom-longterm-20261106-v1.service, PID6231/start98458/invocation
+451bb30788e4456db0c8a6a9190ac36c: stop request2026-11-07T01:09:59Z, stopped
+01:10:57Z. 28,747steps/155cycles,2successfulcrash-reopens,1saved-copy check.
+Archive copied locally at root/remote-longterm-v1/small-run-evidence-v1.tar.gz,
+SHA51907a94cb107a2ddc942b4bb5e769e3f4437284997bc4f346dac809e166b7b3.
+The old stop request MUST NOT apply to the replacement.
+
+New remote production lifecycle: 54.175.191.160,
+/home/ubuntu/axiom-production-20261107; user systemd unit
+axiom-ycsb-eval-static-production-24h-20261107.service; PID49341/start552825,
+invocationa743062c1cfc47abaee4dcfbdb83a548; launch01:18:21Z; worker49588/start553529.
+Raw /dev/nvme2n1 remote serialAWS852839EEBB55A42C8: full physical discard
+3,750,000,000,000bytes and empty 2TiB format verified PASS before loading.
+Logs/reports/builds on separate root EBS. Exact accepted A configuration/env,
+1B records,16loadclients,96runclients,50/50reads/updates,zipfian,120Bvalues.
+Existing unmodified phase driver phase.schedule=A:86400000, insert_budget0,
+seed20260925 runs continuously 24h after fresh load; phase metrics differ from
+legacy count-based benchmark, so no claim of exact throughput comparability.
+No forced-crash schedule in this production workload. End checks: complete
+24h/count/error validation, native read counters, single10kread clean reopen,
+post-run full raw reset. First failure preserves raw DB, no automatic test retry.
+
+Binary5cb4bcfcae931a520474de3ec10dd4818fa9c30ed91d84197cfbc0fe5d31b156:
+accepted unchanged YCSB source freshly compiled at existing O3 settings against
+namespace-v1 headers and qualified decoder-fix enginearchive
+abe418f8a56b7ac9417edf363b87f48ad10a54148e3880505907198aec3fed38.
+Matching qualified dependencies/Rinne, native CPU profile unchanged; bundled
+exact tested liburing. Formatter original sealed inputs verified before relocation.
+Local evidence/tooling/build/config receipts: root/remote-production-v1/.
+
+Actual lifecycle mechanisms running: remote persistent user unit (linger enabled),
+30hservice cap; local user unit axiom-production-collector-20261107.service,
+PID3791525/invocation4487d8deca6b47d2b86c53d547b944ff, polls every60s and copies
+live evidence every5min. On completion/failure it retrieves final archive,
+verifies SHA and boot/bundle/service identity, records copy receipt and schedules
+remote poweroff +1min. Remote fallback timer axiom-machine-budget-20261107.timer
+powers off2026-11-08T23:35:00Z (<48h from original boot), no auto extension/retry.
+Remote boot_id1c3834c2-4be0-438f-bee2-461000fa01fe.
+At01:18:38Z load44.18M records /9s (~4.91M/s provisional), no error.
+Next action: monitor 1B load completion/24h workload start; then assess complete
+run evidence, resource trends and final verification when collector finishes.
+Parent production objective remains OPEN; launch is not a 24-hour PASS.
+
+2026-11-07T01:04:50.304339+00:00: USER RUNTIME CONSTRAINT: remote machine should run
+for only about one or two days. Do not plan two sequential 24-hour campaigns plus
+setup, or extend/retry automatically beyond that budget. User asks whether the
+small reliability run leaves production-load testing outstanding: yes, its
+sequential 16-key correctness driver is not sustained production-load evidence.
+The plan requires one 24-hour mixed reliability run, not two mandatory 24-hour
+runs. Recommended scheduling is to preserve this bounded small-run evidence and
+prioritize a single representative long run within the total machine budget;
+this recommendation has NOT stopped/replaced the existing run. No new stop
+request, production-load launcher or instance-shutdown schedule exists yet.
+At2026-11-07T01:03:24Z the active small run had elapsed1.013h,25587steps,
+2verifiedcrash/reopens,1verifiedsavedcopy, stateRUNNING. Unit/MainPID/invocation
+remain axiom-longterm-20261106-v1.service/6231/451bb30788e4456db0c8a6a9190ac36c.
+Remote uptime4631.75s then (~1.29h). Production-load preparation must preserve
+validated settings/rawNVMe2/full reset/artifacts elsewhere, bound data growth and
+include load/verification time in the budget. Process completion alone does not
+stop cloud-instance billing; never claim a shutdown is scheduled without one.
+
+2026-11-07T00:39:05.671324+00:00: Current production-test delivery and package refresh PASS.
+
+1. Concurrent combinations: root/concurrent-model-v1/assessment-v1.json accepted;
+   8 cases, 128 rounds, 1,038 complete snapshot observations, replay and four
+   registrations/wrapper passed. No production engine change. Exact scope above.
+2. Complete-file inputs: root/file-input-model-v3/assessment-v1.json accepted;
+   Directory/pool x seeds17/29, 200 iterations per format, WAL/rmeta/rdel/registry/
+   OPTIONS. Actual readers report required corruption errors, preserve checked
+   output state and inputs, enforce complete WAL prefixes and reject oversized
+   checksummed lengths. v1 original pool fixture write failure retained; v2
+   persisted each replacement before reuse and passed; v3 additionally checks
+   exact metadata corruption error and passed. No pool-size/settings change.
+   Executions59574 failure,98830 v2 PASS,15051 v3 PASS,60323 registration PASS reaped.
+   Four concurrent + two file CTest registrations and pool wrapper PASS at
+   file-input-model-v3/registration-v1/status.json.
+3. Complete WAL generated-input target: root/parser-tests-v1/wal-v1/assessment-v1.json
+   accepted,100000 inputs with coverage/ASan/UBSan, strict and tolerant-tail
+   policies. Actual parser with test-only read-only memory file; real backend
+   reader tests are separate above. Exec55345 reaped0. Remaining full-file
+   coverage-guided targets, historical metadata versions and arbitrary API/history
+   coverage remain OPEN; no full-production-complete claim.
+4. Current local packages: root/packaging-v2/status.json PASS. Daemon relinked
+   from unchanged qualified server objects against the previously qualified
+   varint-fix archive (SHA abe418f8a56b7ac9417edf363b87f48ad10a54148e3880505907198aec3fed38).
+   Exact input/link receipt root/package-varint-link-v1/status.json; original
+   namespace build and packages unchanged. Exec41972 relink/21022 packaging reaped0.
+   New 0.1.0+local20261107 tar/deb payloads identical after extraction; relocated
+   loader and installed shell/daemon restart integration PASS. Daemon unchanged
+   size7,322,800bytes. TarSHA0aae7bcf0cad53447dd34f1744b9ff11b7b6e385e18d291a79cd38b1699f455c;
+   debSHA3d48cce20eb12ed989372659946c546bce6ccb3d818b35a7dee74a4131f111c7.
+   Native CPU/Ubuntu runtime profile preserved; unsigned/unpublished local builds.
+
+Remote long-run still RUNNING: 15394 operations,
+83 cycles, 1 verified crash/reopens,
+0 saved-copy checks as of 2026-11-07T00:38:47.891099+00:00.
+Host54.175.191.160, unitaxiom-longterm-20261106-v1.service, MainPID6231/ticks98458,
+invocation451bb30788e4456db0c8a6a9190ac36c; current worker25250.
+Expectedfinish2026-11-08T00:02:39Z. First scheduled recovery passed. No stop request.
+The service continues independently of SSH; it stops and preserves first failure.
+
+Parent production plan remains OPEN. The requested bounded concurrency extension
+and subsequent file-input/package tasks are delivered. Remaining acceptance:
+finish remote24h and assess resource trends; complete broader parser/model/power-
+loss/upgrade coverage as recorded, plus server settings/certificate lifecycle and
+wider release work. Preserve existing benchmark evidence and profiles; no blanket
+A/E or sanitizer rerun. No commit, push, host install, raw-device change or subagent.
+Docs updated in model-testing.md and tests/fuzz/README.md. Source checks and
+whitespace checks passed. Next execution must retain the active remote identity
+and continue the outstanding production work without reopening completed tests.
+
+2026-11-07T00:27:40.976687+00:00: Bounded concurrent transaction combinations delivered and accepted.
+Evidence root/concurrent-model-v1/assessment-v1.json: 8 Release cases, 128 rounds,
+1,038 complete snapshot observations, seeded program replay, four CTest
+registrations and pool wrapper PASS. Build/test exec37105 and registration72495
+reaped0. Live tests/test_model_concurrent.cpp, run_concurrent_model.py and CMake
+entries reuse unchanged shared model fixture and qualified parser-fix archive.
+No production engine/settings/performance changes. Tests combine competing and
+independent commits, reads retained after savepoint rollback, pessimistic versus
+optimistic validation, cross-family mutations, snapshots, ordinary range/batch
+writes, flush/compaction and clean reopen. Full arbitrary-history/stress coverage
+is not claimed; existing transaction benchmarks and focused tests remain valid.
+
+User explicitly says continue delivering, no audit loop. NEXT already started:
+complete-file input correctness tests for WAL recovery, run metadata/range
+sidecars, registry and OPTIONS. Reuse existing focused corruption cases; extend
+with seeded malformed/truncated files and verify outputs/input immutability.
+No new engine fix hypothesized. Remote 24h test remains active under unit
+axiom-longterm-20261106-v1.service on54.175.191.160, MainPID6231/ticks98458,
+invocation451bb30788e4456db0c8a6a9190ac36c, expectedfinish2026-11-08T00:02:39Z.
+Last observed7809ops/42cycles without failure at00:20:47Z. ParentproductionOPEN.
+
+2026-11-07T00:03:31.073487+00:00: THE REMOTE 24-HOUR DATABASE RELIABILITY TEST IS RUNNING.
+Host ubuntu@54.175.191.160; unit axiom-longterm-20261106-v1.service;
+MainPID 6231, controller start ticks 98458,
+invocation 451bb30788e4456db0c8a6a9190ac36c; worker PID 6234.
+Service started Sat 2026-11-07 00:02:37 UTC.
+Workload began 2026-11-07T00:02:39.099874+00:00; expected finish about 2026-11-08T00:02:39.099874+00:00,
+plus the final operation/verification/close. No stop request exists.
+
+Remote root /home/ubuntu/axiom-longterm-20261106:
+- bundle/ contains the sealed worker/controller and tested liburing runtime.
+- long-run-v1/status.json and events.jsonl track progress; worker-NNNN.log retains
+  each generation's engine output. controller-long-v1.log has concise progress.
+- launch-long-v1.json records exact argv/environment, unit and process identity.
+- Restart=no: a failure is retained and stops execution; SSH disconnect is safe.
+
+The fresh short-check-v2 passed 1,312 operations in seven cycles, two actual
+SIGKILL/reopens, one saved-copy verify/open, and final model/close checks.
+Original incomplete 45-second check remains FAILED and preserved. SSH exec30831
+was reaped exit0; long-service launch exited0. First long-run cycle has completed
+without mismatch; first-progress.json retains that observed running status.
+The 24-hour result and resource trends are NOT yet accepted.
+
+Scheduling: duration86400, crash1800, saved-copy3600, command timeout180,
+seed103, ops200, keys16, snapshots2, values12000, cycle period1. This remains the
+established small correctness fixture (256 MiB file-backed pool), not a 1B/raw
+performance test. Database/allocator/worker/routing/memory/compaction settings
+are unchanged. Remote raw NVMe devices remain untouched. This host is free for
+remaining development; no local benchmark or sanitizer campaign is running.
+
+Local evidence root /mnt/nvme1/axiom-production-continuation-20261104:
+remote-longterm-v1/assessment-v1.json accepts only the short remote check and
+records the active service; launch-long-v1.json and both short-check logs/status
+are preserved locally. parser-tests-v1/assessment-v1.json accepts the bounded
+parser fix/checks; registration-v1/status.json accepts current CMake generation.
+Usage/scope docs updated: docs/production/model-testing.md and tests/fuzz/README.md.
+
+Parent production plan remains OPEN. Next actions: inspect the exact active
+remote unit/status as needed, preserve its final result and review RSS/file/space
+trends after completion; a failed result requires investigation with original
+artifacts retained, never automatic rerun. Independent development can continue
+with remaining file-parser coverage and service/release work. Reuse accepted
+A/E evidence and avoid blanket rebuild/sanitizer campaigns. No commits/subagents.
+
+2026-11-07T00:01:34.079869+00:00: Remote reliability setup is active on ubuntu@54.175.191.160,
+root /home/ubuntu/axiom-longterm-20261106. The supplied private-key file was found
+at /home/ubuntu/axiom-longterm-keypair.pem and is mode 0600; no key contents are
+recorded. CPU model/count/flags and main runtime libraries match; the existing
+qualified liburing is bundled because the remote installed version differs.
+Bundle manifest and loader checks passed. No remote raw device was formatted or
+used. This is the existing small pool-file correctness fixture, not a 1B run.
+
+Local artifact root /mnt/nvme1/axiom-production-continuation-20261104:
+- parser-tests-v1/assessment-v1.json accepts four 100,000-input parser checks and
+  the uint32 varint overflow correction, with seven native checks. The one-byte
+  path's machine code is identical. No new A/E performance claim. Complete file
+  parser coverage remains open.
+- parser-tests-v1/registration-v1/status.json PASS: current CMake generates the
+  long-test and upgrade executables and registers varint_bounds; random-input
+  targets remain OFF by default. Configure only, no broad test/build rerun.
+- remote-longterm-v1/short-check-v1 FAILED its required-event check: the 45-second
+  schedule ended after two cycles and one successful crash/reopen, before a
+  saved-copy check. Original status/logs retained; no data mismatch observed.
+- Fresh remote short-check-v2 is running via local SSH exec30831: duration180,
+  crash60, checkpoint90, timeout180; unchanged fixture/binary, seed103, ops200,
+  keys16, snapshots2, value12000, cycle period1. First crash/reopen and saved-copy
+  verification passed; awaiting final close/status.
+
+Next execute prepared remote launch-long-v1.py ONLY after short-check-v2 passes.
+It verifies bundle hashes then starts axiom-longterm-20261106-v1.service for
+86400 seconds, restart checks every1800 and saved copies every3600, output
+long-run-v1, exact fixture unchanged. No long service has launched yet. It runs
+independently of SSH and stops on first failure; no automatic retry. Capture
+unit/MainPID/start ticks/invocation/start and expected completion in next entry.
+Parent production plan remains OPEN; no benchmark stop request, no commits or
+subagents. Main-machine raw NVMe2 remains untouched. Plain-language progress
+updates continue; this is ordinary database reliability work.
+
+2026-11-06T23:42:25.755182+00:00: USER STEERING: use plain language; stop unexplained jargon. User proposes separate SSH machine for24h reliability test so thishostremainsavailableforotherdevelopment. AGREED: no24h testhere; no remotemachinecreated/connected orhostdetailsprovided. Continueotherproductionworklocally. Longtestplacementmustpreservethisdirectionthroughhandoffs.
+
+Long-running testworker/controller prepared and shortlifecyclechecksPASS atroot/model-soak-v1/assessment-short-v1.json. Live tests/test_model_soak.cpp,run_model_soak.py;frozenbuild-v2testbinary+controller. Directory45.53s/2428ops andpool47.43s/2986ops,each2SIGKILL/reopens+2checkpointverify/opens,allmodelchecksPASS. Build5786/70678 andruns70270/36053reaped0. Shortresultsnot24hqualificationorproofRSSflat. Noactivejob, no benchmark/stoprequest;rawNVMe2unchanged. Needfinishdocs/configurechecknewsoaktarget/legacyupgrade target later; enginearchiveunchanged. NEXT independentwork: parser malformed-input testing (productionplan6.6), tools/compiler absent; UbuntuClang21package metadata saved root/parser-tests-v1/toolchain/packages.json, no downloads/install yet. Need isolatedextractionoffNVMe2, focusedparser-onlyinstrumentation; donotrunexcludedexacttargets database_nowal_rotation,fuzzer,zstreamtest. Initial fourcandidateparserareas: varint32/64, recordtags/pageheaders, WriteBatch; no fileswritten yet. NoCybersecurityframing—ordinaryDBcorrectness.
+
+2026-11-06T23:31:11.596933+00:00: Pinned-main legacy upgrade PASS/accepted at root/upgrade-main-v1/assessment-v1.json. Exact 2acfe68e0e8397decf969c46c7cfc0e9e1d6255b built Release O3, jemallocOFF; old/current probe fixture settings matched before DBcreation. Each Directory/pool-file fixture has1Moriginalkeys andrecordedper-keychecksumlist;oldverifyPASS,currentall-originalverify+updates/additions+CompactRange+allv2record/pageformatinventory+1,001,000keyreopenPASS. Preservedgoldenfiles/checksumsSHA256unchanged. Oldbuildexec61806reaped0;probe-v1linkfaileddueinheritedCLItestobjects,probe-v2reusedcompiledoldprobeandcorrectstorage-targetlink;28563reaped0. qualification-v1runnerJSONlogparsefailedpreDB,correctedqual-v2allPASSexec18952reaped0. Nativecurrentarchiveunchanged. Live tests/legacy_upgrade_probe.cpp,run_legacy_upgrade.py;CMakelegacy_upgrade_current added. Scopeonlylegacy nativekeyspace,cleanclosedmultitierfixture;notpublicCFmigrationorinterruptedmerge/openL0crashfixture. Next executable task: mixedsoakworker/controller withboundedcycledgeneration,periodicSYNC+SIGKILL/reopen, hourlycheckpointverify+open,andRSS/file/space telemetry; qualifyshortschedulebefore24htrackedrun. FullproductionparentOPEN. Noactivejob/stoprequest;NVMe2untouched.
+
+2026-11-06T23:22:00.361113+00:00: Bounded WAL page-loss model accepted at root/model-random-v1/power-loss-v1/assessment-v1.json. 18 Directory/pool-file batch/transaction cases (drop/subset/tear; pool dirty-sync boundaries1/2) allPASS;3 independent overlay contract modes retaincompletedsyncacrossdescriptoralias/partialpagewrites;25 model/crash/powerloss CTestregistrations and2newwrappersPASS. Executions99189build,74285qualification,81645overlaycontract,83613registration allreaped0. Test-only linker wrappers in tests/support/power_loss_overlay.*; no productioncode/configchanges. Documentation docs/production/model-testing.md states exactboundedcoverage,unsupportednamespace/flush/io_uring-write/full-devicecoverageandremaininglarge-seed/fuzz/upgrade/soakgates. Minimizernonreproductionstate corrected,syntaxchecked;notqualifiedagainstobservedenginefailure. ParentOPEN. NEXT productionqualification: pinned-main upgrade fixtures and parser-fuzz/mixedsoak support; reuseexistingchecksumcompatibilityevidencewhereapplicable,donotclaim itcoversmain2acfe68 or24hsoak. Noactivejob/stoprequest, no rawchanges.
+
+2026-11-06T23:15:12.591390+00:00: Process-crash model bounded qualification PASS/accepted at root/model-random-v1/crash-v1/assessment-v1.json. Six SIGKILL cases (Directory/pool-file; acknowledgement counts 1/7/31), exact mixed trace replay, CTest six registrations and crash wrapper all PASS. Build exec75115, qualification93238, registration45559 reaped0. Shared tests/support/model_fixture.h retains prior model behavior, extends existing-open constructor; test_crash_model.cpp checks legal atomic prefix >=last acknowledged synchronous write and <=last submitted operation. Parent drains acknowledgement pipe after SIGKILL, verifies actual signal; no partial batch/commit accepted. No native engine rebuild/settings change or benchmark repeat. NEXT implement test-only power-loss overlay at physical write/sync boundaries for bounded WAL batch/transaction recovery on Directory/pool-file, explicitly separate from namespace/flush/full-device coverage. Production parent remains OPEN: broader model seeds, power-loss, upgrade/fuzz/soak and service/release work. No active job or stop request; NVMe2 untouched/empty.
+
+2026-11-06T23:05:40.917858+00:00: Mixed public-API model harness bounded qualification PASS/accepted atroot/model-random-v1/assessment-v1.json. Live tests/test_model_random.cpp +tests/run_model_fixture.py +4CTestregistrations added. Frozen test_model_random-v1.cpp built/linkedagainstunchanged namespaceReleasearchive (build-v1.json;exec55290reaped0).8cases x202ops allPASS (Directory/pool-file x WALon/off x normal/streamed routing), qualification-v1/status.json;exec46060reaped0. Fulltrace replay andPythonwrapperPASS, configure-onlyCTest4registrationsPASS atregistration-replay-v1/status.json;exec3709reaped0. No native rebuild/config/perfclaim. Testincludesbinary/emptykeys,point/multiget,seek/forward/reverse,boundedpinnediterators,snapshots,put/delete/range/merge,crossCFatomicbatchserialization,optimistic/pessimistictx/savepoints/abort,catalogdrop/recreate,flush/compact/reopen. No mismatchfound. tests/minimize_model_failure.py PREPAREDONLY, exactsameerror boundedddmin, requiresrecordedfailure; notexecuted.
+
+NEXT implement process-kill model gate reusingtest-onlyreference helpers. Parentforks beforeDBopens;childreports BEGIN/ACK foratomicwriteprograms;killafterselectedackcount,drainallreports;reopen mustmatchlegalmodelprefix >=last acknowledgedSYNC and <=lastsubmitted(opcanbeunacknowledged). Preserveallacknowledgedsynceffects/atomicbatch+commit; distinguishin-flightunknown outcome fromrollback. Filtertrace tosinglemutations/crossCFbatches/transactions (catalog crash boundaries alreadytargeted separately). ExistingcorrectnessfixtureoptionsandDirectory/poolfile only; no rawNVMe/benchmarkchanges. Needfactor modelhelpersinto tests/support/model_fixture.h withoutbehaviorchanges andadd test_crash_model.cpp,qualifyfocusedgate. Fullpower-loss/upgrade/fuzz/soak and wider service/release work remainOPEN. No activebuild/test/benchmarkorstoprequest currently; no commits/subagents. Continueupdates40-50s andauthorizedwork.
+
+2026-11-06T22:53:37.657272+00:00: Shell accepted at root/shell-v1/assessment-v1.json;27SDK/shellcontracts+installedentrypointrealdaemonrestartPASS;READMEusagecomplete. LocalReleasepackagingQUALIFIED atroot/packaging-v1/status.json,exec66065reaped0. Tar/debidenticalpayloads;relocatedRPATH/privatecorrectedgrpc+actualshellDBrestartPASS. Daemon7322800bytes (~6.98MiB),tar6037709bytes,deb4780970bytes. Buildscriptlive server/packaging/build_package.py+README;nativebinaryreusedO3DNDEBUG/marchnative,settingsunchanged,norebuild/hostinstall/serviceactivation. ArtifactsunsignedlocalnativeCPUUbuntu26.04packages; portablebaseline,RPM/OCIexecution,fulllicenseSBOM/signing/publicdistribution remainOPEN. No repositorylicensefound; doNOTinventone. Scripts/SDK/internalpackagingdeliveryisnotfullproductionqualification.
+
+Parent OPEN. Completedcurrentsequence:parallelverifier/importstall,OP4,OP5qualifiedA/Ewithretainedcaveats,namespaces,Python/GoSDKs,shell,localtar/debpackaging. Remaining servicecertificate/configlifecycle and wider release work retained; next engineeringgate mixed-operation reference-model/crash/upgrade harness (plan6.2-6.9), no blanket sanitizer or benchmarkrepeat. Readplanrequirements beforeimplementation; existing targetedtests don'treplacecombinedmodel orpower-loss/24hsoak. No benchmark/stoprequest;NVMe2empty,logs/source/buildsNVMe1; no commits/subagents/configchanges. Continueupdates40-50s.
+
+2026-11-06T22:49:47.191717+00:00: Python/Go SDKs ACCEPTED at sdk-preparation-v1/assessment-v1.json and applied29filesunderliveclients. Python21contracts+realRPCrestartPASS;Go11top-levelcontractchecks(plus7scanvariants),gorace,vet,realRPCcrash/restartPASS; exec6159reaped0. BindingregenerationexactPASS atdelivery-v1/regeneration.json. Native/serverdocsupdated. Nextaxiomshimplementedlive (shell.py/shell_state.py,entrypoint,6focusedtests,shell_integration.py). Shellqualification-v1PASS viaqualify-shell-v1.py,exec30397reaped0:27SDK/shellcontractchecksandinstalledentrypointactualdaemonrestart/scriptfailure/receipt/txn/namespacesPASS. Wheel/mnt/nvme1/axiom-production-continuation-20261104/shell-v1/qualification-v1/dist/axiom_native_client-0.1.0-py3-none-any.whlsha192ded03c5d7406371191a9722be9e025814eb2234848091592c26c989742e3a. ShellREADME/assessmentpending; coreSDKqualificationpreserved, liveclientsmanifestnowextendedbyshell.
+
+ACTIVEworkpackagingqualifiednamespaceReleasebinarywithoutnative rebuild. ReleaseO3DNDEBUG,marchnative,userallocatorprofileunchanged. Existingservercmake_install.cmake installsaxiomd+correctedprivategrpc+proto with$ORIGIN/../lib/axiom. Needfreshartifactprefix,stripcopies,recordexactlibraryclosure/packageconstraints,relocation+shellintegrationtest,tar/deb; nohostinstall/deploy. dpkg-debavailable,rpmbuild/dockerabsent(toolinggapnotengineblocker). Parentproduction/evaluationOPEN; no benchmark/stoprequest/configchange/commits/subagents. Continueupdates40-50s.
+
+2026-11-06T22:38:33.402114+00:00: Namespace administration ACCEPTED at root/namespace-administration-v1/assessment-v2.json:20Release/20ASan/20TSan(18native+2privateRPC)PASS; completion-v3PASS22:34:10Z exec41923reaped0. Original runner failures retained, no rebuild/config/native changes. Python SDK qualification PASS at root/sdk-preparation-v1/python-v3/status.json:21contractcases +actualdaemon mTLS/binarydata/batches/scans/transaction staging/commit/restart/namespace ID/retry tests. Wheel built and tested from installed artifact. v1failedhostensurepipabsent; v2isolatedbootstrap/build/20contractsPASS thenintegration caughtTX IDlength64vsactual32; v3correctsclient+fixtureandaddsregressiontest. Bothfailurespreserved. No native edits. Go SDKsource now client.go/session.go/scan.go/transaction.go+go.mod staged; generatedbindings/tests/depsqualificationpending. Pythonpackage notyetappliedlive. NextGo qualification, SDKdocs/integration/application, then shell/packaging/rest. ParentOPEN; no benchmark/stoprequest/configchange/commits/subagents.
+
+2026-11-06T22:33:38.302043+00:00: Namespace Release20/20 and ASan20/20 PASS. Original TSan configure/build succeeded, then runner failed before tests because loader.audit received uring['path'] instead of complete path/SHA identity. Original FAILED tsan-v1/qualification-v1/completion-v2 preserved; exec63862 reaped1. No native source/config/build changes. New qualify-namespaces-tsan-v2.py continues exact original binaries with corrected helper argument; tsan-v2 tests active (15/18PASS at22:33Z). ACTUALLY ACTIVE finish-namespaces-v3.py PID3695765/ticks441471068/exec41923, started2026-11-06T22:31:48.921178+00:00; completion-v3/status.json. Then prepared rpc-tsan-v2/script.py (BUILD remains tsan-v1/build, evidence tsan-v2+qualification-v2), assess-namespaces-v2.py. No namespace acceptance yet. Continue without rebuild/full-suite rerun; preserve failures.
+
+SDK preparation only: staged Python session/transaction/scan retained-receipt implementation, 20 contract cases, exports/pyproject, shared clients/tests/daemon_fixture.py and Python real-RPC/restart integration.py prepared and AST parsed; not generated/installed/executed/applied. Module base github.com/Virtue-innovations/axiom-cpp/clients/go; Go implementation pending. Execute SDK dependencies/generation/tests only after namespace acceptance. User asks continue prod plan; acknowledged already active. Parent production/evaluation OPEN, next namespaces->Python/Go SDK->shell/packaging->remaining plan. No benchmark/stop request; rawNVMe2 empty, all artifactsNVMe1; no config changes/commits/subagents.
+
+2026-11-06T22:19:31.343882+00:00: OP5 independent ownership ACCEPTED with pressure-snapshot candidate at root/performance-op5-ownership-ae-v1/assessment-v1.json (sha aee1647003d29657a26d083a6a10389f596ff14a470546c2777370f3290b54d7). OriginalpoorOP5benchmarkattemptNOTaccepted/relabelled. Acceptedcandidate source root/op5-e-regression-v1/pressure-snapshot-v1/source-v1 manifestbbe45aa4d29edc921750d8314d79552987d5a1f370d973479509c10b381a1d9e. FullOP5correctnessreused +24focusedpressure/7ReleaseintegrationPASS. CandidateAfinished22:17:56Z fullnative/reopen/fullphysicalrawreset/permissionsPASS, exactunitinactive/MainPID0/exit0. A1560850/s640.677s vs1557570 (+0.2106%), load3898650/s256.499s(-0.7530%rate),native+0.0997%,RSS2364880KiB(-0.9773%),BPEexcl10.2032491(-2.6027%),FPR6.5773%vs6.4729%,false72454vs71724,cleanup2.01682s. E182071/s/404064808960physicalscanbytes/RSS2103376KiB/BPE9.23662228 nearbaseline aspriorentry. Candidatecomparisonroot/op5-e-regression-v1/candidate-ae-comparison-v1.json. all_axis_no_regression_claim=false,parentfalse: retainEmaxscan1.092616s, slightlyhigherA FPR, historicalcleanupandrunnercaveats; no exactpressure-arithmeticcausalityclaim. UserlatestEreasonable,maybecompactiontiming; doNOTinsertextraE/controlcycle.
+
+ACTUALLY APPLIED namespace22-fileoverlay viaapply-namespaces-v2.py22:18:46Z; inheritedacceptedcandidate (pressurefixpreserved). Frozennamespace source-v1 manifest01239bf4e7a78bdc0dd632931ad4d26a649a905b7b757f049b0e71a91a44fff9, capture-v1.json APPLIED_NOT_YET_QUALIFIED. Liveoverlayapplied, NOTaccepted yet. ACTUALLY ACTIVE finish-namespaces-v2.py PID3634709/ticks441392714/exec63862, started2026-11-06T22:18:45.557566+00:00, phase native. Nativecontrollerqualify-namespaces-v1.py PID3634714/ticks441392847, currentlyReleasebuild. Scope20focusedRelease/ASan,18nativeTSan+2privateRPC; nofullsuite/YCSBrepeat. ControllerthenRPC/assessautomatically. Monitor40-50s; iffailurepreserveexecutedattempt/frozeninputs, fixspecificissue andcontinue; don'tstopatsubtask. No benchmarkactive, NVMe2empty/root:disk0660, no stoprequest.
+
+Next finishnamespacequalification/assessment, thencompleteSDKs/shell/packaging andrestproduction/evaluation. SDKpythonstageddraft remainsincomplete; priorcontracts/dependencyplansunchanged. ParentOPEN; no commits/pushes/subagents. Noheavyindependentworkbesideactivebuild/tests; lightpreparationpermitted.
+
+2026-11-06T22:05:48.579135+00:00: Candidate E pressure-snapshot-e-v1 COMPLETE22:01:15Z, full native/reopen/fullphysicalNVMe2reset/permissionsPASS; unitinactive/MainPID0/exit0. E182071ops/s164.771s (oldhistorical184669:-1.4068%, matchedprofile182460:-0.2132%); physicalscanbytes404064808960/28501569scans=14176.932B/scan (-0.0133%vsold); logical19796.2B/scan,runs2.82822; postloadmergedrecords712498550 vsoldprofile727429824/newprofile971623872. RSS2103376KiB (+0.5374%vsold), BPEexcl9.23662228(-0.06615%), FPR6.0408%/false62307, cleanup1.5957s,reopen13.0921s,native422.8941s. assessment.json accepted_e_candidate=true ONLYadvanceA; parent/all-axisfalse. Caveat maximumscan1.092616s vsold0.11305s/profile0.17026s; p99/p99.9/p99.99 nearbaseline. No causalityproofthatpressurearithmetic causedpriorlayout; userlatest agreesmaybecompactiontiming andlatestEreasonable. No furtherunchangedEcontrolcampaign.
+
+ACTUALLY ACTIVE A1Bload+1Bwork samecandidate/config: unitaxiom-ycsb-eval-op5-pressure-snapshot-a-v1-20261106.service, main3623830/ticks441293975, invocationb820167dd26d4ec281cf34d4a9308452, native3623896/ticks441294932, started2026-11-06T22:02:18.005196+00:00. Packetroot/op5-e-regression-v1/pressure-snapshot-a-v1. Pre-fullrawresetPASS, loadat652.9M/1B170s by22:05:17. No stoprequest. FinishA/reopen/reset/inactive, assessfloor>1.5M plusresource/latency; NOaggregateOP5assessmentyet. Keep40-50supdates andnoheavyworkbesidemeasurement.
+
+PreparedUNEXECUTED root/apply-namespaces-v2.py +finish-namespaces-v2.py: inheritfinalacceptance candidate_source.directory/manifest/manifest_sha256 ratherthanoldOP5source, verifyliveacceptedpressurefiles, thenapply22stagednamespacefiles andexistingfocusedqualification/RPC. Aggregateperformance-op5-ownership-ae-v1/assessment-v1.json must supplycandidate_source andaccepted_op5_ownership_candidate=true ONLYafterAassessment. Oldcontrollerspreserved; executev2 afteracceptance. Namespace/SDKstillstaged/unqualified,parentOPEN. E maxlatencycaveatretainedforproductionlatencywork; don'tturnitintoanotherbroadprofilingloop.
+
+2026-11-06T21:54:10.781225+00:00: Pressure-snapshot candidate qualification complete:24focusedRelease/ASan/TSan +7ReleaseintegrationPASS. ExactbenchmarkbuildPASS21:52:27Z. Originalbuild_and_check.py/receipt retained FAILED solely finalverificationCLI typo exit2; exec76118reaped1. Separatefinish_checks.py/completion.json PASS21:53:32Z verifiessealedbuild/source withoriginalreceipthashes; no build/testrepeat. Frozen source differsqualifiedOP5 ONLY io_account.h +test_io_pressure_lifetime.cpp; otherownershipfixespreserved. Specificweight-normalizationmechanismstillcandidate, notproven.
+
+ACTUALLY ACTIVE representative candidate E: unitaxiom-ycsb-eval-op5-pressure-snapshot-e-v1-20261106.service, main3615657/ticks441241990, invocation512ab05be6ea44f28070a7c3c0f100af, native3615714/ticks441242941, started2026-11-06T21:53:38.156058+00:00. Packetroot/op5-e-regression-v1/pressure-snapshot-e-v1, buildpressure-snapshot-v1/build. Pre-fullphysicalNVMe2resetPASS, phase load-and-run; sealednewrawprobehelpertools, exactbenchprofile. No stoprequest/no heavyconcurrentwork. FinishE/reopen/fullreset/inactive thencomparephysicalI/O/topology/rate/RSS/routing/FPR/cleanup; ifrecoveredvalidateA>1.5M, otherwisecontinueregressioninvestigation. OP5 notaccepted, namespace/SDKgatesremainclosed,parentOPEN. Monitor40-50s.
+
+2026-11-06T21:52:00.043268+00:00: Pressure-only diagnostic isolate-pressure-v2 complete PASS21:48:33Z: E185646/s161.598s,406094438400 physical bytes/28495610 scans=14251.123B/scan,2.8277runs/scan,3finalruns,1idleL0close. Fullreopen/prepostreset/permissionsPASS; unitinactive/MainPID0/exit0. RetainingOP5 transfer/callers/recyclers witholdpressure recoversoldE rate andphysicalbytes, narrowingpressurebranch withoutprovingtheexactmechanism. Comparisonroot/op5-e-regression-v1/component-comparison-v1.json; priorfailurespreserved.
+
+Implemented candidate pressure-snapshot-v1: include/io_account.h samplescappedrawfraction/max tier/foldnumericvalues underregistrationlock, normalizesafterrelease; eachownerretained,caller sumsaturates,exactcapacityratio selection uses128bitproducts, noallocation/configchange. tests/test_io_pressure_lifetime.cpp addsretirementduringcapturedsample anddifferentcapacity/overflowchecks.24focusedpressuretestsPASSRelease/ASan/TSan, sealsPASS. Livechangescaptured intofrozen source-v1copiedfromqualifiedOP5; ONLYthose2filesdiffer. Nootherproductionengineedits. Candidate NOTaccepted.
+
+Build/integratedcontrollerACTIVE pressure-snapshot-v1/build_and_check.py PID3605927/ticks441228477/exec76118, started21:51:23Z. ExactO3/profileverifiedbuildthen7Releaseintegrationtests. KNOWNcontrollerfinalverificationCLItypo(--verify instead of--verify-only --output) detectedafterlaunch; preservecontroller/failedreceipt, letbuild/testsfinish, thenperformseparatecorrectbuilder.verifycompletionreceipt; doNOTrerunbuild/testsforCLIfailure. Nextfresh Eacceptancepacketusesthefixedrawprobehelper, fullphysicalNVMe2resets/unchangedsettings; evaluatephysicalI/O/topology/rate/memorythenAifjustified. No benchmarkactive/no stoprequest. ParentOPEN, namespaces/SDKstagedunchanged. Keep40-50supdates.
+
+2026-11-06T21:42:34.445768+00:00: isolate-pressure-v1 FAILED BEFORE NATIVE: own format triggered transient udisksd PID2269120; immediate fuser refusal. Discard+format completed, permissions restored; original failure immutable. No benchmark result exists forv1. Fixed benchmark lifecycle tool in live bench/raw_pool_lifecycle.py: after own format only, bounded30s wait for observed open users, recording each refusal; every attempt reruns full device guard; all other errors and every pre-destructive check fail immediately. Five focused tests PASS under lock. No daemon/host/engine/config changes. New isolated tools sealed at isolate-pressure-v2/attempt.json; executed old tools untouched.
+
+ACTUALLY ACTIVE retry SAME pressure-isolation binary/build (no rebuild): unitaxiom-ycsb-eval-op5-isolate-pressure-v2-20261106.service, main3596411/ticks441165664, invocation84faf125a19145d28ffa12351aecadb1, native3596469/ticks441166617, started2026-11-06T21:40:54.894225+00:00. Packetroot/op5-e-regression-v1/isolate-pressure-v2. Pre-reset PASS; native load active. v1 unitfailed/MainPID0. No stop request. Finish E/reopen/reset/inactive then compare physical scan bytes, merged records and topology. Pressure versus transfer cause remains unresolved; OP5 performance unaccepted; parent OPEN. Maintain40-50s updates.
+
+2026-11-06T21:39:43.508242+00:00: First component isolation isolate-io-v1 native E/reopen complete:189743ops/s,158.109s,370682507264 physical scan bytes/28499677 scans,3 final runs and1 idleL0close. Its full post-run discard+format completed but immediate fuser guard caught transient udisksd PID2269120. Original FAILED record preserved. Separate cleanup-recovery-v1/status.json PASS21:35:46Z verifies empty2TiB catalog, exclusive exact device, original reset seals and restoredroot:disk0660; daemon already released device, no host changes. This supports I/O branch without establishing pressure versus transfer or proving causation from one topology.
+
+ACTUALLY ACTIVE pressure-only isolation: root/op5-e-regression-v1/isolate-pressure-v1; unitaxiom-ycsb-eval-op5-isolate-pressure-v1-20261106.service, main3596247/ticks441155879, invocation819cdc30f2134556a2cc3a1f85417e0a, started2026-11-06T21:39:17.030254+00:00. Build PASS21:37:42Z binary9a996c93ac7fe92695d73cd37c2e241340f4f02c081d4d8f32af283f67e52958. Only pressure registration/accounting restored to OP4; OP5 caller tracking,recyclers,explicit transfer ownership retained. Isolated source, NOT production candidate. Exact validated benchmark settings/full physical rawNVMe2 pre/post reset; no sanitizer repeat or heavy concurrent work. No stop request. Monitor40-50s, finish lifecycle, compare physical scanbytes/post-load merge work/topology before throughput. Then identify and fix ownership-preserving cause; do not declare OP5 accepted on diagnostic. Parent production OPEN; namespace/SDK staging unchanged.
+
+2026-11-06T21:28:43.537854+00:00: isolate-io-v1 build COMPLETE PASS21:26:16Z, exec9324reaped0; build/formattermanifestsPASS. ACTUALLY ACTIVE single-DB diagnostic since21:27:14Z: unitaxiom-ycsb-eval-op5-isolate-io-v1-20261106.service MainPID3585509/ticks441083604, invocation5d064124edac4a0c981b3cba252ffffe, controller3585510, native3585569/ticks441084555. Packetroot/op5-e-regression-v1/isolate-io-v1. PrephysicalNVMe2resetPASS, phase load-and-run; at21:27:53Z130420971/1Bloadin30s. No stop request. This retainsOP5CallerSlack/recyclers withOP4I/Opressure/transfer ONLYin isolatedfrozen source. NOTa productioncandidate, doNOTrestoreknownmultipleDBI/Olimitationslive. Exactbenchprofile, no perf/BPF overheadforthiscausalrun, no sanitizerrepeat.
+
+Next monitor40–50s, finishE30M/reopen/fullphysicalreset/permissions, checkexactserviceinactive, comparephysicalscanbytesandpostloadmergework first. I/Opressure/transfer versus caller/recycler partition decidesnextspecificfix/check; no broaderaudit ornextproductionstagebeforeOP5acceptance. No heavywork besideactivebench. Decisionstateupdated. ParentOPEN; allpriorprofiles/data/caveatsretained.
+
+2026-11-06T21:26:54.524900+00:00: Matched OP4 profile COMPLETE21:18Z, all lifecycle/reopen/fullrawreset/permissions PASS; exactunitinactive/MainPID0/exit0.182460/s164.419s versus historical184669 and OP5profile166747/179.913s. Physicalscanbytes405652549632,28499502scans; final3runs,3optional folds,1idleL0close. OldCPUleaf/kernel reports complete at root/op5-e-regression-v1/profile-op4-v1. Later CPUleafmix, device meanlatency241.66us vsOP5242.54us, meanphysicaldepth115.42vs115.55, 12sclientrunning317.09svs317.18s/blocked622.37vs618.40/runnable241.61vs245.16 essentiallysimilar. Main difference: postloadmergedrecords727429824old versus971623872OP5; producerphases old0.90+5.27+0.27+31.62s vsOP50.61+2.10+14.12+34.56. Extra earlywork delayscheaperscantopology. FirstOP5 stillmorephysicalI/O(+9.69%vsoriginal); profiledOP5+3.19%; remaincentral. No ownershiprootcauseisolated; do NOT dismiss asnoise oracceptOP5.
+
+ACTUALLY BUILDING diagnostic root/op5-e-regression-v1/isolate-io-v1, controllerPID3582379/ticks441071273/execsession9324, started21:25:10Z. source-v1 copies qualifiedOP4source-v3 plus ONLY OP5 CallerSlack/recyclers (5wholefiles incl2tests, selectedrecycler Database.cpp/h hunks). I/Opressureandtransferfiles exactlyOP4; checks/manifest/plan retained. Liveworktree/frozensources unchanged. ExactbenchmarkO3/config reused via build_ycsb_verified; lockheld, no benchmarkactive. Diagnostic ONLY: oldI/O hasknownmultipleDBlimitations; MUSTNOTinstallasfix ordeclareownerqualification. Existingcomponentqualificationreused, nofullsanitizer reruns.
+
+Next executable: wait/reap9324, verifybuild/formattermanifest PASS; prepared isolate-io-v1/run_e.py ASTcheck, then systemd-run unitaxiom-ycsb-eval-op5-isolate-io-v1-20261106.service withWorkingDirectory=packet, StandardOutput/Errorappend:packet/sequence.log, KillModecontrol-group, TimeoutStopSec90, /usr/bin/python3 -B packet/run_e.py. E1B/30M unprofiled singleDBcomponentdiagnostic, exactprofile/fullNVMe2prepostreset. Logidentityimmediately, monitor40–50s. Ifload/postloadextraI/O disappears pursueI/Oownershipcomponent; ifremains pursuecaller/recycler. Do not stopatfailedcandidate or reprofileunchangedhotpaths. Parent OPEN; namespace/SDK staged/unqualified asbefore; no commits/subagents. UseremphasizesgreaterI/Oper scanmustnotgetlostinCPUdiscussion.
+
+2026-11-06T21:12:56.658545+00:00: Requested currentOP5 E profile COMPLETE (profile-e-v1) all lifecycle/reopen/fullphysical reset/permissions PASS21:05:14Z; unitinactive/MainPID0/exit0.166747/s,179.913s,peakRSS2261072KiB; finalized3runs,3optional folds,0idleL0closes. CPU889038samples/lost0, core/RinneFPstacks usable, BPF3windows timings/device maps noerrors. Userstackerrors mainlykernelI/Oworkers, somecollisions; harness/liburing upperFPchains oftenunknown, retaincoverage caveat. WholeCPU reports *-cpu-leaf.txt, kernel-analysis-v1.json, later-e-stack-attribution.json. Offline defaultinline perf reportattempt was stoppedONLYafterbenchmarkinactive dueexpensiveexpansion; cpu-detail-attempt-v1-rejection.json marksoriginal *-cpu-detail.txt unusable despiteinterruptedperfreturn0. New --no-inline --call-graph none reportscomplete. Never claimoriginalreportcomplete.
+
+I/O IS CENTRAL per latestusercorrection. Exactcache-excluded scan bytes from final[axiom-io-foreground]: OP4old404114178048/28501250scans=14178.823B/scan; firstOP5443246686208/28499264=15552.917(+9.6912%); profiledOP5416966025216/28499001=14630.900(+3.1884%). Meanphysicalwave service332.263us/380.105us/341.846us. Logicalpagebytes19831.6/23121.1/20492.2include cache. Evidence root/op5-e-regression-v1/scan-io-attribution-v1.json. Morework+service matters; summedservice not wall. Profilelaterallocator/free18.535%CPU mostlybenchmarkDecode/results, smallerengineMemCursor/HeapEntry; PrepareMemory7.87%, mutex3.079%OrderIndex. No enginefixchosen. Extra optionalmergekeys old~705M versusprofile~965M; load-endstate differs. Needdifferentiate existingtopologyvariation fromownershipeffect, notoptimizeharness.
+
+ACTUALLY ACTIVE matchedOLD OP4 Eprofilecontrol, afterrequestedcurrentprofilecomplete: root/op5-e-regression-v1/profile-op4-v1; unitaxiom-ycsb-eval-op4-e-profile-control-v1-20261106.service MainPID3574019/ticks440986468 invocation58825eb52eef453ea4de24856b37a806 native3574080/ticks440987458. Started~21:11Z. Exactacceptedoldbinarya3bc3993f273bce04c3739e89c858ca345421849720349b908c111e32f731efb, sameCPU/BPFcapture/windows/currenttooling, unchangedvalidatedsettings,fullNVMe2pre/postreset. No rebuild/sanitizers/sourcechanges. This specificcontrol testswhetheroldbinaryreproducesextraI/O/topology/CPUcost; oldhistoricEhasnofullprofile, earlierdifferentbinaryvariationcontrolsinsufficient. Userinformed. No stoprequest. Monitor40–50s, thenfinalize/verifyinactive, generateCPUleafreportsandkernelanalysis forOLD usingnewoutputpaths, comparephysicalI/O/compactionfirst. Do notmarkOP5accepted yet. ParentproductionOPEN, namespaces/SDKstageunchanged.
+
+2026-11-06T20:58:22.479095+00:00: Original OP5 E/A COMPLETE; exact unit inactive/MainPID0/exit0, both native/reopen/full raw reset/permission lifecycles PASS. Final A1547830ops/s vs1557570 (-0.6253%);646.066s vs642.024;RSS2314032KiB vs2388220 (-3.1064%). A meets user's >1.5M threshold; user says A not affected materially. Routing A BPEexcl11.0669815 vs10.4759063 (+5.642%), negative FPR5.2266% vs6.4729%; lower total RSS does not imply equal routing memory. E162001 vs184669 remains UNACCEPTED. Comparison performance-op5-ownership-ae-v1/comparison-op4-v1.json written; NO accepted OP5 aggregate assessment yet.
+
+ACTUALLY STARTED requested CURRENT E profile20:57:19Z: root/op5-e-regression-v1/profile-e-v1; unit axiom-ycsb-eval-op5-e-profile-v1-20261106.service MainPID3565033/ticks440904136, invocation9e7990156740493fa61f1bb1ee0a396a, controller3565036, native3565094/ticks440905087. Exact existing qualified OP5binary f3cff3ae291e938b1bdfa741802af4a6029e0c9e66bcf1c74e980dbaf18d141f, no rebuild/settings/sanitizer rerun. CPU99Hz FP cgroup capture started20:57:29; retained core/Rinne frame pointers and symbols. BPF wait/device windows at800Mload(8s), Ebegin(12s), E100s(12s), blockedstack1-in128, map/stack diagnostics; whole native device/thread snapshots. Raw stacks symbolization/CPU decode deferred until benchmark lifecycle done. Profile overhead included; this is diagnostic, not unprofiled acceptance. Full physical NVMe2 pre/post resets; prePASS. All artifacts NVMe1.
+
+Next monitor40–50s through requested Eprofile, actualcapture validity and reset; inspect coverage/errors and attribute extra scan work. Parent OPEN, no stop request. Do not run proposed OP4 control ahead of this explicitly requested profile. Namespace/SDK staged only as prior checkpoint. No subagents, commits, builds or unrelated tests beside active measurement.
+
+2026-11-06T20:50:35.403172+00:00: OP5 E completed PASS lifecycle20:39:23Z but PERFORMANCE UNACCEPTED:162001/s versus OP4 184669/s (-12.275%);185.184s versus162.453s, RSS2207992KiB versus2092132KiB. Scan bytes/scan23121.1 versus19831.6; runs/scan3.61392 versus2.83080;3optional folds versus2, final4runs versus3. Load-end topology/routing differs before scans; root cause not isolated. Do not call all variation a regression proof or excuse it as noise. Investigation decision/evidence at root/op5-e-regression-v1/decision.json and retained-analysis-v1.json.
+
+ACTUALLY ACTIVE: original OP5 E/A unit axiom-ycsb-eval-static-op5-ownership-ae-v1-20261106.service MainPID3545766/ticks440748372 invocation79fc23d042b444dd8d90dd21cb2c5c87; A controller3553933 began20:39:23Z. A load3923720/s; at20:49:48Z work549667655/1B in360s (~1.527M/s). A slowdown near138–154s coincides with large compaction; baseline similar compaction310–323s. Final result pending. User sets explicit A acceptance floor >1.5M ops/s. Finish workload/reopen/full reset, inactive check and compare-op5-ae-v1.py. No stop request.
+
+LATEST USER ORDER: after A, rerun CURRENT E build WITH A PROPER PROFILE. This supersedes proposed unchanged OP4 control as next run; no old control first. Preserve exact profile, qualified current binary, full physical NVMe2 pre/post resets, artifactsNVMe1, no engine change/build/sanitizer rerun. Prepare capture covering CPU, waiting/runqueue, actual device I/O and compaction/layout timing; verify usable stacks/coverage and report overhead. User also says E's expected startup/compaction behavior need not be repeatedly narrated. Reuse accepted ASan/TSan results; no per-trial full reruns.
+
+Parent production/evaluation OPEN; OP5 correctness accepted but performance NOT accepted. Namespace22files remain STAGED/unapplied/unqualified; Python SDK draft incomplete/uncompiled at sdk-preparation-v1/staged (transaction scan/commit/abort, exports/packaging/generated proto/tests/Go remain). Do not apply next-stage work while OP5 performance unresolved. Monitor40–50s; no heavy independent tasks beside benchmark.
+
+2026-11-06T20:31:52.401187+00:00: OP5 correctness COMPLETE PASS at root/op5-ownership-v1/assessment-correctness-v1.json:362 eligible per mode (Release362, ASan362, TSan359native+Go1+RPC2), all final seals PASS. Finish controller exec85225 reaped0/PERFORMANCE_LAUNCHED. User says not to rerun ASan/TSan before each trial; reuse this completed qualification for E and A, no sanitizer reruns between arms.
+
+ACTUALLY ACTIVE E/A: root/performance-op5-ownership-ae-v1, unit axiom-ycsb-eval-static-op5-ownership-ae-v1-20261106.service, MainPID3545766/startticks440748372, invocation79fc23d042b444dd8d90dd21cb2c5c87, launched20:31:21Z; sequence controller3545768. E run began20:31:22Z, phase pre-run-reset at20:31:31Z. No stop request. Verified Release build/formatter manifests PASS;3raw-lifecycle fixtures PASS. Frozen OP5source-v1 manifest6c60a714c04de019d7660231c5d6059286c3f29e8007d7c9374c72e99392a1c2 unchanged. E1Bload+30M thenA1Bload+1B, exact retained OP4 profile, full physical NVMe2 discard/fresh empty2TiB format before/after each lifecycle; artifacts NVMe1 only.
+
+Monitor packet/progress.py every40–50seconds through workload/reopen/reset, then verify inactive exact service, run root/compare-op5-ae-v1.py, assess actual results with retained OP4 E cleanup-failure/recovery and FPR/RSS caveats. Need write performance-op5-ownership-ae-v1/assessment-v1.json only from completed evidence, accepted_op5_ownership_candidate true only if justified. Then prepared root/finish-namespaces-v1.py applies staged22-file namespace/CAPI overlay and focused qualification; SDKs/shell/packaging and broader production/evaluation remain OPEN. No full-model verifier repeat, no heavy build/test/archive beside measured runs.
+
+2026-11-06T20:28:29.034563+00:00: User direction: do NOT rerun ASan and TSan before every trial. Reuse accepted results for unchanged source/dependencies; sanitizer reruns must answer a relevant memory/lifetime/concurrency question and be targeted. E/A trials reuse the completed ownership qualification with no sanitizer rerun between arms; later trial/fix cycles must not automatically restart all sanitizer gates. This changes verification cadence, not engine/benchmark configuration or acceptance correctness.
+
+OP5 native qualification COMPLETE PASS_SELECTED_NATIVE_SCOPE_EXTERNAL_CASES_PENDING at20:27:37Z. Release362, ASan/UBSan362, TSan359 native plus68focused all PASS; final rolling_sizing224.63s. exec40015 reaped0. ACTUALLY STARTED root/finish-op5-v1.py at20:27:53Z, exec85225; exact PID/ticks/phase in op5-ownership-v1/completion-v1/status.json. Runs only remaining separate Go/RPC -> combined assessment -> E/A launch. No benchmark launched yet, no stop request. Parent production/evaluation remains OPEN; namespace/SDK work staged/prepared as prior checkpoint, not applied/qualified.
+
+2026-11-06T20:20:42.740738+00:00: OP5 qualification v2 ACTIVE PID2735585/ticks440283411/exec40015, TSan full304/359 PASS at20:20:04Z; Release362/ASan362/focusedTSan68 PASS. No reported failure, benchmark, or stop request. Current full phase began20:05:39Z; crash/rolling/compaction cases active. Next remains finish native then execute prepared root/finish-op5-v1.py (Go -> RPC -> combined correctness -> exact1B E thenA). No source/config drift. Parent OPEN.
+
+Namespace stage now22 files including additive C ABI ensure/ensure_dropped bindings and C admin regression; copied bases tracked in namespace-administration-v1/preparation-v1.json. Do not apply before OP5 E/A acceptance. Prepared/unexecuted root/finish-namespaces-v1.py sequences apply-namespaces-v1.py -> qualify-namespaces-v1.py -> namespace RPC runner -> assess-namespaces-v1.py. Focus20 Release/ASan and18nativeTSan+2privateRPC; no full suite/full-model repeat. Scripts syntax-checked only. Requires performance-op5-ownership-ae-v1/assessment-v1.json accepted_op5_ownership_candidate=true; that assessment does not yet exist. Namespace sources and tests remain uncompiled/unqualified.
+
+SDK preparation only at root/sdk-preparation-v1: dependency-metadata-v1.json records official PyPI/Go metadata, no downloads/install/build (Python3.14.4, Go1.26.8 host; candidate grpcio/tools1.85.1, protobuf7.36.2; Go grpc1.85.0/protobuf1.36.12/plugin1.6.2). Keep isolated SDK dependencies; qualified C++ stack unchanged. retry-contract-v1.json and conformance-cases-v1.json capture14 scenarios including sticky uncertainty, exact retained bytes/token, client-state restore, staging/commit receipts and terminal scans. SDK implementation/execution follows namespace acceptance; not delivered yet.
+
+2026-11-06T20:08:05.178043+00:00: OP5 qualification v2 ACTIVE PID2735585/ticks440283411/exec40015. Release full362 PASS; ASan/UBSan focused68/full362 PASS. TSan focused68 PASS and native full126/359 PASS at20:07:22Z, no failure reported; current full phase started20:05:39Z. Frozen source-v1 manifest6c60a714c04de019d7660231c5d6059286c3f29e8007d7c9374c72e99392a1c2 unchanged. No benchmark active or stop request. Next finish native, reap exec40015, run prepared root/finish-op5-v1.py for Go, RPC, combined assessment and exact-profile1B E thenA with full physical rawNVMe2 resets. Do not repeat accepted parallel full-model lifecycle. Parent production/evaluation remains OPEN.
+
+Namespace administration remains STAGED ONLY at root/namespace-administration-v1/staged, not applied/compiled/qualified. Preparation includes exact-ID idempotent CF APIs; one bounded durable session intent; recovery before expiry/pruning; failed-command recovery/readiness latch; list/create/drop RPCs with separate optional namespace_admin grant defaultfalse; pagination and metrics. New tests now cover crash boundaries, uncertain barrier replay, corrupt intent rejection, live/startup expiry, independent data progress, checkpoint recovery, RPC restart, grant separation, bounds and stale-ID drops. CMake/main wiring and docs prepared. Preserve base hashes; apply only after OP5 E/A acceptance, then focused qualification. No deployed config changes. User clarified each same-process DB should independently own TRLMap/routing; confirmed this is existing architecture and OP5 fixes supporting ownership, not a routing/config change.
+
+2026-11-06T19:53:58.008521+00:00: OP5 qualification v2 ACTIVE PID2735585/ticks440283411/exec40015. Release full362 PASS and ASan focused68 PASS; ASan full361/362 PASS at last observation, final rolling_sizing active. TSan and separate Go/RPC still pending. No benchmark active, no stop request. Frozen source-v1 manifest6c60a714c04de019d7660231c5d6059286c3f29e8007d7c9374c72e99392a1c2 unchanged. Next finish native then execute root/finish-op5-v1.py (PREPARED, NOT EXECUTED) to run Go, RPC, combined assessment and start-op5-ae-v1 in order; completion-v1/status.json is created on execution. It refuses incomplete native gates.
+
+Prepared E/A packet performance-op5-ownership-ae-v1 preserves exact OP4 baseline settings and E-first/A-second full physical resets. New compare-op5-ae-v1.py validates candidate complete lifecycles against OP4, including its original E failure + separate cleanup recovery. Packet raw_pool_lifecycle adds only failed-command argv/exit/stdout/stderr to diagnostics; guard/reset behavior unchanged, original executed packets unchanged. Same diagnostic change is live in bench/raw_pool_lifecycle.py, outside frozen source. Existing three raw lifecycle fixture tests are copied into packet/tools/tests and run under benchmark lock by starter before build; no new configuration.
+
+Independent next-stage preparation: namespace-administration-v1/staged holds COPIES ONLY, not applied to live repo or qualified. Base hashes at preparation-v1.json, design/readthrough root/namespace-administration-*-v1.json. Added conditional exact-id catalog APIs (preserve registry format, settle idempotent durability), one bounded intent in owned session CF bridging catalog to session receipt, recovery before expiry/pruning, pending-session close/expiry rejection, readiness signal, admin list/create/drop RPCs, bounded pagination and command metrics. Tests are INCOMPLETE/UNEXECUTED: conditional CF test and namespace ordering/crash fixtures staged, remaining expiry/failure/concurrency/checkpoint/RPC tests and CMake/main/docs still pending. Do not claim this implementation accepted or compile it beside active qualification/benchmark. Apply after OP5 E/A acceptance with base-hash verification. Parent production/evaluation remains OPEN.
+
+User asked production progress and clarified multiple databases: explained OP5 means multiple independent DB instances WITHIN ONE PROCESS; separate processes already isolate this memory, and current axiomd remains one DB process with CF namespaces. This is a status clarification, not a pause or new scope. Continue current task and report every40–50seconds.
+
+2026-11-06T19:25:25.517474+00:00: OP5 integrated Release focused68/68 PASS, including caller_slack, database_owner_isolation, io_transfer_ownership, layout_corruption and memtable_slot_storage. Full Release currently360/362 PASS; no failure seen. Controller qualify-op5-v2.py PID2735585/ticks440283411/exec40015 remains ACTIVE, source-v1 manifest6c60a714c04de019d7660231c5d6059286c3f29e8007d7c9374c72e99392a1c2 unchanged. Finish Release/ASan/TSan then prepared Go/RPC gates and assess-op5-correctness-v1.py. Full-model verifier already accepted; do not repeat it.
+
+Prepared NOT EXECUTED: root/start-op5-ae-v1.py and performance-op5-ownership-ae-v1 packet. It inherits exact OP4 tools/settings and requires complete OP5 correctness before finalizing/building/launching established1B E then A. Baseline OP4 E retains original FAILED post-format guard plus separate cleanup recovery PASS; do not erase caveat. New comparison script still pending. No benchmark active or stop request. Continue administration/client SDK/shell/packaging and remaining production/evaluation after OP5; parent OPEN.
+
+2026-11-06T19:17:12.235495+00:00: OP5 qualification v1 FAILED before compilation: new runner tried to resolve build targets from CTest JSON, which omits command for unbuilt executables. Original failed logs/status remain immutable; no engine result from v1. Corrected root/qualify-op5-v2.py derives61 target names for68focused cases from generated CMake declarations, preflight PASS at op5-ownership-v1/runner-preflight-v2.json. Source-v1 and manifest6c60a714c04de019d7660231c5d6059286c3f29e8007d7c9374c72e99392a1c2 UNCHANGED.
+
+V2 ACTUALLYACTIVE PID2735585/ticks440283411/exec40015; status op5-ownership-v1/qualification-v2.json, mode dirs release-v2/asan-v2/tsan-v2. Currentstate=RUNNING, phase=focused-build. Original v1 exec93732 reaped exit1. Finish same68focused/full eligible native gates, scopedGo/RPC, then1B E/A with fullrawresets; restproduction remainsparentOPEN. No benchmark active/no stop request. Earlier entry reporting v1ACTIVE was superseded by this observed runner failure. Do not edit frozen/executed attempts.
+
+2026-11-06T19:13:12.847909+00:00: OP5 ownership combined candidate FROZEN and qualification ACTIVE. root=/mnt/nvme1/axiom-production-continuation-20261104. Source op5-ownership-v1/source-v1; manifest 6c60a714c04de019d7660231c5d6059286c3f29e8007d7c9374c72e99392a1c2; capture-v1.json/overlay-v1.patch retain31 explicit overlay files over exact qualified OP4source-v3. Four slices: CallerSlack live per-owner scope chain; multi-owner pressure registration/caller/relief/telemetry; per-owner/request numeric transfer capability retained through scans, reader prefetch, page queues and WAL rotation; per-DB slab/object recycler bundle retained by generations with original caps and owner-specific metrics. No TRLMap representation or validated configuration changes.
+
+Isolated gates PASS: caller-v1 negative-old-header plusRelease/ASan/TSan; pressure-v1 eight cases per mode24PASS; transfer-v1 scheduler accounting three modesPASS. These do NOT replace integrated qualification. Added database_owner_isolation and io_transfer_ownership plus extended layout-corruption and memtable-slot regressions. Full combined controller root/qualify-op5-v1.py ACTIVE PID2735079/ticks440276314/exec93732; status op5-ownership-v1/qualification-v1.json. Release68focused then full362eligible, ASan same, TSan68focused+359native with Go/privateRPC separately pending. Three forbidden tests remain excluded. Native flags/config/environment/worker counts unchanged. Initial /tmp quota headroom36229508096B; artifactFS741GiB available; no storage setting changed. All inputs frozen; do not mutate executed attempt. No raw benchmark active, NVMe2 empty; no stop request.
+
+Next finish integrated gates, correct any demonstrated failure using a new frozen attempt, then scoped Go/RPC and established1B E thenA on completely reset raw NVMe2 against retained OP4 baseline. Do not repeat completed full-model verifier lifecycle. Continue SDK/admin/shell/packaging and remaining production/evaluation after OP5; parent OPEN. OP4 completed acceptance/caveats and E cleanup reconciliation remain in previous checkpoint. Do not stop after a gate or benchmark. Give progress every40–50seconds.
+
+2026-11-06T18:49:31.596728+00:00: OP4-v17 qualification and representative 1B E/A COMPLETE; accepted with explicit caveats at /mnt/nvme1/axiom-production-continuation-20261104/performance-op4-v17-ae-v1/assessment-v1.json. Correctness covers all360 eligible cases per mode (Release359 original plus corrected exact-native fixture; ASan360; TSan357native+Go+2RPC). A throughput+0.10%, peakRSS+2.75%, routingBPE+3.18%; E throughput+6.84%, peakRSS-5.94%, FPR6.056% versus3.933%. Same-binary historical E pair establishes preexisting FPR variation, not equivalence or a quality-neutral memory win. No all-axis no-regression claim. Original E post-format exclusivity-check FAILED remains immutable; separate cleanup recovery PASS verifies completed discard/format plus later exact empty pool. A continuation PASS, service inactive/MainPID0/exit0. RawNVMe2 empty, root:disk0660 restored. No benchmark active or stop request.
+
+OP5 ownership implementation ACTIVE. First candidate include/caller_slack.h replaces one overwritable TLS owner/depth with scope-funded live owner frames, bounded completed-call timing cache, move and early-outer-exit handling. Tests add A/B/A, exceptions, held threads, moves, reused address and zero-clock checks. Focused negative-old-header then Release/ASan/TSan runner ACTIVE at root/op5-ownership-v1/caller-v1/qualify.py (exec4028); this is isolated header qualification, combined engine gates pending. Capture and design: caller-v1/decision.json, root/op5-ownership-design-v2.json, op5-ownership-readthrough-v1.json. Next finish caller tests then per-database pressure/transfer/recycler ownership with unchanged configuration; qualify combined candidate and continue SDK/admin/shell/packaging and remaining production/evaluation. Parent OPEN. No completed gate is permission to stop.
+
+2026-11-06T18:33:10.684176+00:00: OP4 A continuation remains ACTIVE, no stop request. Unit axiom-ycsb-eval-static-op4-v17-a-cont-v1-20261106.service PID2720795/ticks439978608/invocation1e0dd137f0074ff8aa91d8cdb8140707; controller2720797. A load completed3,928,230/s; workload488,892,591/1B at310s (~1.577M/s), provisional. Monitor root/progress-op4-a-v1.py every40–50seconds.
+
+Prepared/unexecuted NEW comparison root/compare-op4-ae-v2.py validates A continuation and explicitly reconciles E cleanup from root/op4-e-cleanup-recovery-v1/status.json; writes performance-op4-v17-ae-v1/comparison-scan-v2-v2.json. Original E failure and frozen compare-scan-v2-v1.py stay unchanged. E measured184,669/s versus172,842/s; peakRSS2,092,132 versus2,224,312KiB; FPR6.056% versus3.9328%, routingBPE9.24273663 versus9.73446373. Do not call the lower RSS/BPE an isolated quality-neutral memory win.
+
+Existing evidence context root/op4-e-fpr-context-v1.json verifies two earlier E runs used EXACT SAME binaryf96c0c2581166a88dfd9f6f7cacdc593cfe1f0518b0622d25b0a4f4636621393 and identical configuration/environment/properties, but FPR3.9479% versus6.0514%. Current high FPR therefore resembles preexisting variation; no new regression attribution or5%-target-compliance claim. No repeat/control experiment selected ahead of remaining work.
+
+OP5 read-only design expanded in root/op5-ownership-design-v2.json (plus earlier caller/readthrough records). CallerSlack and IoScheduler/IoScope implementation/tests fully read; recycler MemtableSet constructor/destructor/header and DB retirement/failed-construction lifetime reviewed. Transfer propagation through all explicit owners still needs final scoped review before edits. No OP5 source changes or tests while A runs. Finish A/reopen/reset, verify inactive identity, run comparisonv2 and final OP4 assessment, then implement OP5 and remaining production plan. Parent OPEN.
+
+2026-11-06T18:23:40.652477+00:00: OP4 E workload/reopen completed successfully: load3,892,520/s, E184,669/s, native421.927335872s, peakRSS2,092,132KiB, reopen13.104950708s. Original E/sequence status remains FAILED because the post-format one-shot fuser guard refused; full physical discard and fresh format had already completed. Native exits0, all read-failure counters0, configuration matched. The original check discarded stdout/stderr, so transient holder/cause is UNKNOWN.
+
+Cleanup reconciliation COMPLETE PASS at root/op4-e-cleanup-recovery-v1/status.json (script reconcile-op4-e-cleanup-v1.py): exact old service inactive/MainPID0, current fuser empty, identity/exclusivity/fresh-empty2TiB pool verified, root:disk0660 permissions restored, all original E artifacts unchanged. No repeated E workload or reset. Original failed reset/summary must not be rewritten or called an originally clean lifecycle. Future comparison must explicitly combine original completed discard/format with this later verification.
+
+A-only continuation ACTIVE in root/op4-a-continuation-v1 via sequence.py, unitaxiom-ycsb-eval-static-op4-v17-a-cont-v1-20261106.service, PID2720795/ticks439978608/invocation1e0dd137f0074ff8aa91d8cdb8140707, started18:23:04Z. Original E/A unit failed/MainPID0/invocation40043b7bd9e846298b0665a37383874e; no stop request applies. A uses EXACT original frozen tools, qualified binary, baseline properties/environment and original A namespace/output performance-op4-v17-ae-v1/a1b. It performs full physical pre/post resets. Monitor root/progress-op4-a-v1.py every40–50seconds. No other heavy work.
+
+Next finish A lifecycle, verify inactive service, make a NEW comparison/assessment that retains the E failure and uses its separate cleanup receipt; original compare-scan-v2-v1.py cannot accept that component completion and must remain unchanged. Then implement OP5 and continue production parent. No engine changes or rerun experiment inserted. Parent OPEN.
+
+2026-11-06T18:13:59.267712+00:00: OP4 E/A representative sequence ACTIVE. Unit axiom-ycsb-eval-static-op4-v17-ae-v1-20261106.service started18:12:50Z, MainPID2712488/ticks439917200, invocation40043b7bd9e846298b0665a37383874e. Starter exec35449 reaped exit0; benchmark/formatter builds PASS. E controllerPID2712490; E1B load started about18:12:59Z and reached134,270,099 inserts at30s. Full physical3750000000000-byte discard, correct device serialAWS648C7147E0B6DA632, empty2199023255552-byte logical pool PASS before E.
+
+Packet /mnt/nvme1/axiom-production-continuation-20261104/performance-op4-v17-ae-v1. Monitor progress.py every40–50seconds. E30M workload operations follows this1B load, then its reopen/cleanup/reset; A1B load/1B workload follows automatically after complete reset. Same accepted configuration, source-v3 and retained scan-v2 baseline. No stop request applies, no other heavy work. On terminal sequence PASS and inactive service, run compare-scan-v2-v1.py, inspect complete lifecycle/resources/routing/FPR/latency and write final assessment. Then implement OP5 ownership and continue production parent, which remains OPEN. Current Go/RPC/full correctness PASS evidence is in the preceding entry.
+
+2026-11-06T18:12:07.133100+00:00: OP4 combined correctness PASS at op4-v17-current-v1/assessment-correctness-v1.json:360 eligible cases covered per mode. Release coverage remains359 original full-suite passes plus the exact-native corrected parallel_flush fixture, not a new all-green full run. ASan360 full PASS; TSan357 native +1 Go +2 private-stack RPC PASS, clean logs and final seals. Go exec59807, RPC exec17797 and assessment exec93266 all reaped exit0. Frozen source-v3 manifest fff57941a07297ca7ae24616d5bdf969676105cb0a4d6138f246f20a15118fec.
+
+Required E/A starter ACTIVE: root/start-op4-v17-ae-v1.py, PID2709991/ticks439910653/exec35449; output op4-v17-current-v1/ae-start-v1/status.json. Packet performance-op4-v17-ae-v1 plan finalized; Release benchmark BUILD started18:11:44Z. After build it launches axiom-ycsb-eval-static-op4-v17-ae-v1-20261106.service and records exact identity. E1B/30M operations then A1B/1B operations, same baseline configuration, full physical pre/post discard and empty2TiB format per lifecycle. Compare retained performance-scan-buffer-v2-ae-v1 with compare-scan-v2-v1.py; no new baseline. No stop request. No other heavy job during this sequence. Parent OPEN: finish performance assessment, then implement OP5 ownership, followed by remaining production work; do not stop after these checks.
+
+2026-11-06T18:09:04.851832+00:00: OP4 native qualification COMPLETE. Release covers all360 cases through359 original passes plus the exact-native corrected parallel_flush fixture; original failed run is preserved. ASan/UBSan42 focused and360 full PASS. TSan42 focused and357 full PASS; final rolling_sizing223.07s. All saved complete logs clean and final input seals PASS. qualification-v4 controller exited0; exec11737 reaped. Frozen source-v3 unchanged.
+
+Go C-API TSan gate ACTIVE via root/qualify-op4-go-v1.py, output op4-v17-current-v1/go-tsan-v1, PID2706616/ticks439892950/exec59807. This adds only the previously reviewed exact resolver-library entry to the runtime allowlist, with unchanged native binaries and Go command. Next execute rpc-tsan-v1/script.py --execute --attempt 1 --native-status-sha256 <completed tsan-v4/status.json SHA>, then assess-op4-correctness-v1.py and start-op4-v17-ae-v1.py. Required order remains1B E then A on fully reset raw NVMe2, then OP5 and remaining production work. OP5 read-only preparation includes root/op5-ownership-readthrough-v1.json. No OP5 code change, no raw benchmark active, no stop request. Parent OPEN; monitor every40–50seconds.
+
+2026-11-06T17:46:06.431104+00:00: OP4 TSan42/42 focusedPASS with clean complete diagnostic log; full native build ACTIVE since17:45:29Z, then357selected native cases. Qualification-v4 samePID2186276/ticks439546057/exec11737, frozen source-v3 unchanged. ASan42focused/360fullPASS and Release360componentPASS retained. Prepared/unexecuted downstream: root/qualify-op4-go-v1.py; op4-v17-current-v1/rpc-tsan-v1/script.py --execute --attempt 1 --native-status-sha256 <completed tsan-v4/status.json hash>; root/assess-op4-correctness-v1.py; root/start-op4-v17-ae-v1.py. Combined assessment andE/Afinalizer require completedGo+RPC too. Existing private dependencies reused exactly. OP5 read-only design records op5-preparation-v1.json andop5-caller-slack-design-v1.json preserve next implementation; noOP5code changes beforeOP4performance. Monitorprogress-op4-v1.py4 every40–50seconds. ParentOPEN; no newrawbenchmarkorstoprequest.
+
+2026-11-06T17:38:27.256060+00:00: OP4 ASan/UBSan COMPLETE PASS42focused/360full, no sanitizer reports, final_input_sealsPASS. Fullsuite started17:23:25Z, finished tests~17:37:20Z; replay_bulk154.48s, rolling_sizing126.89s, active-route error/healthy close404.06/406.93s allPASS. No second fullRelease run; retainedRelease359original+correctedparallel_flush proof covers360. TSan focused BUILD ACTIVE since17:37:47Z in tsan-v4, same qualification-v4 PID2186276/ticks439546057/exec11737. Frozen source-v3 unchanged. Next finish42focused/full357nativeTSan (3permanent+Go/RPCexcluded), executepreparedGo andRPC gates thencombinedassessment; onlythenstart1BEthenA. All root scripts/paths remain as precedingcheckpoint. Monitor progress-op4-v1.py4 every40–50seconds. ParentOPEN, no benchmarkorstoprequest.
+
+2026-11-06T17:21:59.929523+00:00: OP4 ASan/UBSan42/42 focusedPASS with clean saved full logs; full sanitized build then360case fullsuite ACTIVE in qualification-v4, samePID2186276/startticks439546057/exec11737. Current source-v3, no new production changes. Release component360casePASS retained. Monitor with /mnt/nvme1/axiom-production-continuation-20261104/progress-op4-v1.py 4 every40–50s, inspect failure list not only final lines. Next finish ASan/full then TSan/focused/full. Prepared/unexecuted assess-op4-correctness-v1.py now requires all native modes plus Go and privateRPC; E/A finalizer requires that combined PASS, so gaps cannot silently carry forward. Execute qualify-op4-go-v1.py after native completion; RPC script requires --execute --attempt1 (actual syntax --attempt 1) and completed tsan-v4/status.json SHA. Runtime dependencies unchanged. Then assessment, start-op4-v17-ae-v1.py, monitor E1BthenA1B againstretainedscan-v2 withfullresets. OP5 bounded handoff saved root/op5-preparation-v1.json, implementationnotstarted. Parent production/evaluationOPEN. No rawbenchmark active, no stoprequest.
+
+2026-11-06T17:11:19.355564+00:00: OP4 qualification-v4 ACTIVE, PID2186276/ticks439546057, exec11737; ASan then TSan. Current frozen source-v3/source-v3-manifest.json, capture-v3.json. v3 full Release ended359/360PASS; only parallel_flush fixture failed because its anonymous pending IDs cannot bind an L0 generation under the already-accepted whole-range allocator. AllocateForL0 is byte-identical to pre-OP4 scan-v2. Corrected fixture reserves same-generation L0 siblings then removes unused sibling markers; all4 aligned/streamed/rollover/funded cases PASS against exact v3 native engine (op4-parallel-flush-fixture-recheck-v1/status.json). release-reconciled-v1/status.json PASS covers359 original passes plus corrected complete fixture, with original FAILED fullsuite retained; no fresh-all-green claim or needless fullRelease rerun. Source-v3 differs from source-v2 only tests/test_parallel_flush.cpp; both OP4 source fixture repairs leave production/configuration bytes unchanged. Source-v2 completion fixture recheck remainsPASS. New v4 runs full focused+selected ASan/TSan with same settings. Six runner tests alreadyPASS. Deferred Go script qualify-op4-go-v1.py and RPC private-stack script op4-v17-current-v1/rpc-tsan-v1/script.py PREPARED ONLY; both updated to source-v3/tsan-v4 and require native completion. Prepared E/A starter and packet use source-v3/qualification-v4, no benchmark launch. Finish sanitized gates, scoped Go/RPC, established1B EthenA, then OP5 and rest; parentOPEN.
+
+2026-11-06T17:01:04.510641+00:00: OP4 qualification v3 ACTIVE, PID1962584/ticks439481710, exec97173. Source-v2/source-v2-manifest.json +capture-v2.json differ from original OP4 snapshot ONLY in tests/test_uring_completion_identity.cpp. v2 focused Release ended41/42PASS: cached-prefix injector refused legitimate EOF before injecting bad CQE. Diagnostic-v1 proved fixture shape refusal; first fixture correction handled short positive reads but still rejected zero-byte EOF; diagnostic-v2 directly observed pread offset4096 len12288 result0, no accepted reads/bad CQE. Final fixture preserves zero/short payload and holds pipe until owner observes bad CQE. op4-completion-fixture-recheck-v2/status.json PASS against exact original native libraries; all direct/point/cached-prefix/iterator/MultiGet/isolation/drain/reopen cases PASS. Original failures preserved. No production or configuration change in fixture repair. v3 inherits41 original focused passes plus corrected complete fixture proof for Release, then fresh full Release build/tests; ASan and TSan retain focused/full gates. Six runner tests pass. First two qualification attempts and all diagnostics remain immutable. Prepared E/A packet/start-op4-v17-ae-v1.py now point to source-v2 and require qualification-v3 PASS_SELECTED_NATIVE_SCOPE_EXTERNAL_CASES_PENDING. No benchmark launched. Go/RPC native TSan exclusions remain pending; prior Go resolver dependency correction and private-stack RPC scripts are available, preparation only. Finish current native gates, resolve those scoped external checks, then established1B E/A and OP5/rest; parent OPEN.
+
+2026-11-06T16:49:57.120830+00:00: OP4 qualification ACTIVE via qualify-op4-v17-current-v2.py, PID1923032/ticks439411593, exec6763; op4-v17-current-v1/qualification-v2.json. Six runner tests PASS; release focused build active, then focused/full release, ASan and selected native TSan. v1 failed only because the inherited source snapshot omitted the two runner tests (zero discovered, no engine build/test); v2 freezes the exact accepted runner and existing live tests separately under runner-tests-v1 with manifest. Engine/source unchanged. tmp-quota-recovery-v3 PASS: 61 identified inactive old fixture roots, 25,108,475,904 allocated bytes archived and byte/metadata verified before removal; uid /tmp headroom45,888,814,080 bytes. No quota or storage setting change. OP4 E/A packet performance-op4-v17-ae-v1 PREPARED ONLY: preserved baseline tools/config and E1B thenA1B; finalizer rejects before completed native qualification. Parent remains open; finish OP4, then OP5 preserved design at older checkpoint, SDK/admin/packaging and remaining production work. No benchmark running or stop request.
+
+2026-11-06T16:42:00Z: Parallel full-model verification ACCEPTED; packet /mnt/nvme1/axiom-production-continuation-20261104/parallel-verification-v1. assessment-parallel-raw-1b-v1.json accepted_parallel_verifier=true. Both complete 1.5B-key models, exact 500M writes, deletion/reopen, raw physical pre/post discard, empty pool and restored permissions/core pattern PASS. Service axiom-ycsb-eval-relational-parallel-verify-raw-1b-v1-20261106.service inactive/MainPID0/exit0; no stop request. First/reopened scans 363.198503/363.052318s versus same-engine serial 1368.721194/1356.340860s (~73% shorter); native lifecycle 1908.595962 versus3911.949227s (-51.211%); peak RSS5237800 versus5257472KiB (-0.374%); worst1000-write batch50.756055 versus50.731376ms. Same engine/configuration; eight independent half-open ranges share one snapshot, complete-keyspace coverage and exact values, bounded per-worker metadata, drain-before-release on errors. Avoided verifier string copies also contribute; not an isolated worker-scaling or engine-throughput claim. Release/ASan/TSan verifier fixtures, negative protocol checks and raw8M fixture PASS. Earlier intermittent abort, A query-FPR and E variation caveats remain open.
+
+OP4-v17 reviewed overlay NOW APPLIED after acceptance, capture /mnt/nvme1/axiom-production-continuation-20261104/op4-v17-current-v1/capture.json APPLIED_NOT_YET_QUALIFIED. Frozen source merges accepted import/scan/verifier with completion identity, layout publication, cooperative routing dispatch and cache-close failure handling; no configuration changes. Accepted parallel runner and validation helpers also installed. Next executable action: archive/verify only identified inactive completed /tmp test fixtures to recover uid quota, then qualify-op4-v17-current-v1.py (Release/ASan/TSan focused plus retained native gates). No representative benchmark running. Do not repeat completed full-model lifecycle without a new question. Follow OP4 qualification with established 1B E then A performance checks, then OP5 ownership and remaining SDK/admin/shell/packaging, recovery/fuzz/upgrade/soak and broader production/evaluation work. Parent objective OPEN; CI is not a prerequisite.
+
+2026-11-06T16:34:25.248798+00:00: Parallel verification FIRST full1.5B model PASS in 363.198503076s versus serial1368.721193958s (-73.464%). Artifact parallel-verification-v1/assessment-first-model-partial-v1.json. Same full1B serviceMainPID1892843/native1892910, invocation7bca0eb156f04cdea86e3295a1052b15; no stop request. Raw-pool reopen0.914724s and destination reopen16.6981s; SECOND full1.5Bmodel ACTIVE since about16:33:38Z. Writer500Mcomplete, maxbatch50.756055ms versus50.731376ms, p50/p99bounds256us/1024us unchanged. Import315.304s, maintenance44.2744s. Firstmodel had fast opening and slower final range; report complete6min3s result, not early throughput projection. Final acceptance/resources/resets pending.
+
+Continue40–50s monitoring progress-parallel-raw-v1.py 1b. After fullstatusPASS and serviceinactive: compare-parallel-raw-v1.py measure-parallel-raw-1b-v1, inspect resources, then assess-parallel-raw-1b-v1.py. This finalizer is prepared/unexecuted; preserves separate full-run core restoration receipt. Original full serial control remains reused. Next production controllers PREPARED/UNEXECUTED at root prepare-op4-v17-current-v1.py and qualify-op4-v17-current-v1.py; capture refuses execution before accepted parallel assessment. Reviewed OP4overlay patch24a24c1c applies cleanly to current live files (read-only check); all four new fixtures and patch read. Capture uses qualified scan-v2 fullsource + qualified parallel5files + exact accepted runner helpers + reviewedOP4hunks, preserves unrelated live files and checks current hashes before installing. Qualification preserves native-v16r5 config/env, new4tests plus retainedfocused, then fullRelease/ASan and nativeTSan with explicit existing externalRPC/Go exclusions retained as incomplete. Scripts parsed only; inspect required tests/targets at actual configuration. Do not mutate active/frozen inputs or start heavywork before benchmark cleanup. After verifier acceptance execute these and continue parent production; do not stop here.
+
+2026-11-06T16:07:54.835697+00:00: Parallel verifier raw fixture COMPLETE/PASS, serviceinactive/MainPID0/exit0, full physical resets/permission restoration/core-pattern restoration PASS. assessment-parallel-raw-fixture-v1.json qualifies representative execution. Both full12Mmodels1.57251s/1.59781s versus9.5194s/9.38116s (-83.48%/-82.97%); native14.758814s versus30.242555s (-51.20%); RSS635712 versus666276KiB (-4.59%); raw occupancy identical. Small fixture does not establish representative performance.
+
+Full1B+500M candidate ACTIVE since16:07:39Z: axiom-ycsb-eval-relational-parallel-verify-raw-1b-v1-20261106.service MainPID1892843/ticks439166102/invocation7bca0eb156f04cdea86e3295a1052b15. Packet parallel-verification-v1/measure-parallel-raw-1b-v1; tracking-parallel-raw-1b-v1/tracked-service.status; no stop request. Same plan9d2bc97f1a9c36292a87899d12e9786edff264da73526087f6a80e8d2cabc59e and frozen source-v1, exact same scan-v2 engine archives; candidate explicitly8verificationworkers versus reused serial control scan-buffer-fill-v2/measure-scan-raw-1b-v3/candidate. All engine/writer/settings unchanged. Monitor40–50s using progress-parallel-raw-v1.py 1b; finish complete lifecycle/resets, compare-parallel-raw-v1.py measure-parallel-raw-1b-v1, preserve new core restoration receipt and final assessment. Then apply staged OP4-v17 onto current engine and qualify; continue production plan. Do not stop after verifier. No heavy work or sealed input changes during measurement. Earlier abort/FPR/E caveats and parent production objective remain open.
+
+2026-11-06T16:05:59.531980+00:00: Parallel verification is now the explicitly authorized next task, followed by the rest of the production plan (OP4-v17 first). The engine remains the qualified scan-v2 implementation. New bench/parallel_model_verify.h partitions the ENTIRE keyspace across eight independent iterators under one shared snapshot, bounded O(workers) verifier metadata, exact byte model, complete range exhaustion and join-before-release on all errors. Tests include held-worker independence, concurrent-mutation snapshot consistency, boundary/gap extras, missing/wrong values, worker failure and reopen. Release/ASan/TSan PASS; parallel-verification-v1/qualification-v1.json and harness-v1-release/status.json PASS. No engine or allocator/resource policy changes, no new A/E rerun required for a harness-only change.
+
+Raw fixture ACTIVE: axiom-ycsb-eval-relational-parallel-verify-raw-fixture-v1-20261106.service MainPID1890974/ticks439153117/invocation61725eb69f0f40dab02ee2049a6d32d7, launched16:05:29Z. Packet parallel-verification-v1/fixture-parallel-raw-8m-v1; tracking-parallel-raw-fixture-v1/tracked-service.status; no stop request. Frozen plan9d2bc97f1a9c36292a87899d12e9786edff264da73526087f6a80e8d2cabc59e. Both8M+4M arms, same engine/profile, serial versus explicit8worker verification. Preflight10checksPASS including historical fullcontrol seals, identical libraries and rejection of protocol drift. Complete physical rawNVMe2 pre/post discard, original2TiB capacity, all artifactsNVMe1. Exact-path core forwarding temporarily active for new candidate; service ExecStopPost restores original pattern and per-run restoration receipt must be retained.
+
+Next executable actions: monitor every40–50seconds with parallel-verification-v1/progress-parallel-raw-v1.py fixture; after statusPASS and serviceinactive run assess-parallel-raw-fixture-v1.py, then submit-parallel-raw-v1.py 1b. Reuse accepted scan-buffer-fill-v2/measure-scan-raw-1b-v3/candidate as historical SERIAL control; do not rerun it. Full1B+500M candidate must finish both full1.5Bmodels, source checks, maintenance/reopen/closes and resets; compare-parallel-raw-v1.py measure-parallel-raw-1b-v1. Keep RSS and lifecycle comparisons explicit; this is verifier-protocol improvement, not a new engine speedup. After acceptance, immediately rebase/qualify staged OP4-v17 then continue OP5 and remaining production work. Parent objective remains OPEN; prior intermittentSIGABRT, variableA-FPR/Econtrol and broader production gates remain unresolved. No heavy build/test/archive during measured runs. Preserve frozen/executed artifacts.
+
+2026-11-06T14:33:24.929221+00:00: Scan-v2 representative acceptance COMPLETE, with caveats retained. Full raw packet scan-buffer-fill-v2/measure-scan-raw-1b-v3/status.json PASS; exact service axiom-ycsb-eval-relational-scan-buffer-raw-1b-v3-20261106.service inactive/MainPID0/ExecMainStatus0. Historical main1842212/ticks438185454/native1842294/invocationc79a395e05db474eab90d4152e5ade3d; no active run or stop request remains. Complete physical NVMe2 post-reset/empty logical pool and permissions PASS. Original kernel core pattern restored; native-core-capture-v1/run-1b-v3-restoration.json preserved. The installed exact-path helper is inactive. No crash occurred; this does not resolve earlier intermittent source-load SIGABRT.
+
+Immutable final assessment scan-buffer-fill-v2/assessment-scan-raw-1b-v3.json SHA c0c15af23fb2b0b7d8115d047d74baf35484596f40695f06b05a23a01892afaf, state VERIFIED_SCAN_IMPROVEMENT_AND_IMPORT_STALL_FIX_RETAINED_WITH_CAVEATS. Comparison measure-scan-raw-1b-v3-comparison-raw-v1.json and execution log preserved. Both full1.5B models PASS:1368.721194s/1356.340860s versus1752.073604s/1725.702380s (-21.880%/-21.404%). Native3911.949227s versus4737.389581s (-17.424%); primary363.019218s versus370.260431s (-1.956%). All500M writes, worst1000-writebatch50.731376ms versus51.102365ms; p50/p99 histogram bounds256us/1024us unchanged. Source deletion/state/reopen, actual raw-pool/destination reopen, natural maintenance, identical profile/env and all reset/ownership checks PASS. No fresh full control was run; accepted gate raw1Bv3 candidate reused with seals.
+
+Resource outcomes: wait4RSS5257472 versus5249140KiB (+0.159%); userCPU-4.292%, systemCPU-11.394%, readblocks-9.882%, writeblocks-10.362%, rawpeakoccupied600330731520 versus604619407360B (-0.709%). Quiescent/reopened physical routes1.5B, zero reclamation/obsolete-file errors. Routing BPE excluding fences10.714538496/10.67960704 versus10.69695232/10.4091956053; preserve observed variation, not identical routing memory or point-FPR claim. Post-second-model maintenance0.826845s versus65.203708s varies within same maintenance policy, so not every saved lifecycle second is isolated to paired reads. Destination reopen16.893036s versus16.500453s. Scans still substantial at22.5minutes; improvement does not eliminate full model cost.
+
+Scan-v2 live src/database_scan.cpp, tests/test_scan_buffer_fill.cpp and CMakeLists.txt exactly match qualified frozen source; all96 focused checks, both negative controls, 1B EthenA and8M/4M raw fixture PASS. A/E assessment retains E+3.005% versus original gate but-4.162% versus faster repeated old-gate control; A+1.254%, tail/reopen/cleanup variations, candidate A queryFPR0.064904 versus0.05 configured target and variable prior A observations. Broad scan-v1 performance rejected; no long raw validation for it. V2 runner first failed only old report-root allowlist before device access; v3 runner changes only that path. Native remains v2. Preserve all failed/frozen artifacts. No configuration tuning or TRLMap algorithm/contract change.
+
+Current import-stall and paired-buffer scan implementation/qualification scope is verified. docs/production/ingest.md records mechanism, accepted results, caveats and focused-fixture versus final-full-model testing. Do not repeat these completed full models without a new concrete correctness/performance question. Parent production/evaluation is NOT complete: prior intermittent SIGABRT, E/FPR variation and broader production gates remain open. Next production implementation action is the previously staged OP4-v17 error-surface overlay, still unapplied, followed by OP5 ownership and SDK/admin/shell/packaging, then remaining crash/model/fuzz/upgrade/performance/soak/replication work in the established plan. No OP4 mutation, new optimization, benchmark or background continuation was launched here. Native-v16r5 full qualification context unchanged: Release348/ASan348, TSan345/346 with Go launcher dependency blocked; CI is not a prerequisite to the independent implementation work. Preserve existing user execution order and configuration.
+
+2026-11-06T14:07:32.605822+00:00: First full1.5B model PASSED in 1368.721193958s versus gate 1752.073603717s (-21.880%). Artifact scan-buffer-fill-v2/assessment-first-scan-partial-v3.json. Source1B range deletion0.0360225s and Flush0.0185079s passed; actual raw-pool reopen0.827163s, destination reopen16.893s. Second full1.5B model underway about14:07:00Z. Peak sampled RSS so far5259040KiB, not final wait4 high-water. Still same service/MainPID1842212/native1842294/plan/source, no stop request. Six-minute import stall remained fixed, worstbatch50.731376ms and primary363.019218s.
+
+Continue40-50s monitoring via progress-scan-raw-v3.py 1b. Finish second model, reopened source check, maintenance/closes/fullphysical raw reset/permission restore and core-pattern restoration, then compare-scan-raw-lifecycles-v2.py measure-scan-raw-1b-v3. Preserve new full-run restoration receipt and write final NEW assessment only after complete PASS. Do not extrapolate early155MB/s rate: scan tail was slower and total measured reduction is21.88%. Full scan remains a substantial operation; this is one final candidate lifecycle, not a requirement after every small test. No heavy work or sealed input edits. Earlier abort/FPR and E caveats/production parent remain open.
+
+2026-11-06T13:45:10.981710+00:00: Full scan candidate v3 import/writes/maintenance COMPLETE. All500M writes; worst1000-write batch50.731376ms versus accepted gate51.102365ms; p50/p99 histogram bounds unchanged256us/1024us. Import317.991559s, natural maintenance44.315203s, primary warmup+writes+import+Flush+maintenance 363.019217807s versus 370.260430901s (-1.956%). Partial artifact scan-buffer-fill-v2/assessment-import-partial-v3.json. Load340.993s and export451.246s near gate340.962/449.833s.
+
+First full1.5B model underway since about13:43:52Z. Same tracked full-run unit axiom-ycsb-eval-relational-scan-buffer-raw-1b-v3-20261106.service MainPID1842212/ticks438185454, native1842294, invocationc79a395e05db474eab90d4152e5ade3d; no stop request. Native identity retained in packet. Final scan speedup/correctness/reopen/resources/reset pending. Monitor40-50s with progress-scan-raw-v3.py 1b. Finish both full models, source deletion/state checks, actual pool/destination reopen, full raw reset/permissions and exact core-pattern restoration; then compare-scan-raw-lifecycles-v2.py measure-scan-raw-1b-v3 and NEW assessment. Preserve full-run restoration receipt. No heavy work or sealed-input edits. Parent scan/evaluation/production and prior abort/FPR/E caveats remain open; six-minute write stall independently fixed and now retained in this candidate so far.
+
+2026-11-06T13:24:41.202263+00:00: Raw scan fixture v3 COMPLETE/PASS, service inactive/MainPID0/exit0, full models/reopen/resets/permissions PASS and original core pattern restored; fixture-v3-restoration.json preserved. assessment-scan-raw-fixture-v3.json permits representative run. Candidate scans 9.4746s/9.49589s versus control12.4048s/12.5094s (-23.62%/-24.09%); native29.9787s versus36.3208s (-17.46%); RSS675824 versus721764KiB (-6.36%); raw occupancy identical; primary3.69997s versus3.71665s. Worst1000-write batch5.912ms versus5.108ms, p50/p99 histogram bounds unchanged. Small fixture does not establish 1B performance.
+
+Full candidate ACTUALLY LAUNCHED13:24:12Z: axiom-ycsb-eval-relational-scan-buffer-raw-1b-v3-20261106.service, MainPID1842212/ticks438185454, invocationc79a395e05db474eab90d4152e5ade3d. Packet scan-buffer-fill-v2/measure-scan-raw-1b-v3, tracking-scan-raw-1b-v3/tracked-service.status, submit-scan-raw-1b-v3.json. No stop request. Same plan1894f927869d0b357e18307840679445cff0d824611bfca1a542749237d70d6b and v2 native; runner v3 report-root correction only. Exact1B source+500M writes, unchanged settings, full physical rawNVMe2 resets. Completed gate raw1Bv3 candidate reused as control with seals; no fresh full control. Core helper /usr/local/sbin/axiom-core-scan-v2 active only for exact new binary; ExecStopPost restoration required and new full-run receipt must be preserved.
+
+Next: monitor progress-scan-raw-v3.py 1b every40-50s, finish full lifecycle, then compare-scan-raw-lifecycles-v2.py measure-scan-raw-1b-v3. Assess both full1.5B scan times, exact writer-batch latency, all fixed-work/end-to-end/resource/routing/cleanup endpoints before accepting scan v2. No heavy builds/tests/archives or sealed-input changes during run. Do not claim scan win from fixture or terminate a viable run prematurely. Import stall already verified fixed separately; earlier intermittent SIGABRT/FPR variation/E caveats/production parent remain open.
+
+2026-11-06T13:22:28.182650+00:00: Raw fixture v2 startup failed before DB access/result creation because copied runner retained old ingest report-root allowlist. Preserve failed tracking/log and raw-runner-path-correction-v1.json. Core pattern restored; fixture-v2-restoration.json retained. No native candidate failure or data touched. New runner-scan-v3 changes exactly that report-root path; engine/binary/config unchanged. New measurement-plan-scan-raw-v3.json SHA 1894f927869d0b357e18307840679445cff0d824611bfca1a542749237d70d6b; seven read-only control-reuse checks PASS.
+
+Replacement raw fixture v3 ACTIVE since 13:21:14Z: axiom-ycsb-eval-relational-scan-buffer-raw-fixture-v3-20261106.service, MainPID1840252/ticks438167585, invocation0a61c2e4f851487ab4d0de7fd02346a3. No stop request. Native control actually running; import and exact4M writes done by13:21:50Z, full12M models pending. Monitor scan-buffer-fill-v2/progress-scan-raw-v3.py fixture. After fixture status PASS/service inactive execute prepared assess-scan-raw-fixture-v3.py; it validates complete models/lifecycle/reset/core restoration and writes assessment-scan-raw-fixture-v3.json. Then submit-scan-raw-v3.py 1b launches prepared full candidate measure-scan-raw-1b-v3, reusing completed gate raw1Bv3 control. New helper still named axiom-core-scan-v2 and scopes exact v2 native binary; ExecStopPost restores original. Preserve fresh restoration copy per run. Native scan source remains v2, all96 checks and A/E qualified; only runner/orchestration is v3. No heavy work during run. Parent scan-performance/earlier abort/FPR variation/production still open; import-stall fix separately verified.
+
+2026-11-06T13:20:01.199519+00:00: Scan v2 A/E complete and assessed. Both 1B arms passed correctness, reopen, full physical raw resets, permissions and all nine comparisons; service inactive, MainPID 0, exit 0. Candidate E 172842 ops/s (+3.005% vs original gate, -4.162% vs fresh old-gate E control), RSS 2224312 KiB (-0.034% vs original). A 1556010 ops/s (+1.254%), RSS 2324312 KiB (-3.884%). A query FPR 0.064904 exceeds configured 0.05 but is within prior available A observations; original gate A metric was suppressed. Retain tail, cleanup, reopen and older E baseline caveats in performance-scan-buffer-v2-ae-v1/assessment-v1.json; no statistical equivalence or long-scan speedup claim. Assessment explicitly permits raw validation.
+
+Fresh raw harness built and capability checked; measurement-plan-scan-raw-v2.json SHA 3923fe19406e7c475c3c24be2ecd6147779ae4fe2ce118b91e4d3754ed84ee1c, all seven historical-control reuse checks PASS. Raw fixture ACTUALLY LAUNCHED at 13:19:15Z: axiom-ycsb-eval-relational-scan-buffer-raw-fixture-v2-20261106.service, MainPID 1840172, ticks 438155712, invocation e668eec4c6594cdc9390a0176a674f82. scan-buffer-fill-v2/fixture-scan-raw-8m-v2/status.json and tracking-scan-raw-fixture-v2/tracked-service.status. No stop request. Both arms 8M+4M exact work; original settings and full physical pre/post reset per arm. Exact new candidate core artifact routing active on NVMe1, ExecStopPost restores original kernel pattern. Preserve per-run restoration receipt. No heavy work or sealed-input changes while measuring.
+
+Next executable action: monitor fixture every 40-50s, verify both full models/reopen/reset/permissions with compare-scan-raw-lifecycles-v2.py load_arm, write NEW assessment-scan-raw-fixture-v2.json. Only after PASS launch already prepared full candidate via submit-scan-raw-v2.py 1b; reuse completed gate raw 1B v3 control, no fresh full control. Complete full candidate lifecycle and compare intended scan effect/resources before accepting scan code. Broad scan v1 performance rejected, no long models run for it. Import stall fix separately verified at 1B (worst 1000-write batch 51.102ms versus prior 380.955s). Slow scan, E/FPR variability, intermittent prior source-load SIGABRT and production/evaluation parent remain open.
+
+2026-11-06T12:49:50.753843+00:00: Scan-v2E/A ACTUALLYLAUNCHED12:49:14Z afterfreshO3buildPASS. Unit axiom-ycsb-eval-static-scan-buffer-v2-ae-v1-20261106.service,MainPID1821075/ticks437975659,invocationb33f544ee28a4ca6bb6f734146689037; packetperformance-scan-buffer-v2-ae-v1/progress.py andsequence-status.json, per-armtracked-service.status. Starterresumeexec39453completedLAUNCHED/reaped0; PID1818586finished. Firstfailedlauncherremainsimmutable,all96nativechecksPASS. No stoprequestapplies. E1B/30M firstthenA1B/1B, fullphysicalpre/postresets,originalsettingsunchanged. No heavybuild/test/archive orsealed-inputeditswhilemeasuring. Monitor40-50s. AfterbotharmsfullPASS+inactive run9compare-*.py scripts,reviewallmetricsincludingFPRandmissingroutevalues,writeNEWassessment-v1.json with explicit proceed_to_raw_validationdecision. Do not assumequalification==performanceacceptance. Rawv2toolsreadybutunexecuted; fullcontrolgate raw1Bv3reuse,raw8Mfixturethen1B/500Monlyifviable. Corehandlerv2preparednotinstalled; originalkernelpatternactive. Importstallverifiedfixed; longscan/performance/FPRvariation/earlierabort/productionparentOPEN.
+
+2026-11-06T12:48:54.723615+00:00: Scan-v2qualification COMPLETE/PASS12:46:55Z,96/96focusedchecks,finalsource/inputsealsPASS; exec16469reaped0. BothnegativecontrolsPASS. FirstA/Elauncher FAILEDfinalize beforeplan/build/launch: finalizerkept relative scan-buffer-fill-v1 directory while requesting qualification-scan-v2.json. Originalstart-scan-ae-v2.py/statusscan-ae-start-v1 andfinalize-plan.py retained;exec46982reaped1. This was orchestrationpathfailure,notengine/testfailure.
+
+VersionedcorrectionEXECUTING: performance-scan-buffer-v2-ae-v1/finalize-plan-v2.py pointsrightdirectory; scan-buffer-fill-v2/start-scan-ae-v2-resume.py,newstatusscan-ae-start-v2/status.json,exec39453,PID1818586/ticks437969136. FinalizationPASS12:48:09Z,plan/toolssealed; freshO3buildACTIVE. Samequalifiednative/source5d7ff4cd9fc840c606cb2125a3f6e2cbd04d97fce0463a6ad1e8c2539804fd92,settings/config/jobs32. No retestingneeded. Newunit axiom-ycsb-eval-static-scan-buffer-v2-ae-v1-20261106.service stillpendinglaunchatthischeckpoint. Monitoractualstate;EthenAfullrawresets,nofurtherheavyworkonmeasurement. After9comparisons,NEWassessmentmustexplicitlydecide proceed_to_raw_validation beforepreparedrawtoolsrun. Parentstallspecificfixverified; scan/E/FPRvariation/abort/productionOPEN.
+
+2026-11-06T12:40:02.566765+00:00: Scan-v2 Release32/32 and ASan/UBSan32/32 COMPLETE/PASS; TSanBUILDactive. SamequalificationPID1761708/ticks437861998/exec16469. StartupPID1762267/ticks437862625/exec46982 stillWAITING_QUALIFICATION at scan-buffer-fill-v2/scan-ae-start-v1/status.json; no v2A/Eserviceyet. Allsource/scriptartifacts executed arefrozen. Source manifest5d7ff4cd9fc840c606cb2125a3f6e2cbd04d97fce0463a6ad1e8c2539804fd92; bothnegativecontrols andsmokePASS. E/Apacketpreparedwith9comparisons, auto finalization/build/EthenA onlyafter96PASS.
+
+V2rawtoolingNOWPREPARED,NOTEXECUTED within scan-buffer-fill-v2: build-harness-scan-v2.py,prepare-scan-raw-plan-v2.py,check-scan-control-reuse-v2.py,prepare-scan-launches-v2.py,track-scan-raw-fixture-v2.py,track-scan-raw-1b-v2.py,progress-scan-raw-v2.py,compare-scan-raw-lifecycles-v2.py andrunner-scan-v2. Source/corequalificationpathsverifiedv2; fullcontrolstill acceptedgate raw1Bv3candidate. Newexplicitgate requires performance-scan-buffer-v2-ae-v1/assessment-v1.json field proceed_to_raw_validation=true in harnessbuild,planpreparation andruntimepreflight, plus bothnegativecontrols. Never set this merelyforcorrectnessPASS. Plannedoutputs fixture-scan-raw-8m-v2 andmeasure-scan-raw-1b-v2; units axiom-ycsb-eval-relational-scan-buffer-raw-fixture-v2-20261106.service and ...-1b-v2-20261106.service. Fullphysicalresets/fixedconfigretained; no rawplan/binary/launchyet. raw-preparation-v2.json recordsAST/seals. axiom-core-scan-v2.py preparedonly fornewexactharnesspath,NOTinstalled/enabled; originalkernelpatternactive. Rawcomparison/acceptanceafterA/E remainsgated. No moreoldEcontrolrepeatloop. Parentstallfixverified,scan/Equality/FPRvariation/abort/productionOPEN.
+
+2026-11-06T12:32:08.542514+00:00: Single unchanged-gate E control COMPLETE/PASS12:25:05Z, unitinactive/MainPID0/exit0.180349ops/s/166.345s, native423.336818s, RSS2157880KiB. Comparedwith scan-v1: controlthroughput+17.6445%, native-6.6733%,RSS-3.4305%. ControlFPR0.060514 exceedsconfigured0.05target, versus scan-v1 0.039395; do not callqualityequivalent. Runs/scan2.86971,decodedpages4.64084. BothcomparisonsPASS; immutable performance-gate-e-control-v1/assessment-v1.json rejects scan-v1performance without claiminginternalcause. No more control-repeatloop; scan-v1rawlongmodelSKIPPED.
+
+NEXT CANDIDATE IMPLEMENTED/FROZEN/SMOKEPASS: scan-buffer-fill-v2. source-scan-v2 manifest5d7ff4cd9fc840c606cb2125a3f6e2cbd04d97fce0463a6ad1e8c2539804fd92, three-fileoverlayongate. scan.cppb412479ef4c4e1570abc9e7a0905fa0d9d8e95f8bb8bedba55970a81e82fcd61, test9bb80e5232bed84040b971df671b866bb962ad97b2e4edce82ac383212267157, CMakeunchangedfromscanv1. IssueWave selects template once byexistingpersistentflag: bounded Scan oldplanner; continuingiterator pairedfillonly. No fields/resources/config/TRLMap/lifetimechanges. Fixture adds exactboundedmodel/submission assertion. BothnegativecontrolsPASS: oldgatefailmissingiteratoroverlap; rejectedscanv1failboundedsubmission. Fixedfixture/fullsmokePASS12:30:11Z; exec42884reaped0. Frozenexecutedsources/scriptsneveredit.
+
+Qualification ACTIVE: qualify-scan-v2.py,PID1761708/ticks437861998,exec16469,scan-v2-qualification/status.json;Releasebuildactiveat12:31:40Z;32testsmode,ASan/TSanpending. Sameestablished24jobs/config/env. A/E starter ACTUALLYWAITING: start-scan-ae-v2.py,PID1762267/ticks437862625,exec46982. IMPORTANTstatusdirectory retainedname scan-ae-start-v1 WITHIN scan-buffer-fill-v2; do notlookforscan-ae-start-v2. Newfutureunit axiom-ycsb-eval-static-scan-buffer-v2-ae-v1-20261106.service; NOTlaunchedyet. Prepared packetperformance-scan-buffer-v2-ae-v1,9retainedcomparisons (includingrejectedscanv1 andfreshgateEcontrol),newboundednegativeevidence. After96PASS automaticallyseal/freshO3build/E1BthenA1B. Monitor40-50s. Rawtoolingcurrentlyonlypreparedinoldscan-buffer-fill-v1; STILLNEEDSadaptationtov2andexplicitperformanceviabilitygatebeforelaunch. Oldscancorehandleruninstalled/originalkernelpatternactive. Importforegroundstallverifiedfixed; longscan/E/FPRvariation/earlierabort/productionparentOPEN. Seev2decision-v2.json.
+
+2026-11-06T12:17:51.563739+00:00: Scan A/E COMPLETE/PASS; original sequenceinactive/MainPID0/exit0. All7comparisons executedPASS and scan-buffer-fill-v1/assess-scan-ae-v1.py executed; immutable performance-scan-buffer-v1-ae-v1/assessment-v1.json stateCORRECTNESS_PASS_E_PERFORMANCE_UNRESOLVED. A1B643.179s/1554780ops/s (+1.1739% vs gate), native-0.6558%, peakRSS2342744KiB (-3.1218%). Aload257.945s; cleanup0.482188s. E153300ops/s (-8.6407%), native+3.3928%,RSS+0.4255%; E lower than all7retainedreferences. Bothfullresets/reopen/config/errorsPASS. Do not call scanperformanceaccepted or Edeficitnoise.
+
+ONE UNCHANGED GATE E CONTROL ACTUALLY ACTIVE since12:17:27Z: axiom-ycsb-eval-static-gate-e-control-v1-20261106.service, MainPID1750484/ticks437784972, invocation82b5233e9d6b4d07bd8fa7242e4b4766. Packet performance-gate-e-control-v1; sequence-status.json,progress.py,e1b/tracked-service.status,launch-identity.json. Uses exact retained performance-ingest-gate-v1-ae-v1/build (NO rebuild), oldsource-gate-v1; unchangedE1B/30Mproperties/env/config/rawdevice/fullresets. No stoprequestapplies. Monitor40-50s, noheavywork. AfterPASS/inactive, run compare-original-gate-v1.py and compare-scan-candidate-v1.py in controlpacket, assess throughput, native/cleanup/resources and per-scan source/page work. Selectnextaction per scan-buffer-fill-v1/e-control-decision-v1.json; noautomatic repeatedcontrolloop. Rawlong-model remains ONHOLD untilviabilitydecision; rawtoolingnotexecuted. Importstallalreadyverifiedfixed; scan/E/abort/productionparentOPEN. docs/production/ingest.md nowdocumentsverifiedgate/rawresult andcaveats; gitdiffcheckPASS, activeplanhasno live-worktreeinputs.
+
+2026-11-06T12:08:45.612535+00:00: Scan candidate E1B COMPLETE/PASS (reopen/cleanup/resets/errors/configuration), but performance NOT ACCEPTED:153300ops/s vs gate167799 (-8.6407%); fullnative453.6075 vs438.7224s (+3.3928%); RSS2234536 vs2225068KiB (+0.4255%). Scanavg615.89 vs555.46us, max434372.61 vs1345323.01us. Runs/scan3.63261 vs2.91617 (+24.57%), decodedpages5.42432 vs4.65269 (+16.58%); read-minus-decoded0.21822 vs0.21976, so extra unused prefetch is not supported by these counters. Cause of layout/work difference remainsunestablished. assessment-e-partial-v1.json retained under scan-buffer-fill-v1.
+
+A ACTIVE in same sequence unit/MainPID1730730/ticks437638557. Loaded1B at3.8768M/s; at12:08:18Z completed251836737/1B mixedops,160s. No stoprequest. Continue40-50smonitoring; noheavywork. AfterfullA/reset/inactivestate, execute7AEcomparison scripts then prepared scan-buffer-fill-v1/assess-scan-ae-v1.py. Rawlong-model run ON HOLD pending E performance assessment. New decision e-control-decision-v1.json and prepare-e-control-v1.py PREPARED ONLY: exactly one E1B/30M control reusing unchanged prior gate binary/build, sameconfig/fullresets; no rebuild, A repeat or longmodel. Discriminates reproducible scan-specific deficit from contemporaneous old-binary slowdown/live-run work variation. If oldgate remainsfaster or inconclusive, keepcandidateunaccepted and constrain/redesign beforelongmodel; no repeated-controlloop. User informed. Raw8M/fulltools remainprepared, notexecuted. Originalkernelcorepattern stillactive; newscopedhandlernotinstalled. Importstallverifiedfixed; scan/E/abort/productionparentOPEN.
+
+2026-11-06T11:53:40.361718+00:00: Scan E/A sequence ACTUALLY LAUNCHED11:53:03Z after all96focusedtestsPASS and freshO3buildPASS. Unit axiom-ycsb-eval-static-scan-buffer-v1-ae-v1-20261106.service, MainPID1730730/ticks437638557, invocation1b8f992100014c4baf7d875c2a4f0fa2. Starter PID1696472 completedLAUNCHED; exec65815 reaped0. Packet performance-scan-buffer-v1-ae-v1; sequence-status.json and progress.py, per-arm tracked-service.status forexactidentity. NOstoprequestapplies. E1B/30M first, thencompletephysicalreset,A1B/1B; unchanged configuration/env/properties/rawNVMe2/2TiB. Build ycsbSHA c624d8ecd7d2638bdc1121a9b51d518ad0432d7d002d58f9e52f2cbc8a09887d, formatter712699cc2fbab6a6f82e16db63890f9384afdf0bf85b20f5d2e4c3504de90245. No heavy builds/tests/archives or sealed-input edits during measurement;40-50sprogressupdates. Aftercomplete run7preparedcomparison scripts and NEW assessment before preparedraw8M/full1Bfollowup. Stallfixverified; scanperformancecandidateunmeasured, parentOPEN.
+
+2026-11-06T11:52:23.386167+00:00: Scan qualification COMPLETE/PASS11:51:57Z:32/32Release,32/32ASan/UBSan,32/32TSan; final input/source sealsPASS, qualification-scan-v1.json. Same frozen source manifest1de0c5077475287d3b547d1a797cbbd8f4b5c574453cc50afd7403e5990429cc. Old-core negative control alsoPASS (expected specific failed dependency assertion). Qualification PID1670786 finished; exec19456 reaped. This establishes correctness/dependency coverage, not speedup.
+
+Actual A/E starter PID1696472/ticks437570224/exec65815 advanced fromwaiting toBUILD11:51:58Z; finalizerPASS, plan/tools nowsealed. Do not edit those files. Fresh verified O3 build uses unchanged reference/args/jobs32; it will launch E1B/30M thenA1B/1B, fullphysicalpre/postresets, unit axiom-ycsb-eval-static-scan-buffer-v1-ae-v1-20261106.service. Once running no heavy builds/tests/archives. Monitor40-50s; afterward7comparisons and NEW assessment before preparedrawfollowup. Scoped core handler axiom-core-scan-v1.py preparedonly, NOTinstalled/enabled; originalkernelpattern remainsactive. Rawfixture/fullnotlaunched. Importstall alreadyverifiedfixed; slowiterator/performanceacceptance/earlierabort/productionparent OPEN.
+
+2026-11-06T11:50:02.923311+00:00: User asked whether the stall is gone. Answered YES for verified 1B/500M import test: worst 1000-write batch 380.955s -> 51.102ms, versus original control 50.528ms; all500M writes and both1.5B models/reopen/resets PASS. This does not claim that long scans or broader production work are done. Continue authorized scan work; no stop request.
+
+Scan qualification remains ACTIVE: PID1670786/ticks437531293, exec19456. Release32/32 and ASan/UBSan32/32 PASS; TSan built and first3 tests PASS, small-cache variant active. Normal scan passed under TSan; instrumentation increases runtime (Release8.68s). No inferred hang. Actual A/E starter launched11:41:40Z: PID1696472/ticks437570224, exec65815, scan-ae-start-v1/status.json WAITING_QUALIFICATION. It will seal/build/launch E1B thenA1B only after all96 PASS. Future unit axiom-ycsb-eval-static-scan-buffer-v1-ae-v1-20261106.service; no service launched yet.
+
+Raw scan tooling PREPARED ONLY under scan-buffer-fill-v1: unchanged raw harness build linked to fresh scan-v1-smoke/build core; runner-scan-v1 copies validated runtime with exact32-test qualification gate; prepare-scan-raw-plan-v1.py explicitly reuses completed measure-gate-raw-1b-v3/candidate, not original preoptimization control. check-scan-control-reuse-v1.py, prepare-scan-launches-v1.py, track-scan-raw-fixture-v1.py, track-scan-raw-1b-v1.py, progress-scan-raw-v1.py and compare-scan-raw-lifecycles-v1.py prepared/AST PASS. No raw plan, binary or launch yet; raw-preparation-v1.json records scope. Next finish qualification/A-E, interpret7 retained-reference comparisons, build raw harness, validate control reuse,8M raw fixture then1B/500M full candidate. Keep fixed settings/completephysicalresets and no heavy work during measurements. Prepare scoped core-artifact routing for new binary before full raw run; original kernel pattern currently restored. Prior SIGABRT and E caveats remain open. Parent production/evaluation OPEN.
+
+2026-11-06T11:40:52.106381+00:00: User asked whether half-hour reopen checks are needed after every test. Answered NO: actual pool/destination reopen0.96/16.5s; ~29min stages were exhaustive1.5B model scans. Continuing exhaustive scans on already rejected stall candidates wasted time. Working requirement: use focused small correctness/recovery fixtures for iteration; reserve full-scale model/reopen acceptance for a viable final candidate. Do not keep long verification running after an established rejection solely to finish a failed experiment; preserve rejection evidence and exact tracked-stop safeguards. No weakening of final correctness or representative settings; no blanket repeated large rerun campaign. User then asked whether stall is gone: answered YES for measured billion-record case (381s->51ms max batch, all500M writes and both1.5B models/reopenPASS). Questions did not stop continuing scan work.
+
+Scan smoke and old-core negative control COMPLETE/PASS11:34:27Z; exec65877 reaped0. New fixture0.84s; old core failed specifically second independent slab read waited for first refill. Qualification ACTIVE via qualify-scan-v1.py, PID1670786/startticks437531293, exec19456. Release32/32PASS11:37:21Z (~37s tests after build); ASan BUILD active since11:37:25; TSan pending. source-scan-v1 frozen manifest1de0c5077475287d3b547d1a797cbbd8f4b5c574453cc50afd7403e5990429cc unchanged. Never edit executed source/scripts/reports. Next finish modes; fix actual failures with new version if needed.
+
+Prepared only: ../performance-scan-buffer-v1-ae-v1 packet copied validated gate tools; new finalize-plan.py, sequence.py, progress.py,7 retained-reference comparison scripts,build-command.json,preparation.json. start-scan-ae-v1.py under scan-buffer-fill-v1 created/ASTchecked, NOT EXECUTED. Future unit axiom-ycsb-eval-static-scan-buffer-v1-ae-v1-20261106.service, E1B thenA1B, unchanged baseline property/env/config,32 buildjobs,fullphysical pre/postresets. Plan/tools seals/build/launch do not yet exist; finalizer refuses until qualification aggregatePASS. After qualifying, execute prepared launcher, monitor and assess E/A before representative scan validation. No needless repetition of accepted gate raw run. Earlier abort and E caveats remain open; gate corepattern restoration alreadyverified. Parent production/evaluation OPEN.
+
+2026-11-06T11:34:32.353718+00:00: Gate raw1B v3 COMPLETE/PASS; both full1.5B models, exact500M writes, source-delete/reopen/state, actual raw pool/destination reopen, full physical pre/post resets and permissions PASS. Unit axiom-ycsb-eval-relational-ingest-gate-raw-1b-v3-20261106.service inactive/MainPID0/exit0. Native1614697 finished; old Main1614633 inactive. Original kernel core_pattern restored, NEW native-core-capture-v1/run-v3-restoration.json PASS/fresh. No stop request was issued. Comparison+assessment executed PASS; reports measure-gate-raw-1b-v3-comparison-raw-v1.json and assessment-gate-raw-1b-v3.json (state VERIFIED_IMPORT_STALL_REDUCTION_WITH_OPEN_CAVEATS).
+
+Verified foreground result: max completed1000-writebatch51.102365ms vs original control50.527731ms, prior rejected copy380.955363s and group157.695070s; p50<=256us unchanged, p99 bound<=1024us vs<=512us retained as caveat. Primary370.260431s vs1153.243432s (-67.894%); fullnative4737.389581s vs5251.686134s (-9.793%); peakRSS5249140 vs5306560KiB (-1.082%); userCPU-9.366%,sys-15.554%. Read/write blocks+11.406/+12.306%; rawpeak604619407360 vs600273059840B (+0.724%). Quiescent/reopened routing1.5B entries, BPE10.69695232/10.409195605 excluding fences, zero reclamation/obsolete bytes. First/second full models1752.073604/1725.702380s: slow iterator remains unresolved. Reopen pool0.961633s,dest16.5005s; post-secondscan maintenance65.2037s. This successful run does not resolve earlier intermittent SIGABRT. Gate A/E Ethroughput/tail caveats remain. Parent production/evaluation OPEN, specific multi-minute foreground stall reduction now verified.
+
+NEXT SCAN CANDIDATE ACTIVE BUILD: artifacts ../scan-buffer-fill-v1. freeze-scan-v1.py COMPLETE11:33:15Z, frozen source-scan-v1 manifest1de0c5077475287d3b547d1a797cbbd8f4b5c574453cc50afd7403e5990429cc. Exactly3-file overlay on qualified gate: src/database_scan.cpp815fe1ca987f0d5d89c6dceb6dee6559de6fc664a390bfdc4612c45ea42f01ea; new tests/test_scan_buffer_fill.cppbfebd364a30a10df28a10804ac9f468ffdaf1f8b499494abeaabfdfa666d83fe; CMakeLists9e2dc77211604b4a2c967cb150fa956f2c3b3c525613899375278b9f9a947748. Frozen executed source/tools must never be edited; new versions for failures/fixes.
+
+check-scan-v1.py running since11:33:18Z, PID1667986/startticks437520050, execsession65877; tracking-check-scan-v1.json. ConfigurePASS; fresh Releasecore+test BUILD in scan-v1-smoke/build. Same native-v16r5 config/env/24buildjobs and benchmarklock. It next links identical new fixture against qualified old gate core, requires exact serial-read failure, then runs fixed fixture. Candidate UNQUALIFIED. New test covers held physical submission, full aligned/unaligned and straddling20KB models, deferred corrupt-page prefix, seeks/directions, shutdown/reopen. No new data slabs/workers/cache/routing knobs; two existing slabs fill together only after a full forward group is consumed; no cross-call pending I/O. See decision-v1.json. If failure preserve packet, inspect actual failure, new source/script version. After smoke/negative PASS run prepared qualify-scan-v1.py (32 focused tests/mode, Release reuses this fresh smoke build; ASan/TSan fresh). Then unchanged1B E followedbyA FIRST, before raw fixture/fullscan comparison using retained suitable control. A/E/raw tooling still TO PREPARE. Do not insert a diagnostic/rerun campaign. Continue40–50s updates and carry parent scope.
+
+2026-11-06T11:02:17.405453+00:00: Gate raw1B v3 first full1.5B model PASSED in1752.073604s (29m12s); source1B range deletion0.036273s and source Flush0.018986s complete at11:01:32Z. Same tracked unit/MainPID1614633/native1614697, no stop request; remaining source maintenance, close/reopen, second full1.5B model, final source check and full raw reset/permissions/core-pattern restoration. Import/writer primary measurements unchanged (worst batch51.102365ms, primary370.260431s); final acceptance still PENDING. Continue40–50s monitoring.
+
+Prepared (not executed) ingest-compaction-performance-v1/assess-gate-raw-1b-v3.py runs AFTER compare-gate-raw-lifecycles-v2.py measure-gate-raw-1b-v3. It checks complete lifecycle, serviceinactive, original kernel core pattern and fresh restorationreceipt, then NEW assessment. Scan prep is complete: scan-buffer-fill-v1/freeze-scan-v1.py -> check-scan-v1.py (fresh Release smoke + same new fixture linked against qualified old gate core) -> qualify-scan-v1.py (32 tests/mode; Release reuses that fresh smoke core, ASan/TSan fresh). Three scripts AST PASS only; all native scan draft UNCOMPILED/UNTESTED. No script launched. Freeze refuses until gate full PASS/accepted assessment and benchmarklock available. Only live CMake change versus frozen gate is the new scan_buffer_fill registration, verified. Final A/E priority and raw configuration/reset rules remain. Earlier abort/E caveats/slow iterator/production OPEN.
+
+2026-11-06T10:48:53.474307+00:00: Gate raw1B v3 remains ACTIVE, first full1.5B model underway since10:32:20Z; no stop request. Foreground worst completed1000-writebatch51.102365ms and primary370.260431s saved in gate-performance-partial-v2.json. Quiescent route count1.5B, BPE10.69695232 excluding fences, zero reclamation errors/obsolete bytes. Final correctness/reopen/resource/reset acceptance PENDING.
+
+Separate SOURCE PREPARATION ONLY for the already-open slow scan issue: docs in artifact ../scan-buffer-fill-v1/decision-v1.json. Live src/database_scan.cpp drafts paired reads into both existing slabs after a full forward group is consumed; no extra data slab, worker, configured depth, cache or TRLMap changes. Preserve borrowed fields before overwrite, and only demanded request failure invalidates current read; speculative suffix failure is checked at its boundary. New tests/test_scan_buffer_fill.cpp and CMake registration draft actual paired-submit hold/negative-control, exact aligned/unaligned and large-value models, valid-prefix corruption, seeks/direction, shutdown/reopen. UNCOMPILED/UNTESTED. Live source was byte-identical to frozen gate before draft; active sealed plan has no live-worktree inputs. No measured input modified and no native build/test/archive ran.
+
+Prepared freeze-scan-v1.py and qualify-scan-v1.py in that artifact directory; AST only PASS. Freeze requires active raw state PASS plus final assessment and acquires benchmark lock. Fresh modes use exact native-v16r5 configuration/environment;32 focused tests per mode, targets mapped explicitly for variants. Still need smoke/negative-control tooling, static review and then freeze/build ONLY AFTER current gate full lifecycle/comparison/assessment/reset/core-pattern restoration. Never substitute scan prep for finishing gate acceptance. Temporary exact-harness core handler still active, ExecStopPost restores; verify receipt. Intermittent abort/E caveats/slow iterator/production remain open.
+
+2026-11-06T10:33:40.358568+00:00: Gate raw 1B v3 import and all 500M writes completed. Worst completed 1000-write batch 51.102365ms versus control 50.527731ms, previous copy 380.955363s and group 157.695070s. Histogram p50 <=256us unchanged; p99 <=1024us versus control <=512us. Import 325.260075s; natural maintenance 44.292318s; fixed warmup+writes+import+Flush+maintenance 370.260431s versus 1153.243432s (-67.894%). Foreground stall reduction measured, NOT final acceptance. Use gate-performance-partial-v2.json (v1 has an invalid inferred last-write-time field; direct timings unchanged).
+
+Same active unit axiom-ycsb-eval-relational-ingest-gate-raw-1b-v3-20261106.service, MainPID1614633/ticks437035802, invocation696e7a0c78e54cc5ab81ee55870b2687, native1614697/ticks437038080. First full 1.5B model began about10:32:20Z. Finish both complete models, source checks/deletion, actual raw-pool/destination reopen, reset/permissions, then compare-gate-raw-lifecycles-v2.py measure-gate-raw-1b-v3 and NEW final assessment including batch latency and resource bounds. No stop request applies. No heavy work or frozen input edits during measurement. Report every40–50s. Temporary kernel core handler remains active with exact-unit ExecStopPost restoration; verify original pattern restored and preserve NEW run-v3 restoration receipt on exit. Intermittent SIGABRT remains unresolved; E performance/tail caveats and slow public iterator remain open, as do production/evaluation parent objectives.
+
+2026-11-06T10:13:10.173274+00:00: Crash-onlydiagnosticv2 full1Bloadcompletedwithoutabort; declaredloadendpointstopviaexactguard, WINDOW_ENDED/reset+permissionsPASS10:08:02Z, exec39512reaped0. PriorGDBload343salsonoabort. These areinconclusiveforintermittentSIGABRT,notperformance. No rootcause/fixclaim.
+
+Corecapture repairedasartifactroutingONLY: root-owned /usr/local/sbin/axiom-core-v1 forwards originalapport/args; setsAPPORT_COREDUMP_DIR to ingest-compaction-performance-v1/native-core-capture-v1/cores ONLYforUID1000 andexactharness-gate-v2/probeexecutables. DirectprobePASS; immutableprobe-restoration.json saved. /proc/sys/kernel/core_pattern currentlytemporarilyrouteshelper; originalpattern in native-core-capture-v1/status.json. User-unitExecStopPost sudohelper --restore restoresoriginalonexit; MUSTverifyandpreservelaterrestorationreceipt. Allotherprocesses retainoriginalapportbehavior. Noengine/environment/configchange. Corefiles/logs onnvme1,neverrawnvme2.
+
+FULL1B/500M replacementv3 ACTIVE: axiom-ycsb-eval-relational-ingest-gate-raw-1b-v3-20261106.service MainPID1614633/ticks437035802, invocation696e7a0c78e54cc5ab81ee55870b2687. Samefrozenplan b8d64883718a363083bb039d1083a8bc86c5622c1de5e16163fffeee4323f5ef,runner-gate-v2,harness-gate-v2SHA91157200f1a1b44eb9efb3b61511a6ef3b2983a403f4100680bcdaf69ab96d3b,fixturev2PASS,controlreused. NoGDB/preload. Tracking tracking-gate-raw-1b-v3/tracked-service.status; result measure-gate-raw-1b-v3/status.json; submit-gate-raw-1b-v3.json includesexactlaunch+capture/restorationhook. progress-gate-raw-v3.py 1b. NO stoprequestapplies. Monitor40–50s; ifabortrecursinspectretainednativecorebeforeanotherlaunch. Otherwisefinishoriginalfullimport/write/maintenance/models/reopen/reset acceptance. Compareusing compare-gate-raw-lifecycles-v2.py measure-gate-raw-1b-v3; newassessmentinclmaxcompletedbatch. Parentstall/unresolvedabort/Eperformancecaveat/slowiterator/productionOPEN. Noheavyworkduringmeasurement.
+
+2026-11-06T10:03:11.673233+00:00: GDBdiagnosticv1 endedatdeclared450s viaexactguard (assistantdeadline,notuserstop),WINDOW_ENDED/fullphysicalreset+permissionsPASS10:01:11Z; exec40402reaped0. Full1Bload343s,noabort; nofailurestack/noresolution. Service1600347inactive. Do nottreatasvalidperformance.
+
+Crash-onlydiagnosticv2 ACTIVE: unit axiom-ycsb-eval-relational-ingest-gate-abort-diag-v2-20261106.service MainPID1607458/ticks436972394,invocationbc0f54558bf2445a955d74ef4335ad9b,started10:02:02Z,native1607516 (ticksinstatus). diagnose-gate-abort-v2.py usesSAMEfailedharness-gate-v2binary/profile/1Bargv withpreviousabort-trace-v1.so LD_PRELOAD andnewtracepath; noGDB. Diagnostic-onlyLimitCORE0 avoidsfailedOSdump; tracecapturesactualSIGABRTcallerstack. Watcherwatch-gate-abort-diag-v2.py exec39512 stopsviaexactguard afterloadcompletionor450s(noabort),orletsabortcapturecleanupfinish. Filesdiagnose-gate-abort-v2/status.json,tracked-service.status,native.log,abort-stack.log. Fullphysicalpre/postresets/permissions. No userstoprequest. Nextinspectcapturedstack+ownershipandfixspecificrootcause; no blindrepresentativererun. Ifwindowdoesnotreproduce,recordinconclusiveandselecttargetednextevidence. Parentimportstall/Eperformancecaveat/slowiterator/earlierabort/productionOPEN; report40–50s.
+
+2026-11-06T09:55:00.253286+00:00: Full gate raw1B-v2 FAILED withSIGABRT(exit-6) during sourceLOAD~74s, beforeimport/writerwork. No validity/latency result. Post-run fullphysicaldiscard/empty2TiBformat/permissionsPASS09:50:01Z, unitfailed/MainPID0. OSapport attemptedcoredump but abortedwrite anddeletedfile; no usablecore. Previousgroup06:31SIGABRT remainsunresolved; no commoncauseproven. DoNOTblindlyrerun.
+
+Boundeddebugger diagnosticACTIVE: unit axiom-ycsb-eval-relational-ingest-gate-abort-diag-v1-20261106.service,MainPID1600347/ticks436921118,invocation520e102c67eb4535b60c9a2b8a536d81,started2026-11-06T09:53:29Z; GDB1600406/ticks436921913. Scriptdiagnose-gate-abort-v1.py anddiagnose-gate-abort-v1/status.json/tracked-service.status/gdb.log. SAMEfailedharness-gate-v2binary+1B/500Margv/profile,onlypaths+GDBdiffer;noacceptedmeasurement. CaptureSIGABRTthreadbtfull45+allbt16 thennormalquit/reset. Watcherwatch-gate-abort-diag-v1.py exec40402 bounds450s; ifnocapture itrecordsassistantdeadline-stop andusesexactguard,notuserstoprequest. No userstopapplies. Aftercaptureinspectstack/ownership,implementtargetedfix+regressiontest; preservegate-v1source/A-E/failedpackets. Parentimportstall/Eperformancecaveat/slowiterator/earlierabort/productionOPEN. Report40–50s.
+
+2026-11-06T09:49:06.617209+00:00: Gate rawfixturev2 COMPLETE/PASS; both8Msource/4Mwriter fullmodels/sourcechecks/rawpool+destreopen/fullphysicalresets/permissionsPASS. Serviceinactive/MainPID0/exit0. Assessment-gate-raw-fixture-v2.json usesvalidatedreaders. Candidatefullnative36.545778s vs39.342423; primary3.649121s vs7.390129; peakRSS714968 vs733720KiB; rawpeak5100273664Bsame. Worstcompleted1000-writebatch5.660469ms vs5.961579ms (bothp50<=256us,p99<=4096us); no-completion interval includes writer exhaustion and is NOT batchlatency. Harnessv2 rawargumentpreflightPASS. Engine/source/A-Eunchanged.
+
+FULL1B/500M CANDIDATE ACTIVE: axiom-ycsb-eval-relational-ingest-gate-raw-1b-v2-20261106.service MainPID1597763/ticks436888616,invocation3cf362692e9b43aba9edc149057638dc. Tracking tracking-gate-raw-1b-v2/tracked-service.status; result measure-gate-raw-1b-v2/status.json; launch-gate-raw-1b-v2.json/submit-gate-raw-1b-v2.json. PlanSHAb8d64883718a363083bb039d1083a8bc86c5622c1de5e16163fffeee4323f5ef. Exactvalidatedcontrol measure-raw-1b-v2/candidate reused; nofresh1Bcontrol. RawNVMe2/2TiB/fullphysicalpre/postreset/LimitCOREinfinity/allsettingsunchanged. NO stoprequest applies. Monitor progress-gate-raw-v2.py 1b every40–50s. Finish import+exactwrites+naturalmaintenance,bothfull1.5Bmodels,actualrawpool/destreopen,sourcechecks,finalreset/permissions. Thencompare-gate-raw-lifecycles-v2.py measure-gate-raw-1b-v2 andnewassessmentinclwriter-summarylatency. Do notclaimparentstallfixedfromfixture. Eperformance/tailcaveat,slowfullscan,earlierSIGABRT,production/evaluation remainOPEN. Noheavyworkduringmeasurement.
+
+2026-11-06T09:45:12.867601+00:00: Rawfixture gate-v1 FAILED09:41:53Z beforecandidateDBcreation: wrong sibling range_move_live.h selected when recompiling identical .cpp from engine-source directory; unknown --raw-device. Control8M/4M fullmodel/reopenPASS42.319s. Bothpostresets/permissionsPASS; old1594545 unitfailed/MainPID0. Assessment-gate-raw-fixture-v1.json preservesfailure. Correctedbuild-harness-gate-v2.py compiles original validatedraw harness at originalpath (explicitlyseals rawhelper) usingfreshgateheaders/archive; parse-onlyrawargumentpreflightPASS; buildPASS/exec81570reaped0. Noengine/source/qualification/A-Echange orrerun.
+
+Fixturev2 ACTIVE: axiom-ycsb-eval-relational-ingest-gate-raw-fixture-v2-20261106.service MainPID1595752/ticks436869664,invocation4f4591d52a184161a05eb2c1947fe4c9. Newplan measurement-plan-gate-raw-v2.jsonSHAb8d64883718a363083bb039d1083a8bc86c5622c1de5e16163fffeee4323f5ef;7reusechecksPASS; allv2inputssealed. Exec94766reaped0. Tracking-gate-raw-fixture-v2/tracked-service.status; fixture-gate-raw-8m-v2/status.json; progress-gate-raw-v2.py fixture. No stoprequest; LimitCOREinfinity/fullphysicalresets/unchangedsettings. NextbothfixturearmsPASS thenpreparedlaunch-gate-raw-1b-v2.json (notv1) /track-gate-raw-1b-v2.py; raw1B/500M candidate reusesfullcontrol. Parentstalls/Eperformancecaveat/slowiterator/earlierabort/productionOPEN.
+
+2026-11-06T09:41:13.129824+00:00: Gate A/E COMPLETE/PASS09:36:45Z, serviceinactive/MainPID0, allfullphysicalresets/reopen/config/readerrorgatesPASS/root:disk0660. SixcomparisonreportsPASS; assessment-v1.json stateCORRECTNESS_PASS_PERFORMANCE_CAVEATS_CONTINUE_IMPORT_VALIDATION. E167799ops/s, load258.187s/run178.786s/cleanup1.65063s/native438.722359s/RSS2225068KiB. A1536740ops/s, load256.593s/run650.728s/cleanup0.496093s/native908.157489s/RSS2418236KiB. VsgroupE-3.3065%,A-0.1475%,RSS-1.4715/-2.1543%; Evsfirstpreopt-0.3486%,repeat-7.5044%,raw-read-15.5503%. No equivalenceclaim. Emaxscan1.345323s exceedsall6baselines; unresolvedtailconcern, avg/p99closetogroup. EfinalroutingBPE9.7537189exfences/FPR0.039479/40267falsecandidates. A finalrouting/FPRsuppressedbydocumentedshutdownrollback-requires-reopen (alsoseeninpriorruns); do notsubstitute reopendata or infernewbug. Source/modelsreopenPASS.
+
+FreshrawharnessBUILD PASS from qualifiedgate fullcore, unchangedharnesssourceandcompilerflags; exec69678reaped0. Preparedplan measurement-plan-gate-raw-v1.jsonSHA30421bbd58ebcee63f232d2f48fbf9131fd169449568081f265d63c9af3e0860;7controlreusechecksPASS. Plan/runner/harness/launchinputs nowFROZEN, neveredit. Raw8M/4MfixtureACTIVE: unit axiom-ycsb-eval-relational-ingest-gate-raw-fixture-v1-20261106.service,MainPID1594545/ticks436841148,invocation6f44c5aab80d4967b797d0bd82798742,started09:40:19Z. Tracking tracking-gate-raw-fixture-v1/tracked-service.status; result fixture-gate-raw-8m-v1/status.json; progress-gate-raw-v1.py fixture. ServiceLimitCORE=infinity, unchangedengine/profile, fullphysicalpre/postresetsforeacharm. Submitexec77073reaped0. No stoprequest.
+
+Nextfinishbothfixturearms/fullmodels/reopen/reset,inspectlatency/gates; launchprepared1B/500M candidate via launch-gate-raw-1b-v1.json/tracker withLimitCORE=infinity, reusedvalidcontrol. Monitor40–50s, nootherheavywork. Foregroundmulti-minutestall stillunverifiedat1B; Eperformancecaveat,slowiterator,earlierabortandproductionremainOPEN.
+
+2026-11-06T09:21:58.049383+00:00: Gate E1B/30M COMPLETE/PASS09:21:01Z, errors0/reopen/fullphysicalpostreset/permissionsPASS. Load258.187s, run178.786s=167799ops/s, cleanup1.65063s, peakRSS2225068KiB. Vspriorgroup173537ops/s: throughput-3.306%, RSS-1.472%; load-0.198%. Scanavg555.46us vs555.61, p995861.38us same, p99.9=18432us vs18317.31; p99.99=35913.73 vs34013.18; max1345323.01us vs169345.02us. Worstscanoutlierrequiresreporting; no equivalence/win claim. Full6baselinecomparison/assessment waitsA.
+
+A1B/1B nowACTIVE, sameunit1575256/ticks436678960/invocation1921acd92be44d32a711d5c2ead80032, Acontroller1583390, started09:21:01Z, nativeidentity{'native_pid': 1583451, 'native_start_ticks': 436727309}. FullphysicalpreAreset required/runnerchecks. No stoprequest. Monitor40–50s, no nativeworkduringmeasurement. AfterAcomplete fullcomparisons/assessment then preparedgate raw8M/full1B validation; parentimportstallandproductionOPEN.
+
+2026-11-06T09:13:55.441472+00:00: Gate-v1 fresh verifiedO3 build PASS; 1B E/A sequence ACTIVE since09:13:07Z. Unit axiom-ycsb-eval-static-ingest-gate-v1-ae-v1-20261106.service, MainPID1575256/ticks436678960, invocation1921acd92be44d32a711d5c2ead80032, Econtroller1575259, Enative1575315/ticks436679909. Packet performance-ingest-gate-v1-ae-v1; sequence-status.json ande1b/tracked-service.status authoritative. Startup exec33871 andqualification48516 both reaped0. Full physical pre-E reset/empty2TiBstart PASS. Eloaded50,776,379 at10s; A notstarted. NO stoprequest applies.
+
+No native edits/builds/tests/archives during measurement. Use packet progress.py, report40–50s, finish E1B/30M thenA1B/1B with fullphysical resets perarm. After sequencePASS/inactive, execute6comparisons and write NEW assessment; then preparedgate rawharness/plan/reuse/launchprep,8Mfixture and1B/500M candidate using validcontrol. Gate qualification99focusedPASS, sourcebf021e5a3349e60580735a65bbc69f1434a073674a71fa50770c29122e53eff3; representative speedup/foregroundstall acceptance stillpending. Slowiterator/earlierabort/production/evaluation OPEN.
+
+2026-11-06T09:12:46.917022+00:00: Gate-v1 qualification COMPLETE/PASS:33Release/33ASan/33TSan in fresh native builds, finalinputsealsPASS; old-gate negativecontrol reproduced idle+queued+sleeper at33660rounds, fixed500000handoffsPASS in everymode. Aggregate qualification-gate-v1.json; manifest bf021e5a3349e60580735a65bbc69f1434a073674a71fa50770c29122e53eff3. This is99focusedchecks, not a new full native suite or speedup claim. Qualification exec48516 complete (reap result). TSan replay passed within its established fixturedeadline.
+
+A/E continuation exec33871/PID1501115 ACTIVE BUILD: plan/tools sealed and fresh verifiedO3 build running in performance-ingest-gate-v1-ae-v1. Future unit axiom-ycsb-eval-static-ingest-gate-v1-ae-v1-20261106.service not yet launched. Afterbuild automatically E1B/30M thenA1B/1B with exactbaseline settings, rawnvme2/2TiB and fullphysical pre/postresets. Monitor40–50s; no edits/builds/tests/archives during measurements. FollowingE/A:6comparison scripts plus NEW assessment-v1.json, then preparedgate rawharness/plan/reusecheck/launchprep, raw8Mfixture and1Bcandidate. No userstoprequest applies. Parent importstall/slow scan/earlierabort/production/evaluation remain OPEN.
+
+2026-11-06T09:00:30.003097+00:00: Gate-v1 Release33/33 and ASan/UBSan33/33 now PASS with finalinputsealsPASS; ASan complete08:59:24Z and logs clean. ASan replay_bulk PASS156.18s under unchanged180s timeout (activeCPU; no gatehang). Fresh TSan build ACTIVE since08:59:27Z; exact established native environment/liburing and24buildjobs. Same qualification48516/PID1496871 and E/A continuation33871/PID1501115 waiting. No representative run active, rawnvme2 remains empty/root:disk0660. Finish33TSan then fresh verifiedO3 and E1B->A1B; compare/assess before preparedgate rawfixture/1B. Parent import-stall improvement, slowiterator, unexplainedearlierabort andproduction/evaluation remain OPEN.
+
+2026-11-06T08:53:08.454141+00:00: Gate-v1 fresh Release33/33 PASS, finalinputsealsPASS. ASan fresh build ACTIVE (24/33 test binaries built), followed by TSan; same qualification exec48516/PID1496871 and A/E waiting exec33871/PID1501115. Gate raw followup is PREPARED ONLY: runner-gate-v1 plus build-harness-gate-v1.py, prepare-gate-raw-plan-v1.py, check-gate-control-reuse-v1.py, prepare-gate-launches-v1.py, track-gate-raw-fixture-v1.py/track-gate-raw-1b-v1.py, compare-gate-raw-lifecycles-v1.py, progress-gate-raw-v1.py. New rawharness recompiles unchanged source against fresh gate headers and links fresh gate-v1-release/libaxiom_core.a; obsolete inline-gate objects must not be reused. No rawharness build/plan/launch yet; E/A must finish and be assessed first. Future rawservice needs LimitCORE=infinity. Failed slot E assessment-v1.json now explicitly reconciles stale parent sequence RUNNING status with exactstop, failedarm, postreset and inactiveunit; it is invalid for performance. Parent stall/slow scan/earlierabort/production/evaluation remain OPEN.
+
+2026-11-06T08:46:54.510645+00:00: Gate handoff fix IMPLEMENTED/FROZEN source-gate-v1, manifest bf021e5a3349e60580735a65bbc69f1434a073674a71fa50770c29122e53eff3 (4125files). Three-file overlay vs slot: pressure_io_gate.h atomic ordering, new test_pressure_io_gate_handoff.cpp, CMake registration. SC publication CAS + ownership CAS(success/failure) + idle retirement store + post-retirement arrival load prevent two-location lost wakeup; unchanged same-pipeline load-only fast path, weighted finite batches, stack-node lifetime, completion independence and all resource settings. Old source-slot gate reproduced exact idle+queued+sleeper failure at33660rounds; gate-v1 same test PASS500000rounds in0.265s. Negative-control and smoke evidence retained, no representative performance claim.
+
+Fresh qualification ACTIVE via qualify-gate-v1.py exec48516/PID1496871/ticks436508905; gate-v1-qualification/status.json authoritative. Full fresh axiom_core builds using exact native-v16r5 CMake/environment/dependencies,24buildjobs,33selected tests serially in Release/ASan/TSan (19slot/import plus14gate/scheduler/I/O). No old inline-gate objects reused. Release build active; not yet a qualification PASS. Forbidden tests remain unexecuted.
+
+Tracked continuation ACTIVE: start-gate-ae-v1.py exec33871/PID1501115/ticks436515806 WAITING_QUALIFICATION. Prepared packet performance-ingest-gate-v1-ae-v1, future unit axiom-ycsb-eval-static-ingest-gate-v1-ae-v1-20261106.service. It waits qualification then seals, fresh verified O3 benchmark build32jobs, E1B/30M thenA1B/1B, unchanged rawnvme2/2TiB/full physical resets. No A/E service launched yet. Prior failed slot run stopped/reset as below; no user stoprequest. After correct E/A complete compare6valid baselines and write assessment; then successor gate raw8M/full1B import validation. Old prepared slot rawtools must not run their obsolete binary. Parent objectives remain OPEN; report40-50s.
+
+2026-11-06T08:41:51.701605+00:00: Slot-v1 A/E FAILED during E load around219.6M/1B, ~319inserts/s, zero compaction I/O. A NOT STARTED. Debugger capture diagnostic-e-load-owner-v2 proves idle PressureIoGate(selecting=4), one published merge-read node, selected=false/selector=false, sleeping with no active selector. Gate source unchanged from prior grouping candidate. This is a lost admission wakeup, not a valid throughput result or evidence attributing it to slot allocation. GDB08:33:38 and08:38:50 attachments make this run diagnostic.
+
+Exact failed run STOPPED through guard: unit axiom-ycsb-eval-static-ingest-slot-v1-ae-v1-20261106.service, historical MainPID1494587/ticks436423094, native1494647/ticks436424043, invocation377f859443fc442d8004189995b8e265. Agent-initiated execution-failure stop receipt stop-stalled-e-v1.json; not a user stop request. Stop exec87500 reaped0. Unit inactive/MainPID0; post-run full3.75TB physical discard, empty2TiB format and permissions PASS08:39:44Z; root:disk0660. No representative run active. Preserve frozen slot-v1 source/binary/reports; do not reuse its packet.
+
+Next: fix publication/selector-retirement ordering in a NEW gate-v1 overlay, reproduce lost handoff in bounded focused fixture, qualify scheduler+slot/import correctness with established profiles, then NEW fresh verified O3 E1B/30M and A1B/1B FIRST. Only after successful A/E compare: raw8M model/reopen fixture, then1B/500M import with valid reused control. Existing raw slot scripts are prepared, unexecuted, and now require successor source/harness qualification. Parent foreground-stall, slow full scan, earlier unexplained SIGABRT, production/evaluation remain OPEN. Preserve all established settings and40–50s updates.
+
+2026-11-06T08:31:48.099707+00:00: Slot-v1 qualification COMPLETE/PASS at08:29:23Z: exactly19Release/19ASan/19TSan, finalinputsealsPASS; held-import negativecontrolPASS. Aggregate qualification-slot-v1.json; source manifest575d2d724c5326d3201d0eb1f4451b56d2ee71d04a1b4db9781040a7a108f10c. Continuation exec8263 reaped0. This is focused qualification, not a new full native suite or representative speedup claim.
+
+Fresh verified O3 build PASS. Slot A/E sequence ACTIVE: unit axiom-ycsb-eval-static-ingest-slot-v1-ae-v1-20261106.service, MainPID1494587/ticks436423094, invocation377f859443fc442d8004189995b8e265, started08:30:29Z. Packet performance-ingest-slot-v1-ae-v1; sequence-status.json/tracked-service.status authoritative. Startupcontroller exec36969/PID1437403 LAUNCHED (reap if needed). ycsbSHA5e441688fc340a9ed93bfb7dfda3c644b79134775fc966dcc49f8e7ba3e64497, formatterSHA2fbe3f8d0b7a31e18747312133b77f2ac673c93b1984012cfcc435b9fa78dbc6. No stoprequest applies. E1B/30M thenA1B/1B, exact established settings/rawnvme2/2TiB and fullphysicalreset pre/post eachlifecycle. At08:31:08 Eloaded126318423/1B at30s.
+
+No native edits/builds/tests/archives during A/E measurement. Monitor progress.py and report40-50s. After sequencePASS/serviceinactive run6prepared comparison scripts and NEW assessment-v1.json; then prepared slot rawharness link/plan/reusegate/launch prep, raw8Mfixture and1Bcandidate reusing validcontrol. Use corelimit infinity for new rawservice. Parent foregroundstall is fixed in deterministic tests but unaccepted until representative latency/resources; prior groupedcandidate rejected157.695s, earlierSIGABRT and slowiterator stillOPEN. Production/evaluationOPEN.
+
+2026-11-06T08:18:40.952461+00:00: Slot-v1 negative control PASS: unchanged group binary failed the new held-import multi-wrap test as expected after30s, confirming it catches the dependency. Same test on slot-v1 Release PASS in1.166s, with all4 WAL/rollback variants and full/reopen models. All19 Release tests and all19ASan/UBSan tests nowPASS with finalinputsealsPASS. TSan ACTIVE (1/19 at08:18:20Z, grouped import test running). Frozen source/inputs unchanged; no representative improvement claim yet.
+
+Controllers remain exec8263/PID1436300/ticks436068329 (qualification), exec36969/PID1437403/ticks436080736 (waiting qualification then freshO3+1B E/A). No A/E service launched yet. Finish19TSan, allow tracked build/launch, monitor40-50s. Next after A/EPASS:6 prepared comparisons plus NEW assessment, then prepared raw8M and1B candidate; include service corelimit infinity. Prior grouped latency rejection/earlier unexplainedabort/slowiterator remain open. Parent objectivesOPEN.
+
+2026-11-06T08:04:10.583176+00:00: Grouped raw1B v2 COMPLETE/PASS; native lifecycle4726.231146s, both1.5B models1738.62/1717.03s, rawpool/destination reopen0.847146/16.4394s, source-state checks, final full physical reset and permission restoration PASS. Unit inactive/MainPID0/exit0; watcher48653 reaped0. Final comparison measure-group-raw-1b-v2-comparison-raw-v1.json and assessment-group-raw-1b-v2.json COMPLETE. REJECTED_FOREGROUND_LATENCY_REGRESSION:157.695s batch vs50.528ms, despite fixedwork1153.243->390.264781s(-66.159%) and fullnative5251.686->4726.231s(-10.005%). PeakRSS5306560->5471552KiB(+3.109%); CPUuser-10.422%,sys-16.432%; input/output blockcounts+11.372/+12.303%; rawpeak600273059840->605168861184B(+0.816%). Quiescent/reopened routing BPEexfences10.695284/10.404382, exact1.5B routes, zero reclamation/obsolete errors. No pointFPR measurement. Prior groupedv1 unexplained SIGABRT remains unresolved.
+
+Slot candidate now FROZEN and qualification ACTIVE since08:02:56Z via continuation exec8263/PID1436300/ticks436068329. source-slot-v1 manifest575d2d724c5326d3201d0eb1f4451b56d2ee71d04a1b4db9781040a7a108f10c,4124entries, eight-file overlay receipt. Never edit these source or executed scripts/results. slot-v1-qualification/status.json stateRUNNING; new held-import negative control runs against unchanged group binary first, then19 Release/19ASan/19TSan. No performance claim for new candidate yet.
+
+A/E continuation exec36969/PID1437403/ticks436080736 remains WAITING_QUALIFICATION. AfterPASS it builds exact O3 profile and launches prepared1B E thenA. No A/E service yet, no stoprequest. After6 comparisons and new assessment, prepared raw8M fixture then1B candidate; rawlink includes qualified groupTRLMap plus new database/allocator/ingest. Rawsettings/completephysicalresets unchanged. Parent stall, slow scan, abort, production/evaluation remain OPEN; report40-50s.
+
+2026-11-06T07:34:17.819893+00:00: Grouped v2 first1.5B key/value model PASS1738.62s. Actual rawpool reopen0.847146s and destination reopen16.4394s PASS; secondfull1.5B model now active since07:32:32Z. Existing run identity/no-stoprequest unchanged; latency rejection157.695s and unexplained earlierabort remain open.
+
+A/E continuation is now ACTIVE WAITING_QUALIFICATION, not merely prepared: start-slot-ae-v1.py, exec36969, PID1437403/ticks436080736, status slot-ae-start-v1/status.json. It waits for slot qualificationPASS (and refuses failed predecessor controller), then finalizes the prepared packet, performs fresh verified O3 build, launches E1B/30M thenA1B/1B under axiom-ycsb-eval-static-ingest-slot-v1-ae-v1-20261106.service. This service is NOT yet launched. Preserve exact baseline configuration/raw full resets. Continue monitor40-50s. Qualification controller exec8263/PID1436300/ticks436068329 still waits for current full lifecycle before any heavy work. After future A/Ecomplete run6 comparisons and assessment before prepared rawfixture/1B followup. Parent objectives OPEN.
+
+2026-11-06T07:32:09.227547+00:00: Next generation-allocation candidate is IMPLEMENTED in live source, NOT YET compiled/tested. Eight-file overlay: CMakeLists, bucket_id_allocator.h, database.h, bucket_id_allocator.cpp, database.cpp, database_ingest.cpp, recovered_l0_cohorts.cpp and new ingest_generation_progress.cpp. Preferred modulo placement remains; fallback requires an entirely free existing range, sibling binding persists until final retirement, routing uses actual bucket ID, recovery rejects mixed/split logical ownership. No TRLMap layout, resource setting, worker, geometry or storage change. Test holds import before commit and forces3 configured physical cycles of independent Write/Flush, with WAL on/off, rollback, old snapshot and complete/reopen models. Allocator tests cover fallback/retirement/capacity/nonmodulo recovery/split rejection.
+
+Actual continuation ACTIVE: continue-slot-v1.py, exec8263, PID1436300/ticks436068329, status slot-v1-continuation/status.json, stateWAITING_GROUPED_LIFECYCLE. It waits for exact grouped-v2 lifecycle PASS plus service inactive/MainPID0, verifies sealed live overlay/script hashes, runs NEW full comparison and assessment, freezes source-slot-v1, runs held-import regression negative control against old group binary, then19 focused tests in Release/ASan/TSan. No heavy work while waiting. These sealed native overlay files and controller inputs must NOT be edited; failures require versioned correction. No new source manifest/binaries/qualification yet.
+
+A/E packet performance-ingest-slot-v1-ae-v1 is PREPARED ONLY: fresh verified O3, E1B/30M thenA1B/1B, exact baseline properties/environment/storage/full resets. start-slot-ae-v1.py prepared but NOT launched. After qualificationPASS launch it, inspect6 comparisons and write new assessment before raw followup. runner-slot-v1 plus build-harness/prepare-plan/control-reuse/launch/tracker/progress/compare scripts are PREPARED, not executed. Harness must link new ingest/database/allocator objects plus qualified group-v1 TRLMap. Raw8M fixture then1B/500M using valid historical control; service core limits infinity for diagnostic retention, no debugger/preload. Current grouped-v2 unit1398416/native1398479/watcher48653 remains ACTIVE in full first1.5B model; no stoprequest. Preserve prior157.695s latency rejection and unexplained v1 abort. Parent write-stall/scan/production/evaluation OPEN; report40-50s.
+
+2026-11-06T07:17:23.295699+00:00: Grouped raw1B v2 has a confirmed157.695070027s completed1000-write batch (valid control50.527731ms); all500M writes completed, import317.141386176s. Candidate FAILS foreground-latency acceptance despite aggregate improvement. Partial evidence assessment-group-raw-1b-v2-partial-v1.json; full1.5B model/reopen/secondmodel still ACTIVE, not yet a correctness PASS. Same unit axiom-ycsb-eval-relational-ingest-group-raw-1b-v2-20261106.service, MainPID1398416/ticks435779943, invocationf531529dbba94d4c847b48a28080ec45, native1398479/ticks435782240, watcher48653. No stop request applies. Prior v1 unexplained SIGABRT remains unresolved.
+
+Next implementation: fixed modulo L0 allocation ties next writer generation to imported level1 even when other ranges have retired; logs show flush-ID waits until imported bucket15 is promoted/retired. Keep preferred modulo assignment but allow another ENTIRELY free configured physical range, preserving one logical generation per physical level, current four levels/eight IDs per level, logical sequence/slot chronology, whole-level retirement and TRLMap representation/observers. Route callers must use actual allocated/claimed bucket range; .l0gen already persists logical identity separately. Recovery must reject both mixed ages in one physical range and split generations across ranges. Add allocator/recovery cases plus public held-import multi-wrap progress, rollback and reopen models.
+
+Measurement-plan input seals were checked: ZERO live-worktree inputs. This supersedes the earlier blanket no-edits note ONLY for light live-source/test/document preparation; executing source-group-v1, binaries, plan, runner and reports remain frozen. No builds/tests/archives or other heavy work until benchmark lock is free. Monitor40-50s, finish full lifecycle and final raw reset, then final comparison/assessment; qualify next source and perform1B E/A before further import benchmarks. Parent write stalls, slow scans, abort incident, production/evaluation OPEN.
+
+2026-11-06T06:44:17.901549+00:00: Grouped raw1B v1 FAILED before import: native1390221 aborted SIGABRT(-6) after3.8225s during source load/first compaction; no stack or source error logged. All post-reset/permission restoration PASS. Old service MainPID0/failed, watcher25540 reaped0. assessment-group-raw-1b-v1.json preserves failure; it is not an import/performance result and the correctness incident is NOT fixed. No source/engine changes made in response to an unknown cause.
+
+Bounded diagnostics COMPLETE: diagnose-group-load-v1 (exec11742 reaped0) same binary20M/10M under GDB completed full models/reopen with NO_ABORT_REPRODUCED; diagnose-group-load-v2 (exec43650 reaped0) original1B args with crash-only handler,60s window intentionally ended with NO_ABORT_IN_WINDOW. Both full physical resets/permission restoration PASS. These do not exonerate candidate or establish a cause. Installed apport ignores core retention with softlimit0. core-capture-check-v1 PASS validated standalone deliberate abort, core saved and readable in GDB. Source/configuration unchanged; no diagnostic preload or debugger in the resumed measurement.
+
+Grouped raw1B/500M replacement v2 ACTIVE: unit axiom-ycsb-eval-relational-ingest-group-raw-1b-v2-20261106.service, MainPID1398416/ticks435779943, invocationf531529dbba94d4c847b48a28080ec45, started06:43:17Z. tracking-group-raw-1b-v2/tracked-service.status; result measure-group-raw-1b-v2/status.json; submit-group-raw-1b-v2.json; watcher exec48653 with progress-group-raw-v2.py. ONLY service crash-artifact softlimit changed from0 toinfinity; binary26bf8633e24266a7ad6456c46222f1953c0d38519df902189b1d4376a7fa03be, planSHA1b84e286c134d77c944697b3fc475400230127a7bab4369531ebbff7ce88ee9f, engine settings, workload, native env, rawdevice and reusedcontrol all unchanged. A/E and rawfixture remain valid for these unchanged inputs. New wrapper/unit/result names; never overwritev1. No stop request applies.
+
+This retry answers missing import/writer-latency question and captures core if failure recurs; successful retry must NOT be described as fixing original unexplained abort. Cores saved outside rawdevice under/var/lib/apport/coredump; isolate by exact nativePID/start identity and inspect only matching dump. Follow full lifecycle/models/reopen/resets, report40-50s. No native builds/tests/archives/edits during measurement. Parent stalled writes, slow public-iterator scans, unexplained SIGABRT, production/evaluation OPEN.
+
+2026-11-06T06:32:05.580575+00:00: Grouped raw8M/4M fixture COMPLETE/PASS; both full12M models/raw-pool reopens/source checks/whole physical resets/permission restoration PASS, control native lifecycle40.2137s and grouped36.2942s. Fixture unit inactive/MainPID0/exit0; watcher90084 reaped0. Small fixture establishes correctness, not representative improvement.
+
+Grouped raw1B/500M candidate ACTIVE, exact unit axiom-ycsb-eval-relational-ingest-group-raw-1b-v1-20261106.service, MainPID1390158/ticks435708220, invocationd010bf48b8244425b389ff5a521a5c2f, started06:31:20Z. Submit receipt submit-group-raw-1b-v1.json; tracking-group-raw-1b-v1/tracked-service.status; results measure-group-raw-1b-v1/status.json; read-only watcher exec25540. Plan measurement-plan-group-raw-v1.json SHA1b84e286c134d77c944697b3fc475400230127a7bab4369531ebbff7ce88ee9f. Historical control measure-raw-1b-v2/candidate reused explicitly after exact evidence/profile/binary/model/reset gate; no fresh control. Reconstruct nativePID from candidate/native-identity.json once present. No stop request applies.
+
+Continue source1B load -> native bundle -> import with fixed500M writes -> Flush/natural maintenance -> full1.5B model -> source deletion/close/actual rawpool reopen -> secondfull1.5B model -> final whole physical reset/permission restore. Raw nvme2/2TiB and all established settings unchanged. Check completed-batch latency, not stale no-completion age after writer exhaustion; reject six-minute blocking despite any aggregate speedup. After finalPASS run compare-group-raw-lifecycles-v1.py measure-group-raw-1b-v1 and NEW assessment. New ingest-route-prepare/ingest-routing timing lines separate preparation,original-order observers,grouped insertion. No native builds/tests/archives/edits during measurement. Report40-50s. Parent stall and separate ordered-iterator scan bottleneck,production/evaluation OPEN.
+
+2026-11-06T06:28:37.960100+00:00: Group-v1 A/E COMPLETE/PASS at06:25:33Z; unit inactive/MainPID0/exit0, watcher22560 reaped0. E173537/s (+1.277% copy,-12.662% rawread,+3.059%/-4.341% preoptimization pair); A1539010/s(-1.391% copy,+0.030% preoptimization). Native434.377582/911.820295s; RSS2258300/2471480KiB(+8.051%/+5.021% copy,+3.686%/+2.887% preoptimization). E BPEexfences10.06139,FPR3.9409%; A10.19121,4.8959%. Both reopen, configuration, zero-error and all4 whole physical resets PASS. Five comparison-*-v1.json reports and assessment-v1.json retain mixed latency,CPU,storage,resource/routing variation; no equivalence or memory-neutrality claim. Candidate remains unaccepted pending representative import stall/resource evidence.
+
+Grouped raw harness link COMPLETE/PASS (exec38940 reaped0); plan measurement-plan-group-raw-v1.json SHA1b84e286c134d77c944697b3fc475400230127a7bab4369531ebbff7ce88ee9f, explicit reused historical control measure-raw-1b-v2/candidate. Control reuse7/7 PASS; preparation exec7267 reaped0. New runner-group-v1/bench source and13x3 qualification/A/E seals now executed and frozen.
+
+Raw8M/4M fixture ACTIVE: axiom-ycsb-eval-relational-ingest-group-raw-fixture-v1-20261106.service, MainPID1388155/ticks435689500, invocationa8ba204631934e3bb99da1403baf746d, started06:28:13Z. Submit receipt submit-group-raw-fixture-v1.json; tracking-group-raw-fixture-v1/tracked-service.status; fixture-group-raw-8m-v1/status.json. Read-only progress watcher exec90084. No stop request applies. Finish both fixture arms/full models/raw reopen/resets, then launch prepared launch-group-raw-1b-v1.json explicitly; do not start representative run before fixturePASS/inactive. Raw2TiB nvme2 only, complete physical resets, unchanged configuration, no builds/tests/archives/native edits during measurements. Report40-50s. Parent stall/scan/production/evaluation OPEN.
+
+2026-11-06T06:02:17.656460+00:00: Group-v1 1B A/E sequence ACTIVE after verified O3 build PASS. Unit axiom-ycsb-eval-static-ingest-group-v1-ae-v1-20261106.service, MainPID1368795/ticks435531953, invocationadef2a4a3ca94e8195c5af0e07b60819, started2026-11-06T06:01:57.785722+00:00. Packet performance-ingest-group-v1-ae-v1; sequence-status.json/tracked-service.status authoritative. Startup controller exec98598 reaped0; receipt ingest-compaction-performance-v1/group-ae-start-v1/status.json LAUNCHED. No stop request applies. E1B/30M first, then A1B/1B; raw nvme2/2TiB, whole3750000000000B physical reset before/after each lifecycle, exact established settings.
+
+Native source source-group-v1 remains frozen and qualified13/13 in Release, ASan/UBSan, TSan; no native edits/builds/tests/archives during measurement. Monitor progress.py and report40-50s. After sequence PASS and service inactive, execute five prepared compare-*.py scripts and write NEW assessment-v1.json before any grouped import execution. Raw follow-up scripts/runner are prepared but not launched. Then grouped8M fixture and grouped1B candidate using completed valid historical raw control. Parent stall, scan, performance and production work OPEN.
+
+2026-11-06T06:01:11.151928+00:00: Group-v1 qualification COMPLETE/PASS at06:00:51Z: exactly13 focused Release,13ASan/UBSan,13TSan; all final input seals PASS. Exec37083 reaped0. Aggregate qualification-group-v1.json, source-group-v1 manifest b5ad822d53ea37b3c48ed0d94251f88ceeb0db10af083af9b0af8ae4a6909681. This is focused qualification, not a new full native suite or a performance result.
+
+Tracked A/E continuation exec98598/PID1358658/ticks435457827 is BUILD. Status group-ae-start-v1/status.json. It seals performance-ingest-group-v1-ae-v1, performs verified fresh O3 build with unchanged reference settings, then launches exact planned unit axiom-ycsb-eval-static-ingest-group-v1-ae-v1-20261106.service. Reconstruct service identity on launch; no stop request applies. Run E1B/30M then A1B/1B before grouped raw import work. Raw nvme2 only, whole physical resets,40-50s user updates. After completion run five prepared comparisons and NEW assessment; then execute prepared grouped raw harness/plan/reuse-gates/fixture/representative candidate. Parent foreground-stall and scan improvement OPEN; copy-only rejected, grouping unaccepted until representative latency/resource/lifecycle measurements.
+
+2026-11-06T05:50:12.005482+00:00: Group-v1 focused qualification remains ACTIVE: Release13/13 PASS, ASan/UBSan12/13 PASS with replay_bulk running, TSan follows. No failed test reported. Qualification controller exec37083/PID1344608 remains authoritative at group-v1-qualification/status.json. Frozen group source and executed tooling remain unchanged.
+
+A/E continuation is now actively tracked, not just prepared: start-group-ae-v1.py, exec98598, PID1358658/ticks435457827, status group-ae-start-v1/status.json. It waits for qualification PASS, then runs prepared finalize-plan.py, verified O3 build-command.json, and launches axiom-ycsb-eval-static-ingest-group-v1-ae-v1-20261106.service. State currently WAITING_QUALIFICATION; no A/E service is active yet. Reconstruct exact service PID/ticks/invocation from its launch status when it starts. E1B/30M then A1B/1B; unchanged settings and whole physical raw nvme2 resets. Monitor and report40-50s.
+
+Raw grouping follow-up tooling is PREPARED, not executed: runner-group-v1/bench with exact13-test/three-mode grouping preflight; build-harness-group-v1.py links both qualified ingest.o and trl_map.o ahead the existing raw harness; prepare-group-raw-plan-v1.py, check-group-control-reuse-v1.py, prepare-group-launches-v1.py, track-group-raw-{fixture,1b}-v1.py, progress-group-raw-v1.py, compare-group-raw-lifecycles-v1.py. No grouped raw plan/build/launch yet. Gates require completed A/E and interpretation first, then raw8M both-arm fixture, then raw1B candidate using the same validated measure-raw-1b-v2/candidate control. No new control run. Parent foreground-stall/scan/performance/production objective OPEN; copy-only remains rejected for380.955s write batch.
+
+2026-11-06 05:43:15 UTC: Copy-v2 raw1B lifecycle COMPLETE/PASS at 05:40:59Z; unit inactive/MainPID0/exit0, watcher51255 reaped0. Both full1.5B models PASS (1713.28s and1694.31s), actual pool/destination reopen0.651912+16.0738s, source delete/reopen checks, full physical post-reset and permission restoration PASS. Report measure-copy-raw-1b-v1-comparison-raw-v1.json and NEW assessment-copy-raw-1b-v1.json reject copy-only candidate for380.955s worst1000-write batch versus50.528ms. Primary fixedwork1153.243->796.412s(-30.94%); full native5251.686->5025.957s(-4.30%); wait4 peakRSS5306560->5089756KiB(-4.09%), sampled5093804KiB. CPUuser+7.32%,sys+10.43%,I/O blockcounts+21.62/+22.88%,rawpeak600273059840->628085489664B(+4.63%). Quiescent/reopened routing BPE9.66734/9.65256 versus10.76219/10.75663; point FPR not measured. Exact1.5B routes and no reclamation/obsolete errors. The improvement in aggregate time does not excuse foreground latency. Scan I/O problem remains OPEN.
+
+Grouping candidate is now FROZEN/EXECUTING, not a mutable draft. source-group-v1 manifest SHA b5ad822d53ea37b3c48ed0d94251f88ceeb0db10af083af9b0af8ae4a6909681,4123entries, eight-file overlay on source-copy-v2 (see source-group-v1-receipt.json). No source/config changes after freeze. Qualification ACTIVE via qualify-group-v1.py, exec37083, controller1344608/startticks435408588, started05:41:24Z. Status group-v1-qualification/status.json and group-v1-{release,asan,tsan}/status.json. At05:42:46Z Release passed new external_hash_partitions, new ingest_grouped_routes, ingest_copy and ingest; running ingest_concurrency. New algorithm tests passed conservation/skew/duplicates, mmap buffer bounds, error cleanup and ownership, directory/prewritten-pool backing, exact HLL/sample and candidate equivalence. New >1Mi-record public import test passed held preparation with independent writes/Flush/snapshot progress, complete models, rollback and reopen. These establish correctness properties, not representative speedup or stall removal.
+
+Coordinator automatically completes13 focused Release tests,13ASan/UBSan,13TSan using recorded native-v16r5 environment including die_after_fork=0, then writes qualification-group-v1.json. Preserve any failure and frozen source; corrections require a new source/run version, never mutate executed evidence. Build ingester and TRLMap objects, link existing qualified foundation overrides and archive. No representative benchmark is active now; raw device is reset and permissions restored.
+
+Next A/E packet PREPARED ONLY: performance-ingest-group-v1-ae-v1, unit axiom-ycsb-eval-static-ingest-group-v1-ae-v1-20261106.service. tools/sequence/progress/five comparisons/build-command/preparation/finalize-plan.py are prepared and syntax parsed. No plan/tool seal, build or launch yet. After qualification PASS: run finalize-plan.py, execute build-command.json (fresh verified O3/32buildjobs), launch sequence E1B/30M then A1B/1B FIRST. Preserve exact established config and complete physical resets. Then compare all five retained references and write NEW assessment before raw8M fixture and raw1B grouped import. New grouped raw harness/plan/runner are NOT prepared yet; adapt prior copy runner with explicit same valid historical control reuse and exact source/qualification/A/E gates. Do not insert a fresh control without a concrete comparability question. Parent performance/production/evaluation OPEN; keep40-50s updates and continue authorized work.
+
+2026-11-06 05:20:50 UTC: Copy-v2 raw1B lifecycle remains ACTIVE, second full 1.5B readback. First model PASS in 1713.28 s; raw-pool reopen 0.651912 s and destination reopen 16.0738 s. At 05:20:11Z the second check had run 477 s, RSS 2951780 KiB. Same unit axiom-ycsb-eval-relational-ingest-copy-raw-1b-v1-20261106.service, main 1288666/ticks 434899449, native 1288726/ticks 434901574, invocation 48a4f5ed579c48458d9d28c2b7995222. No stop request applies. Finish model/source check/full reset/permission restoration, then run prepared compare-copy-raw-lifecycles-v1.py measure-copy-raw-1b-v1 and create NEW final assessment. Copy-only performance remains REJECTED for 380.955-second writer batch despite 30.94% lower fixed-work duration. Parent performance/production/evaluation OPEN.
+
+Latest user explicitly said continue; the six-minute stall is unacceptable. Earlier questions clarified import is Axiom-to-Axiom range transfer, distinct from reopen; normal startup is about 17 s in these retained runs, while the 27-minute model scans are additional verification. Ordinary public Write batches would change atomic import/sequence/TTL behavior. Existing native insertion machinery can be reused without weakening those contracts.
+
+Next candidate is DRAFTED in live source, not built, tested, frozen or accepted: bounded external hash grouping. Files: include/external_hash_partitions.h (new), include/external_run.h, include/trl_map.h, src/database_ingest.cpp, src/trl_map.cpp, tests/test_external_hash_partitions.cpp (new), tests/test_ingest_grouped_routes.cpp (new), CMakeLists.txt. First hash partition pass occurs before L0/sequence reservation; oversized children split depth-first; each leaf uses the existing batch insertion and unchanged 1Mi-hash allowance. Original-order cardinality/duplication observations are separate, insertion skips duplicate observations; configured delta and small imports retain old path. Scratch remains database storage on raw nvme2; approximately 8 GB first-pass hash payload at 1B, with recursive overlap to measure. New timing lines separate partition preparation, original-order observation and grouped insertion. No worker/configuration changes. Private whole-map construction was considered but not implemented. Exact old per-function time remains unmeasured; do not claim an established routing-kernel speedup.
+
+Draft tests cover full hash/duplicate conservation, skew including identical hashes, mmap buffer bounds, source/corruption/truncation/missing-file/insertion errors, cleanup and exclusive-name ownership, directory plus bounded prewritten-pool backend, exact HLL registers/counts and duplicate sampling, live candidate equivalence, delta refusal, >1Mi-record public import with held preparation and independent writes/snapshot progress, full models, rollback and reopen. No tests have run. git diff --check passed. Continue source review/fixups and prepare qualification tooling. Freeze a NEW composite based on source-copy-v2 with only these eight native/test/CMake paths after the current measured lifecycle releases the lock. Then compile changed ingest/trl objects and focused Release/ASan/TSan gates using established profiles (TSan must inherit recorded die_after_fork=0); preserve failures. Required fresh 1B E then A precede new raw import benchmark. Reuse suitable completed control, retain latency/RSS/routing/FPR/resource/lifecycle acceptance.
+
+Earlier blanket ban on live native editing during measurements is superseded only for source preparation: checked active sealed plan has no live-worktree inputs. Frozen executed artifacts are untouched; native builds/tests/archiving remain deferred until benchmark lock release. New decision appended to docs/production/continuation/20261105-ingest-compaction-performance-decision.md. Separate normal iterator scan I/O bottleneck remains OPEN. Keep 40-50s progress updates.
+
+2026-11-06T04:55:00Z: Copy-v2 is REJECTED AS-IS for foreground latency. Import completed in 478.741 s versus 1105.83 s; fixed warmup + 500M writes + import + flush/natural maintenance took 796.412 s versus 1153.243 s (-30.94%). This is NOT an accepted improvement: the worst completed 1000-write batch took 380.955 s versus 50.528 ms; histogram p50/p99 bounds doubled from 256/512 us to 512/1024 us. All 500M writes eventually completed. Evidence: ingest-compaction-performance-v1/copy-performance-partial-v1.json and copy-stall-observation-v1.json. Full correctness lifecycle remains RUNNING, first 1.5B destination model began about 04:43:22Z; at 04:53:05Z elapsed 583 s, RSS 5093800 KiB. Final peak RSS, both full models, actual pool reopen and post-reset are not yet established.
+
+Same exact active run: axiom-ycsb-eval-relational-ingest-copy-raw-1b-v1-20261106.service, controller 1288666/startticks 434899449, native 1288726/startticks 434901574, invocation 48a4f5ed579c48458d9d28c2b7995222. No stop request applies. Watcher exec 51255; fresh one-shot progress-copy-raw-v1.py 1b. Finish the current lifecycle and run the prepared compare-copy-raw-lifecycles-v1.py; preserve failures and create a NEW final assessment. All configuration and whole physical nvme2 resets remain mandatory. Do not alter frozen source, binaries, runners, plans or executed reports; no native edits/builds/tests during the measurement.
+
+Latest user questions answered: the 27-minute stages are exhaustive benchmark model checks using the normal public ordered iterator; the iterator I/O limitation is a separate unresolved engine issue. The 381-second event is a foreground write blocked on free L0 generation capacity, not disk capacity. Import reserves a whole generation before constructing 1B routes and publishing; faster copying now overlaps this interval with remaining foreground writes. Repeated chunk rebuilding in PutHashBatch is a concrete candidate for the expensive routing work, but per-function elapsed attribution has not been instrumented. Do not invent an exact split. Latest file question: this is Axiom-to-Axiom range import, about 129 GB of SST key/value files, full-hash .trl witnesses and metadata/checksums; synthetic 16-byte keys/100-byte values, 1B source records plus 500M destination writes. Database bundle is on raw nvme2; artifacts elsewhere.
+
+Parent performance/production/evaluation objectives remain OPEN. Next bounded work is to remove or shorten the import generation/routing dependency without changing generation isolation, durability, TRLMap representation/FPR, or memory bounds. Existing compact observations are sufficient to reject copy-only candidate; no gratuitous control or rerun campaign. Read-only implementation analysis continues while frozen correctness lifecycle runs. User questions did not cancel or replace the parent task. Keep updates every 40-50 seconds.
+
+2026-11-06T04:18:21.759381+00:00: Raw8M copy fixture COMPLETE/PASS04:15:12Z, both full12M models/reopens/fourfullphysical resets/permissions PASS. Control39.913s vs candidate35.222s full verified; ingest6.113s vs1.733s. Small fixture only, no representative speedup claim. Unitinactive/MainPID0/exit0, watcher67649 reaped0.
+
+Fresh raw1B copy candidate ACTIVE: unit axiom-ycsb-eval-relational-ingest-copy-raw-1b-v1-20261106.service, MainPID1288666/startticks434899449, invocation48a4f5ed579c48458d9d28c2b7995222, start04:16:32Z. Native1288726/startticks434901574, started after full3750000000000B discard and empty2TiB proof. Tracking tracking-copy-raw-1b-v1/tracked-service.status; result measure-copy-raw-1b-v1/status.json; watcher51255 prints40s. Explicit sealed historical control is measure-raw-1b-v2/candidate, now linked under newpair/control; no newlargecontrol ran. No stop request applies. Finish1Bload->bundle->importwith500Mfixedwrites->naturalmaintenance->full1.5Bmodel->actualpoolreopen->full1.5Bmodel->fullphysicalreset. Then execute compare-copy-raw-lifecycles-v1.py measure-copy-raw-1b-v1 and interpret allresource/lifecycle endpoints. Performance/production/evaluation parent OPEN.
+
+Latest user asks why the27-minute low-bandwidth operations were serial. Answered from retained evidence: full1.5B verification uses one public iterator; average106-107MiB/s (low intervals40MiB/s), devicequeue~0.70, all250ms samplesinflight<=1, CPU0.32-0.34cores. Source unchanged across qualifiedv16r5/rawcommon/copyv2:16KiB per-run read groups, twoexisting slabs, blocking ReadScanPages/PreadBatchWithWork eachrefill. This is an unresolved engine scan-I/O bottleneck, not solely model CPU overhead. No newprofile/run needed. Saved reproducible analyze-long-scan-v1.py -> long-scan-findings-v1.json. User question did not stop or replace currentcopycomparison. Next investigate continuousread-ahead within existingbuffers and source/descriptor/session/cancellation lifetimes; no config changes, no native edits/builds/tests during the active measurement. Keep this issue open and preserve it through handoff; do not label the slowverification acceptable because correctnesspassed. Continue40-50s userupdates.
+
+2026-11-06T04:13:32.145199+00:00: Copy-v2 A/E COMPLETE/PASS04:11:04Z, all four resets/reopens/config/errors PASS, unit inactive/MainPID0/exit0, watcher72331 reaped0. New assessment performance-ingest-copy-v2-ae-v1/assessment-v1.json retains E171349/s (-13.764% vs preceding198697, within earlier168386-181413), A1560720/s (+0.318% vs preceding), peakRSS2090028/2353312KiB (-2.367%/-1.409%). E native434.044s (+6.109% preceding, +2.270% earlierrepeat); A904.730s (+0.637% preceding, essentially sameNov4). E FPR6.0655%, BPE9.31546; A FPR6.6062%, BPE10.21484. Mixed latency/CPU/storage/reservations preserved in four comparisons; no unconditional performance or equivalence claim. No blind E repeat queued; changed external-copy path is not called by YCSB.
+
+New harness-copy-v2-release link PASS, exec18741 reaped0. measurement-plan-copy-raw-v1.json SHA8abea228d0efb16667e672f18755ab4f1bb847c4c6e2eeadb11e1cd006c5ec9d frozen. Read-only reuse qualification7checks PASS (exact completed control accepted; six altered cases rejected). Plan/launch preparation exec59662 reaped0. Runner-copy-v2 is now executed/frozen; do not edit.
+
+Raw8M fixture ACTIVE unit axiom-ycsb-eval-relational-ingest-copy-raw-fixture-v1-20261106.service, MainPID1286567/startticks434877419, invocationc32356f032db4e6cab84bc0c1ec883de, started04:12:52Z. Tracking ingest-compaction-performance-v1/tracking-copy-raw-fixture-v1/tracked-service.status; results fixture-copy-raw-8m-v1/status.json; watcher67649. Existing read candidate is control, new ingest.o candidate. Full physical pre/post clears, exact established options. No stop applies. After both fixture arms PASS and unitinactive, submit already-sealed launch-copy-raw-1b-v1.json through track-copy-raw-1b-v1.py. It runs only fresh copy candidate and reuses fully verified measure-raw-1b-v2/candidate with exact provenance; no fresh large control. Then compare-copy-raw-lifecycles-v1.py measure-copy-raw-1b-v1, interpret all endpoints/resources; performance acceptance and broader production remain OPEN. Continue40-50s updates, no native builds/tests/archives during measurement.
+
+2026-11-06T04:04:05.724827+00:00: Copy-v2 A/E still ACTIVE, same unit axiom-ycsb-eval-static-ingest-copy-v2-ae-v1-20261106.service MainPID1267494/startticks434725558, watcher72331. E COMPLETE/PASS03:55:22Z with all30M operations, 10K reopen, full physical pre/post resets and restored permissions. E171349ops/s, load3889480/s, peakRSS2090028KiB; below immediately preceding198697 but within earlier168386-181413 range, no final pair interpretation yet. A native workload active after load3829750/s, about299M operations at190s/1.57M per second. No stop applies.
+
+Next-phase PREPARATION ONLY in ingest-compaction-performance-v1: build-harness-copy-v2.py; runner-copy-v2/bench with verify_copy_comparison.py; prepare-copy-raw-plan-v1.py; check-copy-control-reuse-v1.py; prepare-copy-launches-v1.py; track-copy-raw-fixture-v1.py and track-copy-raw-1b-v1.py; compare-copy-raw-lifecycles-v1.py; progress-copy-raw-v1.py. All13 Python files syntax-parsed, no controller/new harness/raw run executed. Runner explicitly gates same qualified source and completed A/E, full exact profile, sealed historical control + actual old models/reopens/reset evidence, and old process absence. Representative control is measure-raw-1b-v2/candidate, reused with original timestamps via explicit link; fixture executes both arms. Plan/harness/output/launch descriptions do NOT yet exist. After A/E: run four prepared comparisons and NEW assessment-v1.json, then link harness, seal measurement plan, run bounded read-only reuse-gate check, prepare launches, run raw8M fixture, then fresh raw1B candidate. Preserve settings and report every40-50s. Parent optimization and production/evaluation OPEN.
+
+2026-11-06T03:49:00.986011+00:00: Copy-v2 qualification COMPLETE:7 Release,7ASan/UBSan,7TSan PASS; sanitizer logs clean; exact-fixture serial negative control PASS. Receipt ingest-compaction-performance-v1/qualification-copy-v2-v1.json. Original copy-v2-tsan attempt FAILED due omitted established TSAN_OPTIONS die_after_fork=0; unchanged binaries passed all7 using exact native-v16r5 recorded environment in copy-v2-tsan-continuation-v1. Both failures retained; no suppressed/rewritten run. Exec80132 reaped0; oldcontinuation3694 reaped1.
+
+Fresh verified O3 YCSB build PASS, exec39268 reaped0. New A/E sequence ACTIVE: unit axiom-ycsb-eval-static-ingest-copy-v2-ae-v1-20261106.service, MainPID1267494/startticks434725558, invocation336b49dec1964413b494298a292fdedd, started03:47:33.819598Z. Packet performance-ingest-copy-v2-ae-v1; exact tracked-service.status and sequence-status.json authoritative. Source source-copy-v2 unchanged, manifest bceb6fc56fb30bfa05836e629fbd4ab6139360c3e389da6e4a40dffe6537f50c. E1B/30M then A1B/1B FIRST, full physical pre/post resets, same settings. Read-only progress watcher exec72331 prints40s updates. No stop request applies; old1095428 stop is inapplicable. Monitor40-50s, no native edits/builds/tests/archives during measurement.
+
+After A/E complete/compare: build new raw range-move harness linking qualified ingest.o onto existing raw candidate; then raw8M model/reopen/reset fixture and raw1B candidate. Reuse completed measure-raw-1b-v2/candidate as unchanged control via explicit validated runner/report provenance (not implemented yet); do not repeat88-minute control gratuitously. Parent optimization/production/evaluation OPEN.
+
+2026-11-06T03:41:51.505514+00:00: Import copy candidate v2 implemented/frozen in ingest-compaction-performance-v1/source-copy-v2; manifest bceb6fc56fb30bfa05836e629fbd4ab6139360c3e389da6e4a40dffe6537f50c,4120 entries. Exactly3 differences vs source-raw-common-v2: src/database_ingest.cpp, new tests/test_ingest_copy.cpp, CMake registration. Uses unchanged validation worker limit, inferred from manifest SST count; all checksummed/fsynced copies join BEFORE metadata load and all readers. Separate copy/validation buffers; no settings/TRLMap changes. Live target matches frozen source. V1 FAILED and preserved: metadata loader checks physical SST existence, so its earlier metadata-first staging order was invalid. V2 corrects ordering without weakening checks.
+
+V2 Release7/7 PASS and ASan/UBSan7/7 PASS, final input seals PASS; sanitizer log scan clean. Exact same new overlap fixture linked to unchanged serial ingest fails precisely held=1 sibling=0 result=OK, so negative-control receipt PASS at copy-negative-v2/status.json. ThreadSanitizer qualification ACTIVE via qualify-copy-v2-continuation.py, exec3694; mode status copy-v2-tsan/status.json, overall copy-v2-continuation.json. PriorRelease exec43916 reaped0; failedv1 exec90989 reaped1. No representative benchmark active; raw nvme2 empty/root:disk0660 from completed raw1B pair.
+
+Next: finish TSan and scan logs; finalize qualification receipt. A/E packet performance-ingest-copy-v2-ae-v1 PREPARED ONLY (tools/sequence/progress/build-command/preparation), no plan/seal/build/launch yet. After qualification finish final plan/tools seals, verified fresh O3 build using unchanged build_ycsb_verified.py, baseline reference and32 build jobs; run E1B/30M then A1B/1B FIRST, full physical pre/post reset per arm and40-50s reporting. Only after A/E: raw8M correctness fixture for new copy binary, then raw1B candidate. Reuse completed measure-raw-1b-v2/candidate as matched unchanged control if runner/report provenance is implemented and verified; do not gratuitously rerun that control. No raw-copy harness/runner/plan prepared yet. Existing report assessment-raw-1b-v2.json records prior completedpair (primary+0.760%, full-0.695%, RSS+0.329%), not meaningfulspeedup. Parent optimization and production remain OPEN; CI independent.
+
+2026-11-06T03:25:02.566320+00:00: Raw1B v2 comparison COMPLETE/PASS; final reset/permissions PASS03:23:46Z, unit inactive/MainPID0/exit0, watcher87180 reaped0. Candidate full verified lifecycle5251.43s vs5288.18s (-0.695%); fixed work through natural maintenance1153.2434s vs1144.5487s (+0.760%); wait4 peakRSS5306560 vs5289144KiB (+0.329%). All model/reopen/four resets/config/routing-bounds gates PASS. No meaningful end-to-end speedup established. Reports: ingest-compaction-performance-v1/measure-raw-1b-v2-comparison-raw-v1.json and assessment-raw-1b-v2.json. A/E priority COMPLETE/PASS. No active native run or stop request. Next execute import-copy-decision-v1: remove serial independent-file copying using the unchanged validation concurrency limit and a complete-copy barrier, qualify correctness/memory, then A/E-first representative validation. Parent optimization/production/evaluation remain OPEN.
+
+2026-11-06T02:56:35.654995+00:00: Candidate raw1B FIRST full1.5B model verification PASS in1650.72s (control1676.84s). Source1B DeleteRange/check complete; both DBs and raw pool closed, actual pool reopened1.10955s and destination reopened15.7991s. Durable lifecycle3591.22s vs3615.46s. SECOND full1.5B destination model verification now active; same1131193 controller/1187917 native, watcher87180. Final source reopen/check, closes, full physical reset and permissions still required. No overall result/acceptance yet. Read-only import-copy-decision-v1.json records the next bounded optimization after this pair; no native edit/build/test during measurement. Preserve A/E-first order for future changed binaries. Parent remains OPEN.
+
+2026-11-06T02:41:36.158530+00:00: Candidate raw1B remains ACTIVE, same controller1131193/ticks433521911 and native1187917/ticks434055880; service survived tool-server restart unchanged. Current read-only watcher exec87180 supersedes lost watcher65021. Candidate import1105.83s, all500M writes acknowledged, Flush0.000007549s, natural maintenance46.6868s; first full1.5B verification underway, sampledRSS5309076KiB. Preliminary import+maintenance ~0.8% longer, no demonstrated improvement. Finish both full model checks, actual raw-pool reopen, source-delete check, final full physical reset and permission restoration. No stop request; old1095428 stop is inapplicable.
+
+New report-only script ingest-compaction-performance-v1/compare-raw-lifecycles-v1.py prepared, syntax checked, not executed against active pair. It requires final PASS and validates raw reset/empty-start/model/reopen/profile/memory evidence; generates a new comparison-raw-v1 artifact without changing older reports. A/E priority already COMPLETE/PASS. No native edits/builds/tests/archives during measurement. Continue reporting every40-50s. Parent optimization remains OPEN; after final comparison choose next action from measured bottleneck, do not accept a speedup from this preliminary result.
+
+2026-11-06T01:56:47.553464+00:00: Raw1B baseline/control COMPLETE, model/reopen PASS, full physical post-reset and permission restore PASS at01:55:44Z. Control: load342.622s, export450.002s, import1096.78s, fixed500M writes complete, Flush0.000008735s, natural maintenance46.9991s, destination1.5B model verification1676.84s, verified lifecycle5288.18s. Native exit0, wait4 peakRSS5289144KiB (sampled RSS peak about5291948KiB); raw pool peak occupied600361140224B. No candidate comparison yet; do not call optimization accepted.
+
+Candidate ACTIVE native1187917/ticks434055880, started about01:55:57Z after its own full3750000000000B discard and empty2TiB pool proof. Same controller/unit1131193/ticks433521911, invocationcd66b735fa54444c83e1211075df7b05. Tracking ingest-compaction-performance-v1/tracking-raw-1b-v2/tracked-service.status; results measure-raw-1b-v2/status.json. Read-only progress watcher exec65021. Continue candidate load -> bundle -> import with500M fixed writes -> Flush/natural maintenance -> full model/delete/close/raw-pool reopen/model -> final full reset. Report every40–50s. No stop request; old stop on1095428 never applies. No native edits/builds/tests/archives during measured run. After both arms pass, NEW raw-aware comparison must include all phases, exact work, model/reopen/reset, RSS, routing bounds, FPR where measured, pool peaks, and import scratch-read overlap. Prior directory100M is not a raw baseline. A/E priority already COMPLETE/PASS; see performance-raw-read-ae-v1/assessment-v2.json and earlier checkpoint. Parent optimization/production/evaluation remain OPEN.
+
+2026-11-06T00:27:22.425884+00:00: User-prioritized 1B A/E COMPLETE/PASS at00:24:10Z. E198697ops/s (prior168386/181413), A1555770ops/s (+1.119% vs1538550, +0.381% vsNov4). PeakRSS E2140700KiB (prior2178016/2130152), A2386952KiB (prior2402140; Nov4+3.08%). Full4 resets/reopens/configuration/errors gates PASS; unit inactive/MainPID0/exit0, root:disk0660 restored. Complete comparison and limitations: /mnt/nvme1/axiom-production-continuation-20261104/performance-raw-read-ae-v1/assessment-v2.json. E FPR6.0514% vs5.6410/5.6213 while BPE9.2691 vs9.6347/9.6140; no identical-quality claim. A final routing metrics intentionally suppressed by shutdown rollback-requires-reopen, durable_sources_retained=1; 10K reopen passed. No new native bug inferred or gratuitous rerun queued.
+
+After fulfilling A/E order, resumed the already-qualified raw1B fixed-work import comparison, unchanged binaries/configuration/scale. ACTIVE unit axiom-ycsb-eval-relational-route-read-raw-1b-v2-20261106.service, MainPID1131193/ticks433521911, invocationcd66b735fa54444c83e1211075df7b05, started2026-11-06T00:26:57Z. Tracking /mnt/nvme1/axiom-production-continuation-20261104/ingest-compaction-performance-v1/tracking-raw-1b-v2/tracked-service.status; result /mnt/nvme1/axiom-production-continuation-20261104/ingest-compaction-performance-v1/measure-raw-1b-v2/status.json. New v2 namespace/result only; earlier interruptedv1 preserved and NOT a valid comparison. Old stoprequest23:55:21Z applies ONLY to old1095428, never to1131193. Control then candidate, each1B source+500M fixed writes, rawnvme2/2TiB, full physical reset pre/post. Report every40–50s and continue through both arms/model/reopen/reset. No native edits/builds/tests/archives during measurements. Adapt raw comparison report after completion; earlier directory100M is limited mechanism evidence, never the raw baseline. Parent optimization, production and comprehensive evaluation remain OPEN.
+
+2026-11-06T00:01:43.200135+00:00: A/E sequence ACTIVE after verified fresh Release build PASS. Unit axiom-ycsb-eval-static-route-read-ae-v1-20261106.service, MainPID1111681/ticks433367394, invocation187271113b3a44d98bdabdaa19a29df8, started2026-11-06T00:01:12.202276+00:00. Packet /mnt/nvme1/axiom-production-continuation-20261104/performance-raw-read-ae-v1; tracked-service.status and sequence-status.json authoritative. E1B/30M then A1B/1B. Whole physical nvme2 reset before/after each arm, established2TiB capacity, settings unchanged. Binary b10857e5e01323d9fde2884949fe9042bae4e8438dd66a8766f3039622c8e1f0; formatter d9ae3d831be9fcd4ae0a8ad0d6968ebd98418e071e5559ac50177aa38f274129. No stop request applies to this replacement. Report every40–50s; no builds/tests/archives/native edits. Import experiments deferred until these requested checks finish; parents remain open.
+
+2026-11-06 00:01Z preparation: Latest explicit user order: 1B YCSB E then A FIRST, before any further import/range-move experiment. Raw import unit axiom-ycsb-eval-relational-route-read-raw-1b-v1-20261105.service (MainPID1095428/ticks433253550, invocation3be6f40636674150a61b29b2e5912a25) stopped via exact guarded request2026-11-05T23:55:21Z; STOPPED receipt23:55:54Z. Full3750000000000B discard/empty2TiB reset PASS; root:disk0660 restored, MainPID0. Interrupted control export is NOT a performance result; candidate never ran. Old stop applies only to that identity.
+
+Fresh verified Release YCSB build active from qualified source-raw-common-v2 under performance-raw-read-ae-v1 (exec85872), same O3/settings/harness. Next launch the frozen sequence there: E1B load/30M operations then A1B load/1B operations, raw nvme2, complete pre/post physical reset for each arm. Planned unit axiom-ycsb-eval-static-route-read-ae-v1-20261106.service is not yet launched. Monitor and report every40–50s. No tuning, other experiments, or native work during measurements. Compare both pre-optimization E results plus A and retain Nov4 baseline; parent optimization/production/evaluation remain OPEN. Further import testing is deferred behind A/E.
+
+# Active parent objective — 2026-11-04 continuation
+
+2026-11-05 23:40Z: User reaffirmed raw nvme2 for all representative Axiom runs.
+Wrong directory1B launch cancelled before starting; unnecessary retention stopped.
+Shared raw export compatibility and physical-device limit inheritance passed4
+Release/4ASan gates; raw runner passed6 checks. Raw8M correctness pair is active,
+then raw1B automatically, with full-device reset per arm and unchanged resources.
+Exact identities and next actions are in continuation/ACTIVE.md. Old directory100M
+is not raw performance evidence. Production and optimization parents remain open.
+
+Import/compaction performance optimization is active under the user's 2026-11-05 authorization. See continuation/ACTIVE.md and continuation/20261105-ingest-compaction-performance-decision.md. Read overlap candidate passed initial Release/ASan gates; final invariant-preserving version and equal-work100M/1B measurements remain pending. No speedup claimed; all validated configuration and TRLMap memory/behavior contracts remain fixed.
+
+Current update2026-11-05 20:29Z: the user-directed investigation of the100M
+ingest pair identified the longer Flush's owner. Three flush workers waited for
+L0 generation slots held by the imported100M-record run; a13.90s compaction
+released them. The baseline did not encounter that allocation wait and left
+its import compaction unfinished until Close/reopen (18.37s after reopen).
+The26.21->40.84s comparison therefore includes different completed maintenance
+and different concurrent write totals. The flush-latency increase is real;
+overall performance improvement/regression is not isolated. Saved-log assertions
+passed; no native source/configuration changes or new benchmark. Exact evidence
+and remaining obligations are in docs/production/continuation/ACTIVE.md.
+
+Historical update2026-11-05 19:50Z: requested E/A measurements and the single
+identical-binary E repeat are complete. A workload-0.73% vs historical; E first
+-5.89%, repeat+1.39% (7.74% above first current E). The initial E deficit did
+not reproduce; do not call it an established code regression or claim complete
+statistical equivalence. All lifecycles passed and raw storage is fully reset;
+both services are inactive/exit0. Detailed resource/latency differences and
+unfinished production work remain in the continuation checkpoint and
+/mnt/nvme1/axiom-production-continuation-20261104/performance-v16r5-assessment-v1.json.
+The broader production parent remains OPEN. No benchmark is active.
+
+Historical update2026-11-05 19:42Z: full1B E/A completed with clean lifecycles and
+unchanged settings. E workload168,386/s (-5.89%), A1,538,550/s (-0.73%);
+RSS E-1.56%, A+3.74%. User correctly noted1% can be run-to-run noise.
+E's extra10.49s aligns with an opening compaction finishing10.3s later, with
+different merge work. One identical-binary E repeat is active to measure that
+variability, under axiom-ycsb-eval-static-op4-v16r5-e-repeat-v1-20261105.service,
+MainPID1011876, started19:42:32Z. See the continuation checkpoint for identities,
+results and next commands. No performance all-clear or production completion
+claim; further Go/RPC audit work remains deferred.
+
+Historical update 2026-11-05 19:21Z: the user directed proceeding to the regression
+fix's 1B E/A comparison without more audit work first. Performance packet
+performance-v16r5-ea-v3 is ACTIVE under
+axiom-ycsb-eval-static-op4-v16r5-ea-v3-20261105.service, MainPID992165,
+started19:14:29Z. E completed its 1B load and is running30M workload operations;
+A follows automatically with a fresh device reset. Validated settings remain
+unchanged; only database storage goes on the raw device. Release and ASan/UBSan
+passed; native TSan completed345/346 full cases, with only the Go launcher
+dependency refusal. Further Go/RPC reconciliation and aggregate qualification
+are deferred. Monitor the active pair and compare against the clean-device
+baseline. Exact identities and next actions are in the continuation checkpoint.
+
+Historical update2026-11-05 19:08Z: Release and ASan/UBSan remain fully qualified.
+Native TSan session15337 is finishing rolling_sizing;344 of345 completed cases
+passed. The sole failure is Go's pre-execution dependency auditor omitting the
+standard resolver library, not a reported engine race. An exact metadata-only
+Go recheck is prepared; the original failed receipt will remain preserved.
+RPC/aggregate/performance v2 controllers supersede unexecuted v1. No benchmark
+has started; performance and the full production parent remain unqualified.
+Exact current paths/pins/order are in the continuation checkpoint.
+
+Historical update2026-11-05 18:38Z: fresh v16r5 Release and ASan/UBSan each
+passed all38 focused/all348 full cases and final input seals. ASan/UBSan has
+zero sanitizer diagnostics; both processes exited0. Native TSan is active in
+root session15337. Private RPC, final aggregate and exact representative E/A
+remain. Performance is still unmeasured; source/configuration remain frozen.
+The continuation checkpoint records exact identities and the unfinished plan.
+
+Historical update2026-11-05 18:06Z: fresh v16r5 Release qualification PASS,
+all38 focused/all348 full cases and final input seals; session81199 reaped0.
+ASan/UBSan is active in root session58853. Native TSan, private RPC and final
+aggregate remain before exact representative E/A. Artifact capacity checks
+passed; source and configuration remain frozen. Performance is unmeasured.
+The parent production plan remains open; see the continuation checkpoint.
+
+Historical update2026-11-05 17:51Z: artifact-space recovery completed with both
+build archives fully verified at their original paths. Fresh full v16r5 Release
+qualification is active in root session81199; ASan, TSan, private RPC and final
+aggregate follow serially. The exact-configuration E/A packet is prepared and
+unexecuted. Performance is still unmeasured. See the continuation checkpoint
+for source/controller pins, active identities and the unfinished parent plan.
+
+Historical update2026-11-05 17:41Z: the first completed build archive is verified
+and promoted with original paths and contents preserved. The second archive is
+being verified in session68849. Fresh v16r5 native/RPC qualification and the
+exact-configuration representative E/A packet are prepared, not yet executed.
+Performance remains unmeasured. Detailed identities and next actions are in
+the continuation checkpoint; the full production plan remains open.
+
+Historical update2026-11-05 17:30Z: the minimal lock-order correction passed its
+old-path negative control and5/5 exact-native checks each in Release, ASan/UBSan
+and TSan, with no sanitizer reports and final seals PASS. Exactly those three
+files are applied/captured as v16r5; full native/RPC qualification is prepared
+and awaits verified artifact-space recovery. Archive promotion session39574 is
+active; original build evidence remains retained while its replacement is
+verified. Performance remains unmeasured and E/A follows full qualification.
+The continuation checkpoint has current run identities, source/controller pins
+and the next executable actions. No raw-device action or configuration change.
+
+Historical update2026-11-05 17:09Z: v16r4 Release component covers348 cases
+(343 unchanged native cases+5 corrected crash-fixture aliases), with original
+quota-limited and lifecycle-assertion failures retained. Engine bytes match the
+repairedv16r3 source. ASan/UBSan passed38focused/348full tests with no sanitizer
+reports, final input seals PASS, session42216 reaped0. Native TSan focused36/37
+passed; fused-allocation error publication reported lock-order inversion.
+Session66876 reaped1, original failure and final seals retained. A minimal
+isolated lock-scope correction and actual-lock fixture passed its exact-native
+Release negative control and5/5 corrected cases. ASan recheck is active in root
+session8977, then TSan. The first fixture-only compile failure is retained.
+RPC, aggregate and representative performance remain required. No performance
+acceptance or raw-device run yet. Details and source/controller pins are in the
+continuation checkpoint.
+
+The user explicitly rejected stopping after the first foundation and authorized
+the full next sequence. Parent state, ownership and next executable action are
+in `docs/production/continuation/ACTIVE.md`. Durable sessions/retry receipts,
+bounded transactions and selected C API compatibility have component proofs.
+Native v7r6 qualification combines full suites with focused corrections; it is
+not a fresh all-green full-suite run. The 100M matched ingest pair completed
+correctness/reopen/cleanup, but does not establish a performance win: shorter
+import moved cost to the final flush and concurrent write counts differed.
+Committed-SST extent validation passed its v8r2 component gates. Current work is
+OP4 background-error admission and invariant/error containment: combined v13r2
+passed 24 focused and all 334 Release tests. ASan/UBSan passed all 24 focused
+tests and 333 of 334 full-suite tests; replay_bulk reached its 180-second timeout.
+The unchanged-binary isolated replay passed in165.61 seconds with that same
+timeout; the original failed full suite remains recorded. Native TSan covers
+332 cases through331 original passes plus an exact-native corrected fixture
+check; both separate RPC TSan cases passed. V13r2 component qualification is
+PASS with all failures retained. The next eight-fix snapshot v15r1 failed its
+focused Release gate:29/32 passed. Scalar/dense removal and governor fixture
+corrections now pass against the exact unchanged native build, with original
+failures retained. V15r2 contains only these three fixture corrections and
+passed32focused/342full Release and ASan/UBSan cases, with no sanitizer reports.
+Native TSan focused31/31 passed, but the full suite has failed relational_layer
+with three data-race reports involving reused ring/compression-buffer addresses.
+The full suite finished339/340PASS with that sole failure retained. A private
+mapping-observation library pair passed build/ABI checks. The three-arm mapping
+control now passed, followed by the exact unchanged-native relational recheck
+in213.619 seconds with clean logs. Only private liburing mapping observation
+and local linkage changed. Original full TSan failure remains recorded; the
+339 original passes plus separate recheck and the two private-stack RPC cases
+now have passing component qualification. The original failed native run is
+retained. The RPC receipt also retains a final-seal failure caused by its own
+CTest registration command overwriting a temporary log; a separate passing
+reconciliation verifies the exact saved original log and all other inputs.
+Neither original failure was relabeled. Final aggregate SHA256:
+e574e1c9fa18b6a9aae9dcf3cd0e51d64ca4bf8554249d7b4f1a12c9cb74b684.
+Six later reviewed fixes remain unqualified: fused allocation, eager widening,
+migration collector allocation, per-SQE completion identity, staging mmap
+refusal and WAL rotation path exhaustion. Their frozen v16r1 snapshot has now
+been captured with a necessary Go runner correction that retains CMake runtime
+library paths. Its focused Release gate failed35/38; the failures are three new
+fixture setups. Retirement geometry and completion byte-ledger corrections now
+pass as complete fixture-only checks against the unchanged native build. The
+corrected fused fixture also passed its complete direct/native-epoch/streaming
+cases with exact native archives and final seals unchanged. Exactly these three
+fixture corrections are applied for v16r2. Its focused Release38/38 passed,
+but the full Release suite failed337/348 with11 shutdown-related aborts.
+An unchanged-native debugger capture isolates WaitBottomEpochRoutes asserting
+normal completion after the scheduler obeyed a terminal stop. A staged two-file
+correction propagates the explicit owner's stop/error after accepted work joins;
+deterministic healthy/ENOSPC recovery checks and all13 exact-native rechecks
+passed, including all11 previously failed cases. Exactly the two corrected
+files are applied and captured as v16r3; its fresh full Release qualification
+finished with38/38 focused passes and290/348 full passes after /tmp hit its
+user quota. The failed run is retained. Verified archival scratch recovery and
+a separate complete unchanged-binary Release recheck precede sanitizer/RPC
+continuation. Current changes remain performance-unqualified; exact established
+clean-device E/A comparison follows correctness before acceptance. Original failed evidence
+remains intact. OP4/OP5 and the administration sequence remain open.
+No benchmark is active.
+A passing subtask is progress, not a stopping condition.
+
+# Delivered: engine operability and single-node service foundation — 2026-11-04
+
+The user authorized continuing the production plan without waiting for GitHub
+runner registration. Current implementation and acceptance state:
+`docs/production/20261104-server-foundation/ACTIVE.md`. Local gates passed:
+293/293 release, 5/5 ASan/UBSan, and 3/3 native TSan checks, with zero reports.
+The system gRPC library was not TSan-instrumented.
+
+This work adds the native gRPC service, explicit mTLS/RBAC configuration, a C ABI,
+and cold statistics/Prometheus output. It preserves engine/benchmark tuning and
+uses isolated small directory correctness fixtures. No new raw-device benchmark
+is part of this work. The completed benchmark provenance repair below remains
+complete and separate. Graph/index-heavy evaluation stays deferred. Full
+production qualification, advanced server sessions/retries, and distributed
+operation remain separate unfinished work; this is not a production-ready claim.
+
+# Complete: benchmark provenance and final validation repair — 2026-11-04
+
+See `bench/checkpoints/20261104-agent-repair/ACTIVE.md` for the current state.
+The pin-window fix was implemented in `0528f48`, followed by memtable hazard
+retirement (`f22dd90`) and empty-set flush handling (`1843db6`). The older
+"still open" pin proposal below is historical. Prior YCSB results linked an old
+rinne archive and do not qualify that fix. Final-tree ASan/UBSan and TSan each
+passed 289/289 with zero reports, and fixed first-disk-growth passed 30/30.
+Unmodified main `cfcb190` full rolling-sizing passed 29/30; run 10 reproduced
+the historical intermediate-tier fixture race. The finished coordinator keeps
+that failure recorded; all final-tree correctness gates passed.
+
+The corrected-binary 1B E/A sequence completed, but retained unrelated raw-pool
+catalog entries and is invalid for clean-device comparability. The completed
+200M matched-catalog diagnostic likewise does not qualify the requested clean
+setup. The user's latest direction requires complete raw NVMe reset between
+independent benchmark lifecycles, only database storage on raw, and all logs,
+reports and other artifacts elsewhere. Load/workload/verification/reopen stay
+within one lifecycle; each independent arm begins clean. Preserve the validated
+2 TiB logical capacity. This supersedes historical retained-pool instructions.
+The initial full-device discard/format of `/dev/nvme2n1` passed at 20:43:26 UTC,
+with an empty root-only catalog and unchanged 2 TiB capacity. Mandatory runner
+checks, the final 28 Python tests and independent review passed. Full physical reset
+and empty 2 TiB format are enforced before and after each arm; success also
+requires empty final storage and restored permissions. Clean E then A PASSED
+at 21:13:24 UTC, started 20:50:07 UTC under
+`axiom-ycsb-eval-static-clean-ea-20261104.service`, controller PID 3893931,
+invocation `4443863296364183ad9199f9ffa790d0`. The unit is inactive, MainPID 0;
+raw storage is empty and `root:disk 0660` restored. Both 10K-read reopens and
+all pre/post reset checks passed. Frozen tools and tracked status are under
+`/mnt/nvme1/axiom-repair-20261104/clean-device`.
+
+Clean E: load 3,946,000 operations/s, workload 178,921 operations/s, peak RSS
+2,212,516 KiB. Clean A: load 3,892,900 operations/s, workload 1,549,870
+operations/s, peak RSS 2,315,540 KiB. Both loaded 1B records; E ran 30M
+operations and A ran 1B. The same corrected binary/configuration/environment
+previously measured shared-pool peaks of 2,363,044 KiB (E) and 2,509,556 KiB
+(A), decreases of 6.37% and 7.73%. Direct extent-map allocation capacity fell
+about 36.4 MiB per arm. The finalized comparison is
+`/mnt/nvme1/axiom-repair-20261104/clean-device/memory-comparison-ea.json`.
+This is a storage-population comparison, not a memory-optimization claim or
+exact byte attribution; single runs do not isolate every contributor.
+
+This repair is COMPLETE. The verified builder now automatically emits the
+formatter helper and manifest, and the bisect default supports the new build.
+Fresh-build verification passed at 21:16:50 UTC, with PASS evidence in
+`/mnt/nvme1/axiom-repair-20261104/tooling-repro-build/build-manifest.json`
+and `formatter-manifest.json` alongside it; the service is inactive, MainPID 0.
+These final tooling changes do not change the engine. The larger
+production/evaluation backlog remains separate. Historical records below are
+preserved.
+
 # ThreadSanitizer census and portable build — 2026-11-03
 
 Portable build: `-DAXIOM_MARCH=` (default `native`, the existing flags); `ci/run_suite.py

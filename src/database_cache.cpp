@@ -20,7 +20,7 @@ bool Database::SamplePipelineCache(PipelineCachePolicy::Sample& sample) const {
     // Match rotation's active -> queue order; sampling briefly takes each shard
     // read lock, but no shard owner waits for either database lock.
     {
-        std::shared_lock<std::shared_mutex> active_lock(active_set_mutex_, std::try_to_lock);
+        SharedActiveSetLock active_lock(shutdown_io_, active_set_mutex_, std::try_to_lock);
         if (!active_lock.owns_lock()) return false;
         std::unique_lock<std::mutex> queue_lock(flush_queue_mutex_, std::try_to_lock);
         if (!queue_lock.owns_lock()) return false;
@@ -58,13 +58,13 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
     // Optional maintenance must never wait behind rotation or a preparer that
     // is waiting for immutable retirement. Ask batching workers to drain first;
     // otherwise a lone co-flush member can keep that preparer blocked forever.
-    std::unique_lock<std::shared_mutex> active_lock(active_set_mutex_, std::try_to_lock);
+    ActiveSetLock active_lock(shutdown_io_, active_set_mutex_, std::try_to_lock);
     if (!active_lock.owns_lock() ||
         next_sequence_number_.load(std::memory_order_relaxed) != observed_write_sequence)
         return false;
     cache_idle_write_drain_.store(true, std::memory_order_release);
     flush_backlog_cv_.notify_all();
-    std::unique_lock<std::mutex> prepare_lock(memtable_prepare_mutex_, std::try_to_lock);
+    IoAdmissionLock<std::unique_lock<std::mutex>> prepare_lock(shutdown_io_, memtable_prepare_mutex_, std::try_to_lock);
     if (!prepare_lock.owns_lock()) return false;
     // AcquirePreparedMemtableSet (or observed returning writes on a retained
     // tail) rearms this request under the same mutex. Destroy real storage before RAII gives
@@ -98,8 +98,10 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
         // Leave the tail writable/readable, its ordinal and WAL unchanged.
         if (cache_idle_retained_tail_bytes_.exchange(set->ResidentBudgetBytes(),
                 std::memory_order_relaxed) == 0)
-            std::cerr << "[pipeline-cache] idle-write-tail retained reservation_bytes="
-                      << set->ResidentBudgetBytes() << '\n';
+            LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+                log << "[pipeline-cache] idle-write-tail retained reservation_bytes="
+                          << set->ResidentBudgetBytes() << '\n';
+            });
         return true;
     }
     cache_idle_retained_tail_bytes_.store(0, std::memory_order_relaxed);
@@ -130,7 +132,9 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
         RotateWALAsync();
         flush_backlog_cv_.notify_all();
         compaction_cv_.notify_all();
-        std::cerr << "[pipeline-cache] idle-write-tail queued\n";
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[pipeline-cache] idle-write-tail queued\n";
+        });
     } else {
         // An empty activated set has not used its logical L0 slot. Return that
         // ordinal while activation is excluded, so repeated idle/wake cycles
@@ -146,7 +150,9 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
         // already-registered scan finishes. Its reservation stays charged.
         WaitForMemtableSetUsers(set);
         delete set;
-        std::cerr << "[pipeline-cache] idle-empty-write-set released\n";
+        LogDiagnostic(LogLevel::Info, "database", [&](std::ostream& log) {
+            log << "[pipeline-cache] idle-empty-write-set released\n";
+        });
     }
     return true;
 }
@@ -155,12 +161,12 @@ bool Database::TryRearmIdleWritePipeline() {
     // Retaining the active tail does not mean abandoning background successor
     // preparation once writes resume. Never block the sampler behind rotation
     // or a preparer waiting for old owners; the Put slow path can also rearm.
-    std::shared_lock<std::shared_mutex> active_lock(active_set_mutex_, std::try_to_lock);
+    SharedActiveSetLock active_lock(shutdown_io_, active_set_mutex_, std::try_to_lock);
     if (!active_lock.owns_lock()) return false;
     const auto* set = active_memtable_set_.load(std::memory_order_relaxed);
     if (!set || !cache_idle_retained_tail_bytes_.load(std::memory_order_relaxed))
         return true;
-    std::unique_lock<std::mutex> prepare_lock(memtable_prepare_mutex_, std::try_to_lock);
+    IoAdmissionLock<std::unique_lock<std::mutex>> prepare_lock(shutdown_io_, memtable_prepare_mutex_, std::try_to_lock);
     if (!prepare_lock.owns_lock()) return false;
     requested_memtable_set_bytes_ = AdaptiveSetBytes();
     requested_memtable_shards_ = set->GetCount();
@@ -198,7 +204,9 @@ void Database::PageCacheThreadMain() {
                 // silently overcommit, and do not terminate a DB for a cache
                 // optimization. Stop speculative growth; admission still
                 // retries the bounded reclaimer when it actually needs bytes.
-                std::cerr << "[pipeline-cache] maintenance stopped: " << e.what() << '\n';
+                LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
+                    log << "[pipeline-cache] maintenance stopped: " << e.what() << '\n';
+                });
                 return;
             }
         }
@@ -206,17 +214,25 @@ void Database::PageCacheThreadMain() {
     }
 }
 
-void Database::StopPageCacheThread() {
-    if (!page_cache_thread_.joinable()) return;
+std::error_code Database::StopPageCacheThread() {
+    if (!page_cache_thread_.joinable()) return {};
     {
         std::lock_guard<std::mutex> lock(page_cache_thread_mutex_);
         page_cache_thread_stop_ = true;
     }
     page_cache_thread_cv_.notify_all();
     page_cache_thread_.join();
-    page_cache_->SetElasticTarget(0, 0);
+    std::error_code error;
+    try { page_cache_->SetElasticTarget(0, 0); }
+    catch (const std::system_error& failure) { error = failure.code(); }
+    catch (const std::bad_alloc&) { error = {ENOMEM, std::system_category()}; }
+    // A refused discard has invalidated its keys and retained its full loan.
+    // The cache still owns those mappings until physical destruction. Return
+    // the error after resize/shard locks unwind; Close must join every other
+    // borrower before reporting it, and failed construction keeps its cause.
     cache_target_bytes_.store(0, std::memory_order_relaxed);
     cache_idle_retained_tail_bytes_.store(0, std::memory_order_relaxed);
+    return error;
 }
 
 }  // namespace axiom

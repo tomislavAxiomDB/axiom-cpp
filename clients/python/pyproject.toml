@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "axiom-native-client"
+version = "0.1.0"
+description = "Native Axiom database client with explicit durability and retained retries"
+requires-python = ">=3.10"
+dependencies = ["grpcio>=1.85.1,<2", "protobuf>=7.35.1,<8"]
+
+[project.scripts]
+axiomsh = "axiom_client.shell:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["axiom_client*"]

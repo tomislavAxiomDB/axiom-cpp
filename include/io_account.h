@@ -34,6 +34,7 @@
 #include <limits>
 #include <mutex>
 #include <ostream>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 #include "pressure_io_gate.h"
@@ -768,83 +769,75 @@ public:
 
 
     // ─── pressure engine (see Mode::kPressure) ───
-    // The database registers the live pipeline gauges the fullness is read
-    // from, and pushes how many callers are inside the engine.
-    void RegisterPressurePipeline(const std::atomic<size_t>* immutable_sets, size_t stop_sets,
+    // One anchored registration per database. Updates touch only that owner's
+    // atomics; sampling borrows all live gauges under the registration lock.
+    // The scheduler outlives its registrations, and borrowed gauges outlive
+    // unregister. Database explicitly unregisters before member destruction.
+    class PressurePipeline {
+    public:
+        PressurePipeline() = default;
+        PressurePipeline(const PressurePipeline&) = delete;
+        PressurePipeline& operator=(const PressurePipeline&) = delete;
+        ~PressurePipeline() {
+            if (scheduler_) scheduler_->UnregisterPressurePipeline(*this);
+        }
+        void SetCallersInside(uint64_t callers) {
+            callers_.store(callers, std::memory_order_relaxed);
+        }
+        void SetFoldRelief(double fraction) {
+            fold_relief_.store(std::clamp(fraction, 0.0, 1.0), std::memory_order_relaxed);
+        }
+        void SetPipelinePressure(uint32_t tier, uint32_t flush) {
+            tier_pressure_.store(std::min<uint32_t>(tier, 200), std::memory_order_relaxed);
+            flush_pressure_.store(std::min<uint32_t>(flush, 200), std::memory_order_relaxed);
+        }
+    private:
+        friend class IoScheduler;
+        friend struct IoSchedulerTestPeer;
+        IoScheduler* scheduler_ = nullptr;
+        PressurePipeline* next_ = nullptr;
+        const std::atomic<size_t>* immutable_sets_ = nullptr;
+        const std::atomic<uint32_t>* tier_pct_ = nullptr;
+        size_t stop_sets_ = 0;
+        std::atomic<uint64_t> callers_{0};
+        std::atomic<double> fold_relief_{0};
+        std::atomic<uint32_t> tier_pressure_{0}, flush_pressure_{0};
+    };
+    void RegisterPressurePipeline(PressurePipeline& pipeline,
+                                  const std::atomic<size_t>* immutable_sets, size_t stop_sets,
                                   const std::atomic<uint32_t>* tier_pressure_pct) {
         std::lock_guard<std::mutex> lock(pr_registration_mutex_);
-        SetFoldRelief(0);
-        pr_stop_sets_.store(stop_sets, std::memory_order_relaxed);
-        pr_tier_pct_.store(tier_pressure_pct, std::memory_order_release);
-        pr_immutable_sets_.store(immutable_sets, std::memory_order_release);
+        if (pipeline.scheduler_ == this) return;
+        if (pipeline.scheduler_)
+            throw std::logic_error("pressure pipeline already belongs to another scheduler");
+        pipeline.immutable_sets_ = immutable_sets;
+        pipeline.stop_sets_ = stop_sets;
+        pipeline.tier_pct_ = tier_pressure_pct;
+        pipeline.next_ = pr_pipelines_;
+        pipeline.scheduler_ = this;
+        pr_pipelines_ = &pipeline;
     }
-    void UnregisterPressurePipeline(const std::atomic<size_t>* immutable_sets) {
+    void UnregisterPressurePipeline(PressurePipeline& pipeline) {
         std::lock_guard<std::mutex> lock(pr_registration_mutex_);
-        const std::atomic<size_t>* expected = immutable_sets;
-        if (pr_immutable_sets_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel)) {
-            pr_tier_pct_.store(nullptr, std::memory_order_release);
-            SetFoldRelief(0);
+        for (auto** link = &pr_pipelines_; *link; link = &(*link)->next_) {
+            if (*link != &pipeline) continue;
+            *link = pipeline.next_;
+            pipeline.scheduler_ = nullptr;
+            pipeline.next_ = nullptr;
+            pipeline.immutable_sets_ = nullptr;
+            pipeline.tier_pct_ = nullptr;
+            return;
         }
     }
-    void SetCallersInside(uint64_t callers) {
-        pr_callers_.store(callers, std::memory_order_relaxed);
-    }
-    // Fraction of scan read work the running optional fold removes (0 = none).
-    void SetFoldRelief(double fraction) {
-        pr_fold_relief_.store(std::clamp(fraction, 0.0, 1.0), std::memory_order_relaxed);
-    }
-    void SetFoldReliefForPipeline(const std::atomic<size_t>* immutable_sets, double fraction) {
-        std::lock_guard<std::mutex> lock(pr_registration_mutex_);
-        // The existing ready selector has one registered pipeline. An older
-        // database's observations must not overwrite its replacement's hint.
-        if (pr_immutable_sets_.load(std::memory_order_acquire) == immutable_sets)
-            SetFoldRelief(fraction);
-    }
-    // Established storage configuration supplies this read-only capability.
-    // It changes the unit of service accounting, never the request size,
-    // buffer funding, queue capacity or concurrency.
-    void SetTransferLimit(size_t bytes) {
-        pr_transfer_bytes_.store(bytes, std::memory_order_relaxed);
-    }
-    uint64_t TransferUnits(size_t bytes) const {
-        const size_t limit = pr_transfer_bytes_.load(std::memory_order_relaxed);
+    // The issuing owner supplies its immutable backing-device capability.
+    // It changes accounting units only, never I/O shape or resource limits.
+    static uint64_t TransferUnits(size_t bytes, size_t limit) {
         return limit == 0 || bytes == 0 ? 1 : 1 + (bytes - 1) / limit;
     }
 
     // How full class c's own pipeline is against its configured capacity.
     long double PressureFullness(size_t c) const {
-        switch (static_cast<IoAccount::Class>(c)) {
-            case IoAccount::kGetRead:
-            case IoAccount::kScanRead: {
-                const uint64_t callers = pr_callers_.load(std::memory_order_relaxed);
-                const uint64_t ops =
-                    pr_out_ops_[IoAccount::kGetRead].load(std::memory_order_relaxed) +
-                    pr_out_ops_[IoAccount::kScanRead].load(std::memory_order_relaxed);
-                return callers == 0 ? 0.0L
-                    : std::min<long double>(1.0L, static_cast<long double>(ops) / callers);
-            }
-            case IoAccount::kWalWrite:
-            case IoAccount::kWalFsync: {
-                const uint64_t callers = pr_callers_.load(std::memory_order_relaxed);
-                const uint64_t ops = pr_out_ops_[c].load();
-                return callers == 0 ? 0.0L
-                    : std::min<long double>(1.0L, static_cast<long double>(ops) / callers);
-            }
-            case IoAccount::kFlushWrite: {
-                const auto* sets = pr_immutable_sets_.load(std::memory_order_acquire);
-                const size_t stop = pr_stop_sets_.load(std::memory_order_relaxed);
-                return sets == nullptr || stop == 0 ? 0.0L
-                    : std::min<long double>(1.0L, static_cast<long double>(sets->load(std::memory_order_relaxed)) / stop);
-            }
-            case IoAccount::kCompactRead:
-            case IoAccount::kCompactWrite: {
-                const auto* tier = pr_tier_pct_.load(std::memory_order_acquire);
-                const long double debt = tier == nullptr ? 0.0L
-                    : std::min<long double>(1.0L, tier->load(std::memory_order_relaxed) / 200.0L);
-                return std::max<long double>(debt, pr_fold_relief_.load(std::memory_order_relaxed));
-            }
-            default: return 0.0L;
-        }
+        return PressureFullness(c, SamplePressurePipeline());
     }
 
     static PressureIoGate::Pipe PressurePipe(IoAccount::Class c) {
@@ -859,10 +852,12 @@ public:
     }
 
     PressureIoGate::Weights PressureWeights() const {
-        return {{PressureFullness(IoAccount::kGetRead),
-            PressureFullness(IoAccount::kCompactRead),
-            PressureFullness(IoAccount::kCompactWrite),
-            PressureFullness(IoAccount::kFlushWrite)}};
+        // One coherent borrowed-gauge sample per contended selection batch.
+        // No registration lock survives into gate selection, wakeup, or I/O;
+        // the gate's idle/same-pipeline fast paths do not sample weights.
+        const auto pipeline = SamplePressurePipeline();
+        return {{PressureFullness(IoAccount::kGetRead, pipeline), pipeline.MergeWeight(),
+            pipeline.MergeWeight(), pipeline.FlushWeight()}};
     }
 
     bool PressureNeverWaits(IoAccount::Class c) const {
@@ -870,7 +865,8 @@ public:
                (pr_flush_exempt_ && c == IoAccount::kFlushWrite);
     }
 
-    Ticket AcquirePressure(IoAccount::Class io_class, size_t bytes, uint32_t requests) {
+    Ticket AcquirePressure(IoAccount::Class io_class, size_t bytes, uint32_t requests,
+                           size_t max_transfer_bytes) {
         Ticket t;
         t.io_class = io_class;
         t.requested_units = WorkUnits(bytes);
@@ -878,7 +874,7 @@ public:
         t.valid = true;
         t.foreground = IsForeground(io_class);
         const size_t c = static_cast<size_t>(io_class);
-        const uint64_t r = std::max<uint64_t>(t.depth_weight, TransferUnits(bytes));
+        const uint64_t r = std::max<uint64_t>(t.depth_weight, TransferUnits(bytes, max_transfer_bytes));
         t.pressure_units = r;
         const uint64_t arrival_ns = NowNs();
         pr_out_ops_[c].fetch_add(1);
@@ -926,12 +922,13 @@ public:
     // (a scan wave: one per visible run). It weights issue depth only under
     // Mode::kUnits; bytes drive the work units and the rate estimate in every
     // mode.
-    Ticket Acquire(IoAccount::Class io_class, size_t bytes, uint32_t requests = 1) {
+    Ticket Acquire(IoAccount::Class io_class, size_t bytes, uint32_t requests = 1,
+                   size_t max_transfer_bytes = 0) {
         const size_t index = static_cast<size_t>(io_class);
         if (index >= classes_.size()) return {};
         if (mode_ == Mode::kOff) return {};
         if (mode_ == Mode::kLatency) return AcquireLatency(io_class, bytes, requests);
-        if (mode_ == Mode::kPressure) return AcquirePressure(io_class, bytes, requests);
+        if (mode_ == Mode::kPressure) return AcquirePressure(io_class, bytes, requests, max_transfer_bytes);
         const uint64_t units = WorkUnits(bytes);
         const uint32_t weight = mode_ == Mode::kUnits ? std::max<uint32_t>(1, requests) : 1u;
         const uint64_t arrival_ns = NowNs();
@@ -1007,23 +1004,19 @@ public:
     // Retain pipeline pressure as telemetry. It deliberately has no effect on
     // dispatch: outstanding I/O operations are the scheduler's only demand
     // signal, so storage geometry cannot silently become a scheduling policy.
-    void SetPipelinePressure(uint32_t tier_pressure,
-                             uint32_t flush_pressure) {
-        tier_pressure_.store(std::min<uint32_t>(tier_pressure, 200),
-                             std::memory_order_relaxed);
-        flush_pressure_.store(std::min<uint32_t>(flush_pressure, 200),
-                              std::memory_order_relaxed);
-        // Pressure-mode selection samples the live gauges at each ready group.
-    }
-
     Stats GetStats() const {
+        const auto pipeline = SamplePressurePipeline();
         if (mode_ == Mode::kPressure) {
             Stats st;
             st.mode = mode_;
             st.adaptive = true;
             uint64_t inflight = 0;
             for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
-                st.pr_weight[i] = static_cast<double>(PressureFullness(i));
+                if (i == IoAccount::kFlushWrite)
+                    st.pr_weight[i] = static_cast<double>(pipeline.FlushWeight());
+                else if (i == IoAccount::kCompactRead || i == IoAccount::kCompactWrite)
+                    st.pr_weight[i] = static_cast<double>(pipeline.MergeWeight());
+                else st.pr_weight[i] = static_cast<double>(PressureFullness(i, pipeline));
                 st.pr_outstanding[i] = pr_out_[i].load(std::memory_order_relaxed);
                 st.pr_inflight[i] = pr_inflight_[i].load(std::memory_order_relaxed);
                 st.pr_latency_us[i] = 0;
@@ -1041,11 +1034,11 @@ public:
                 // eligibility check, which is not evidence of blocking.
                 c.queued = pr_waiters_[i].load(std::memory_order_relaxed);
             }
-            st.pr_steps = pr_callers_.load(std::memory_order_relaxed);
+            st.pr_steps = pipeline.callers;
             st.inflight = static_cast<uint32_t>(std::min<uint64_t>(inflight, UINT32_MAX));
             st.slots = st.inflight;
-            st.tier_pressure = tier_pressure_.load(std::memory_order_relaxed);
-            st.flush_pressure = flush_pressure_.load(std::memory_order_relaxed);
+            st.tier_pressure = pipeline.tier_pressure;
+            st.flush_pressure = pipeline.flush_pressure;
             return st;
         }
         if (mode_ == Mode::kLatency) {
@@ -1068,8 +1061,8 @@ public:
             st.idle_opens = idle_opens_.load(std::memory_order_relaxed);
             st.bg_waits = bg_waits_.load(std::memory_order_relaxed);
             st.bg_wait_ns = bg_wait_ns_.load(std::memory_order_relaxed);
-            st.tier_pressure = tier_pressure_.load(std::memory_order_relaxed);
-            st.flush_pressure = flush_pressure_.load(std::memory_order_relaxed);
+            st.tier_pressure = pipeline.tier_pressure;
+            st.flush_pressure = pipeline.flush_pressure;
             for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
                 ClassStats& c = st.classes[i];
                 c.grants = lt_class_grants_[i].load(std::memory_order_relaxed);
@@ -1090,8 +1083,8 @@ public:
         stats.productive_depth = productive_depth_;
         stats.exploration_depth = exploration_depth_;
         stats.depth_explorations = depth_explorations_;
-        stats.tier_pressure = tier_pressure_.load(std::memory_order_relaxed);
-        stats.flush_pressure = flush_pressure_.load(std::memory_order_relaxed);
+        stats.tier_pressure = pipeline.tier_pressure;
+        stats.flush_pressure = pipeline.flush_pressure;
         for (size_t i = 0; i < classes_.size(); ++i) {
             const ClassState& state = classes_[i];
             stats.classes[i] = {
@@ -1104,6 +1097,77 @@ public:
     }
 
 private:
+    friend struct IoSchedulerTestPeer;
+    struct PressurePipelineSample {
+        uint64_t callers = 0;
+        size_t immutable_sets = 0, stop_sets = 0;
+        uint32_t tier_percent = 0;
+        double fold_relief = 0;
+        uint32_t tier_pressure = 0, flush_pressure = 0;
+        long double FlushWeight() const {
+            return stop_sets == 0 ? 0.0L
+                : static_cast<long double>(immutable_sets) / stop_sets;
+        }
+        long double MergeWeight() const {
+            return std::max<long double>(tier_percent / 200.0L, fold_relief);
+        }
+    };
+    template<class BeforeRead>
+    PressurePipelineSample SamplePressurePipeline(BeforeRead&& before_read) const {
+        std::lock_guard<std::mutex> lock(pr_registration_mutex_);
+        // The production instantiation is an empty lambda, with no runtime
+        // hook/state. A test peer can hold this exact borrowed-read boundary.
+        before_read();
+        PressurePipelineSample sample;
+        for (auto* owner = pr_pipelines_; owner; owner = owner->next_) {
+            const uint64_t callers = owner->callers_.load(std::memory_order_relaxed);
+            sample.callers += std::min(callers, UINT64_MAX - sample.callers);
+            const size_t sets = owner->immutable_sets_
+                ? owner->immutable_sets_->load(std::memory_order_relaxed) : 0;
+            const uint32_t tier = owner->tier_pct_
+                ? owner->tier_pct_->load(std::memory_order_relaxed) : 0;
+            // Borrow owner storage only while locked; carry numeric values
+            // out before normalizing weights. Compare capped fractions exactly
+            // so an idle owner's spare capacity cannot dilute a full owner.
+            // The common single-owner path needs no fraction comparison.
+            const size_t stop = owner->stop_sets_;
+            const size_t capped_sets = std::min(sets, stop);
+            if (stop != 0 && (sample.stop_sets == 0 ||
+                static_cast<unsigned __int128>(capped_sets) * sample.stop_sets >
+                    static_cast<unsigned __int128>(sample.immutable_sets) * stop)) {
+                sample.immutable_sets = capped_sets;
+                sample.stop_sets = stop;
+            }
+            sample.tier_percent = std::max(sample.tier_percent, std::min<uint32_t>(tier, 200));
+            sample.fold_relief = std::max(sample.fold_relief,
+                owner->fold_relief_.load(std::memory_order_relaxed));
+            sample.tier_pressure = std::max(sample.tier_pressure, owner->tier_pressure_.load(std::memory_order_relaxed));
+            sample.flush_pressure = std::max(sample.flush_pressure, owner->flush_pressure_.load(std::memory_order_relaxed));
+        }
+        return sample;
+    }
+    PressurePipelineSample SamplePressurePipeline() const {
+        return SamplePressurePipeline([] {});
+    }
+    long double PressureFullness(size_t c, const PressurePipelineSample& pipeline) const {
+        switch (static_cast<IoAccount::Class>(c)) {
+            case IoAccount::kGetRead:
+            case IoAccount::kScanRead: {
+                const uint64_t ops = pr_out_ops_[IoAccount::kGetRead].load(std::memory_order_relaxed) +
+                    pr_out_ops_[IoAccount::kScanRead].load(std::memory_order_relaxed);
+                return pipeline.callers == 0 ? 0.0L
+                    : std::min<long double>(1.0L, static_cast<long double>(ops) / pipeline.callers);
+            }
+            case IoAccount::kWalWrite:
+            case IoAccount::kWalFsync:
+                return pipeline.callers == 0 ? 0.0L : std::min<long double>(1.0L,
+                    static_cast<long double>(pr_out_ops_[c].load()) / pipeline.callers);
+            case IoAccount::kFlushWrite: return pipeline.FlushWeight();
+            case IoAccount::kCompactRead:
+            case IoAccount::kCompactWrite: return pipeline.MergeWeight();
+            default: return 0.0L;
+        }
+    }
     struct ClassChoice {
         size_t index = IoAccount::kNumClasses;
         long double finish = std::numeric_limits<long double>::infinity();
@@ -1349,8 +1413,6 @@ private:
     std::array<ClassState, IoAccount::kNumClasses> classes_{};
     uint32_t total_inflight_ = 0;
     long double virtual_floor_ = 0;
-    std::atomic<uint32_t> tier_pressure_{0};
-    std::atomic<uint32_t> flush_pressure_{0};
 
     // ─── pressure engine state (fixed size; nothing scales with items) ───
     // A/B switch for the 2026-10-19 evaluation only: flush writes never wait.
@@ -1362,14 +1424,9 @@ private:
     std::atomic<uint64_t> pr_out_ops_[IoAccount::kNumClasses]{};    // outstanding operations
     std::atomic<uint64_t> pr_inflight_[IoAccount::kNumClasses]{};   // issued requests
     std::atomic<uint32_t> pr_waiters_[IoAccount::kNumClasses]{};
-    std::atomic<uint64_t> pr_callers_{0};
-    std::atomic<double> pr_fold_relief_{0};
-    std::mutex pr_registration_mutex_;
-    std::atomic<const std::atomic<size_t>*> pr_immutable_sets_{nullptr};
-    std::atomic<size_t> pr_stop_sets_{0};
-    std::atomic<const std::atomic<uint32_t>*> pr_tier_pct_{nullptr};
+    mutable std::mutex pr_registration_mutex_;
+    PressurePipeline* pr_pipelines_ = nullptr;
     PressureIoGate pr_gate_;
-    std::atomic<size_t> pr_transfer_bytes_{0};
     std::array<std::atomic<uint64_t>, IoAccount::kNumClasses> pr_contended_{};
     std::array<std::atomic<uint64_t>, IoAccount::kNumClasses> pr_competing_{};
 
@@ -1406,9 +1463,10 @@ public:
     // Scheduling happens first and outside the instrumentation guard. The device
     // timer starts only after a slot is granted, so busy_ns remains syscall/device
     // service time while scheduler queueing is reported separately.
-    IoScope(IoAccount::Class c, size_t bytes, uint32_t requests = 1) {
+    IoScope(IoAccount::Class c, size_t bytes, uint32_t requests = 1,
+            size_t max_transfer_bytes = 0) {
         policy_bytes_ = bytes;
-        scheduler_ticket_ = IoScheduler::Instance().Acquire(c, bytes, requests);
+        scheduler_ticket_ = IoScheduler::Instance().Acquire(c, bytes, requests, max_transfer_bytes);
         policy_t0_ = std::chrono::steady_clock::now();
 #if AXIOM_INSTRUMENT
         c_ = c;

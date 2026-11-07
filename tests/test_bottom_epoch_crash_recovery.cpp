@@ -1,4 +1,6 @@
 #include "database.h"
+#include "compaction_executor.h"
+#include "compaction_route_pipeline.h"
 
 #include <array>
 #include <atomic>
@@ -14,6 +16,40 @@
 
 #include <sys/wait.h>
 #include <unistd.h>
+
+namespace axiom {
+struct ShutdownTestPeer {
+    static bool JoinedAndRetained(const Database& db) {
+        if (!db.shutdown_complete_.load(std::memory_order_acquire) ||
+            !db.trl_map_ || db.shutdown_io_.error() != 0 ||
+            db.in_flight_compactions_.load() != 0 ||
+            db.active_compaction_work_.load() != 0 ||
+            db.in_flight_flushes_.load() != 0 ||
+            db.compaction_executor_->route_pipeline()->pending_tasks() != 0 ||
+            db.shutdown_io_.retrying_requests() != 0) return false;
+        for (const auto& worker : db.compaction_threads_) if (worker.joinable()) return false;
+        for (const auto& worker : db.flush_threads_) if (worker.joinable()) return false;
+        const auto memory = db.GetRouteTransientMemoryStats();
+        return memory.map_debt_reserved_live_bytes == 0 ||
+            (db.RoutingStateRequiresReopen() && !db.terminal_compaction_memory_.empty() &&
+             db.memtable_budget_->GetSnapshot().workspace_reserved_bytes >=
+                 memory.map_debt_reserved_live_bytes);
+    }
+    static bool RetireAfterObservers(Database& db) {
+        if (!JoinedAndRetained(db)) return false;
+        // The raw map observer has left. Exercise the production destructor's
+        // exact retirement helper, retaining the ledger to inspect all charges.
+        db.RetireTerminalRouting();
+        const auto memory = db.GetRouteTransientMemoryStats();
+        return !db.trl_map_ && db.terminal_compaction_memory_.empty() &&
+            db.memtable_budget_->GetSnapshot().workspace_reserved_bytes == 0 &&
+            memory.scratch_reserved_live_bytes == 0 &&
+            memory.map_debt_reserved_live_bytes == 0 &&
+            memory.map_transient_reserved_live_bytes == 0 &&
+            memory.gate_reserved_live_bytes == 0;
+    }
+};
+}  // namespace axiom
 
 namespace {
 
@@ -243,12 +279,17 @@ int main(int argc, char** argv) {
     {
         axiom::Database db(TestConfig(data_dir));
         if (!PutRange(db, kBaselineBase, kBaselineCount)) return 1;
+        // Shutdown joins workers while preserving the raw observer's map.
+        // Canceled published routes remain physically owned and charged until
+        // that observer leaves and destruction retires the routing map.
+        auto* const observed_map = db.GetTRLMap();
         db.Shutdown();
         const auto route_memory = db.GetRouteTransientMemoryStats();
-        if (route_memory.scratch_reserved_live_bytes != 0 ||
-            route_memory.map_debt_reserved_live_bytes != 0 ||
+        if (db.GetTRLMap() != observed_map ||
+            !axiom::ShutdownTestPeer::JoinedAndRetained(db) ||
+            route_memory.scratch_reserved_live_bytes != 0 ||
             route_memory.map_transient_reserved_live_bytes != 0 ||
-            route_memory.gate_reserved_live_bytes != 0 ||
+            route_memory.gate_reserved_live_bytes != route_memory.map_debt_reserved_live_bytes ||
             route_memory.scratch_reserved_peak_bytes == 0 ||
             route_memory.gate_reserved_peak_bytes <
                 route_memory.scratch_reserved_peak_bytes) {
@@ -265,6 +306,10 @@ int main(int argc, char** argv) {
                       << route_memory.gate_reserved_live_bytes
                       << " gate-peak="
                       << route_memory.gate_reserved_peak_bytes << '\n';
+            return 1;
+        }
+        if (!axiom::ShutdownTestPeer::RetireAfterObservers(db)) {
+            std::cerr << "route or workspace charges survived physical routing retirement\n";
             return 1;
         }
     }
