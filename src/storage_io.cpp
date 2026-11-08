@@ -29,7 +29,16 @@ constexpr uint64_t kMinimumCapacity = 64 * kUnit;
 constexpr uint64_t kMagic = 0x314c4f4f504d5841ull; // AXMPOOL1
 constexpr uint64_t kFrameMagic = 0x31474f4c4d5841ull;
 constexpr int kVirtualBase = 1 << 28;
-constexpr size_t kMaxHandles = 65536;
+// Split the existing integer descriptor namespace into two 16-bit indices.
+// The old first block remains inline; additional blocks exist only when live
+// descriptors exhaust the allocated slots. This is an address representation,
+// not a workload-dependent descriptor limit or a new cache/memory setting.
+constexpr unsigned kHandleBlockBits = std::numeric_limits<uint16_t>::digits;
+constexpr size_t kHandlesPerBlock = size_t{1} << kHandleBlockBits;
+constexpr size_t kHandleNamespaceSize =
+    size_t{std::numeric_limits<int>::max()} - kVirtualBase + 1;
+constexpr size_t kHandleBlocks = kHandleNamespaceSize / kHandlesPerBlock;
+static_assert(kHandleNamespaceSize % kHandlesPerBlock == 0);
 constexpr size_t kWriteTailBudgetBytes = 1u << 20;
 std::atomic<size_t> write_tail_bytes{0};
 
@@ -610,27 +619,58 @@ struct Description {
     }
 };
 struct Handle { std::shared_ptr<Description> description; };
-std::array<std::atomic<Handle*>, kMaxHandles> handles{};
+using HandleBlock = std::array<std::atomic<Handle*>, kHandlesPerBlock>;
+HandleBlock handles{};
+struct OverflowHandles {
+    // Published blocks never move or disappear while callers can use a
+    // descriptor. Thus lookup/close need no registry lock or copied ownership.
+    std::array<std::atomic<HandleBlock*>, kHandleBlocks - 1> blocks{};
+    ~OverflowHandles() {
+        for (auto& block : blocks) delete block.load(std::memory_order_relaxed);
+    }
+} overflow_handles;
 std::mutex handles_mutex;
 size_t handle_cursor = 0;
+size_t handle_capacity = kHandlesPerBlock; // guarded by handles_mutex
+std::atomic<Handle*>& HandleSlot(size_t index) {
+    if (index < kHandlesPerBlock) return handles[index];
+    if (index >= kHandleNamespaceSize) Fail(EBADF, "pool descriptor");
+    auto* block = overflow_handles.blocks[(index >> kHandleBlockBits) - 1]
+                      .load(std::memory_order_acquire);
+    if (!block) Fail(EBADF, "unallocated pool descriptor");
+    return (*block)[index & (kHandlesPerBlock - 1)];
+}
 Handle* Lookup(int fd) {
     const uint32_t index = static_cast<uint32_t>(fd - kVirtualBase);
-    if (index >= kMaxHandles) Fail(EBADF, "pool descriptor");
-    Handle* h = handles[index].load(std::memory_order_acquire);
+    Handle* h = HandleSlot(index).load(std::memory_order_acquire);
     if (!h) Fail(EBADF, "closed pool descriptor");
     return h;
 }
 int Install(std::shared_ptr<Description> d) {
     auto h = std::make_unique<Handle>(); h->description = std::move(d);
     std::lock_guard<std::mutex> lock(handles_mutex);
-    for (size_t i = 0; i < kMaxHandles; ++i) {
-        const size_t at = handle_cursor++ % kMaxHandles;
-        if (!handles[at].load(std::memory_order_relaxed)) {
-            handles[at].store(h.release(), std::memory_order_release);
+    for (size_t i = 0; i < handle_capacity; ++i) {
+        const size_t at = handle_cursor++;
+        if (handle_cursor == handle_capacity) handle_cursor = 0;
+        auto& slot = HandleSlot(at);
+        if (!slot.load(std::memory_order_relaxed)) {
+            slot.store(h.release(), std::memory_order_release);
             return kVirtualBase + static_cast<int>(at);
         }
     }
-    Fail(EMFILE, "Axiom pool descriptor capacity");
+    if (handle_capacity == kHandleNamespaceSize)
+        Fail(EMFILE, "Axiom pool descriptor namespace exhausted");
+    // Allocate and initialize privately. Failure leaves every published slot,
+    // the capacity and the existing open descriptions unchanged.
+    auto block = std::make_unique<HandleBlock>();
+    for (auto& slot : *block) slot.store(nullptr, std::memory_order_relaxed);
+    (*block)[0].store(h.release(), std::memory_order_relaxed);
+    const size_t at = handle_capacity;
+    overflow_handles.blocks[(at >> kHandleBlockBits) - 1]
+        .store(block.release(), std::memory_order_release);
+    handle_capacity += kHandlesPerBlock;
+    handle_cursor = at + 1;
+    return kVirtualBase + static_cast<int>(at);
 }
 template<class F> auto Posix(F&& f) -> decltype(f()) {
     try { return f(); }
@@ -906,8 +946,7 @@ int close(int fd) {
     if (!IsPoolFd(fd)) return ::close(fd);
     return Posix([&]() -> int {
         const uint32_t index = static_cast<uint32_t>(fd - kVirtualBase);
-        if (index >= kMaxHandles) Fail(EBADF, "pool close");
-        Handle* h = handles[index].exchange(nullptr, std::memory_order_acq_rel);
+        Handle* h = HandleSlot(index).exchange(nullptr, std::memory_order_acq_rel);
         if (!h) Fail(EBADF, "pool close");
         delete h; return 0;
     });
