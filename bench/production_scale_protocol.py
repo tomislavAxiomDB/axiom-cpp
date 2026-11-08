@@ -26,11 +26,12 @@ def properties(argv):
     return result
 
 
-def stage_args(base, records, label, output, *, seconds=None, inserts=0, verify=False):
+def stage_args(base, records, label, output, *, seconds=None, inserts=0, verify=False, profile='A'):
     """Change only workload parameters; preserve all engine/resource settings."""
     require(type(records) is int and 0 < records < 2**64, 'invalid existing keyspace')
     require(type(inserts) is int and 0 <= inserts < 2**64 - records, 'invalid append range')
     require(sum((seconds is not None, bool(inserts), bool(verify))) == 1, 'select one stage mode')
+    require(profile in ('A', 'M0') and (profile == 'A' or seconds is not None), 'invalid timed profile')
     require(Path(label).name == label and label not in ('', '.', '..'), 'invalid stage label')
     if seconds is not None:
         require(type(seconds) is int and seconds > 0, 'invalid stage duration')
@@ -58,8 +59,10 @@ def stage_args(base, records, label, output, *, seconds=None, inserts=0, verify=
         updates.update(operationcount='10000', readproportion='1', updateproportion='0',
                        insertproportion='0', requestdistribution='uniform')
     else:
-        updates.update(readproportion='0.5', updateproportion='0.5', insertproportion='0',
-                       **{'phase.resume': 'true', 'phase.schedule': 'A:' + str(seconds * 1000),
+        updates.update(readproportion='0.5', updateproportion='0.5' if profile == 'A' else '0.3',
+                       scanproportion='0' if profile == 'A' else '0.1',
+                       readmodifywriteproportion='0' if profile == 'A' else '0.1', insertproportion='0',
+                       **{'phase.resume': 'true', 'phase.schedule': profile + ':' + str(seconds * 1000),
                           'phase.insert_budget': '0', 'phase.output': str(output / (label + '-phases.jsonl'))})
     for i, arg in enumerate(args):
         if arg == '-p':
@@ -70,6 +73,19 @@ def stage_args(base, records, label, output, *, seconds=None, inserts=0, verify=
         args.extend(('-p', key + '=' + value))
     args.append('-run')
     return args
+
+
+def timed_progress(row):
+    """Logical RMW is one operation but two engine calls. Live snapshots may race."""
+    slot = row['slots'][1]
+    calls = {k: v['count'] for k, v in slot['calls'].items()}
+    logical = {k: v['count'] for k, v in slot['logical'].items()}
+    require(not any(v for counts in (calls, logical) for k, v in counts.items() if 'FAILED' in k),
+            'native operation failed')
+    count = sum(logical.values())
+    return dict(operations=count, elapsed_seconds=row['elapsed_us'] / 1e6,
+                ops_per_second=count * 1e6 / max(1, row['elapsed_us']),
+                calls=calls, logical=logical, engine_calls=sum(calls.values()))
 
 
 class GrowthProgress:

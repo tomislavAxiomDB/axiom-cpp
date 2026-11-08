@@ -108,6 +108,42 @@ sys.exit(11 if mode=='exit' else 0)
                 self.assertTrue((out / 'grow-5b.log').exists())
                 self.assertTrue((out / 'grow-5b-growth.jsonl').exists())
 
+    def test_mixed_resume_rejects_unknown_keyspace_identity_and_budget_drift(self):
+        previous = dict(unit='old.service', campaign_end_unix=100, workload_deadline_utc='deadline',
+                        argv=['/old/ycsb', '-p', 'axiom.storage_namespace=db', '-p', 'recordcount=1000000000'])
+        plan = dict(previous, unit='new.service', records=5000000000, resume_profile='M0')
+        growth = dict(records_before=1000000000, records_after=5000000000,
+                      growth=dict(valid=True, records_after=5000000000, completed=4000000000))
+        prior = dict(state='FAILED', error="RuntimeError('controller interrupted by signal 15')",
+                     unit='old.service', controller_pid=42, controller_start_ticks='123',
+                     phase='a-final-5b', records_before=5000000000, campaign_end_unix=100,
+                     completed_stages=[growth], database_preserved=True)
+        receipt = dict(previous_unit='old.service', previous_controller_pid=42,
+                       previous_controller_start_ticks='123', records=5000000000)
+        self.assertEqual(controller.validate_resume(plan, receipt, prior, previous, growth), 5000000000)
+        for target, change in [(0, dict(campaign_end_unix=101)), (0, dict(records=10000000000)),
+                               (0, dict(environment={'MALLOC_ARENA_MAX': '1'})),
+                               (1, dict(previous_controller_pid=43)),
+                               (2, dict(phase='grow-5b')), (2, dict(state='RUNNING')),
+                               (2, dict(completed_stages=[])),
+                               (4, dict(growth=dict(valid=False, records_after=5000000000, completed=1)))]:
+            values = copy.deepcopy([plan, receipt, prior, previous, growth])
+            values[target].update(change)
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                controller.validate_resume(*values)
+
+    def test_mixed_resume_at_5b_and_10b_preserves_remaining_budget_and_sequence(self):
+        for records in (5000000000, 10000000000):
+            calls = []
+            budget = iter([100, 95.9])
+            controller.run_resumed_mixed(lambda *a, **k: calls.append((a, k)), records, lambda: next(budget))
+            self.assertEqual(calls, [((records, 'mixed-handoff-verify'), {'verify': True}),
+                                    ((records, 'mixed-final-' + str(records // 1000000000) + 'b'),
+                                     {'seconds': 95, 'profile': 'M0'}),
+                                    ((records, 'final-reopen'), {'verify': True})])
+        with self.assertRaises(RuntimeError):
+            controller.run_resumed_mixed(lambda *a, **k: self.fail('expired stage launched'), 5000000000, lambda: 0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,3 +1,59 @@
+2026-11-08T00:26Z: LOCAL THREE-HOUR TRANSACTION TEST PASS; REMOTE RESUMED WITH MIXED TRAFFIC AT5B.
+
+Local final evidence: /mnt/nvme1/axiom-production-continuation-20261104/transaction-production-3h-v2/results.
+549,498,549 measured committed transactions / 10,800.008948832s =50,879.453/s;
+2,038,843 expected conflicts; zero empty deliveries. Final aggregate/sample and
+reopened validations PASS, final reopen76.889s, process exit0, raw permissions
+restored. Final counters including warmup imply4,324,244,512 table rows and
+4,644,821,819 KV entries (tiny schema metadata excluded); not a full row scan.
+Peak client RSS12,628,072KiB. Same raw device and established transaction profile.
+The completed local DB is retained; no next heavy local benchmark is queued.
+
+Remote v6 completed3h A at1B:16,469,667,791ops/10,800.004064s =1,524,968.666/s.
+Growth then inserted exactly4,000,000,000 keys successfully, final5B. Measured
+conservative10B requirement3,767,964,532,736B >2,198,753,771,520B usable; no10B
+launch or pool-size change. User then requested mixed traffic now and at later
+scale. New fixed-keyspace profile M0 is50% reads,30% updates,10% scans,10% client
+read-then-update, zero inserts. RMW is two KV calls, not an atomic transaction.
+Logical operations and engine calls are reported separately. Same96 callers,
+allocator/cache/memory/routing/compaction/raw2TiB and qualified engine core.
+
+Previous exact unit axiom-ycsb-eval-static-production-scale-v6-20261107.service,
+controller11352/ticks3854290, invocation1b41ee1c045a4b80a1e9fee60c33e6c2, was
+stopped using the guarded script bound at2026-11-08T00:23:43Z. Its final A-at5B
+is USER_REDIRECTED/INTERRUPTED, not PASS. Earlier completed stages remain valid.
+Old evidence archive copied/hash verified locally, SHA
+8de87ae7956565d05dbda440179dbe7f2f15e7332bf18d520ac7e60267558fbb.
+That stop request does not apply to the replacement.
+
+Replacement: /home/ubuntu/axiom-production-mixed-v1-20261108 on54.165.139.5,
+unit axiom-ycsb-eval-static-production-mixed-v1-20261108.service,
+controller206512/ticks5501725, invocatione72697466d704d55b81a96de33972729,
+started2026-11-08T00:24:32.949544Z, samebootf45bbe5a-3592-468b-b813-279ec2654660.
+Bounded10000-read handoff PASS. Active stage mixed-final-5b, worker208220/
+ticks5508739 executing mixed traffic at00:26:46Z; all four operation types
+present, zero inserts/failures in the initial sample. Original campaign end1794167403.4021018
+(2026-11-08T19:50:03Z) retained; final bounded reopen follows. No fresh ingest,
+raw reset, machine shutdown or fresh24h budget. Native binary SHA
+9e1177938b6539a62abec7a85b6f2afda195c47f27047de53cc30dd9380b1079;
+core SHA7c577beb25accd6c7c24964efde92aca50b0143498bcf34c23d7a6ed2b726eba unchanged.
+
+Qualification: focused native fake-driver lifecycle/fixed-keyspace cases PASS;
+real10k-record directory fixture load/mixed/reopen PASS;15 protocol/controller
+checks PASS. Fixture rates are not representative claims. Bundle frozen and
+hash checked before execution; resume refuses incomplete growth, changed
+configuration/namespace/boot, changed previous controller and extended budget.
+Artifacts: /mnt/nvme1/axiom-production-continuation-20261104/mixed-resume-v1.
+New local collector axiom-production-evidence-mixed-v1-20261108.service,
+PID632175/invocation00195e42f3ab400797ff43165772230a. Existing monitor poll.py
+now tracks controller206512. Give progress every40–50s while monitoring.
+Next: monitor mixed traffic and final validation, collect evidence, retainDB.
+No24h result claimed yet.10B capacity and wider release decisions remain open.
+
+Prior main integration0fecad1f05a9c979fa6952e6d0237795c83f7272 was committed and
+pushed as explicitly requested without viewing the remote URL. Earlier historical
+"no push" text below is superseded. This checkpoint accompanies the validated mixed tooling main integration.
+
 2026-11-07T20:53:40.833893+00:00: USER AUTHORIZED COMMIT TO MAIN; LOCAL THREE-HOUR TRANSACTION RUN LAUNCHED.
 
 Remote A at 1B remains RUNNING in the same v6 unit/PID11352/worker11674:

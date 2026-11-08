@@ -10,6 +10,7 @@ import datetime
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,7 +20,7 @@ import sys
 import tarfile
 import time
 
-from production_scale_protocol import GrowthProgress, properties, require, run_campaign, stage_args
+from production_scale_protocol import GrowthProgress, properties, require, run_campaign, stage_args, timed_progress
 
 
 def utc():
@@ -58,13 +59,13 @@ def require_no_shutdown_timer(run=subprocess.run, scheduled=Path('/run/systemd/s
                 'old machine-shutdown automation remains enabled: ' + unit)
 
 
-def validate_preflight(plan, receipt, boot_id, binary_sha, catalog):
+def validate_preflight(plan, receipt, boot_id, binary_sha, catalog, *, records=1_000_000_000):
     require(plan.get('machine_shutdown_allowed') is False, 'machine shutdown must be forbidden')
     require(receipt.get('state') == 'PASS' and receipt.get('boot_id') == boot_id,
             'missing preflight for this boot')
     expected = properties(plan['argv'])
     require(receipt.get('shutdown_cancellation_verified') is True, 'shutdown cancellation unverified')
-    require(receipt.get('binary_sha256') == binary_sha and receipt.get('records') == 1_000_000_000,
+    require(receipt.get('binary_sha256') == binary_sha and receipt.get('records') == records,
             'initial keyspace/binary qualification differs')
     require(receipt.get('namespace') == expected['axiom.storage_namespace'], 'namespace differs')
     require(receipt.get('keyspace_state') == 'KNOWN_CONTIGUOUS' and
@@ -75,6 +76,54 @@ def validate_preflight(plan, receipt, boot_id, binary_sha, catalog):
     require(plan['pool_bytes'] == 2_199_023_255_552 and
             expected.get('axiom.storage_backend') == 'raw' and
             expected.get('axiom.storage_path') == '/dev/nvme2n1', 'representative storage profile differs')
+
+
+def validate_resume(plan, receipt, prior, previous_plan, growth):
+    """A stopped, fixed-keyspace A stage may resume the completed growth keyspace.
+
+    Evidence files are hash checked by the caller. A partial growth stage never
+    supplies a usable keyspace. The original wall deadline is not reset.
+    """
+    records = growth.get('records_after')
+    complete = growth.get('growth', {})
+    require(type(records) is int and records > 0 and complete.get('valid') is True and
+            complete.get('records_after') == records and
+            complete.get('completed') == records - growth.get('records_before', records),
+            'resume requires completed growth evidence')
+    require(prior.get('state') == 'FAILED' and
+            prior.get('error') == "RuntimeError('controller interrupted by signal 15')" and
+            prior.get('phase') == 'a-final-' + str(records // 1_000_000_000) + 'b' and
+            prior.get('records_before') == records and
+            growth in prior.get('completed_stages', []) and prior.get('database_preserved') is True,
+            'previous run was not interrupted during fixed-keyspace A')
+    require(prior.get('unit') == receipt.get('previous_unit') == previous_plan.get('unit') and
+            prior.get('controller_pid') == receipt.get('previous_controller_pid') and
+            prior.get('controller_start_ticks') == receipt.get('previous_controller_start_ticks') and
+            plan.get('unit') != prior.get('unit'), 'previous run identity differs')
+    require(plan.get('campaign_end_unix') == prior.get('campaign_end_unix') and
+            plan.get('workload_deadline_utc') == previous_plan.get('workload_deadline_utc'),
+            'resume extended original workload budget')
+    before, after = properties(previous_plan['argv']), properties(plan['argv'])
+    allowed = {'axiom.dbpath', 'phase.output'}
+    require(before.keys() == after.keys() and
+            all(k in allowed or after[k] == v for k, v in before.items()) and
+            plan.get('environment') == previous_plan.get('environment') and
+            plan.get('expected_configuration') == previous_plan.get('expected_configuration') and
+            all(plan.get(k) == previous_plan.get(k) for k in ('serial', 'physical_bytes', 'pool_bytes', 'boot_id')),
+            'resume changed database identity or configuration')
+    require(receipt.get('records') == plan.get('records') == records and
+            plan.get('resume_profile') == 'M0', 'resume keyspace or mixed profile differs')
+    return records
+
+
+def run_resumed_mixed(run_stage, records, remaining_seconds):
+    require(remaining_seconds() > 0, 'original workload budget expired')
+    run_stage(records, 'mixed-handoff-verify', verify=True)
+    seconds = math.floor(remaining_seconds())
+    require(seconds > 0, 'original workload budget expired during handoff')
+    run_stage(records, 'mixed-final-' + str(records // 1_000_000_000) + 'b', seconds=seconds, profile='M0')
+    run_stage(records, 'final-reopen', verify=True)
+    return records
 
 
 def validate_profile(plan, baseline, bundle):
@@ -167,12 +216,7 @@ class NativeStages:
                                 except ValueError:
                                     continue
                                 if row.get('event') in ('run_sample', 'run_final'):
-                                    calls = {k: v['count'] for k, v in row['slots'][1]['calls'].items()}
-                                    require(not any(v for k, v in calls.items() if 'FAILED' in k),
-                                            'native operation failed')
-                                    count = sum(calls.values())
-                                    progress = dict(operations=count, elapsed_seconds=row['elapsed_us'] / 1e6,
-                                        ops_per_second=count * 1e6 / max(1, row['elapsed_us']), calls=calls)
+                                    progress = timed_progress(row)
                                     break
                     self.save(progress=progress, peak_rss_kib=self.peak_rss_kib)
                     try:
@@ -187,10 +231,10 @@ class NativeStages:
                 raise
         return time.monotonic() - start
 
-    def __call__(self, records, label, *, seconds=None, inserts=0, verify=False):
+    def __call__(self, records, label, *, seconds=None, inserts=0, verify=False, profile='A'):
         self.save(stage=label, records_before=records, progress=None)
         args = stage_args(self.plan['argv'], records, label, self.output,
-                          seconds=seconds, inserts=inserts, verify=verify)
+                          seconds=seconds, inserts=inserts, verify=verify, profile=profile)
         clients = int(properties(args)['runthreadcount'])
         growth = GrowthProgress(records, inserts, clients) if inserts else None
         elapsed = self.run_native(args, label, seconds + 3600 if seconds else 3 * 3600, growth)
@@ -237,6 +281,9 @@ class NativeStages:
                     'timed resume unexpectedly loaded records')
             require(complete.get('acknowledged_last_key') == records - 1, 'timed stage changed keyspace')
             require('run_epoch' in events and 'run_final' in events, 'missing timed-stage measurements')
+            progress = timed_progress(events['run_final'])
+            require(not progress['calls'].get('INSERT', 0), 'fixed-keyspace stage inserted records')
+            summary.update(profile=profile, progress=progress)
             summary.update(events)
         else:
             require(counters.get('READ') == 10000 and
@@ -250,6 +297,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--preflight', type=Path, required=True)
+    parser.add_argument('--resume-mixed', action='store_true')
     args = parser.parse_args()
     bundle = args.bundle.resolve()
     root, output = bundle.parent, bundle.parent / 'results'
@@ -297,8 +345,23 @@ def main():
         subprocess.run(['sudo', '-n', 'chmod', '600', raw.DEVICE], check=True)
         catalog = observe.catalog()
         receipt = json.loads(args.preflight.read_text())
+        records = 1_000_000_000
+        if args.resume_mixed:
+            evidence = {}
+            for name in ('previous_status', 'previous_plan', 'growth_summary'):
+                path = Path(receipt[name + '_path'])
+                require(digest(path) == receipt[name + '_sha256'], 'resume evidence changed: ' + name)
+                evidence[name] = json.loads(path.read_text())
+            records = validate_resume(plan, receipt, evidence['previous_status'],
+                                      evidence['previous_plan'], evidence['growth_summary'])
+            unit = receipt['previous_unit']
+            result = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'MainPID', '-p', 'ActiveState'],
+                                    capture_output=True, text=True, timeout=10)
+            fields = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+            require(result.returncode in (0, 1, 4) and fields.get('MainPID') == '0' and
+                    fields.get('ActiveState') in ('inactive', 'failed'), 'previous controller is still active')
         validate_preflight(plan, receipt, Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
-                           digest(bundle / 'bin/ycsb'), catalog)
+                           digest(bundle / 'bin/ycsb'), catalog, records=records)
         proof = Path(receipt['keyspace_evidence_path'])
         require(proof.is_file() and digest(proof) == receipt['keyspace_evidence_sha256'],
                 'initial keyspace evidence changed')
@@ -313,17 +376,23 @@ def main():
         now = time.monotonic()
         deadline_utc = datetime.datetime.fromisoformat(plan['workload_deadline_utc'].replace('Z', '+00:00'))
         absolute_limit = now + (deadline_utc - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
-        campaign_end = now + plan['total_wall_seconds']
+        campaign_end_unix = plan['campaign_end_unix'] if args.resume_mixed else time.time() + plan['total_wall_seconds']
+        campaign_end = now + (campaign_end_unix - time.time())
         # Existing stage open/close allowance is bounded by the absolute workload deadline.
         require(absolute_limit > campaign_end, 'insufficient remaining original workload budget')
         stages = NativeStages(plan, output, env, save, absolute_limit)
         def decision(value):
             write_json(output / '10b-capacity-decision.json', value)
             save(capacity_decision=value)
-        save(same_database_lifecycle=True, bundle_seals='PASS', campaign_end_unix=time.time() + plan['total_wall_seconds'])
-        records = run_campaign(stages, decision, lambda: campaign_end - time.monotonic(),
-                               hold_seconds=plan['hold_seconds'])
-        save(state='PASS', phase='complete', final_records=records, growth_campaign_completed=True,
+        save(same_database_lifecycle=True, bundle_seals='PASS', campaign_end_unix=campaign_end_unix,
+             resumed_mixed=args.resume_mixed)
+        if args.resume_mixed:
+            records = run_resumed_mixed(stages, records, lambda: campaign_end - time.monotonic())
+        else:
+            records = run_campaign(stages, decision, lambda: campaign_end - time.monotonic(),
+                                   hold_seconds=plan['hold_seconds'])
+        save(state='PASS', phase='complete', final_records=records, growth_campaign_completed=not args.resume_mixed,
+             mixed_campaign_completed=args.resume_mixed,
              database_preserved=True)
     except BaseException as error:
         save(state='FAILED', error=repr(error), growth_campaign_completed=False, database_preserved=True)

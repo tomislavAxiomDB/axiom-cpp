@@ -3,7 +3,7 @@
 Status: plan, 2026-10-05. Written for an execution agent. Author approval of the direction: 2026-10-05
 ("let's do all the other stuff"). The Layer integration is explicitly out of scope here.
 
-**2026-11-07 execution checkpoint:** production readiness remains in progress.
+**2026-11-08 execution checkpoint:** production readiness remains in progress.
 The current evidence and next actions are recorded in
 [the continuation checkpoint](production/continuation/ACTIVE.md); historical
 requirements below are retained. Recent local work qualified interrupted
@@ -11,12 +11,18 @@ old-format upgrades, bounded mixed concurrent operation/recovery tests, reader
 allocation/framing corrections, real historical metadata input cases, selected
 compaction output-loss recovery, and native Ubuntu release packages. The
 [model-testing record](production/model-testing.md) describes their exact scopes.
-The remote campaign passed three hours at one billion records, then failed in
-the insert-driver acknowledgement tracker while growing toward five billion.
-Its repaired driver and scale controller are locally qualified. The replacement
-campaign on 54.165.139.5 has passed a fresh 1B load and bounded reopen check;
-the three-hour A stage is running. The 5B/conditional 10B campaign remains
-incomplete. Following the user's November 7 direction, sustained testing uses
+The replacement remote campaign completed three hours of A at 1B (16.470B
+operations, 1.525M/s) and exactly 4B successful growth inserts to reach 5B.
+Its conservative 10B capacity check requires 3.768TB against 2.199TB usable;
+10B remains blocked without an explicitly approved capacity change. On November
+8 the user requested mixed traffic: the same 5B database now transitions to
+50% reads, 30% updates, 10% scans and 10% client read-then-update, with no inserts.
+The original campaign deadline is retained. The final A-at-5B stage was
+interrupted for this requested transition, not marked complete. Earlier failed
+acknowledgement-driver evidence remains retained. The local three-hour durable
+transaction test passed: 549,498,549 measured commits at 50,879.453/s, with
+final checks and reopen checks passing. The remote long-duration result remains
+open. Following the user's November 7 direction, sustained testing uses
 hours of production traffic with a few database closes/reopens at stage
 boundaries. Short model and directed recovery tests retain lifecycle coverage;
 the historical 40M-step matrix is deferred, not a completed gate or prerequisite

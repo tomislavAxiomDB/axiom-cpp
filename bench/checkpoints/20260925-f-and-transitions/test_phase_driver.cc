@@ -233,6 +233,26 @@ void Locality(const std::string &root) {
   Check(workload.AcknowledgedKey() == 999, "read-only locality changed acknowledged frontier");
   db.Cleanup();
 }
+void FixedMixed(const std::string &root) {
+  Fixture f;
+  fixture = &f;
+  auto p = Props(root + "/fixed-mixed-load.jsonl");
+  p.SetProperty("phase.schedule", "C:10");
+  p.SetProperty("phase.insert_budget", "0");
+  Check(RunPhaseEvaluation(p) == 0, "fixed mixed setup failed");
+  const auto original = f.records;
+  const auto reads = f.reads.load();
+  p.SetProperty("doload", "false");
+  p.SetProperty("phase.resume", "true");
+  p.SetProperty("phase.schedule", "M0:100");
+  p.SetProperty("phase.output", root + "/fixed-mixed.jsonl");
+  Check(RunPhaseEvaluation(p) == 0 && f.inserts == 1000 &&
+        f.records.size() == original.size() && f.reads > reads &&
+        f.updates > 0 && f.scans > 0 && f.opens == 2 && f.closes == 2 && f.refs == 0,
+        "fixed mixed resume changed keyspace, omitted operations, or leaked lifecycle");
+  for (const auto &[key, value] : original)
+    Check(f.records.count(key) == 1, "fixed mixed lost an existing key");
+}
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -242,6 +262,7 @@ int main(int argc, char **argv) {
     BasicGuards();
     Resume(root);
     Locality(root);
+    FixedMixed(root);
     Fixture f;
     fixture = &f;
     auto bad = Props(root + "/invalid.jsonl");

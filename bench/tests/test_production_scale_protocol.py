@@ -77,7 +77,8 @@ class GrowthProtocolTest(unittest.TestCase):
         base = ['/native/ycsb', '-db', 'axiom', '-threads', '96', '-P', '/native/workload', '-load', '-run']
         for k, v in settings.items():
             base += ['-p', k + '=' + v]
-        for mode in [dict(inserts=4_000_000_000), dict(seconds=10800), dict(verify=True)]:
+        for mode in [dict(inserts=4_000_000_000), dict(seconds=10800),
+                     dict(seconds=10800, profile='M0'), dict(verify=True)]:
             args = protocol.stage_args(base, 1_000_000_000, 'stage', Path(self.root.name), **mode)
             props = protocol.properties(args)
             for key in settings:
@@ -92,6 +93,28 @@ class GrowthProtocolTest(unittest.TestCase):
                 self.assertFalse(any(k.startswith('phase.') for k in props))
             else:
                 self.assertFalse(any(k.startswith('growth.') for k in props))
+            if mode.get('profile') == 'M0':
+                self.assertEqual(props['phase.schedule'], 'M0:10800000')
+                self.assertEqual(props['phase.insert_budget'], '0')
+                self.assertEqual(props['insertproportion'], '0')
+                self.assertEqual(props['scanproportion'], '0.1')
+                self.assertEqual(props['readmodifywriteproportion'], '0.1')
+                self.assertEqual(props['updateproportion'], '0.3')
+
+    def test_mixed_progress_counts_rmw_once_and_refuses_failures(self):
+        row = dict(elapsed_us=1000000, slots=[{}, dict(
+            calls={'READ': {'count': 60}, 'UPDATE': {'count': 40}, 'SCAN': {'count': 10}},
+            logical={'READ': {'count': 50}, 'UPDATE': {'count': 30},
+                     'SCAN': {'count': 10}, 'READMODIFYWRITE': {'count': 10}})])
+        progress = protocol.timed_progress(row)
+        self.assertEqual(progress['operations'], 100)
+        self.assertEqual(progress['engine_calls'], 110)
+        self.assertEqual(progress['ops_per_second'], 100)
+        for population in ('calls', 'logical'):
+            row['slots'][1][population]['READ-FAILED'] = {'count': 1}
+            with self.assertRaises(RuntimeError):
+                protocol.timed_progress(row)
+            del row['slots'][1][population]['READ-FAILED']
 
     def test_reject_ambiguous_or_overflowing_stage(self):
         for args, records, mode in [(['/ycsb', '-p', 'x=1', '-p', 'x=2'], 10, dict(inserts=1)),

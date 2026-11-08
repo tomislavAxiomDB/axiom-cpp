@@ -47,6 +47,9 @@ inline std::vector<Phase> ParseSchedule(const std::string &s) {
     p.name = token.substr(0, colon);
     if (p.name == "C") p.weights = {0, 100, 0, 0, 0};
     else if (p.name == "A") p.weights = {0, 50, 50, 0, 0};
+    // Mixed traffic over an existing fixed keyspace: no insertion horizon or
+    // capacity growth. RMW is the existing client read followed by update.
+    else if (p.name == "M0") p.weights = {0, 50, 30, 10, 10};
     else if (p.name == "E") p.weights = {5, 0, 0, 95, 0};
     else if (p.name == "M1") p.weights = {10, 50, 20, 10, 10};
     else throw utils::Exception("unknown phase " + p.name);

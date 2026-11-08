@@ -1,5 +1,5 @@
 {
-  "recorded_utc": "2026-11-07T20:52:36.801062+00:00",
+  "recorded_utc": "2026-11-08T00:26:01.719718+00:00",
   "purpose": "Index of retained qualification for the user-requested main integration; each receipt retains its actual coverage and prior failed attempts.",
   "production_complete": false,
   "confirmed_evidence": [
@@ -122,12 +122,42 @@
       "sha256": "44e959333e271410dc2cd69b2b2d9703988ba799e99572135893d951921e8871",
       "recorded_state": "PASS",
       "scope": "Sustained-duration guard, retained business-model parity and empty-pool/reopen fixture; multi-hour run still in progress."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/transaction-production-3h-v2/results/summary.json",
+      "sha256": "092a7f4a50c08f4d94e2f406ae09a85503f73160a6e8dc0a08cacdc347804439",
+      "recorded_state": "PASS",
+      "scope": "Three-hour durable transaction run: 549498549 measured commits, 50879.453/s, final aggregate/sample checks and reopened checks PASS."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/monitoring-20261107/remote-a-1b-complete.json",
+      "sha256": "483f6537b591800d4e69650575af68f70284e64e520096a493ad4fabb2b5212a",
+      "recorded_state": "PASS",
+      "scope": "Remote 3h A at1B: 16469667791 operations, 1524968.666/s; exact native completion."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/monitoring-20261107/remote-grow-5b-complete.json",
+      "sha256": "f10609626a30453b9e80b767f348c243901a9fac892899211529235908de956e",
+      "recorded_state": "PASS",
+      "scope": "Exactly4B successful inserts added to initial1B; final5B keyspace. 10B conservative capacity test failed; no growth to10B."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/mixed-resume-v1/build-result.json",
+      "sha256": "9dc6a638c1963edfacedf8a65730f5baa1f1490d01783afe21f458cdd01a268d",
+      "recorded_state": "PASS",
+      "scope": "Mixed fixed-keyspace profile linked with unchanged qualified core; fake-driver lifecycle and operation checks PASS."
+    },
+    {
+      "artifact": "/mnt/nvme1/axiom-production-continuation-20261104/mixed-resume-v1/native-fixture/result.json",
+      "sha256": "9b2d5e563bc3a7778c844e87f9a5ae0cfd1cb1edba16b3d07e7b1933d6a4b794",
+      "recorded_state": "PASS",
+      "scope": "Bounded directory fixture: resume mixed calls without inserts, correct logical/engine accounting and final all-key reopen read. Not representative performance."
     }
   ],
   "open_work": [
-    "Remote sustained 1B -> 5B -> conditional 10B campaign is running; no 24-hour or 5B/10B success claimed.",
-    "Local three-hour durable transaction run v2 is loading/running under the tracked service; no completed sustained result yet.",
-    "Historical 40M restart-heavy model volume is deferred by user direction, not marked passed.",
+    "Remote mixed workload at5B is running within the original campaign deadline; no completed24h result claimed. Previous final A at5B interrupted for user-directed mixed transition; completed1B A and5B growth preserved.",
+    "10B growth blocked by conservative measured capacity: 3767964532736 bytes required vs2198753771520 usable. Existing2TiB pool unchanged.",
+    "Historical40M restart-heavy model volume deferred by user direction, not marked passed.",
     "Portable release/distribution/signing/license decisions remain outside native Ubuntu package qualification."
   ],
   "machine_shutdown_allowed": false
