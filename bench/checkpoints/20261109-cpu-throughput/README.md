@@ -26,13 +26,20 @@ The control completed 1,290,948,086 operations in 1,800.006098 measured seconds:
 717,190.951 ops/s, with 7,816,220 KiB peak mixed RSS. Final reopen passed.
 The candidate load passed in 1,191.367 seconds versus 1,231.592 seconds (-3.27%);
 load CPU fell 1.99%, while peak load RSS rose 0.38%.
-At 838 measured seconds the candidate averaged 740,912 ops/s versus 667,340 for
-the control at the same time (+11.02%). Candidate peak mixed RSS was 7,905,936 KiB
-(+1.15% versus the control's peak). The attached interim result is a later sample.
-**The candidate's 30-minute measurement and final reopen were still running when
-this snapshot was committed; this is not final throughput acceptance.**
-The initial merge timing differed between arms. Final review must include the
-complete measurement, CPU per operation, phase mix, resource bounds and cleanup.
+The completed candidate processed 1,424,495,417 operations in 1,800.006001 seconds:
+791,383.704 ops/s, **10.34% higher throughput**. Excluding both profiling windows,
+CPU per million operations fell from 34.796 to 30.019 seconds (-13.73%). The
+quiet/merge-active splits improved 9.71%/10.57% respectively; their durations also
+differed, so the whole-run gain includes the changed phase mix.
+Candidate peak mixed RSS was 7,905,936 KiB (+1.15%). Cleanup fell from 5.143 to
+3.325 seconds. Final reopen passed in 57.550 versus 55.559 seconds.
+
+Average and p99 latency improved for every measured logical operation type.
+**Scan p999 worsened from 9.655 to 16.463 ms; maximum scan latency rose from
+130.239 to 1,275.903 ms.** The initial merge-pressure phase differed. These results
+establish a throughput/CPU improvement, not a universal tail-latency improvement.
+See the completed comparison and acceptance files; the interim sample is retained
+as history. Substantially faster ingestion and the remaining CPU work stay open.
 
 ## Validation and reproduction
 

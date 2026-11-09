@@ -1,0 +1,167 @@
+{
+  "control": {
+    "operations": 1290948086,
+    "seconds": 1800.006098,
+    "cleanup_seconds": 5.14266,
+    "ops_s": 717190.9514275434,
+    "cpu": {
+      "measured": {
+        "seconds": 1798.8634222513065,
+        "process_cpu_seconds": 45214.29999999992,
+        "operations": 1290421774.067083,
+        "device_read_bytes": 7096673050624.0,
+        "device_write_bytes": 1372563275776.0,
+        "ops_per_second": 717353.9458888432,
+        "process_cpu_seconds_per_million_operations": 35.0383889272853,
+        "process_cpu_equivalents": 25.134926554576055,
+        "device_read_GB_per_second": 3.9450871938584418,
+        "device_write_GB_per_second": 0.7630169465885381
+      },
+      "unprofiled": {
+        "seconds": 1753.8437704695389,
+        "process_cpu_seconds": 43968.12999999997,
+        "operations": 1263596961.0426824,
+        "device_read_bytes": 6963615453184.0,
+        "device_write_bytes": 1367220412416.0,
+        "ops_per_second": 720472.9305532114,
+        "process_cpu_seconds_per_million_operations": 34.79600802752705,
+        "process_cpu_equivalents": 25.069581875145484,
+        "device_read_GB_per_second": 3.97048789090245,
+        "device_write_GB_per_second": 0.7795565576801449
+      },
+      "merge_active_unprofiled": {
+        "seconds": 1032.7049599094316,
+        "process_cpu_seconds": 25507.519999999975,
+        "operations": 650332336.4884899,
+        "device_read_bytes": 4369974374400.0,
+        "device_write_bytes": 1297396822016.0,
+        "ops_per_second": 629736.8190673976,
+        "process_cpu_seconds_per_million_operations": 39.222284621013046,
+        "process_cpu_equivalents": 24.699716753792863,
+        "device_read_GB_per_second": 4.231580697339972,
+        "device_write_GB_per_second": 1.2563092774627342
+      },
+      "quiet_unprofiled": {
+        "seconds": 721.1388105601072,
+        "process_cpu_seconds": 18460.60999999996,
+        "operations": 613264624.5541924,
+        "device_read_bytes": 2593641078784.0,
+        "device_write_bytes": 69823590400.0,
+        "ops_per_second": 850411.3432445425,
+        "process_cpu_seconds_per_million_operations": 30.102192855848724,
+        "process_cpu_equivalents": 25.599246261148583,
+        "device_read_GB_per_second": 3.5965906158476253,
+        "device_write_GB_per_second": 0.09682406407411097
+      }
+    },
+    "native": {
+      "load-5b": {
+        "returncode": 0,
+        "elapsed_seconds": 1231.5918376138434,
+        "user_seconds": 25242.098824,
+        "system_seconds": 3086.678781,
+        "peak_rss_kib": 7868556
+      },
+      "mixed-5b": {
+        "returncode": 0,
+        "elapsed_seconds": 1856.1518552051857,
+        "user_seconds": 38077.468204,
+        "system_seconds": 8063.81845,
+        "peak_rss_kib": 7816220
+      },
+      "final-reopen": {
+        "returncode": 0,
+        "elapsed_seconds": 55.558644571341574,
+        "user_seconds": 881.344918,
+        "system_seconds": 67.340272,
+        "peak_rss_kib": 7082988
+      }
+    }
+  },
+  "candidate": {
+    "operations": 1424495417,
+    "seconds": 1800.006001,
+    "cleanup_seconds": 3.32508,
+    "ops_s": 791383.7043924389,
+    "cpu": {
+      "measured": {
+        "seconds": 1799.43127636984,
+        "process_cpu_seconds": 43288.62999999999,
+        "operations": 1424123336.9456885,
+        "device_read_bytes": 7205893677056.0,
+        "device_write_bytes": 1147307098112.0,
+        "ops_per_second": 791429.6898399504,
+        "process_cpu_seconds_per_million_operations": 30.3966860713349,
+        "process_cpu_equivalents": 24.05683982959892,
+        "device_read_GB_per_second": 4.004539529619113,
+        "device_write_GB_per_second": 0.637594285026861
+      },
+      "unprofiled": {
+        "seconds": 1753.5639123199508,
+        "process_cpu_seconds": 42135.36999999996,
+        "operations": 1403631178.5567415,
+        "device_read_bytes": 7055700004864.0,
+        "device_write_bytes": 1090342625280.0,
+        "ops_per_second": 800444.8361963317,
+        "process_cpu_seconds_per_million_operations": 30.018833040831208,
+        "process_cpu_equivalents": 24.028419896173165,
+        "device_read_GB_per_second": 4.0236343570331385,
+        "device_write_GB_per_second": 0.6217866469648577
+      },
+      "merge_active_unprofiled": {
+        "seconds": 751.7417323105037,
+        "process_cpu_seconds": 17705.62999999999,
+        "operations": 504755838.37190855,
+        "device_read_bytes": 3171927752704.0,
+        "device_write_bytes": 981612736512.0,
+        "ops_per_second": 671448.4731618189,
+        "process_cpu_seconds_per_million_operations": 35.07761308340593,
+        "process_cpu_equivalents": 23.55280974701396,
+        "device_read_GB_per_second": 4.219438161235206,
+        "device_write_GB_per_second": 1.3057845458372783
+      },
+      "quiet_unprofiled": {
+        "seconds": 1001.822180009447,
+        "process_cpu_seconds": 24429.74000000003,
+        "operations": 898875340.1848328,
+        "device_read_bytes": 3883772252160.0,
+        "device_write_bytes": 108729888768.0,
+        "ops_per_second": 897240.4066521631,
+        "process_cpu_seconds_per_million_operations": 27.178117930097653,
+        "process_cpu_equivalents": 24.385305583641262,
+        "device_read_GB_per_second": 3.876708191990096,
+        "device_write_GB_per_second": 0.10853212370180773
+      }
+    },
+    "native": {
+      "load-5b": {
+        "returncode": 0,
+        "elapsed_seconds": 1191.3670367794111,
+        "user_seconds": 24734.916176,
+        "system_seconds": 3029.496647,
+        "peak_rss_kib": 7898128
+      },
+      "mixed-5b": {
+        "returncode": 0,
+        "elapsed_seconds": 1855.7119981013238,
+        "user_seconds": 35898.989102,
+        "system_seconds": 8307.975996,
+        "peak_rss_kib": 7905936
+      },
+      "final-reopen": {
+        "returncode": 0,
+        "elapsed_seconds": 57.54969011247158,
+        "user_seconds": 882.185135,
+        "system_seconds": 93.853358,
+        "peak_rss_kib": 7090932
+      }
+    }
+  },
+  "changes_percent": {
+    "measured_throughput": 10.344909234732725,
+    "unprofiled_cpu_per_operation": -13.729089218845536,
+    "mixed_peak_rss": 1.147818254859767,
+    "load_elapsed": -3.266082122821312
+  },
+  "interpretation": "Same settings/storage/workload. Phase split and cleanup must be reviewed; no automatic performance acceptance."
+}

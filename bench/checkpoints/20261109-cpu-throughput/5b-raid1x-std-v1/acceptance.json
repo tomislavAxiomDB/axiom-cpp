@@ -1,0 +1,73 @@
+{
+  "state": "COMPLETED_THROUGHPUT_AND_CPU_IMPROVEMENT",
+  "parent_objective": "OPEN: substantial ingestion improvement and remaining CPU/serialization work",
+  "source_commit": "4a5f952",
+  "changes_percent": {
+    "measured_throughput": 10.344909234732725,
+    "unprofiled_cpu_per_operation": -13.729089218845536,
+    "mixed_peak_rss": 1.147818254859767,
+    "load_elapsed": -3.266082122821312
+  },
+  "quiet_cpu_per_operation_percent": -9.713826961888383,
+  "merge_cpu_per_operation_percent": -10.567134417730074,
+  "latency": {
+    "control": {
+      "READ": {
+        "mean_us": 111.904,
+        "p99_us": 541,
+        "p999_us": 975,
+        "max_us": 67007
+      },
+      "UPDATE": {
+        "mean_us": 4.56218,
+        "p99_us": 26,
+        "p999_us": 206,
+        "max_us": 48863
+      },
+      "SCAN": {
+        "mean_us": 643.683,
+        "p99_us": 3391,
+        "p999_us": 9655,
+        "max_us": 130239
+      },
+      "READMODIFYWRITE": {
+        "mean_us": 116.818,
+        "p99_us": 552,
+        "p999_us": 1093,
+        "max_us": 55455
+      }
+    },
+    "candidate": {
+      "READ": {
+        "mean_us": 108.058,
+        "p99_us": 441,
+        "p999_us": 845,
+        "max_us": 46367
+      },
+      "UPDATE": {
+        "mean_us": 4.36797,
+        "p99_us": 20,
+        "p999_us": 163,
+        "max_us": 49663
+      },
+      "SCAN": {
+        "mean_us": 542.433,
+        "p99_us": 3035,
+        "p999_us": 16463,
+        "max_us": 1275903
+      },
+      "READMODIFYWRITE": {
+        "mean_us": 112.73,
+        "p99_us": 451,
+        "p999_us": 941,
+        "max_us": 41311
+      }
+    }
+  },
+  "limitations": [
+    "Single matched same-configuration pair, not identical merge timing. Candidate had fewer merge-active seconds.",
+    "Scan p999 increased from 9655 to 16463 us; maximum increased from 130239 to 1275903 us. Average/p99 improved. Early merge-pressure phase differed; not a universal latency win.",
+    "Load elapsed improved only 3.27%; substantially faster ingestion remains open.",
+    "Final reopen passed: 57.55 vs55.56seconds. Cleanup improved 5.14 to3.33seconds."
+  ]
+}
