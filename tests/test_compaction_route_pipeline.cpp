@@ -151,6 +151,28 @@ int main() {
         std::cerr << "streaming plan exceeded a producer, byte, or chunk-prefix boundary\n";
         return 1;
     }
+    // The 15B mixed workload reached a sparse widened destination where every
+    // nominal packed-BPE batch exceeded the 8 MiB gate. Smaller complete
+    // journal batches fit: that geometry must not abort a valid compaction.
+    // Exercise both sides of the chunk-count transition, stable actions, and
+    // different provenance widths without increasing the production budget.
+    for (unsigned chunk_bits : {20u, 21u, 22u, 23u}) {
+        for (bool stable : {false, true}) {
+            for (size_t mask : {size_t{1}, size_t{2}}) {
+                const uint64_t chunks = uint64_t{1} << chunk_bits;
+                const auto plan = axiom::PlanStreamingRouteDomains(
+                    streaming_limit, 15, 8, 8220, mask, stable, 11,
+                    chunks, 6, chunk_bits, 24, true);
+                if (!check_streaming_projection(plan, streaming_limit,
+                        15, mask, stable, 11, chunks, chunk_bits, 24) ||
+                    plan.known_mutation_bytes >= streaming_limit - plan.fixed_bytes) {
+                    std::cerr << "fundable sparse destination rejected or consumed overlap headroom\n";
+                    return 1;
+                }
+            }
+        }
+    }
+
     // Admission refusal is explicit and arithmetic cannot wrap into a cheap
     // plan. No partial journal or record buffer is created for these cases.
     if (axiom::PlanStreamingRouteDomains(128u << 10, 1, 1, 0, 1,

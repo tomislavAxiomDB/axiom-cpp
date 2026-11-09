@@ -30,6 +30,27 @@
 namespace axiom {
 struct YoungRunFoldTestPeer {
     static inline std::shared_ptr<const BucketMetadata> pinned_image;
+    static void CheckImbalancedBottomTopology(Database& db) {
+        const size_t tiers = db.bucket_id_allocator_->NumTiers();
+        const auto source = db.bucket_id_allocator_->GetCompleteRunsInTier(tiers - 2);
+        const auto bottom = db.bucket_id_allocator_->GetCompleteRunsInTier(tiers - 1);
+        if (source.size() != 2 || bottom.size() != 1)
+            throw std::runtime_error("imbalanced bottom fixture lost its source topology");
+        {
+            std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            const auto pages = [&](uint32_t id) { return db.bucket_metadata_.at(id)->data_pages(); };
+            const uint64_t large = pages(source.front().id);
+            const uint64_t small = pages(source.back().id);
+            const uint64_t resident = pages(bottom.front().id);
+            if (large < resident / 2 + resident % 2 || small >= large / 2)
+                throw std::runtime_error("fixture does not expose aggregate-mass loophole");
+        }
+        const auto plans = db.SnapshotScanFoldTopology(tiers);
+        if (std::any_of(plans.begin(), plans.end(), [tiers](const auto& plan) {
+                return plan.source_tier + 2 == tiers;
+            }))
+            throw std::runtime_error("tiny sibling borrowed giant mass in production bottom planner");
+    }
     static void CheckBottomTopologyPlan(Database& db) {
         const size_t tiers = db.bucket_id_allocator_->NumTiers();
         const auto plans = db.SnapshotScanFoldTopology(tiers);
@@ -348,7 +369,8 @@ void CheckLayoutAndMemory(axiom::Database& database) {
 }
 
 void RunRound(const std::filesystem::path& directory, size_t round,
-              Model& model, const std::vector<FileStamp>& bottom) {
+              Model& model, const std::vector<FileStamp>& bottom,
+              size_t giant_keys = kGiantKeys) {
     const size_t resident_keys = kInitialResidentKeys + (round + 1) * kFeederKeys;
     uint16_t old_physical = 0;
     {
@@ -433,7 +455,7 @@ void RunRound(const std::filesystem::path& directory, size_t round,
             return database.IdleFolds() >= 1 && database.CompactionQuiescent() &&
                 counts.size() == 4 && counts[1] == 0 && counts[2] == 2 &&
                 map->GetLevelPackedEntryCount(2) == 0 &&
-                map->GetLevelPackedEntryCount(3) == kGiantKeys + resident_keys;
+                map->GetLevelPackedEntryCount(3) == giant_keys + resident_keys;
         };
         while (!absorbed() && reader_ok.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline)
@@ -527,12 +549,15 @@ void CheckContinuedWrites(const std::filesystem::path& directory, Model& model,
 }
 
 void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_escape,
-                           bool fused_l0) {
+                           bool fused_l0, bool younger_larger = false) {
     Model model;
-    Prepare(directory, model);
+    const size_t older_keys = bottom_escape ? 3 * kBottomKeys / 4
+        : younger_larger ? kInitialResidentKeys / 2 : kGiantKeys;
+    Prepare(directory, model, kInitialResidentKeys,
+            older_keys);
     const auto bottom = BottomFiles(directory);
     AddFeeders(directory, 0, model);
-    if (bottom_escape) RunRound(directory, 0, model, bottom); // Leave a noncanonical young generation.
+    if (bottom_escape) RunRound(directory, 0, model, bottom, older_keys); // Leave a noncanonical young generation.
     {
         axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05);
         map.SetInsertDeltaCap(0);
@@ -542,8 +567,9 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
         uint64_t sequence = 2000000;
         const size_t new_runs = bottom_escape ? 3 : 1;
         for (size_t i = 0; i < new_runs; ++i) {
-            // Three substantial inputs make growing the young run uneconomic;
-            // the same three slots of small inputs must instead stay local.
+            // The substantial existing resident cohort and these large inputs
+            // justify bottom progress. Small existing cohorts must stay local
+            // even when the optional repeated-rewrite estimate declines them.
             const auto keys = bottom_escape ? Consecutive(0, kBottomKeys / 3)
                 : Consecutive(kBottomKeys + kFeederKeys, kFeederKeys);
             WriteRun(map, allocator, directory, 1, 4, keys,
@@ -554,8 +580,25 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
     config.fused_l0_promotion = fused_l0;
     config.coalesced_l0_flush = false;
     config.fold_idle_ms = 0; // Required work must not consult scan demand at all.
+    if (younger_larger) {
+        // Correctness fixture: make the preterminal routing layout converge to
+        // its existing population before feeder pressure crosses a size step.
+        // The production retry bug released the claim after expanding this
+        // layout, allowing the governor to shrink it before absorbing arrivals.
+        config.trlmap_governor_fpr = 0.05;
+        config.trlmap_widen_poll_ms = 1;
+    }
     {
         axiom::Database database(config);
+        if (younger_larger) {
+            const auto settled_deadline = std::chrono::steady_clock::now() + 5s;
+            while (!database.GetTRLMap()->GovernorSettled() &&
+                   std::chrono::steady_clock::now() < settled_deadline)
+                std::this_thread::sleep_for(1ms);
+            Require(database.GetTRLMap()->GovernorSettled(),
+                    "required growth fixture governor did not settle");
+        }
+        const auto initial_geometry = database.GetTRLMap()->GetLevelLayout()[3].cfg;
         const uint16_t pinned = axiom::YoungRunFoldTestPeer::PinAndInspect(database);
         const size_t first_key = model.rbegin()->first + 1;
         try {
@@ -593,7 +636,10 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
         constexpr size_t kMaxExtraFlushes = 8;
         auto next_write = std::chrono::steady_clock::now() + 2s;
         try {
-            while (!published() && std::chrono::steady_clock::now() < deadline) {
+            while (!published() && std::chrono::steady_clock::now() < deadline &&
+                   (bottom_escape ||
+                    (!axiom::YoungRunFoldTestPeer::BottomPublished(database) &&
+                     database.GetGeometricDeepeningCount() == 0))) {
                 CheckPoint(database, model, 128);
                 if (extra_flushes < kMaxExtraFlushes &&
                     std::chrono::steady_clock::now() >= next_write) {
@@ -616,6 +662,8 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
         }
         const bool progressed = published();
         const bool required = axiom::YoungRunFoldTestPeer::ActiveWork(database) != 0;
+        const bool grew_geometry = database.GetTRLMap()->GetLevelLayout()[3].cfg.bitSpacePower >
+            initial_geometry.bitSpacePower;
         std::string tiers;
         const auto per_tier = database.RunsPerTier();
         for (size_t tier = 0; tier < per_tier.size(); ++tier)
@@ -628,6 +676,8 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
                     " idle_folds=" + std::to_string(database.IdleFolds()) +
                     " extra_flushes=" + std::to_string(extra_flushes) + " runs:" + tiers +
                     ")").c_str());
+        Require(!younger_larger || grew_geometry,
+                "required growth regression did not cross a routing size boundary");
         while (!database.CompactionQuiescent() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
         Require(database.CompactionQuiescent(), "required work failed to drain");
@@ -647,6 +697,57 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
     axiom::Database reopened(config);
     CheckScan(reopened, model, 0, model.size() + 1);
     CheckPoint(reopened, model, 128);
+    reopened.Shutdown();
+}
+
+void CheckImbalancedOptionalBottom(const std::filesystem::path& directory) {
+    Model model;
+    // The old giant by itself exceeds half the bottom. Existing young-run
+    // tests used a giant below that threshold and missed this admission bug.
+    Prepare(directory, model, kInitialResidentKeys, 3 * kBottomKeys / 4);
+    const auto protected_files = BottomFiles(directory);
+    {
+        axiom::Database database(Config(directory));
+        axiom::YoungRunFoldTestPeer::CheckImbalancedBottomTopology(database);
+        const auto deadline = std::chrono::steady_clock::now() + 1200ms;
+        do {
+            CheckScan(database, model, 0, 64);
+            CheckPoint(database, model, kBottomKeys - 1);
+        } while (std::chrono::steady_clock::now() < deadline);
+        Require(database.IdleFolds() == 0 && database.GetGeometricDeepeningCount() == 0,
+                "scan demand let a tiny sibling deepen and rewrite the bottom");
+        CheckBottomUnchanged(protected_files);
+        database.Shutdown();
+    }
+    // A rejected whole-bottom job must leave a usable growth path. The
+    // existing full-destination mechanism absorbs real feeders into the young
+    // value while both giant SST sets remain unchanged, including on reopen.
+    AddFeeders(directory, 0, model);
+    {
+        axiom::Database database(Config(directory));
+        axiom::YoungRunFoldTestPeer::CheckTopologyPlan(database);
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        while (database.IdleFolds() == 0 && std::chrono::steady_clock::now() < deadline) {
+            CheckScan(database, model, 0, 64);
+            std::this_thread::sleep_for(1ms);
+        }
+        while (!database.CompactionQuiescent() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        Require(database.IdleFolds() != 0 && database.CompactionQuiescent() &&
+                    database.GetBucketIdAllocator()->GetCompleteRunsInTier(1).empty(),
+                "bottom balance guard stranded small-run growth");
+        CheckBottomUnchanged(protected_files);
+        CheckLayoutAndMemory(database);
+        const auto memory = database.GetRouteTransientMemoryStats();
+        Require(memory.gate_reserved_live_bytes == 0 &&
+                    memory.gate_reserved_peak_bytes <= kRouteLimit,
+                "imbalanced-source growth exceeded or retained route scratch");
+        CheckScan(database, model, 0, model.size() + 1);
+        database.Shutdown();
+    }
+    axiom::Database reopened(Config(directory));
+    CheckBottomUnchanged(protected_files);
+    CheckScan(reopened, model, 0, model.size() + 1);
     reopened.Shutdown();
 }
 
@@ -787,7 +888,7 @@ void CheckRegisteredCrashRecovery(const std::filesystem::path& directory, bool b
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     ::setenv("AXIOM_PRETERMINAL_FOLD", "1", 1);
     ::setenv("AXIOM_FUSE_UPPER_COHORTS", "0", 1);
     ::setenv("AXIOM_EXACT_COHORT_CARRY", "0", 1);
@@ -803,6 +904,14 @@ int main() {
         ~Cleanup() { std::error_code error; std::filesystem::remove_all(directory, error); }
     } cleanup{directory};
     try {
+        if (argc == 2 && std::string(argv[1]) == "--required-small-bottom") {
+            CheckRequiredProgress(directory / "required-small-bottom", false, false, true);
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--imbalanced-bottom") {
+            CheckImbalancedOptionalBottom(directory / "imbalanced-bottom");
+            return 0;
+        }
         const auto store = directory / "store";
         Model model;
         Prepare(store, model);
@@ -815,6 +924,7 @@ int main() {
         CheckRegisteredCrashRecovery(directory / "registered-crash", false);
         CheckRegisteredCrashRecovery(directory / "pre-marker-crash", true);
         CheckRequiredProgress(directory / "required-young", false, false);
+        CheckRequiredProgress(directory / "required-small-bottom", false, false, true);
         CheckRequiredProgress(directory / "required-bottom", true, false);
         // FUSED-L0-DISABLED (2026-11-03): fused L0 promotion is commented out
         // and opening with it is rejected, so its two cases are not run.
@@ -823,6 +933,7 @@ int main() {
         // CheckRequiredProgress(directory / "fused-required-young", false, true);
         // CheckRequiredProgress(directory / "fused-required-bottom", true, true);
         CheckOptionalBottomProgress(directory / "scan-optional-bottom");
+        CheckImbalancedOptionalBottom(directory / "imbalanced-bottom");
     } catch (const std::exception& error) {
         std::cerr << "preterminal fold: " << error.what() << '\n';
         return 1;

@@ -148,6 +148,29 @@ void Run(const std::string& path) {
     Require(after.scans - before.scans > 10, "walk did not span several refills");
     const uint64_t prepared = after.memtable_cursors - before.memtable_cursors;
 
+    // An open session owns exclusive cursor scratch. A nested scan (including
+    // a scan on another database) must not overwrite its pending heap heads,
+    // captured owners, or forward/reverse comparator state.
+    {
+        const std::string other_path = path + "/nested-db";
+        axiom::Database other(Config(other_path));
+        Ok(other.Put({}, "other", "isolated"));
+        Walk(db, fixed, model, [&](size_t n) {
+            if (n % 37 != 0) return;
+            axiom::Database::ScanBuffer rows;
+            Ok(db.Scan(fixed, Key(n % kKeys), 7, &rows));
+            Ok(other.Scan({}, "", 7, &rows));
+            Require(rows.entries.size() == 1 &&
+                axiom::Slice(rows.Key(0), rows.entries[0].key_len).ToString() == "other",
+                "nested scan retained another database's cursor");
+            auto reverse = db.NewIterator(fixed);
+            reverse->SeekToLast();
+            Require(reverse->Valid(), "nested reverse cursor is empty");
+            Ok(reverse->status());
+        });
+        other.Shutdown();
+    }
+
     // The same snapshot while later writes, deletions and flushes retire the
     // sets the suspended session borrowed records from.
     std::mt19937_64 random(20261015);

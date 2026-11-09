@@ -1,0 +1,25 @@
+{
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--unit=axiom-ycsb-eval-static-cpu-repair5b-raid1x-std-v1-20261109.service",
+    "--property=Type=exec",
+    "--property=LimitNOFILE=1048576",
+    "--property=MemoryMax=infinity",
+    "--property=MemoryHigh=infinity",
+    "--property=MemorySwapMax=infinity",
+    "--property=TasksMax=283993",
+    "--property=RuntimeMaxSec=10800",
+    "--property=Restart=no",
+    "--property=KillMode=control-group",
+    "--property=TimeoutStopSec=300",
+    "--working-directory=/home/ubuntu",
+    "/usr/bin/python3",
+    "-B",
+    "/mnt/axiom-artifacts/cpu-repair-20261109/5b-raid1x-std-v1/bundle/run.py"
+  ],
+  "requested_utc": "2026-11-09T20:40:51.457174+00:00",
+  "machine_shutdown_allowed": false,
+  "matched_control": "/mnt/axiom-artifacts/cpu-repair-20261109/5b-raid1x-v1",
+  "focused_gates_passed": true
+}

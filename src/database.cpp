@@ -2176,9 +2176,15 @@ bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
         if (count == 0 || count > UINT64_MAX - incoming) return false;
         incoming += count;
     }
-    const uint64_t young = pages(residents.back().id), giant = pages(residents.front().id);
-    return young != 0 && giant >= young &&
-        ShouldFoldPreterminalResident(pages(bottom.front().id), incoming, young, 2);
+    const uint64_t young = pages(residents.back().id), older = pages(residents.front().id);
+    if (young == 0 || older == 0 || older > UINT64_MAX - young) return false;
+    // Age determines which resident can absorb the newer feeder. Size order
+    // does not: a young run overtaking its older sibling must not manufacture
+    // demand for a whole-bottom rewrite.
+    return scan_driven
+        ? ShouldFoldPreterminalResident(pages(bottom.front().id), incoming, young, 2)
+        : ShouldGrowPreterminalForProgress(pages(bottom.front().id), incoming,
+                                           older + young, young, 2);
 }
 
 bool Database::TierWantsMerge(uint32_t tier, uint64_t upstream_runs_ahead) const {
@@ -4262,7 +4268,7 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
         for (size_t i = kv.size() >= 4 ? kv.size() - 4 : 0; i < kv.size(); i++)
             os << std::hex << std::setw(2) << std::setfill('0') << (int)kv[i];
         os << std::dec;
-        // PRODUCTION-PATH read of the SAME page: fd cache + O_DIRECT, exactly
+        // PRODUCTION-PATH read of the SAME page: published handle + O_DIRECT, exactly
         // what Get uses. A fresh-open success (above) with a prod FAIL or a
         // byte DIFF here convicts the fd/read layer, not the metadata.
         {
@@ -4287,33 +4293,26 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
                 }
             }
         }
-        // Inode identity: the CACHED fd's inode vs the path's current inode.
-        // Divergence = the cache pins a prior generation of this filename.
+        // Inode identity: the metadata-owned descriptor vs the current path.
+        // The metadata lease pins this handle through the diagnostic read.
         {
             const size_t pos2 = cp / BucketMetadata::PAGES_PER_SSTABLE;
-            const uint64_t fd_sst_id =
-                m.sstable_ids.empty()
-                    ? pos2
-                    : m.sstable_ids[std::min(pos2, m.sstable_ids.size() - 1)];
-            const FdCache::Key fdk{m.fd_cache_incarnation, fd_sst_id};
+            const int read_fd = m.physical_view ? m.physical_view->ReadHandle(pos2) : -1;
             struct stat stp{};
             const bool have_path = (axiom::storage::stat(path.c_str(), &stp) == 0);
             os << " path_ino=" << (have_path ? (long long)stp.st_ino : -1)
                << " path_sz=" << (have_path ? (long long)stp.st_size : -1);
-            FdCache::Shard& sh = fd_cache_->shards[FdCache::ShardOf(fdk)];
-            std::lock_guard<std::mutex> lk(sh.mu);
-            auto fit = sh.map.find(fdk);
-            if (fit == sh.map.end()) {
-                os << " fdcache=ABSENT";
+            if (read_fd < 0) {
+                os << " published_fd=ABSENT";
             } else {
                 struct stat stf{};
-                if (axiom::storage::fstat(fit->second->fd, &stf) == 0)
+                if (axiom::storage::fstat(read_fd, &stf) == 0)
                     os << " fd_ino=" << (long long)stf.st_ino
                        << " fd_sz=" << (long long)stf.st_size
                        << (have_path && stf.st_ino != stp.st_ino
                                ? " INODE-MISMATCH" : "");
                 else
-                    os << " fdcache=FSTAT-FAIL:" << errno;
+                    os << " published_fd=FSTAT-FAIL:" << errno;
             }
         }
     }
@@ -4528,62 +4527,30 @@ bool Database::ReadBucketPage(
         return false;  // Invalid page
     }
 
-    // Compute SSTable path and page offset
-    size_t page_offset_in_sstable = metadata.get_page_offset_in_sstable(page_index);
-
-    // FD cache + pread: one syscall per page instead of four (arch v2 phase 3
-    // tranche 2). The entry is PINNED for the duration of the pread, so
-    // retirement can never close-and-recycle the fd under us; a failed open is
-    // the stale-run signal exactly as the per-read open() was.
+    const size_t page_offset_in_sstable = metadata.get_page_offset_in_sstable(page_index);
     const size_t sst_index = page_index / BucketMetadata::PAGES_PER_SSTABLE;
-    // Key the fd cache by the FILE'S IDENTITY (the sstable id), never by the
-    // page POSITION: the path below resolves position -> sstable_ids[i] ->
-    // file, and position->id is only stable for metadata published exactly
-    // once. Eager-supersession seal snapshots republish with shifting
-    // positions, and a position-keyed entry then serves a pread from the
-    // WRONG FILE -- measured as 20-40% of reads missing during a fold
-    // (sup20.log, miss=57..490) while FORENSIC showed zero keys lost and the
-    // invariant held exact: pure stale-fd misdirection. Deriving the key from
-    // the same id the path uses makes key<->file a bijection by construction.
-    // (Committed P>=2 outputs already have id != index -- position keying was
-    // only ever safe because their position->id map never changed after its
-    // single publish.)
-    const uint64_t fd_sst_id =
-        metadata.sstable_ids.empty()
-            ? static_cast<uint64_t>(sst_index)
-            : metadata.sstable_ids[std::min(sst_index, metadata.sstable_ids.size() - 1)];
-    // Pathnames are not file identities.  A compaction seal can publish a new
-    // inode at the same bucket/SST path, and bucket numbers are eventually
-    // reused. The immutable metadata image carries its live bucket incarnation.
-    // Old and new incarnations consequently cannot alias in the cache, while
-    // an old reader remains free to finish on its pinned, unlinked file.
-    const FdCache::Key fd_key{metadata.fd_cache_incarnation, fd_sst_id};
-    // Page cache: same identity as the fd key plus the offset within the file.
+    const size_t file_position = metadata.sstable_ids.empty() ? sst_index
+        : std::min(sst_index, metadata.sstable_ids.size() - 1);
+    const uint64_t fd_sst_id = metadata.sstable_ids.empty()
+        ? static_cast<uint64_t>(sst_index) : metadata.sstable_ids[file_position];
     const PageCache::Key pc_key{metadata.fd_cache_incarnation, fd_sst_id,
                                 static_cast<uint64_t>(page_offset_in_sstable)};
     if (page_cache_ && page_cache_->Lookup(pc_key, aligned_buffer)) {
         *bytes_read_out = 4096;
         return true;
     }
+    // Publication opened every file. The caller already owns this immutable
+    // metadata image through completion, including its physical view. That
+    // ownership prevents descriptor close/reuse without another hash lookup,
+    // shard mutex, per-page pin, or pathname allocation.
     const auto t_open0 = std::chrono::steady_clock::now();
-    FdCache::Ent* ent = fd_cache_->Acquire(
-        fd_key,
-        metadata.bucket_number,
-        metadata.get_sstable_path(page_index, config_.data_directory).c_str());
-    const int open_error = ent ? 0 : (errno ? errno : EIO);
+    const int read_fd = metadata.physical_view
+        ? metadata.physical_view->ReadHandle(file_position) : -1;
     get_segs_[kGetOpen].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t_open0).count()));
-    if (ent == nullptr) {
-        LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
-            log << "Failed to open SSTable file for bucket "
-                      << metadata.bucket_id << " sst " << sst_index
-                      << " errno=" << open_error
-                      << " (line " << __LINE__ << ")" << std::endl;
-        });
-        if (error) *error = open_error == ENOENT
-            ? std::make_error_code(std::errc::illegal_byte_sequence)
-            : std::error_code(open_error, std::system_category());
+    if (read_fd < 0) {
+        if (error) *error = std::make_error_code(std::errc::illegal_byte_sequence);
         return false;
     }
     const auto t_pread0 = std::chrono::steady_clock::now();
@@ -4599,10 +4566,10 @@ bool Database::ReadBucketPage(
         // binary serves both arms of an A/B.
         AXIOM_READ_STAGE_SCOPE(read_stage, ReadCompletionWait);
         bytes_read = UringRead::Enabled()
-            ? UringRead::Pread(ent->fd, aligned_buffer, 4096,
+            ? UringRead::Pread(read_fd, aligned_buffer, 4096,
                                static_cast<off_t>(page_offset_in_sstable * 4096),
                                &shutdown_io_.diagnostics(), &shutdown_io_)
-            : axiom::storage::pread(ent->fd, aligned_buffer, 4096,
+            : axiom::storage::pread(read_fd, aligned_buffer, 4096,
                     static_cast<off_t>(page_offset_in_sstable * 4096));
         if (bytes_read < 0) read_error = errno ? errno : EIO;
         const auto service_ns = static_cast<uint64_t>(
@@ -4615,16 +4582,14 @@ bool Database::ReadBucketPage(
     get_segs_[kGetPread].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t_pread0).count()));
-    fd_cache_->Release(fd_key, ent);
 
     if (bytes_read < 0) {
         LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
             log << "Failed to read page: " << bytes_read << " errno=" << read_error
                 << " (line " << __LINE__ << ")" << std::endl;
         });
-        // Possibly a truly-stale fd (file replaced); drop the bucket's cached
-        // fds so the retry reopens fresh.
-        fd_cache_->DropFile(fd_key);
+        // The immutable file handle remains owned by its metadata. A transport
+        // error must not close a descriptor shared with independent readers.
         if (error) *error = std::error_code(read_error, std::system_category());
         return false;
     }
@@ -5169,7 +5134,7 @@ bool Database::GetAtReadBefore(const uint8_t* key, size_t key_len,
 }
 
 void Database::ResolveReadLeases(const PublishedReadMetadata& view,
-    const uint8_t* key, size_t key_len, const std::vector<uint16_t>& candidates,
+    const uint8_t* key, size_t key_len, const uint16_t* candidates, size_t candidate_count,
     absl::InlinedVector<std::shared_ptr<const BucketMetadata>, 8>& leases,
     bool& had_unresolved) const {
     leases.clear(); had_unresolved = false;
@@ -5181,7 +5146,8 @@ void Database::ResolveReadLeases(const PublishedReadMetadata& view,
         return redirect != view.range_redirects.end() && covered(redirect->second.ranges)
             ? redirect->second.output : value;
     };
-    for (uint16_t value : candidates) {
+    for (size_t index = 0; index < candidate_count; ++index) {
+        uint16_t value = candidates[index];
         value = redirect_range(value);
         bool bound = false;
         if (const auto young = view.young.find(value); young != view.young.end()) {
@@ -5671,6 +5637,9 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
     RecordType best_type = RecordType::kPut;
     std::vector<uint8_t> best_value;
     std::vector<uint8_t> memory_candidate;
+    const MemtableSlot* best_memory_record = nullptr;
+    const MemSpan memory_key{key, static_cast<uint32_t>(key_len)};
+    const uint64_t memory_hash = key_len <= UINT32_MAX ? MemSpanHash{}(memory_key) : 0;
     auto probe_memtable = [&](const Memtable* table) {
         // Use record bounds, never generation age: an older reservation can
         // arrive in a newer set. Point writers widen these bounds before
@@ -5682,15 +5651,26 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             (have_best && range->second <= best_sequence)) return;
         uint64_t sequence = 0;
         RecordType type = RecordType::kPut;
-        const bool found = read_before == UINT64_MAX
-            ? table->GetWithSeq(key, key_len, memory_candidate, sequence, &type)
-            : table->GetAtSequence(key, key_len, read_before - 1, memory_candidate, sequence, &type);
+        const MemtableSlot* record = nullptr;
+        bool found;
+        if (read_before == UINT64_MAX) {
+            record = key_len <= UINT32_MAX ? table->FindLatest(memory_key, memory_hash) : nullptr;
+            found = record != nullptr;
+            if (found) {
+                sequence = table->Sequence(*record);
+                type = record->type();
+            }
+        } else {
+            found = table->GetAtSequence(key, key_len, read_before - 1,
+                                        memory_candidate, sequence, &type);
+        }
         if (found &&
             (!have_best || sequence > best_sequence)) {
             have_best = true;
             best_sequence = sequence;
             best_type = type;
-            best_value.swap(memory_candidate);
+            best_memory_record = record;
+            if (!record) best_value.swap(memory_candidate);
         }
     };
     // The key-as-vector for find_candidate_page is built LAZILY, just before the
@@ -5733,9 +5713,7 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
 
     // Key hash for key-shard mode. MUST match the hash Put used to choose the
     // shard (MemSpanHash) -- a divergence is a silent LOST READ, not a slow one.
-    const uint64_t get_hash = MemtableSet::KeyShardEnabled()
-        ? static_cast<uint64_t>(MemSpanHash{}(MemSpan{key, static_cast<uint32_t>(key_len)}))
-        : 0;
+    const uint64_t get_hash = memory_hash;
 
     // First, check memtables (newest first)
     {
@@ -5839,6 +5817,25 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
         // }
     }
     
+    const auto finish_result = [&]() {
+        value_out.clear();
+        if (covering_range && (!have_best || *covering_range > best_sequence))
+            sequence_out = *covering_range;
+        else if (have_best)
+            sequence_out = best_sequence;
+        if (have_best && !IsDeletion(best_type) &&
+            (!covering_range || best_sequence >= *covering_range)) {
+            if (type_out) *type_out = best_type;
+            if (best_memory_record) {
+                value_out.assign(best_memory_record->value,
+                                 best_memory_record->value + best_memory_record->value_len());
+            } else {
+                value_out.swap(best_value);
+            }
+            return true;
+        }
+        return false;
+    };
     // Read membership spans queued and in-flight sets independently of worker
     // assignment. Pin once through the probes; avoid both the scheduler mutex
     // and per-set reader-counter traffic on every key.
@@ -5859,41 +5856,35 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             else
                 for (const Memtable* table : set->GetMemtables()) probe_memtable(table);
         }
-    }
-
-    const auto finish_result = [&]() {
-        value_out.clear();
-        if (covering_range && (!have_best || *covering_range > best_sequence))
-            sequence_out = *covering_range;
-        else if (have_best)
-            sequence_out = best_sequence;
-        if (have_best && !IsDeletion(best_type) &&
-            (!covering_range || best_sequence >= *covering_range)) {
-            if (type_out) *type_out = best_type;
-            value_out.swap(best_value);
-            return true;
+        // Capture/probe active and immutable owners BEFORE testing this bound.
+        // A flush publishes metadata (and raises the bound) before removing its
+        // immutable owner under flush_queue_mutex_. Thus any concurrent handoff
+        // is represented either by a pinned owner above or by this acquire-load.
+        // Import uses the existing logical publication fence. Compaction cannot
+        // introduce newer versions, and retirement never lowers the bound.
+        const uint64_t disk_upper_bound = published_record_max_seq_.load(std::memory_order_acquire);
+        if (minimum_sequence > disk_upper_bound || (have_best && best_sequence >= disk_upper_bound)) {
+            const bool found = finish_result();
+            const auto elapsed = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t_all0).count());
+            get_segs_[kGetMem].Record(elapsed);
+            get_segs_[kGetTotal].Record(elapsed);
+            return found;
         }
-        return false;
-    };
-    // Capture/probe active and immutable owners BEFORE testing this bound.
-    // A flush publishes metadata (and raises the bound) before removing its
-    // immutable owner under flush_queue_mutex_. Thus any concurrent handoff
-    // is represented either by a pinned owner above or by this acquire-load.
-    // Import uses the existing logical publication fence. Compaction cannot
-    // introduce newer versions, and retirement never lowers the bound.
-    const uint64_t disk_upper_bound = published_record_max_seq_.load(std::memory_order_acquire);
-    // Every memory point value and the covering range sequence are owned above.
-    // The acquire-load completes the memory-to-disk handoff check, so no arena
-    // borrow remains. Do not retain flush credits through unrelated disk I/O.
-    reader_guard.Reset();
-    if (minimum_sequence > disk_upper_bound || (have_best && best_sequence >= disk_upper_bound)) {
-        const auto elapsed = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - t_all0).count());
-        get_segs_[kGetMem].Record(elapsed);
-        get_segs_[kGetTotal].Record(elapsed);
-        return finish_result();
+
+        // A newer disk candidate may exist. Materialize the memory winner
+        // before either owner guard releases it. The usual memory-only return
+        // above copies straight into the caller's reusable vector, allocating
+        // no temporary value and never copying losing shard/set candidates.
+        if (best_memory_record) {
+            best_value.assign(best_memory_record->value,
+                              best_memory_record->value + best_memory_record->value_len());
+            best_memory_record = nullptr;
+        }
     }
+    // No borrowed record or memory-owner credit survives into disk I/O.
+    reader_guard.Reset();
 
     // Preserve the read-stat denominator for missing keys with no routes.
     // A memory result counts as a disk Get only if a newer candidate is probed.
@@ -5958,20 +5949,20 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
 #endif
         {
         if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
-            std::vector<uint16_t> candidates;
+            TRLMap::ReadCandidates candidates;
             // Route IDs may be recycled concurrently. Pin a metadata view
             // before routing and validate it afterwards, then resolve directly
             // to physical leases in that same view. A publication during the
             // routing call retries only this short selection, never disk I/O.
             for (;;) {
-                candidates = trl_map_->Get(key, key_len);
+                trl_map_->GetInto(key, key_len, candidates);
                 if (view.Current()) break;
                 view.Refresh();
             }
             raw_route_candidate_count = candidates.size();
             if (std::getenv("AXIOM_GET_MISS_TRACE") != nullptr)
-                raw_route_candidates_trace = candidates;
-            ResolveReadLeases(*view, key, key_len, candidates, leases, had_unresolved);
+                raw_route_candidates_trace.assign(candidates.begin(), candidates.end());
+            ResolveReadLeases(*view, key, key_len, candidates.data(), candidates.size(), leases, had_unresolved);
             if (had_unresolved) {
                 LogDiagnostic(LogLevel::Error, "database", [&](std::ostream& log) {
                     log << "[get] unresolved authoritative route" << std::endl;
@@ -8390,6 +8381,10 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                           destination_fold_resident_pages, destination_fanout,
                           static_cast<uint32_t>(fold_source_snapshot.size()),
                           RunsPerMergeForTier(static_cast<uint32_t>(t))))
+                    : !c.fold && c.young_progress
+                    ? ShouldGrowPreterminalForProgress(destination_fold_bottom_pages,
+                          destination_fold_incoming_pages, resident_cohort_pages,
+                          destination_fold_resident_pages, destination_fanout)
                     : ShouldFoldPreterminalResident(destination_fold_bottom_pages,
                           destination_fold_incoming_pages, destination_fold_resident_pages, 2)));
                 if (c.l0_growth)
@@ -8792,14 +8787,19 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                             break;
                         }
                         input_pages += found->second->data_pages();
-                        largest_input_pages = std::max(largest_input_pages, found->second->data_pages());
+                        // The bottom resident is not a source sibling. Price
+                        // it in total work, but never let its mass stand in
+                        // for the incoming cohort's independently grown runs.
+                        if (index < claimed.size())
+                            largest_input_pages = std::max(largest_input_pages, found->second->data_pages());
                         if (index >= claimed.size()) bottom_pages += found->second->data_pages();
                     }
                 }
                 if (!complete_images) continue;
                 if (c.same_tier && !ScanSiblingBatchAmortized(input_pages, largest_input_pages,
                         TierAddressableWindow(static_cast<uint32_t>(t)))) continue;
-                if (combined_bottom && !ScanBottomFoldAmortized(bottom_pages, input_pages - bottom_pages))
+                if (combined_bottom && !ScanBottomFoldAmortized(bottom_pages, input_pages - bottom_pages,
+                        largest_input_pages, TierAddressableWindow(static_cast<uint32_t>(t))))
                     continue;
                 const uint64_t estimated_work_pages = 2 * input_pages; // read + output upper bound
                 const uint32_t removed_runs = static_cast<uint32_t>(
@@ -9430,12 +9430,23 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
                         // level's migration keeps its ordinary dynamic pacing.
                         return false;
                     }
-                    // A packed-only geometry split preserves both values but
-                    // owns immutable staging metadata. Let it settle before
-                    // opening the selected value's mixed-width refresh; the
-                    // failed untouched claim releases its drain hold below.
-                    if (stable_young_value && active_incoming_drain_hold != 0)
-                        return false;
+                    // A selected-value refresh needs the packed geometry split
+                    // settled first. Keep this claim and its geometry freeze:
+                    // dropping them lets the governor shrink back to the old
+                    // resident population before these arrivals are absorbed,
+                    // repeating the same expansion indefinitely. Settlement
+                    // uses the existing parallel, byte-bounded migration path;
+                    // no scheduler, metadata, or reader lock spans the drain.
+                    if (stable_young_value && active_incoming_drain_hold != 0) {
+                        if (!trl_map_->ReleaseActiveIncomingMigration(
+                                static_cast<uint32_t>(merge_out_li),
+                                active_incoming_drain_hold))
+                            throw std::logic_error("selected-value migration ownership changed");
+                        active_incoming_drain_hold = 0;
+                        if (!trl_map_->SettleReleasedMigrationForSource(
+                                static_cast<uint32_t>(merge_out_li)))
+                            return false;
+                    }
                 }
             }
             {
@@ -10910,8 +10921,20 @@ void Database::PublishBucketMetadataLocked(
     }
     // A trimmed source must get its own suffix bound, not perpetuate the
     // predecessor's full-run lease. Retire is called only after publication.
-    md->physical_view = md->sstable_ids.empty() ? nullptr : md->physical_files->Pin(
-        md->sstable_ids.front(), md->sstable_ids.back());
+    const size_t readable_files = md->sstable_ids.empty()
+        ? (new_pages == 0 ? 0 : (new_pages - 1) / BucketMetadata::PAGES_PER_SSTABLE + 1)
+        : md->sstable_ids.size();
+    try {
+        md->physical_view = md->physical_files->PinOpened(
+            md->sstable_ids.empty() ? nullptr : md->sstable_ids.data(), readable_files);
+    } catch (const std::system_error& error) {
+        // Publication has not changed the visible image. Its failed view has
+        // already returned every new descriptor; retain durable sources and
+        // notify the ordinary database failure owner before producer unwind.
+        FailIoTerminal(error.code().value(), "metadata-open-published-files", &shutdown_io_);
+    } catch (const std::bad_alloc&) {
+        FailIoTerminal(ENOMEM, "metadata-open-published-files", &shutdown_io_);
+    }
     std::shared_ptr<const BucketMetadata> shared = std::move(md);
     const auto range_image = shared->range_tombstones;
     // Allocate both map slots before changing either visible image. If one

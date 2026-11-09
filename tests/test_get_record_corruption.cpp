@@ -293,9 +293,34 @@ void DamagedExtent(const Options& options, const fs::path& directory,
     // The existing manual-compaction claim fence separates foreground parser
     // assertions from the independently tested terminal background failure.
     file.changed = true;
-    if (missing) fs::rename(file.path, file.hidden);
-    else fs::resize_file(file.path, remaining);
-    CorruptReads(database.get());
+    if (missing) {
+        fs::rename(file.path, file.hidden);
+        // Publication owns an open descriptor. A pathname rename must not
+        // invalidate that existing reader; the same inode remains readable.
+        // Missing files at publication are covered by the failed-open fixture.
+        std::vector<uint8_t> value;
+        uint64_t sequence = UINT64_MAX;
+        Ok(database->GetWithSeq({}, "anchor", &value, &sequence));
+        Require(std::string(value.begin(), value.end()) == expected && sequence != UINT64_MAX,
+                "pathname rename invalidated a published file descriptor");
+        std::array<Slice, 2> keys{Slice("anchor"), Slice("anchor")};
+        std::array<std::vector<uint8_t>, 2> values;
+        std::array<Status, 2> statuses;
+        Ok(database->MultiGet({}, keys.data(), keys.size(), values.data(), statuses.data()));
+        for (size_t i = 0; i < keys.size(); ++i) {
+            Ok(statuses[i]);
+            Require(std::string(values[i].begin(), values[i].end()) == expected,
+                    "renamed-file MultiGet changed bytes");
+        }
+        auto iterator = database->NewIterator({});
+        iterator->Seek("anchor");
+        Require(iterator->Valid() && iterator->key().ToString() == "anchor" &&
+                iterator->value().ToString() == expected && iterator->status().ok(),
+                "pathname rename invalidated a scan's published descriptor");
+    } else {
+        fs::resize_file(file.path, remaining);
+        CorruptReads(database.get());
+    }
     file.Restore();
     std::vector<uint8_t> value;
     Ok(database->Get({}, "anchor", &value));

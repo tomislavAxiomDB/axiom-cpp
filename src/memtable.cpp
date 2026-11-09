@@ -683,6 +683,29 @@ bool Memtable::GetWithSeq(const uint8_t* key, size_t key_len,
     }
 }
 
+const MemtableSlot* Memtable::FindLatest(MemSpan key, uint64_t hash) const {
+    if (!NfMaybePresent(hash)) {
+        NfSkip().fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+#if AXIOM_INSTRUMENT
+    ++MyCounters().sh_acq;
+#endif
+    const uint32_t tag = static_cast<uint32_t>(hash);
+    size_t slot = hash & slot_mask_;
+    for (;;) {
+        const SlotId id = slots_[slot].load(std::memory_order_acquire);
+        if (id == 0) return nullptr;
+        const auto* record = RecordForId(id);
+        if (record->hash_tag == tag && record->key_len() == key.len &&
+            (key.len == 0 || std::memcmp(record->key, key.data, key.len) == 0)) {
+            if (slots_[slot].load(std::memory_order_acquire) == id) return record;
+            continue;
+        }
+        slot = (slot + 1) & slot_mask_;
+    }
+}
+
 uint64_t Memtable::LatestSequence(MemSpan key, uint64_t hash) const {
     if (!NfMaybePresent(hash)) {
         NfSkip().fetch_add(1, std::memory_order_relaxed);

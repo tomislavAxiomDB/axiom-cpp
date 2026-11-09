@@ -42,6 +42,28 @@ inline bool ShouldFoldPreterminalResident(uint64_t bottom_pages,
     return half_squared_ceil <= bottom_times_incoming;
 }
 
+// Under write pressure a declined optional cost estimate is not permission
+// to rewrite a much larger bottom. If the entire penultimate cohort is still
+// below its existing geometric share, absorb the feeder into the newest
+// resident using its existing replacement generation. This consumes real
+// pending work without adding a logical value or reserving future capacity.
+// Once that cohort has substantial mass, retain the normal cost comparison.
+inline bool ShouldGrowPreterminalForProgress(uint64_t bottom_pages,
+                                             uint64_t incoming_pages,
+                                             uint64_t cohort_pages,
+                                             uint64_t youngest_pages,
+                                             uint32_t fanout) {
+    if (bottom_pages == 0 || incoming_pages == 0 || youngest_pages == 0 ||
+        cohort_pages < youngest_pages || fanout < 2 ||
+        youngest_pages > std::numeric_limits<uint64_t>::max() - incoming_pages)
+        return false;
+    const uint64_t substantial = bottom_pages / fanout +
+        (bottom_pages % fanout != 0);
+    return cohort_pages < substantial ||
+        ShouldFoldPreterminalResident(bottom_pages, incoming_pages,
+                                      youngest_pages, fanout);
+}
+
 }  // namespace axiom
 
 #endif  // AXIOM_PRETERMINAL_FOLD_POLICY_H

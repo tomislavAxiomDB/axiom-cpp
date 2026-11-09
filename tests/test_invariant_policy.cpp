@@ -90,7 +90,8 @@ struct ShutdownTestPeer {
             const auto routes = native.trl_map_->Get(bytes, key.size());
             absl::InlinedVector<std::shared_ptr<const BucketMetadata>, 8> leases;
             bool unresolved = false;
-            native.ResolveReadLeases(*view, bytes, key.size(), routes, leases, unresolved);
+            native.ResolveReadLeases(*view, bytes, key.size(), routes.data(), routes.size(),
+                                     leases, unresolved);
             if (routes.empty() || leases.empty() || unresolved)
                 throw std::runtime_error("fixture seed has no healthy authoritative route");
             auto broken = std::make_unique<Database::PublishedReadMetadata>(*view);

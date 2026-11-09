@@ -574,6 +574,13 @@ public:
                     std::vector<uint8_t>& value_out, uint64_t& seq_out,
                     RecordType* type_out = nullptr) const;
 
+    // Borrow an immutable latest record, including tombstones. The caller must
+    // pin the table until it has consumed the bytes; Reset requires reader
+    // quiescence. Recheck the slot before returning, as in FindLatestBatch.
+    // This lets a reader select the winning shard/set before copying a value.
+    // `hash` is MemSpanHash(key), reusable across all of those probes.
+    const MemtableSlot* FindLatest(MemSpan key, uint64_t hash) const;
+
     // Sequence-only probe for conflict validation. The caller pins this table
     // and supplies MemSpanHash(key), reusable across writer-owned shards.
     // UINT64_MAX means absent; point deletions and merge operands are writes.

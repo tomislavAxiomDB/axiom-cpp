@@ -7659,6 +7659,7 @@ StreamingRouteDomainPlan PlanStreamingRouteDomains(
         producers * sizeof(uint64_t)) / stride;
     if (block_records == 0) return empty;
 
+    bool exact_fallback = false;
     auto candidate = [&](unsigned bits, uint64_t maximum_records = UINT64_MAX) {
         StreamingRouteDomainPlan plan;
         plan.domain_bits = bits;
@@ -7672,15 +7673,34 @@ StreamingRouteDomainPlan PlanStreamingRouteDomains(
         const uint64_t records = std::min(maximum_records,
             available / (4u * (stride +
                 (static_cast<uint64_t>(destination_bits_per_entry) + 7u) / 8u)));
-        const uint64_t aligned_records = records / block_records * block_records;
+        uint64_t aligned_records = records / block_records * block_records;
         if (aligned_records == 0 || aligned_records > SIZE_MAX) return empty;
+        const auto charge = [&](uint64_t count) -> Wide {
+            const Wide raw = (Wide{count} * stride + 4095u) & ~Wide{4095u};
+            return raw + TRLMap::PublishedRelocationScratchUpperBound(
+                static_cast<size_t>(count), mask_bytes, stable_reuse_possible, true) +
+                RouteDestinationDebtUpperBound(count, destination_bits_per_entry,
+                                               destination_chunks >> bits);
+        };
+        if (exact_fallback) {
+            // A sparse, widened destination can touch one allocator block and
+            // handle per output. The packed-BPE estimate above does not charge
+            // that overhead. If every nominal plan fails, size the same four
+            // buffers from the full monotone charge instead. Search only whole
+            // journal blocks, before any producer or mutation is admitted.
+            // Keeping the four-buffer share leaves room for map overlap when
+            // dispatch admits fewer buffers; dispatch still charges that bound.
+            uint64_t lo = 0, hi = aligned_records / block_records;
+            while (lo < hi) {
+                const uint64_t mid = lo + (hi - lo + 1u) / 2u;
+                if (charge(mid * block_records) <= available / 4u) lo = mid;
+                else hi = mid - 1u;
+            }
+            aligned_records = lo * block_records;
+            if (aligned_records == 0) return empty;
+        }
         plan.records_per_buffer = static_cast<size_t>(aligned_records);
-        const Wide raw = (Wide{aligned_records} * stride + 4095u) & ~Wide{4095u};
-        const uint64_t scratch = TRLMap::PublishedRelocationScratchUpperBound(
-            plan.records_per_buffer, mask_bytes, stable_reuse_possible, true);
-        const uint64_t debt = RouteDestinationDebtUpperBound(
-            aligned_records, destination_bits_per_entry, destination_chunks >> bits);
-        const Wide whole = raw + scratch + debt;
+        const Wide whole = charge(aligned_records);
         if (whole > available) return empty;
         plan.known_mutation_bytes = static_cast<uint64_t>(whole);
         if (inner_parallel) {
@@ -7755,6 +7775,19 @@ StreamingRouteDomainPlan PlanStreamingRouteDomains(
         }
         const Wide coverage = Wide{plan.domain_count} * plan.records_per_buffer;
         if (best.domain_count == 0 || coverage > best_coverage) {
+            best = plan;
+            best_coverage = coverage;
+        }
+    }
+    if (best.domain_count != 0) return best;
+
+    // Keep every already-funded plan unchanged. Failure of a nominal batch
+    // size is not evidence that the configured gate cannot fund a mutation.
+    exact_fallback = true;
+    for (unsigned bits = 0; bits <= maximum_domain_bits; ++bits) {
+        const auto plan = candidate(bits);
+        const Wide coverage = Wide{plan.domain_count} * plan.records_per_buffer;
+        if (plan.domain_count != 0 && coverage > best_coverage) {
             best = plan;
             best_coverage = coverage;
         }

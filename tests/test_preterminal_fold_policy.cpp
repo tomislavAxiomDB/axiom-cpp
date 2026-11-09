@@ -98,6 +98,33 @@ void CheckSmallDomainExhaustively() {
     }
 }
 
+void CheckRequiredProgress() {
+    using axiom::ShouldGrowPreterminalForProgress;
+    // A one-percent accumulated cohort cannot justify rewriting the bottom,
+    // even when repeatedly growing its newest run is not an optional win.
+    Require(ShouldGrowPreterminalForProgress(15000000000ULL, 100000,
+                157205206, 100000000, 2), "small required cohort forced bottom rewrite");
+    Require(ShouldGrowPreterminalForProgress(10000, 100, 300, 200, 2),
+            "young run overtaking its sibling blocked required progress");
+    Require(ShouldGrowPreterminalForProgress(10000, 10000, 300, 200, 2),
+            "incoming work prevented small resident cohort from growing");
+    Require(!ShouldGrowPreterminalForProgress(10000, 1, 5000, 4999, 2),
+            "substantial cohort ignored normal cost comparison");
+    Require(ShouldGrowPreterminalForProgress(10000, 100, 7500, 200, 2),
+            "substantial cohort lost an economical young growth path");
+    Require(!ShouldGrowPreterminalForProgress(0, 1, 2, 1, 2) &&
+            !ShouldGrowPreterminalForProgress(100, 0, 2, 1, 2) &&
+            !ShouldGrowPreterminalForProgress(100, 1, 0, 0, 2) &&
+            !ShouldGrowPreterminalForProgress(100, 1, 1, 2, 2) &&
+            !ShouldGrowPreterminalForProgress(100, 1, 2, 1, 1),
+            "required growth accepted invalid footprint or geometry");
+    constexpr uint64_t maximum = std::numeric_limits<uint64_t>::max();
+    Require(!ShouldGrowPreterminalForProgress(maximum, maximum, 2, 2, 2),
+            "required growth accepted overflowing output");
+    Require(ShouldGrowPreterminalForProgress(maximum, 1, maximum / 2, 2, 2),
+            "required growth rounded odd geometric threshold down");
+}
+
 }  // namespace
 
 int main() {
@@ -105,6 +132,7 @@ int main() {
     CheckThresholds();
     CheckWideArithmetic();
     CheckSmallDomainExhaustively();
+    CheckRequiredProgress();
     std::cout << "preterminal fold policy passed\n";
     return 0;
 }

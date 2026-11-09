@@ -1,3 +1,2693 @@
+2026-11-09T20:48Z: STD/DIRECT-HANDLE CANDIDATE QUALIFIED; MATCHED RAID5B ACTIVE.
+Parent CPU/lock/allocator/compaction objective OPEN. Latest user: "stop making mistakes".
+Completed RAID control5b-raid1x-v1 PASS:1290948086ops/1800.006098s=717190.951/s,
++32.918% vs single-device539573/s. Peak7816220KiB (+2.91%single); load1231.592s,
+finalreopen55.559s PASS. analysis/acceptance.json andcpu-per-operation.json retained.
+Control unprofiled34.796CPU-s/Mops,quiet30.102,merge-active39.222;25.07CPUequiv.
+Saved perf report initiallyrefusedownership; explicit-f retryPASS,0lost. Reportsin
+control/analysis/cpu-symbols/*-compact.txt. QuiettopscanPrepareMemory5.16%,findpage4.93%,
+memcmp4.56%,MemtableGetWithSeq4.06%,ReadScanPages2.63%,mutexunlock2.38%,mutexlock1.83%.
+Merge capturesmostlyforeground+coordinator; NOTvalidbulkworkercoverage. Exactpacked
+routingcount self3.12%stripeduserprofile,1.96%singleallcycles. No universalcauseclaim.
+Focused candidategatesALLPASS beforelaunch. Integrationfixes:rawretirementassertion
+movedaftercatalogdurability;renamedpathnameexpectedreadthroughhelddescriptorinstead
+oflazyopenfailure(truncation/parser/transportchecksretained);copiedtestfixtureheader;
+updatedALLResolveReadLeasesprivatecallers(pointer/count),addedgetsequencegate.
+Noenginechangeweakenedchecks. Failedreceiptsretained. std-build/PASS andbinary.json.
+ACTIVE /mnt/axiom-artifacts/cpu-repair-20261109/5b-raid1x-std-v1
+unit axiom-ycsb-eval-static-cpu-repair5b-raid1x-std-v1-20261109.service
+controller1324559/ticks466725325;invocation68facdeebe9947e299558d043dca8059;
+launched2026-11-09T20:40:51.519360+00:00;loadworker1324644/ticks466726136.
+Binary749c12c592ee545285c38faeb334ab84827692c8780b513f7d3a91a1801c248b;
+manifest50aa07a6f78897ef007cc691b260ba691843581e868d4ffeddc431323609fd42.
+5B/96clients/1x/rollingOFF;allworkers/FPR/allocator/settingsunchanged;RAID512KiB,
+2TiBlogicalpool. EffectiveconfigprobePASS beforeopen. Bothcomplete3.75TBphysical
+memberscleared20:40:12–31;newarrayUUIDa85d2cb9-e98f-fe99-7bf4-e03cb16ce0df.
+Receiptsinnewroot/storage-reset,one-usefreshnessclaimed;onlyDBonNVMEs/artifactsonEBS.
+Latestload1.831B/400s=4.578M/s. Pollevery40–50s. No builds/profileprocessingduringload
+orworkload/reopen. Sequenceunchangedload->30minM0->existingboundedfinalreopen.
+OnebulkCPUhelperWAITING:axiom-std-bulk-cpu-20261109.service,
+invocation679f8c61661c4883813bdc404f8a8d8e;scriptcapture_std_bulk_cpu.py.
+Requiresactualrange>=2CPU,route>=1,device>=6GB/s over>=3s;first500mixedseconds only.
+20scycles:u99Hzcapture,notprocessing;excludeintervalfromcomparison. Autoquiet>=600s.
+NewsourceSEPARATE/UNBUILT/UNTESTED, NOTINACTIVEBINARY:
+include/packed_route_count.h,tests/test_packed_route_count.cpp,CMake;TRLMap countbranch.
+Exactsmall-tag(<=6bits)membershipword + boundedwordparallelzero-match counting;
+no per-entryscratch/counters,nochunktraversal/lock/pin/migration/format changes.
+Wider tags keep oldpath. Guard-page+independentbit-oracle testwrittenNOTRUN.
+AfteractivePASS:analyzeCPU/throughput/RSS/cleanup andprofiles;thentestkernel+existing
+routeprojection/lazywidthconservationandmeasureactualcountCPUbeforequalification.
+Do not usebuild_std_candidate.pyresume now:repositoryTRLsourcehasnewunbuiltcount
+changeandmustdifferfromfrozenactivecandidate. Needseparateincrementalcountbuild.
+No commit/push,noworkers/storage/configdrift,nootherproductionmatrix,no poweractions.
+
+2026-11-09T20:24Z: RAID CONTROL MEASURING; CPU/LOCK CANDIDATE STAGED, UNTESTED.
+Parent objective remains nontrivial CPU savings AND representative throughput/device-feeding
+improvement across foreground, TRLMap, compaction, write/runtime paths, without settings drift.
+User asks explicitly about preparation, allocations, CPU contention and lock contention.
+Control /mnt/axiom-artifacts/cpu-repair-20261109/5b-raid1x-v1; controller1262137/ticks466345574,
+unit axiom-ycsb-eval-static-cpu-repair5b-raid1x-v1-20261109.service; mixedworker1301928/ticks466469919.
+Same binary b3bf7bba0241b7a51d88cf5a87027c0ffe676e63296ed2b715cf906b06731e3e;
+5B/96clients/1x/rollingOFF,512KiBRAID0,2TiBlogicalpool. Load PASS1231.592s vs1632.152single
+(32.5%greater throughput), total loadCPU-2.67%,peakRSS+0.74%. Mixed at1432s1.013Bops,
+707476/s cumulative,peak7816220KiB. Due~20:29UTC plus finalreopen. Poll every40–50s.
+Quiet recent25.36CPUequiv, foreground24.26; substantial runnable wait. Flush~.03.
+Early large-merge intervals8.1–8.4GB/s vsfio12.09GB/s; range~6CPU,route~4–5,foreground~13.
+Do NOT call coordinators the only merge workers:4coordinators,8range,24route; no worker tuning.
+Large merge5801publicationrequests,52s summed publication WORK elapsed,11s queue wait;
+these are not mutex-hold or CPU timers. Growing metadata snapshots rebuilt repeatedly.
+Saved merge cycles:u capture and quiet capture await processing after benchmark completes.
+New code adds one scan device-request list (eliminates redundant n-sized requests/copyback),
+plus previously staged inline point routes/single winner copy/direct published descriptors.
+Open failure now retriesEINTR, unwinds partial descriptors, enters existing terminal I/O owner;
+metadata incarnation failure test adds failed-open/old-view-preservation/close/reopen coverage.
+All new code still UNBUILT/UNTESTED; active control unchanged. Broader compaction work OPEN.
+Tracked continuation axiom-after-raid-control-20261109.service PID1307398,
+invocation19e8d06fda1d45d7a7488a8bbb64a393 waits exactcontrolPASS/MainPID0, processes saved
+profiles, then runs build_std_candidate.py with frozenO3 and focused gates. No build/report
+processing during active benchmark. Status /home/ubuntu/axiom-cpu-repair-20261109/after-raid-status.json.
+Prepared NOTEXECUTED prepare_std_raid_run.py and reset_std_raid.py under same directory:
+onlyaftergates,freezequalifycandidate/sameconfig; fullphysicalclearbothmembers/newarrayreceipt
+before nextcomparison. Do not reuse old fio freshness claim. No new run launched by helper.
+Next: finishcontrol; inspectprofiles+gates/fixfailures; qualifycandidate; resetboth and run
+sameRAID5B comparison. Parent OPEN, no unrelated production work. Never poweroff anymachine.
+
+2026-11-09T19:45:07.052593+00:00: STRIPED5B ACTIVE; ENTIRE-IMPLEMENTATION STD CPU WORK OPEN.
+User reiterated ALL std-library costs, then directed focus to RAID, then asked
+for ALL files kept open with direct handles. No unrelated production tests.
+Completed clean single-drive5b-1x-v2:971235255ops/1800.006496s=539573.194/s
+vs541558.896 baseline(-0.367%). UnprofiledCPU-s/Mops30.598639->28.325042
+(-7.43%),quiet-8.49%,mergeactive-6.03%. Loadtime+2.924%,loadCPU+4.849%:
+not a blanket engine win; parent OPEN. acceptance.json records limitations.
+Fio device-limits-v1 PASS, all data fully discarded from both3.75TBmembers,
+fresh512KiBRAID0md0UUIDd68ef754-dae5-2fa8-dab6-12571d7a3de5. CleanRAID peaks:
+4Krandomread1.201635MIOPS;randomwrite661195;bulkread7.976GB/s;bulkwrite6.737;
+concurrentbulkR+W12.091;random4Kread+bulkwrite9.336GB/s.20s+5sramp,256GiBregion;
+these are achieved rates, not universal limits. Expensive perf reportprocessing
+accidentally overlapped6NVMe1randompoints; they are EXCLUDED inreviewed-limits.json.
+Pendingrepeat service canceled WHILEWAITING beforedeviceactions after userRAID
+focus; do NOT restart it. CleanNVMe2reference retained. No reportprocessingduringruns.
+Current /mnt/axiom-artifacts/cpu-repair-20261109/5b-raid1x-v1
+unit axiom-ycsb-eval-static-cpu-repair5b-raid1x-v1-20261109.service;controller1262137;ticks466345574;
+invocatione1bcd4730871497f9b20bd118f422514;launched2026-11-09T19:37:33.968164+00:00.
+Same qualified binaryb3bf7bba0241b7a51d88cf5a87027c0ffe676e63296ed2b715cf906b06731e3e;
+5B/96clients/1x/rollingOFF/glibcArena16/FPR/workers unchanged;2TiBlogicalpool.
+Only authorizedstoragechange nvme2->512KiBRAID0md0. Manifest/predecessor/effective
+propertyguardPASS. Wholephysicalmembersclearedafterfio, arraydiscard+emptyformat
+beforeload. Logs/results/source/buildsonEBS/tmp only. No machinepoweractions.
+Latestworker1262222, load1.495504165B/320s,4.6734505M/s, errorsnone.
+Poll.pyevery40–50s; don't end monitoring because userasksquestions.
+NEW SOURCE ONLY, UNBUILT/UNTESTED (do NOT substitute for frozen active binary):
+-TRlMap::ReadCandidates inline8 (matches existingleaseinline; dynamicfallback),
+GetInto/GetByHashInto use same templatedGetByHashInLayoutInto fororder/duplicates/
+visibility/migrationlocks. ResolveReadLeases pointer+count, batchcalladapted.
+-Memtable::FindLatest returnsimmutablepinnedrecord; GetOnce selectsnewest across
+owners then copieswinner onceintoreusablecaller vector. Snapshotpath unchanged.
+ReadableMemoryDomain guard now coverswinnercopy/boundcheck, releasedbeforeI/O.
+-Userdirecthandleproposal: PhysicalRunFiles::PinOpened, perruncompacttracked
+handlemap, perimmutableviewintarray. Opensbeforepublication, reuseacrossviews,
+rollbacknewhandlesonpartialfailure; closesatexistingunpin/retireboundary.
+ReadBucketPage+ReadScanPages bypass FdCache entirely, no perpagehash/mutex/refpin.
+Physical_run_lifetime tests extended forbothbackends; point/scanownerrelease
+fixtures adjusted to actualdirectfd; pointallocation fixture1000warmGet=0required.
+Old FdCache class/debug/retirement hooks still retained; consider cleanup only
+without losing testcoverage/ABI safety. Earlier lazy-pathcandidate reverted.
+No newsourceclaimsvalidated. TestsareNOTRUN. Needreview/wrapflagsfromCMake.
+Afteractivecontrolfinishes:build matchingfrozenflags/O3 frompreservedinputs,
+recompileaffectedobjects+headers (physical_run_lifetime classsizechanged;Database
+layoutunchanged), route+visibility/failure, memtable/snapshot, physicalfile/reopen,
+point/scanownerrelease/corruption/completion tests; then pairedrepresentative
+CPU/throughput/RSScomparison. Broaderwrites/compaction/runtime stdworkremainsOPEN.
+Current capturedquietprofileanalysis/std-costs/quiet-self.txt useful; mergecapture
+results/merge-cpu-profile-retry valid, reportnotprocessed. Neverprocessduringrun.
+
+2026-11-09T18:55:47.608461+00:00: ISOLATED5B LOAD PASS, MIXED MEASUREMENT ACTIVE; NEXT FIO THEN STRIPED5B.
+Root /mnt/axiom-artifacts/cpu-repair-20261109/5b-1x-v2, same sealed controller1213086,
+unitaxiom-ycsb-eval-static-cpu-repair5b-1x-v2-20261109.service. Mixed worker1249605,
+ticks465994667, measured epoch~18:39:59UTC, scheduled end~19:09:59UTC.
+Load5B PASS, process1632.151655s vs baseline1585.789095(+2.92%); CPU29106.257375s
+vs27760.192078(+4.85%); peak7810608KiB vs7922908(-1.42%). No archive overlap.
+First426s mixed provisional matched-elapsed/unprofiled:CPU47.56%vs50.63%of32,
+34.929vs37.039CPU-s/Mops(-5.7%),435752vs437383ops/s. Latestmatched60sCPU-10.4%,
+throughput+2.7%. User informed both mixed savings and worse load; no blanketwin.
+Original mergeCPUcapture at122s failed255 with emptyheader; hardwarecounters work.
+One bounded2s verboseattachdiagnostic PASS. Replacement20scapture18:49:46-18:50:08
+PASS47390samples; quietcycles andhardwarecountercaptures18:50:07-18:50:30PASS.
+Retryunitaxiom-cpu-repair5b-merge-cpu-retry-v2-20261109.service invocation763e597fba354e28bc2f986ff072a9d3
+nowinactive/MainPID0/success. Originalfailedretained. Both analyze_cpu.py and
+measure_cpu_per_operation.py now exclude ALL results/**/capture.json windows,
+including boundedattachcheck+retry. No furtherprofilesplanned. ParentCPUOPEN.
+
+Prepared, NOTEXECUTED scripts under/home/ubuntu/axiom-cpu-repair-20261109:
+fio_device_limits.py: requirescurrentPASS/inactive,analysis/acceptance.json,
+allprofilehelpersinactive; benchmarklock/exactserialguards. Fullphysicalclears;
+128GiBinitializedpermember,directlibaio,20s+5sramp;random4Kread/write,1Mread/write,
+concurrentbulkread/write,randomread+bulkwrite; raisequeuesuntilobservedplateau.
+Testeachmemberthen512KiB RAID0;afterfio stopARRAYonly,fullphysicalclearboth,
+recreatefreshmd0forDB. No machinepoweractions. Rootdevice-limits-v1 mustnotexist
+beforelaunch. Needlaunchserviceandcaptureidentity AFTERcurrentfinalreopen+analysis.
+summarize_device_windows.py:aftercurrentrun10/30/60s sustained I/O peaks, no layer
+counterdoublecount; usecurrent+baseline andretainedremotelogs asavailable.
+raid_storage_guard.py +prepare_striped_cpu_run.py: stagedonly,syntaxchecked;
+willcopycurrentqualifiedbundle ONLYafterfioPASS, changestoragepath tomd0,
+preserve2TiBlogicalpool/binary/96clients/1x/FPR/allocator/allotherconfig.
+Fresh-arrayone-useclaim guards fullmemberclear proof. Review generatedbundle,
+manifest+effectiveconfiguration beforelaunch; no storagechange duringcurrentrun.
+Preparedscriptsneedexecutionreview; syntaxchecks arenot functionalvalidation.
+
+2026-11-09T18:27:31.996348+00:00: USER INSERTED FIO AFTER CURRENT SINGLE-DRIVE 5B, BEFORE STRIPED 5B.
+Finish active 5b-1x-v2 load/M0/final reopen first. Then run fio on each NVMe
+and on the two-device RAID0 to establish achieved 4 KiB random IOPS, bulk
+bandwidth and simultaneous read/write bandwidth with increasing queue depth.
+Record latency, CPU and physical per-drive traffic; do not infer saturation
+from percent busy or sum RAID and member counters. Initialized direct-I/O
+regions only; archive/logs on EBS. Full physical clear before next database
+lifecycle. Preserve 512 KiB RAID chunks and all established engine settings.
+No fio/copy/build/storage mutation during the current performance run.
+Prior remote high compaction observations ~2.8-3.0 GiB/s reads plus3.2-3.4GiB/s
+writes, i.e. ~6.4-6.9GB/s combined across both. Local single-drive historical
+balanced load windows achieved median6.516GB/s, peak10s6.876GB/s. These are
+observations, not a proved two-drive ceiling or remote global maximum.
+AWS published i7i.8xlarge 4KiB randomread aggregate1.2M IOPS; earlier remote
+quiet517K=43% of reference, localquiet506K~84% of nominal600K perdrive.
+User asks about busiest intervals; quiet IOPS comparison alone is insufficient.
+
+2026-11-09T18:18:19.649705+00:00: USER ADDED NEXT CPU/SCALE COMPARISON AFTER CURRENT RUN.
+Finishcurrentisolated5b-1x-v2 first. Then combinebothLOCALNVMeasstripedRAID0 and
+run5B withSAMEcandidatebinary,96clients,1xmemorybudget,FPR,allocator,workersand
+workload. Userexplicitlynotedone-devicefeedingalreadynearmaxandrequested5B
+combinedNVMeafterthisrun. Thisauthorizesstoragechange,nototherconfigurationdrift.
+UsepreviousvalidatedRAIDgeometrywhereavailable;preserveestablished5Blogicalpool
+capacityunlessconcreteexecutionrequirementneedsuserdecision. Alllogs/reportsonEBS,
+wholephysicaldevicesclearedbeforethenewlifecycle. DoNOTtouchcurrentrawNVMe2
+untilcurrentruncomplete. BaselineCPU~17coresandcontinuousI/Oshowwhytwo-device
+comparisonisuseful;donotclaimabsolutehardwareceilingorperformancegainbeforedata.
+NootherproductionmatrixworkauthorizeduntilnontrivialCPUsavingsvalidated.
+
+2026-11-09T18:12:43.323651+00:00: STORAGE CLEANUP COMPLETE; ISOLATED CPU COMPARISON v2 RUNNING.
+BothNVMe devices nowraw(no filesystem);NVMe1AWS22D22BE5C29CCA82A fullydiscarded
+3.75TBat18:10:30UTC,cleanupunitinactive/MainPID0/Resultsuccess. Retainedhistory
+in4independenttar.zstarchives onnewEBS/oldEBS,allproducersexit0,fsync,SHA256,
+zstdCRCcompleteframe+completeGNUtarparsePASS. ReceiptARCHIVED_AND_INTEGRITY_VERIFIED
+at/mnt/axiom-artifacts/nvme-preservation-20261109/full-preservation-receipt.json.
+FullsourcecomparisonwasNOTcompleted; doNOTclaimit. RawNVMe1datairreversiblycleared
+afterverificationperuserinstruction. /mnt/nvme1oldpathsnowabsent; allneededbuild/run
+inputsandbaselineevidencealreadyEBS. /home/ubuntu/axiom-cpp/build symlinknowdangling;
+usefrozen/tmporEBSrepairinputsforCPUwork,doNOTrepopulateNVMe1withbuilds.
+
+Validcomparisonroot/mnt/axiom-artifacts/cpu-repair-20261109/5b-1x-v2
+unitaxiom-ycsb-eval-static-cpu-repair5b-1x-v2-20261109.service,controller1213086,ticks465828183,
+invocation71fb5fe07be4449d868e11a46b34537a,started2026-11-09T18:11:20.098221+00:00.
+Worker1213163,startticks465831137.
+RawNVMe2full3.75TBdiscard+2TiBemptyformatPASS againbeforethisload. Allcopying/
+compression/integrity/cleanupfinishedBEFORElaunch;nooverlap. Samequalifiedbinary,
+unchanged5B/1x/96clients/M0/rollingOFF/glibcArena16profile.30minmeasurement,
+standardboundedfinalreopen;noextra postloadreopen/calibration. Controllers forquiet
+hardware+mergecyclescaptures areidleuntilmeasuredphase. Excludeprofilesfrom
+unprofiledthroughput/CPUcomparisons. Thev1overlappedloadisREJECTED,notbaseline.
+Currentphase load-5b; continuepoll.py every40–50s andcommentaryunder60s.
+CPUcomparisonhelper/home/ubuntu/axiom-cpu-repair-20261109/measure_cpu_per_operation.py.
+Baselinepreserved/mnt/axiom-artifacts/cpu-repair-20261109/comparison-baseline-1x:
+whole541558.9ops/s;CPUalignedunprofiled30.59864CPU-seconds/millionops,
+quiet27.12469; useSAMEhelperoncandidateafteranalyze_merges/analyze_cpu.
+ParentCPUobjectiveOPEN:10–25%isolatedroutingCPUreductionproven;representative
+throughput/CPUbenefitNOTYETVERIFIED. Stoponlyifuserstopsoractualblocker; donotend
+afterthisbenchmarkifcandidatefailsacceptance. No unrelatedproductionmatrixwork.
+
+2026-11-09T18:08:21.893526+00:00: USER CHALLENGED EXCESSIVE CONTENT-COMPARISON DELAY.
+All four corrected archive producers completed successfully; fsync and SHA256
+recorded in full-preservation-receipt.json. Total sizes15966291208,13943839019,
+15177763095,19974676897bytes. Oldfullsourcecomparison aborted after allcopies
+finalized (controller1212504 andexact8comparechildren), because rereading5Moldfiles
+is unnecessary given producer success+archiveintegrity. This changes verification
+method, notpreserveddata. Integrityscript/home/ubuntu/axiom-cpu-repair-20261109/verify_archive_integrity.py
+execsession76523 performs zstdCRC/completeframe plusGNUtarfullstructureparse onall4.
+RequiredsuccessstateNOWARCHIVED_AND_INTEGRITY_VERIFIED, NOTCOMPARED_TO_SOURCE.
+OnearchivePASS; remainingat47/67/73%18:07:25UTC. Initial1–3minestimatewasoptimistic,
+acknowledgedEBSreadslower; continueactualprogressupdates. No benchmarkrunning.
+Cleanupservice restarted/recreated withnewstatecondition, sameunitname,
+invocation680a5cf130274b77af3cf1ce4faf6988. Originalunitgarbagecollectedafterstop.
+Preparedisolatedrun/mnt/axiom-artifacts/cpu-repair-20261109/5b-1x-v2; NOTLAUNCHED.
+Its preflightrequiresintegritysuccess, NVMe1clearreceiptCLEARED,cleanupunitMainPID0,
+oldCPUrunMainPID0,andnotar/zstdprocess. Removedpostloadpreservationwait:storage
+workmustfinishBEFOREload. Bundlemanifestandpreparationhashupdated. Samequalified
+candidatebinary/settings; no newenginetest/codechanges. Freshraw2resetautomatic.
+Nextfinishintegrity+cleanup, verifyidle, launchpreparedv2 (doNOTrecreateitsdirectory).
+ParentCPUacceptanceOPEN: isolatedroutingCPU10–25%only; fullDBbenefitunverified.
+
+2026-11-09T17:50:57.089653+00:00: USER CORRECTION — NO BENCHMARK/COPY OVERLAP, INCLUDING SETUP LOAD.
+CPU attempt5b-1x-v1 STOPPED17:42:50UTC with exact tracked helper (controller1193819,
+worker1193910 nowgone,unitfailed/MainPID0). User correctly challenged interference.
+Gating measuredM0 was insufficient: load timing/compaction state can be affected.
+NO performance comparison accepted from this interrupted attempt. No engine
+correctness failure; shutdownrecordsInterruptedError. Preserve logs and stoprequest
+/mnt/axiom-artifacts/cpu-repair-20261109/5b-1x-v1. Isolated10–25%routeCPU savings
+stillvalid withinfixture only; representativeCPU/throughput acceptanceOPEN.
+Finish storagecleanupFIRST, then freshrawNVMe2reset and isolatedload+M0+finalreopen.
+Do not overlap any copy/compression/verification with new benchmark phases.
+
+Original singlearchive copy was ALSO overbroad: missed secondary compiledarchive
+folder /mnt/nvme1/axiom-additional-competitors.20261023/nvme1-extra-capacity-parallel/workers/nvme1-extra-capacity-archives.
+Verified102indexedarchives containONLYcompiledobjects/test/workloadbinaries,
+36,920,821,806B. StopoldtarPID1193712;oldexec43323 exited1 intentionally.
+Incompletepartsremoved ONLYafter confirming originals mounted/intact, with rejected
+receipt retained. New four independent tar.zst archives use three onnewEBS andone
+onoldEBS. Source files5,051,510 /279,420,765,348logicalbytes, DBdata andcompiled
+outputs excluded. Script/home/ubuntu/axiom-cpu-repair-20261109/archive_nvme_evidence_parallel.py,
+execsession43589,log/mnt/axiom-artifacts/nvme-preservation-20261109/corrected-archive.log.
+Receiptfull-preservation-receipt.json nowformatarchives[],NOTchunks[]; atomicwrites.
+EacharchiveSHAandfulltar/sourcecompare required beforeARCHIVED_AND_COMPARED_TO_SOURCE.
+Cleanupunitaxiom-nvme1-preservation-cleanup-20261109.service (PID1197554) remains
+waitingforverifiedreceipt; willverifyloops/source-imagecoverage/openusers,unmount,
+detachloops,wipefsandfull3.75TBdiscardnvme1. NO NVMe1wipeyet. No machinepoweraction.
+RawNVMe2has stoppedpartialCPUload, mustfullresetagainbeforevalidcomparison.
+NewEBS100GiB adequate aftercorrectingselection; noexpansioncurrentlyneeded.
+Useraskedremainingtime at17:43;estimated20–30minincludingverification. Corrected
+parallelcopybeganabout17:49:20;at17:50:16~11GiBcopied. Continuehonestregularupdates.
+
+2026-11-09T17:35:26.520318+00:00: REPRESENTATIVE CPU COMPARISON LOAD ACTIVE; NVMe1 PRESERVATION COPYING.
+Root:/mnt/axiom-artifacts/cpu-repair-20261109/5b-1x-v1.
+Unit:axiom-ycsb-eval-static-cpu-repair5b-1x-v1-20261109.service,controller1193819,ticks465585882,
+invocation4e337b197cdb4cecbdde2788e152c1be,started2026-11-09T17:30:57.097516+00:00.
+Worker1193910,startticks465588585. Fresh5B/1x/96clients/30minM0, same completed
+1x baseline configuration (rollingOFF,glibc/MALLOC_ARENA_MAX16,etc). RawNVMe2
+FULL3.75TBdiscard and2TiBemptyformatPASS at17:31:24UTC. All run artifacts,
+formatter and dependencies onEBS. Setup load overlaps archive copying onNVMe1;
+DO NOT use its load speed as a clean performance comparison. MeasuredM0 is gated
+on full preservation receiptARCHIVED_AND_COMPARED_TO_SOURCE, no calibration step,
+no extra postloadreopen. Standard finalreopen remains. Profilequiet+merge with
+cycles/callchains and quiet hardware counters; exclude both profiling intervals.
+Current real-load fusion has processed370M routes in a completed compaction.
+This establishes execution, notCPU/throughput benefit. Isolated10–25%CPU savings
+remain limited to fixture until representative result. ParentCPU objectiveOPEN.
+Baseline evidence now/mnt/axiom-artifacts/cpu-repair-20261109/comparison-baseline-1x.
+Baseline1x measured CPU~16.7cores, sampledI/Oinflight~145,read2.65GB/s/write0.60;
+local one-device workload can be I/O constrained. Do not infer15Btwo-device gain
+solely from this or from microbenchmark. No report of verified endtoendwin yet.
+Full preservation inventory retained5,051,612files/~316GBlogical after excluding
+onlyDBcontents,compiledELF/objects,indexedcompiledarchives,andmountedbuildimages.
+Archive stream split8GiBparts acrossnew/oldEBS; compareentiretar againstsource+SHA
+beforewipe. Script/home/ubuntu/axiom-cpu-repair-20261109/archive_nvme_evidence.py,
+execsession43323; receipts in/mnt/axiom-artifacts/nvme-preservation-20261109.
+Trackedcleanupunitaxiom-nvme1-preservation-cleanup-20261109.service waitsverified
+archive,checksserial/openusers,mountedimagecoverage,unmounts/detachesloops,then
+wipefs+FULLdiscardNVMe1AWS22D22BE5C29CCA82A. No NVMe1wipe completed yet.
+Old heldremotequeueaxiom-memtable15b-queue-v2-20261109.service PID975593 cancelled,
+verifiedinactive/MainPID0; receiptold-queue-cancellation.json. No machinepoweraction.
+
+2026-11-09T17:23:44.386534+00:00: CPU REPAIR AND EBS PRESERVATION ACTIVE; OTHER MATRIX WORK SUSPENDED.
+New EBS /dev/nvme4n1 (vol02dbba293c54fb80a, AWS /dev/sde),100GiB, ext4 UUID
+f2cd7173-b6de-42da-b275-1c953a8b2216 mounted /mnt/axiom-artifacts, fstab persisted.
+Priority current CPU/benchmark/remote crash evidence archived and tar-compared:
+/mnt/axiom-artifacts/nvme-preservation-20261109/current-cpu-and-benchmark-evidence.tar.zst
+SHA25686489a2e749d465db4ee2a952e2108b3371816b21b55ae95429a96a462b6f43b.
+Full NVMe1 preservation manifest in progress; NO NVMe wipe yet. Prior archive
+capacity estimate included reproducible compiled output; directory indexes show
+11.15GB retained profiles versus73.81GB compiled output in extra-capacity archives.
+Do not repeat113GiB-profiles claim. Existing EBS large evidence being compressed,
+verified against decompressed SHA before originals removed; journals in repairroot.
+Scan/planner candidate builds and targeted correctness gates PASS. New ordinary
+same-level destination/retirement fusion candidate also passes route multiset,
+packed retirement and lazy widening. Initial candidate bypassed fused split/insert;
+now migrating destinations retain old path, unchanged existing test PASS.
+An unrelated stale untracked provenance test requested nonexistent helper; excluded
+from this candidate's gate list, not changed or claimed passed.
+Isolated relocation fixture:10.3–25.4% lower thread CPU,~35% fewer resident reads/
+result writes,21.5–22.5% fewer allocated bytes; all counts/query digests match.
+NOT representative throughput evidence. Parent CPU objective remains OPEN.
+Next prepare unchanged5B/1x/96client M0 comparison, fresh raw2 reset, all new
+artifacts on EBS, using completed1x baseline. No ordinary matrix resume.
+Repair decision and build logs:/home/ubuntu/axiom-cpu-repair-20261109.
+Persistent baseline/candidate/source copies:/mnt/axiom-artifacts/cpu-repair-20261109.
+No remote access/power action. No active benchmark; stopped local identities below.
+
+2026-11-09T17:02Z: USER NARROWED AUTHORIZATION TO CPU IMPROVEMENTS ACROSS ALL KV PATHS.
+CPU savings must be nontrivial and translate into throughput/device feeding.
+Compaction and TRLMap are explicit requirements, scans alone are insufficient.
+Other production work/tests suspended until that result. Local rolling run and
+sequence stopped with guarded helper at16:58UTC, exactPID1148218/unit below;
+coordinator1140774 nowfailed/inactive, no workers remain. Stop request bound to
+16:57:37UTC in /home/ubuntu/axiom-cpu-repair-20261109/initial-repair-evidence/local-stop-request.json.
+User then instructed clearing BOTH local NVMe devices, unformatting nvme1,
+and local15B readiness, with NOTHING except database storage on NVMe. User is
+shutting down remote to save funds; SSH98.80.228.38 nowtimesout. No agent poweraction.
+NVMe1AWS22D22BE5C29CCA82A andNVMe2AWS648C7147E0B6DA632,3.75TBeach.
+Preserve all logs/reports/source before wiping. Root48GiB/EBS98GiB werefull;
+removed ONLY reproducible Go cache and13.36GB EBScompiledoutputs, manifest in
+/home/ubuntu/axiom-cpu-repair-20261109. Inventory NVMe1 shows2.5TBmostlybuilds,
+oldDBs/archives; preservation/migration needed before unmount/discard. Nothing wipedyet.
+Current code candidates: planner exact-cost fallback regression OLDFAIL/NEWPASS
+and existingpipelinePASS on remote; source inrepo, binaryremoteEBS currentlyoffline.
+ScanCPUcandidate: reusable cursor scratch, linearheapbuild, fusedheadreplacement,
+singlekeycomparison; NOTBUILT/NOTVERIFIED. Newtest hadmissingstructterminator
+nowfixed. No CPUwinclaimed. BroadCPUinvestigation and representativeprofile remain.
+Exactbaseline source/deps/core/harness copied offNVMe into
+/tmp/axiom-cpu-repair-20261109/inputs; persistentrepairrecords in/home/ubuntu/axiom-cpu-repair-20261109.
+Next: preserveNVMe evidence offdevice, finishlocalcandidatebuild/tests supporting
+CPUwork; profile compaction/TRLMap and foreground with representativeCPU/I/O
+measurements. Do notrestartordinaryproductionmatrix orremote withoutusersteering.
+
+2026-11-09T16:51:43.543677+00:00: URGENT KV PLANNER AND CPU REPAIR IN PROGRESS.
+Remote 15B worker147854 FAILED SIGABRT at2026-11-09T16:40:14.290036Z:
+std::length_error("streaming gate cannot fund one mutation"), compaction.cpp planner,
+after cooperative plan bucket58,15 tasks,8 workers,3819479040 input bytes.
+Last heartbeat161367698 ops/603.000083s=267608/s; not a completed benchmark.
+Remote DB retained, no reset. Evidence archive hash verified:
+a453e8f2bf27ee39b6a5723ccc24b08b673ed022b9c7f5ec748dc2529523290a.
+Repair root local /mnt/nvme1/axiom-production-continuation-20261104/kv-planner-cpu-repair-v1; remote /home/ubuntu/axiom-kv-repair-20261109.
+Remote idle EBS has exact source/static core/deps, compiler/toolchain; builds there
+avoid interference with ongoing LOCAL1xrolling load. Same local unit/controller
+1148218,worker1148540; at16:50UTC3.782B/5B,3.377M inserts/s. Continue monitoring.
+Planner reproduced zero plans at widened 2^21/2^22 chunk geometry within8MiB;
+implementation now preserves viable plans and tries exact-cost smaller batches
+only when nominal plans all fail. Not yet qualified. Next remote build/tests.
+CPU fix is a SEPARATE mandatory deliverable. Existing4x no-merge profile being
+analyzed for scan preparation/heap/allocation/read scheduling. Do not claim abort
+fix resolves CPU or accept microbenchmark alone. No allocator/budget/workers/FPR
+or geometry changes. No power actions; remote continuation must preserve DB.
+Both parent objectives remain OPEN. decision.json holds acceptance and next work.
+
+2026-11-09T16:31:52.734555+00:00: LOCAL THIRD ARM LAUNCHED; REMOTE MEASUREMENT ACTIVE.
+Rolling fixtures PASS after test-header/linker setup repair; no engine changes.
+Local1xrolling unit axiom-scan-budget5b-1x-rolling-v1-20261109.service, controller1148218,
+startticks465220798, invocationb48f67fedd1b4385890629ae533a00cc,
+started2026-11-09T16:30:06.250679+00:00, manifest44a131711f266de472876f356c807e34c5c70d991b5fedadb1307f1d580fab31.
+Same fixedbinary dfe6c7e3...;1x pipeline637534208/per-shard11960320,96clients,
+rolling_bottom1 explicitlyauthorized. Full physical3.75TB NVMe2 discardPASS at
+16:30:21UTC;empty2TiBpoolverified;4x evidencearchived/hashverified before reset.
+Root /mnt/nvme1/axiom-production-continuation-20261104/scan-version-budget-5b-sequence-v1/1x-rolling;poll.py. Sequence coordinator1140774/resumeunit below.
+Fresh5Bload ->30mM0 ->boundedfinalreopen. NO extra post-load verification process
+in LOCAL runner. Current phasecalibration-before. Preserve requested sequence.
+
+Remote mixed worker147854 began measured operations about16:30:05UTC;15Bload
+andload-reopen passed. At16:31:28UTC6.895Mops/83s=83073.5ops/s;processpeak
+22.6787GiB. Three-hour measurement cap unchanged. Monitor both every40-50s.
+User objected to redundant remote post-load reopen. Verified inherited SAME step
+at remote-raid15b-v4/bundle/run_raid15.py:87, not newly inserted for currentrun.
+Explained: 10000read verification adds an extra reopen (~3m8s) before mixed
+processopens again. Acknowledged unnecessary here; localrunnergoesdirectlyfrom
+loadtomixed. Do notclaim it is required by Axiom or present inallpriorruns.
+Do not interrupt already-running mixed workload or add anothercheck/rerun.
+All machinepoweractions remainforbidden. Broaderproduction/evaluationunfinished.
+
+2026-11-09T16:28:18.804141+00:00: LOCAL 4x COMPLETE PASS; ROLLING FIXTURE SETUP REPAIRED; REMOTE 15B MIXED PROCESS STARTED.
+Local 4x: 1,146,033,925 ops / 1800.0052s = 636,683.6746 ops/s; unprofiled
+637,519.7727/s; no-merge/unprofiled 773,667.0657/s over 935.00499s.
+Peak RSS 9.4870567 GiB; load process 1322.181943s; cleanup 3.78931s;
+final reopen PASS. 157 merges, zero whole-bottom; 1,842,679,730,176 admitted
+payload bytes; 740.09456s merge-active. Scan counts/rows match, errors zero;
+8.84888 pages/scan, 7.16071 decoded, 3.99221 cached, 4.85667 uncached.
+Against fixed 2x: whole-run +8.8869%, no-merge -3.0181%, RSS +10.8114%,
+merge bytes -37.5051%. Merge-active time was HIGHER (740 vs 708s), not fewer
+seconds; explained this to user. One run each, independent streams.
+
+Original queue failed before preparing third arm: omitted test helper header
+compaction_retirement_gate.h and required fsync/filesystem-remove linker wraps.
+Preserved failure/scripts in /mnt/nvme1/axiom-production-continuation-20261104/scan-version-budget-5b-sequence-v1/rolling-resume-provenance.
+Fixed ONLY qualification tooling. Original test_rolling_bottom already PASS;
+resume skips that completed test and builds/runs remaining sizing/resident tests.
+No engine or benchmark configuration changes. Do not rerun completed 1x/4x.
+Resume unit axiom-scan-budget5b-sequence-resume-v1-20261109.service,
+controller 1140774, start ticks 465204676,
+invocation a56575cb4cc74ead9e6ee2233fdf610b; launch 2026-11-09T16:27:25.019673+00:00.
+queue-resume-launch.json preserves new script hashes/argv. On qualification PASS,
+same queue prepares and launches requested 1x rolling-bottom fresh5B after full
+raw NVMe2 reset and evidence archival. Currently rolling-correctness-gates.
+
+Remote 98.80.228.38 loaded all 15B PASS: native 3860.71s at 3,885,300 inserts/s;
+process including cleanup 3870.853951s. Load reopen PASS; mixed process147854
+started around16:27:47UTC, still opening before measurement. Controller1993,
+unit/boot/manifest unchanged below. Three-hour M0 cap unchanged. No host actions.
+Continue BOTH monitoring paths every40-50s. Finish rolling1x and remote15B;
+do not insert another optimization or rerun campaign. Parent objective unfinished.
+
+2026-11-09T15:57:41.311700+00:00: LOCAL4x MIXED PHASE ACTIVE; REMOTE15B LOAD CONTINUES.
+Local4x loadPASS:5B,1322.181943s inclcleanup,peak8.890659GiB.
+Mixedworker1134768 began~15:53:31UTC;at15:57:26UTC46.64Mops/234s=199329/s,
+peak9.487GiB. Continue30m thenfinalreopen,thenexistingqueue qualifies rolling
+fixtures andlaunchesfresh1xrolling. DoNOT stopafter4x orinsertoptimization.
+Localroot scan-version-budget-5b-sequence-v1;queue1076893/unitbindingsbelow.
+Remotecontroller1993/worker3210 at98.80.228.38:8.732B/15Bloaded at15:57:26UTC,
+cumulative3.898M/s,peak12.933GiB. Same15B1xrollingofffixedbinary. Remote
+calibration/fulltwo-memberdiscardandRAIDrecreationPASS. Allpoweractionsforbidden.
+Bothpollpathsbelow;reportbothprogressandRSS every40-50s. No errors reported.
+
+2026-11-09T15:29:58.619614+00:00: LOCAL1x COMPLETE PASS; LOCAL4x NOW ACTIVE; REMOTE15B1x LOAD ACTIVE.
+
+Local1x allphasesPASS,974808937ops/1800.005401s=541558.896ops/s;
+unprofiled541754.775/s,no-merge/unprofiled639276.193/s (868.00545eligible seconds).
+Mixedpeak7.259178GiB,lifecyclepeak7.555874GiB;cleanup3.62936s;
+loadprocess1585.789095s. 323merges,0whole-bottom,1.808314TBpayload,
+726.678863smergeactive. Scan10.5863pages,8.32538decoded,4.41423cached,
+6.17207uncached,50.4964returnedrows;errorszeroandnative/adaptercountsmatch.
+No-merge scan518.536us,pointread161.091us,RMW164.355us.
+Evidence1x/comparison.json and1x/analysis/scan-validation.json. Profileoverlaps
+some merges; excludeprofileandmergewindowsasrecorded. Full1xDBnowdiscarded
+fornextarm afterarchive/hashreceipt; reportsretained.
+
+Local4x launch2026-11-09T15:28:50.299491+00:00,unitaxiom-scan-budget5b-4x-v1-20261109.service,PID1120951,
+startticks464853203,invocation6040b11840564737b5eed75fd2e24353,
+manifest31c2c3439860b197a06487dd5074e710c441fcc28009a578f1660cdf7d9baac6. Full3.75TBdiscardPASS,
+empty2TiBverified;4x effectiveconfigprobePASS (pipeline2550136832/per-shard47841280,
+rolling_bottom0),same96clients/fixedengine. Nextafter4x remains1xrolling;
+queue1076893 stillowns exactrequestedsequence. Poll /mnt/nvme1/axiom-production-continuation-20261104/scan-version-budget-5b-sequence-v1/poll.py
+Remote98.80.228.38 runremainsactive,controller1993/worker3210,~2.52B/15Bloaded
+at15:29:34UTC~4.43M/s,peak4.25GiB. Pollremote pathandbindingsbelow.
+Continue BOTH monitors every40-50s; doNOT stopafterthiscompletedarm.
+
+2026-11-09T15:19:54.945413+00:00: PARALLEL REMOTE15B FIXED1x AUTHORIZED AND LAUNCHED; LOCAL3-ARM SEQUENCE CONTINUES.
+
+User proposed restarting remote for parallel15B test and supplied98.80.228.38.
+Explained matched15B1x/96clients/rollingoff; user then asked localduration and
+accepted finishing30-minute measuredlocal1x before4x. Preserve localorder:
+1x singleton ->4x singleton ->1x rolling,allfresh5B,fixedengine. No detour.
+Localcurrently1xmixed,worker1113419;15:19UTC~688.6Mops/1291s=533366/s,
+peak7.259GiB. Local5BloadPASS26m25.789s inclcleanup,peak7.5559GiB.
+Localqueue and allfuturearmidentities remain in precedingcheckpoint.
+
+Remote rootlocal /mnt/nvme1/axiom-production-continuation-20261104/scan-version-skip-15b-1x-remote-v1
+Remote directory/home/ubuntu/axiom-production-scan-version15b-1x-v1-20261109
+Host98.80.228.38,SSH ubuntu,key/home/ubuntu/axiom-longterm-keypair.pem,
+HostKeyAlias54.175.191.160,StrictHostKeyChecking=yes. User restartedhost;
+NO assistantpoweractionperformed. Remote newboot1349c68d-b630-4871-87d2-8a5c97e7708b.
+No system/user shutdown timer found;nonecreated. Oldremote2x/4x orchestrator
+remainsheldlocally;doNOTresumeit. Newremote1x is separatelyauthorized.
+
+Remoteunitaxiom-ycsb-eval-static-scan-version15b-1x-v1-20261109.service,controller1993,
+startticks26951,invocationcc92636e02f0407d945e739a88ab6cc3,
+start2026-11-09T15:18:14.023804+00:00,manifest51da3c92722d905bf3fb88b97d24f54354ab63884b932e62490aa3c03b9818a2.
+Samefixedbinarydfe6c7e36321d8390820920a9c9b386c158aca28379ab6781a30b8b83d8aced3.
+EffectiveconfigprobeanddriftguardsPASS:1xpipeline637534208,per-shard11960320,
+96clients/16load,rolling_bottom0,FPR.05,glibc,MALLOC_ARENA_MAX16,WAL5ms,
+allpreviousremoteengine/resourceconfigurationpreserved. Same3hM0 measurement
+cap and7hlifecyclecap aspreviousremote15B. Usermayrequestearlybenchmarkstop;
+startup/compactionnumbersarenotsettledperformance. Neverstophost.
+
+Restartreplacedinstance-storedevices. Verifiednewbaremembers then fullydiscarded
+both3.75TBdevices underbenchmarklock and recreatedsame512KiBRAID0/6TiBrawpool.
+/dev/nvme1n1 serialAWS229EF40F67D3F3F6F;
+/dev/nvme2n1 serialAWS640674918581FE338.
+/dev/md0 physical7499729076224B,UUIDe867d1e5:e2c99d16:6acd45eb:54916fe3.
+FullphysicaldiscardandemptypoolPASS(raid-reset.json). Reports/builds/results
+onremoteEBS/home/ubuntu. PreviousRocksarchiveack/hashstillintactafterrestart;
+alloldreportsandnativeengine logsalreadypreservedlocally. No data-loss issue.
+
+Pollremote python3 /mnt/nvme1/axiom-production-continuation-20261104/scan-version-skip-15b-1x-remote-v1/poll.py
+Itbindsnewboot/controlleridentity. Localcollectorunit
+axiom-scan-version15b-1x-collector-v1-20261109.service,
+invocation2dd2bea3dc464b40a822395ed78cf314;collector-launch.jsonhasPID.
+Itperiodicallycopiesliveevidence andhashverifiesfinalarchive,retaininghost.
+Collectiondeadline23:18:14UTC;nohostshutdown. Monitor BOTH localandremote
+with40-50scommentary;sidequestionsdonotendmonitoring. Atlocalarmtransitions
+checkqueue-status.json,resultsandnextreset;continueall3requestedarms.
+
+2026-11-09T14:29:53.015416+00:00: USER ORDERS THREE LOCAL5B FIXED-BUILD RUNS; SEQUENCE ACTIVE.
+
+New explicit instruction: "first do 1x and 4x here with the fixes on 5b, and
+then do 1x with rolling bottom as well on 5b". Required order is1x singleton,
+4x singleton,1x rolling. This explicitly authorizes rolling_bottom=1 for the
+THIRD LOCAL arm; no need to ask again. Do not move remote work or another
+optimization/rerun ahead of this sequence. Previous remote queue stays held;
+no remote launch or machine power action authorized/performed.
+
+Root /mnt/nvme1/axiom-production-continuation-20261104/scan-version-budget-5b-sequence-v1
+Queue unit axiom-scan-budget5b-sequence-v1-20261109.service,PID1076893,
+startticks464489399,invocation1ee2ee4b6604416b93833cf45a3a561b,
+start2026-11-09T14:28:12.241293+00:00,boot76719836-41fb-42f6-85ec-126b4e77e315.
+Poll python3 /mnt/nvme1/axiom-production-continuation-20261104/scan-version-budget-5b-sequence-v1/poll.py
+queue-status.json tracks active arm and completed results. Do NOT endmonitoring
+after one arm or after a side question. Report every40-50s,neverover60s.
+
+Currently arm1x: unitaxiom-scan-budget5b-1x-v1-20261109.service,controller1076924,
+startticks464490119,invocation5bbeb74af1c64a4cad354d29aa68d7bd,
+start2026-11-09T14:28:19.450864+00:00;manifestf45a01833fddae350582f081767e4583268d741698c8eb47cbd82d608b380404.
+Full3.75TBdiscard completed14:28:34.325467Z;empty2TiB verifiedPASS.
+Rawdevice /dev/nvme2n1 serialAWS648C7147E0B6DA632 unchanged. Priorfixed2x
+evidence archived/hashverified in1x/previous-evidence.tar.gz before reset.
+Effective configuration probePASS and drift rejection checksPASS.
+
+All threearms use qualifiedfixedbinary dfe6c7e36321d8390820920a9c9b386c158aca28379ab6781a30b8b83d8aced3,
+fresh5B load16threads then30-minuteM0/96clients and bounded10Kreadfinalreopen.
+M0=50%read,30%update,10%scan,10%RMW,noinserts;scanlength1..100.
+Budgets:1x pipeline637534208/per-shard11960320;4x2550136832/47841280;
+rolling1x637534208/11960320. Onlybudgetandthird-armrollingflagchange.
+Allallocator/cache/FPR/WAL/workers/rawpool/service ceilings preserved from
+fixed2x control. Fullphysicalreset before EACH independent lifecycle;
+reports/results/builds onNVMe1. Same briefprofiles;excludeoverlapfromunprofiledrates.
+
+queue.py prepares and seals each nextarm onlyafter predecessorPASS/inactive,
+analyzes it and archives its evidence before nextreset. analyze_arm.py compares
+1x/4x against priorfixed2x;rolling1x against freshlycompleted1x toisolatethe
+geometry difference. It retains throughput,latency,RSS,merge,cleanup,reopen and
+scanpage/rowcount evidence. A failure leaves DB/evidence and reportsFAILED;
+it never powersoff hosts. Do not blindly restart failedqueue orrepeatcompletedarms.
+Beforethirdarm only,qualify_rolling.py builds/runs existing smallrollingbottom,
+rolling sizing andresidentfold fixtures againstsamequalifiedcore;noASAN/TSAN
+campaign,noenginechanges. Fixtureconfigs stayseparatefrom benchmarksettings.
+
+Next: activelymonitor1x,then4x,thenrolling1x;do notinsertnewoptimization based
+on preliminary performance. Finaltable should include existingfixed2x result
+584720.301ops/s,797743.444no-merge/s,8.561443GiB peak. Measurements alone need
+no positivegain tocountvalid;finish allrequestedarms andreporthonestly. Parent
+production/evaluation matrix and remote15B workremainunfinished afterward.
+
+2026-11-09T09:28:48.931859+00:00: SCAN VERSION FIX VALIDATED AT FRESH 5B / 2x / 96 CLIENTS; LOCAL RUN COMPLETE PASS.
+
+Latest user asks whether manually stopping the remote loses reports. Answer:
+reports/results and native Rocks logs were copied and hash-verified locally;
+remote reports also live on EBS. Remote NVMe DB is disposable. NO machine power
+action was performed or newly authorized. Do not stop either host. Remote
+orchestrator remains held pending the outstanding rolling-bottom decision.
+
+Completed scan-version-skip-5b-2x-v1: controller1048504, invocation
+5ea99561753f4f7c8698e77e1a6e569a; mixed worker1068906; final-reopen1073339.
+Original exact launch bindings below remain authoritative; all phases now PASS,
+including load,30-minute M0,cleanup and final10K-read reopen. Comparison/profile
+services also finished. No benchmark remains active from this local lifecycle.
+Artifacts: /mnt/nvme1/axiom-production-continuation-20261104/scan-version-skip-5b-2x-v1/
+validation-result.json, comparison.json, analysis/scan-validation.json,
+analysis/report.json, analysis/utilization.json, analysis/routing-memory.json.
+No additional benchmark or setting change has been launched.
+
+Matched original2x control -> fixed2x candidate:
+- 534179352 -> 1052499829 logical ops in1800s;296764.202 ->584720.301ops/s,
+  +97.032%. Unprofiled297604.852 ->585508.436ops/s,+96.740%.
+- No-merge/unprofiled350599.335 ->797743.444ops/s,+127.537%;1132s ->940s
+  of eligible samples. Samples overlapping either profile or a merge excluded.
+- No-merge mean scan latency1927.449 ->419.284us,-78.247%; point reads
+ 130.846 ->127.895us,RMW136.626 ->131.240us,updates5.520 ->3.161us.
+- Whole-run pages/scan62.3184 ->8.35002,-86.601%; decoded35.8922 ->6.43957;
+ cache55.9915 ->3.94913; uncached6.3269 ->4.40089. Same~50.5returned rows/scan,
+ native/adapter counts exactly agree; scan,DB,decode errors allzero.
+- Mixed/lifecycle peakRSS8.742023 ->8.561443GiB,-2.066%; loadprocess+close
+ 1441.0349 ->1400.8156s,-2.791%; mixedcleanup1.13449 ->2.79211s.
+ Finalreopenprocess56.5845sPASS. No shifted multi-minute cleanup penalty.
+- No-merge/unprofiled processCPU29.5855 ->21.7446 logical CPU equivalents;
+ useful throughput more than doubles. Device read279.5K ->468.6KIOPS,
+ 1.335 ->2.363GB/s,sampled inflight34.56 ->98.95. Cumulative device timing
+ counters unreliable; do NOT derive service latency/weighted queue from them.
+- Merge jobs33 ->196; admitted payload2.36763 ->2.94853TB,+24.535%; mergeactive
+ 622.475 ->707.794s,+13.706%. Payload/logicalop4432 ->2801bytes. Improvement
+ is not from less total merge work. One substantial whole-bottom fold:
+ incoming~4.225B+resident775M;start165.552s,end509.902s,duration344.35s,
+ input758.519GB. Not the tiny-cohort rewrite defect. No unfinished measuredjobs.
+- Peak storageoccupied1.6329558 ->1.6329988TB (essentiallyunchanged).
+ routingsegpeak/segworst10.4914 ->10.4839bits/entry excludingfences,
+ allin11.4055 ->11.3984. NoTRLMap/configuration edits or per-key addedstate.
+
+CPUcapture zero lost samples; heap push/pop24.90% ->2.33% of samples.
+CandidateCPUcapture overlaps two brief merges at its tail622.17-622.67s and
+623.03-623.89s; hardwarecapture doesnot. This is supporting profile evidence,
+NOT a clean isolated CPUcost ratio. No-merge throughput/latency exclusions
+above remain valid. One fresh arm perversion,independent clientseeds and
+changed compactiontiming: no statistical significance claim or universal claim.
+Both arms rolling_bottom=0; do NOT call them rolling-bottom measurements.
+Finalizer metadata corrected: both arms2x, onlyqualifiedenginebinarychanges.
+
+Implementation: src/database_scan.cpp resolved-key versiongroup skipping;
+include/version_group_seek.h logarithmic rewind; deterministic regression in
+ tests/test_flush_version_groups.cpp. Qualifiedrelease dfe6c7e36321d8390820920a9c9b386c158aca28379ab6781a30b8b83d8aced3;
+39 recorded build/test stepsPASS, oldcode regressionfailedasexpected;
+latest gitdiff--checkPASS. Snapshot/mergeoperand/tombstone/coverage/reopen/
+streaming checks previously recorded below. Preserve unrelated dirtywork;
+no new commit/push authorization and noneperformed.
+
+The local cached-version bottleneck objective now has representative evidence.
+The parent production/evaluation plan is NOT complete. Remote15B2xthen4x and
+later higherclients remain unfinished. Next remote execution requires resolving
+rolling_bottom geometry (prior question still unanswered) and an accessible
+remote host; user is considering stopping it to save money. Do not resumeold
+heldqueue or mutate itssealed bundles. Rebuild qualifiedbundles withapproved
+geometry and thisfixedengine onlyafterdecision, freshhost/devicepreflight if
+remote wasrestarted, thenexecute authorized2x->4x->clientsequence. No new
+optimization/audit/reruncampaign should be inserted ahead of that direction.
+
+2026-11-09T08:31:12.139016+00:00: SCAN VERSION FIX QUALIFIED; SHORT DIAGNOSTIC PASS; FRESH5B2x VALIDATION ACTIVE.
+
+Latest user concerns: cached scan work destroyed~25%throughput; remote idle;
+asks whether manually stopping remote will lose reports. Answered yes safe to
+stop with respect to reports:7 Axiom/Rocks archives rehashed/listed locally,
+native Rocks logs separately hashverified; remote reports on EBS. NVMe DB is
+disposable. NO machine action performed/authorized. Geometry clarification
+still pending; remote2x/4x orchestrator remains SIGSTOP-held. Do not resume it.
+
+Measured scan duplicate traversal fixed in src/database_scan.cpp and
+include/version_group_seek.h; regression test tests/test_flush_version_groups.cpp.
+Resolved in-memory groups now skip via bounded gallop/binary search, tail
+refills exclude the resolved key; disk resolved groups seek to their final
+fence page and avoid a heap roundtrip for every old version. Rewind brackets
+and binary-searches the existing valid-page bitmap instead of linear pagewalk.
+No versions discarded, no snapshot/merge-operand weakening, no new per-key
+state or TRLMap edits. Preserve all other dirty work. No commit/push requested.
+
+Build scan-version-skip-v1/build-status.json PASS39 recorded steps incl expected
+old-code failure on page-read complexity. Gates: version groups across pages,
+chunks,SSTs,Get/Scan/reopen; bounded tails/snapshots; snapshot model; merge
+operands; sessions; compaction retention; default/streaming; scanlimits,
+coverage,tombstonecoverage,streamingseal,unpublishedgaps/continuations. Final
+zero-key/overflow-safe tweaks included in source snapshot and final relink;
+focused affected gates rerunPASS. No sanitizer campaign.
+Qualified production binary SHA dfe6c7e36321d8390820920a9c9b386c158aca28379ab6781a30b8b83d8aced3.
+
+Short retained5B diagnostic-after root scan-work-diagnostic-after-v1 PASS;
+controller1047691,invocationde57544d97194dd29248cd16f6e5bd6e, nowcomplete.
+60.000147s/42296125ops~704934/s versus prior~15.9Mops/60s~265K/s.
+Per scan before->after: memduplicate3534.165->13.844; diskduplicate741.826->2.860;
+all disk decoded837.613->109.803; page requests60.116->6.509; cache54.467->1.878;
+rewindcallbacks30.885->4.595. ~50.5results unchanged, native counts match exact
+96 thread counter reports. Both runs independently seeded and successive DB
+states; do NOT claim fresh benchmark speedup. Diagnostic has counters/extra
+branches; final release binary has none. Evidence comparison.json in afterroot.
+
+FRESH representative validation now active root scan-version-skip-5b-2x-v1.
+Unit axiom-ycsb-eval-static-scan-version-skip-5b-2x-v1-20261109.service, user service,
+controller1048504/startticks462336232,
+invocation5ea99561753f4f7c8698e77e1a6e569a,start2026-11-09T08:29:20.590832+00:00.
+Manifest493d92f363bd5a8441f7af73b31f5c91e90ad037130a50cea51ddcb3de5fb5c6.
+Same5B,2x1275068416pipeline/23920640per-shard,96clients,16load,rolling_bottom0,
+glibc,cache/FPR/workers/WAL/rawNVMe2 logical2TiB, same service resource ceilings.
+Only qualified engine binary changes. Strict config guard tested against
+clients/allocator/pool/memory/geometry drift; actual pre-open configPASS.
+Baseline2x archived/hashverified previous-2x-evidence.tar.gz beforefullreset.
+Controller performs full3.75TBdevice discard/empty2TiB then freshload,30mM0,
+boundedfinalreopen. Logs/artifacts onNVMe1; DB onlyrawNVMe2. No finalaccepted
+speedup untilthisfinishes,includingRSS/cleanup/reopen and fullmergeanalysis.
+
+Auto comparison user service axiom-scan-version-skip-5b-2x-comparison-v1-20261109.service,
+PID1048511,invocation3ee847e97dd741678fce4fa80ebc06f8; waitsPASS thenanalyzes
+against ORIGINAL2x control memtable-budget-5b-2x-v1. Hardwareprofile watcher
+axiom-scan-version-skip-5b-2x-hardware-profile-v1-20261109.service PID1048514,
+invocationbe38c1d9db7443ab8136d485845c5728; same20sprofile timing/exclusions.
+Poll python3 /mnt/nvme1/axiom-production-continuation-20261104/scan-version-skip-5b-2x-v1/poll.py.
+Continueactivelymonitoring with40-50scommentary; do NOT endturnafterlaunch.
+Avoid CPU-heavy compilation/tests whilebenchmarkactive. Parentremote2x/4x,
+laterhigherclients,andproductioncomparison tasksremainunfinished.
+
+2026-11-09T08:18:09.235035+00:00: SCAN WORK ROOT CAUSE MEASURED; CANDIDATE IMPLEMENTATION UNDER TEST.
+
+User asked whether remote is idle and whether stopping it loses reports. SSH
+verified no benchmark at08:00UTC. Remote md0 contains only Rocks DB directory:
+18995SSTs/2.360TB,metadata,emptyWAL and2nativeLOGs/967624005B. Reports/builds
+are EBS-backed. Native logs copied/hashverified locally. Rehashed7 Axiom/Rocks
+archives, verified tar listings; receipt remote-evidence-preservation-20261109.json.
+User is considering manually stopping remote to save money while we fix locally.
+No host action authorized/performed. Remote2x/4x queue still held; geometry
+question still unanswered. Do not SSH repeatedly or restart remote work blindly.
+
+New isolated diagnostic scan-work-diagnostic-v1 compiled only an instrumented
+scan object, no production configuration changes. First servicev1 exited on
+missing Python import BEFORE any DB access; fixed module path, v2 completedPASS.
+Unit axiom-scan-work-diagnostic-v2-20261109.service,controller1036767,
+invocation8be7cdbd68084bb6bfff3541c5c6441b, start08:08:00.967779Z.
+60s M0 resumed retained5B2x DB, same96clients/budget/config; noreset/noload.
+Calls1589032,items80253385; diagnostic counters agree exactly with native scan
+counts. Per scan:50.505results,3534.165duplicate MEMORY records,741.826duplicate
+DISK records,27.651backward page steps,60.116requested pages,54.467cached.
+No coverage skips. This establishes repeated obsolete-version traversal in
+both memory and disk plus linear group rewind; not merely an allocator guess.
+Diagnostic rate not a new canonical benchmark. DB remains on localrawNVMe2.
+
+Production candidate edits now in src/database_scan.cpp and
+include/version_group_seek.h: resolved memory keys skip captured sorted version
+groups via gallop/binary search and exclude same-key tail refills; resolved disk
+keys jump to rightmost fence page and skip older copies without heap roundtrips;
+version-group rewind brackets/binary-searches existing valid-page bitmap with
+constant workspace. Histories retained; invisible values and pending merge
+operands not skipped; no TRLMap/config changes. Header also used by Get and
+compaction, so all3 translation units are rebuilt and relevant gates run.
+Added read-count correctness regression to tests/test_flush_version_groups.cpp.
+It fails old implementation specifically on linear page-walk count.
+
+Build root scan-version-skip-v1, build.py running; status build-status.json.
+Compilation/test sequence covers versions, snapshots, deletes, operands,
+forward/reverse/persistent scans, coverage/gaps and streaming variants. No
+performance win accepted yet. One final overflow-safe gallop arithmetic edit
+was made in repository AFTER source snapshot/compile started: ensure source
+snapshot is refreshed and database_scan.cpp recompiled before finalqualification!
+Next: complete candidate gates, instrument candidate with same counters and
+repeat short retained-DB diagnostic; then representative fresh measurement
+required for accepted speedup. Keep parent objective open and user informed.
+
+2026-11-09T07:49:11.554186+00:00: LOCAL 5B 2x COMPLETE; SCAN SLOWDOWN ISOLATED; REMOTE QUEUE STILL HELD.
+
+Latest user: "2x has typically given us performance benefits not regressions."
+Parent objectives remain unfinished: correct merge policy, resolve non-merge
+bottleneck, execute remote15B 2x then4x and later higher-client comparisons.
+No new engine change, production configuration change, benchmark or commit.
+
+Local memtable-budget-5b-2x-v1 finished PASS including bounded final reopen.
+Same binary0b18b90c...,96clients,16load,rolling_bottom=0; fullphysical NVMe2
+reset verified before run. 534179352ops/1800.012764s =296764.2023ops/s,
+versus1x419937.2284/s (-29.3313%). Load process+close -10.7647%, native
+load rate~+12.1%. Mixed peak8.742023GiB vs7.369480GiB; cleanup1.13449s.
+No-merge/unprofiled350599.335/s vs471202.419/s (-25.5948%). In those
+intervals READ151.063->130.846us(-13.38%); RMW156.089->136.626us(-12.47%);
+SCAN1110.764->1927.449us(+73.52%). Scan client-time share54.55%->70.48%.
+Thus extra scan latency overwhelms improved point reads in the mixed run.
+
+Whole-run scan pages31.6352->62.3184, decoded20.7988->35.8922,
+cache24.2135->55.9915; uncached7.4217->6.3269 (-14.75%). Memory cursors
+86.8263->89.4221(+2.99%), tail records106.835->104.914(-1.8%). More scan
+processing accompanies LOWER physical bytes per scan. No-merge process CPU
+25.44->29.59 logical equivalents, readIOPS442K->280K. CPU heap push+pop
+share15.81%->24.90%; scan advance and Merge also rise. Duplicate-version
+visits are a candidate, NOT a proven root cause: no such counter captured.
+Do not claim doubling memory inherently hurts or that more disks explain it.
+
+Completed33 measured merge jobs. Optional whole-bottom job input758.519GB,
+actual start249.868883s,end648.928883s,duration399.06s; this supersedes
+prior ~194s allocation-proximity estimate. Incoming~4.226B vsresident774M,
+substantial cohort, NOT the tiny-cohort bug. Finalizer initially rejected an
+unfinished CLOSE-PHASE job that began1800.319549s, after1800.012764s
+measurement. Corrected timestamp guard excludes only proven post-measurement
+jobs, retains their evidence, rejects any incomplete overlapping work.
+Final comparison.json/comparison-status.json PASS; workload itself never failed.
+Evidence: memtable-budget-5b-2x-v1/analysis/scan-findings.json,
+nonmerge-latency.json, perf-flat.txt, and comparison.json.
+
+Remote Rocks15B complete PASS:4428134046ops/10800.00486s=410012.2272/s,
+peak29.308861GiB,cleanup5.86706s,final10K-read reopenPASS. No live benchmark
+RSS remains; report final peak. Collector COLLECTED_HOST_RETAINED; both
+production archive and native LOG/OPTIONS archive copied and hash verified.
+DB remains /mnt/rocks15b/database; host remains on. Existing local Rocks5B
+control also exists: first30m330661.351/s,full2h340088.029/s,peak10.414734GiB.
+No new local Rocks run launched or queued.
+
+Remote queue is a USER systemd service (systemctl --user):
+axiom-memtable15b-queue-v2-20261109.service,
+PID975593/startticks461340639/invocationdfbbd449fed2427e9633dbc407ea6388,
+process T, no active child benchmark. SIGSTOP hold remains valid; do not resume
+old singleton plans. Proposal-only rolling-configuration-proposal.json records
+rolling_bottom0->1 (...8,4,2,1 -> ...8,4,2) for pending2xthen4x, preserving
+all other settings. No configuration edits applied. Explicit approval required
+by project AGENTS.md130-131 before changing compaction geometry. User has
+expressed expectation/surprise but not supplied a new explicit setting change.
+Next: resolve rolling setting, qualify focused existing rolling tests with fixed
+core, create new sealed bundles/queue rather than mutate held bindings, then
+execute authorized sequence and monitor. Keep unresolved scan-work cause in
+scope; no claim of completed parent objective. Never power off either host.
+
+2026-11-09T07:22Z: USER IDENTIFIES ROLLING-BOTTOM CONFIGURATION MISMATCH; REMOTE LAUNCH QUEUE HELD.
+
+User asked whether rolling-bottom/fanout2 was enabled, then expressed shock.
+Verified live local2x,completed1x,queuedremote2x4x all rolling_bottom=0:
+shape ...8,4,2,1, stable singleton bottom. Rolling mode is ...8,4,2.
+Provenance: current canonical5b-v3 -> Nov6pressure-snapshot-a-v1/a1b ->
+Nov4clean-device/a1b -> Oct22ycsb-durability-final/a1b -> Oct21
+sharing-a-v16.hdgtbW -> scan-feedback-a-v16.ElYcGM -> Oct19searchpaid.rWST7I.
+The Oct21native log itself saysrolling_bottom=0; driver defaultsfalse when
+axiom.rolling_bottom absent. Separate historicalrolling-pressure5b/pipeline
+series andSept23evaluationplan explicitly require rolling_bottom=1. Inherited
+singleton control was treated as canonical; cannot describe it as rolling
+performance. No claim yet about authorization/locationoforiginalprofilefork.
+
+To avoid another load with disputedsettings, ONLY remotequeueorchestrator
+PID975593/startticks461340639/invocationdfbbd449fed2427e9633dbc407ea6388
+was SIGSTOP-held after verifyingwaitingforRocks,nochidren,2xunlaunched.
+ProcessstateT verified;receipt memtable-budget-15b-v2/configuration-hold.json.
+queue-status nowHELD_FOR_CONFIGURATION_REVIEW. NO activebenchmark stopped;
+Rocks997563 remainsrunning,localmixed1033257 remainsrunning. Hostsuntouched.
+Do not SIGCONT or replacequeuedplans until rolling-bottom intent is resolved;
+if correctedplansselected,prepare/qualifynewsealedbundlesinstead of mutating
+oldrunningqueue bindings. User has NOT requested activebenchmarktermination.
+
+Latest explicituserdirection:keepactivelymonitoring;do not endturnafterlaunch.
+Continue40-50supdateswithRocks current+peakRSS. Rocksends~07:25UTC,collector
+continuespreservingevidence;withqueueheldRocksDBwillremainretained.
+Local2xM0ends~07:42UTC. Initial283GBuppermergefinished149.63s;thenoptional
+bottommergebucket49 started~194s, input758.519GB,resident774210640,bound5B:
+~4.226Bnewercohort,not tinycohort. Fullbaselinecomparisonmustexplainthis
+geometrytiming:1x30m hadzerowholebottomjobs. Parenttasksremainopen.
+
+2026-11-09T06:47Z: LOCAL 5B 2x MEMTABLE RUN ACTIVE; REMOTE CLIENT FOLLOW-UP AUTHORIZED.
+
+User clarified local "2x" means memtable budget, SAME96clients. Newroot
+memtable-budget-5b-2x-v1, unit axiom-ycsb-eval-static-memtable5b-2x-v1-20261109.service,
+controller1012793/ticks461711804, invocatione0f465e6bf1445e2af83d6370fda9388,
+start06:45:16.312255Z; loadworker1013094. Full3.75TB NVMe2 discard/empty2TiB
+verified06:45:31. Same binary0b18b90c..., glibc,16load96run,all other settings.
+Only pipeline637534208->1275068416 and per-shard11960320->23920640 change.
+Fresh5Bload then30mM0 and one boundedfinalreopen, DB retained. Effective-config
+probePASS beforeDBopen; drift rejection testsPASS. Manifestbaf3331e653eb46fe0da51225e071623041e8b2e69c3656bef104bc8946d374e.
+Baseline full evidence archive/receipt in newroot before reset. Hardware profile
+watcher axiom-memtable5b-2x-hardware-v1-20261109.service active. Comparison service
+axiom-memtable5b-2x-comparison-v1-20261109.service PID1013086,
+invocationdfcda13a4eed4fd49cb62bbd6c8a8188 waitsPASS, then runs merge/CPU analyzers
+and writes comparison.json; source is finalize.py. No hostpoweractions.
+
+Local utilization-5b-v1 completedPASS06:39:58;30m755890151ops/419937.23ops_s,
+profiling excluded420712.17/s; no-merge/unprofiled471202.42/s. Mixedpeak7.36948GiB,
+whole lifecyclepeak7.58897GiB. Cleanup3.605s;boundedfinalreopen58.53sPASS.
+110completed merges,1.366TB admittedpayload,443.825s active,zero whole-bottom
+jobs during this workload; this alone does not prove every requiredtransition.
+Load+close process1614.871s. CPUprofile52610samples,no lost. Two small edge
+merge overlaps identified; exclude those windows before nonmerge attribution.
+Flat CPUreport: push_heap8.09%,adjust_heap7.72%,scan Merge lambda7.46%,
+Merge3.50%,malloc1.70%;finish_task_switch33.85% is sampledlocation,NOT proven
+context-switch overhead. No additional engineoptimization yet.
+No-merge local device442KreadIOPS,2.083GB/s,89.7sampledoutstanding,99.46%busy;
+CPU25.44logicalequiv,host81.21%busy/18.24%iowait/0.55%idle. Samephysicaldevice
+historical96reader standalone over293GBwritten:uniform480K,actual-hot-key
+Zipf450-470K. Local gross underfeeding unsupported; not an absolutecapacitytest.
+Remote15BoldAxiom~260K/257K perdrive,~32outstandingeach:headroomhypothesis.
+
+Latest user also authorizes remote higher-client-count comparison againstRocks,
+STRICTLY AFTER queued2xthen4xmemtabletrials. Recorded in
+remote-client-count-followup.json. This successor is NOT yet staged/launched.
+Do not forget it or insert it before2x/4x. Local2x work takes current priority.
+RemoteRocks worker997563 current3.47Bops/407725s,29.09GiBRSS/29.22peak;
+measurement ends~07:25UTC;collector/2x4xqueue unchangedactive.
+Parent optimization/utilization andremotecomparison objectives remain open.
+
+2026-11-09T05:43Z: REQUIRED-MERGE FIX QUALIFIED; LOCAL 5B PROFILE ACTIVE; 15B 2x/4x QUEUED.
+
+User objectives: eliminate a ~1% newer cohort triggering a full bottom rewrite;
+identify non-merge throughput limits and whether Axiom underutilizes the machine.
+User explicitly approved 5B on this local machine. Preserve validated settings.
+
+Required-path fix in include/preterminal_fold_policy.h and src/database.cpp:
+- Age, not relative resident size, determines the newest absorbable run.
+- Required progress keeps absorbing locally while the existing penultimate
+  cohort is below its geometric share; an optional cost rejection cannot force
+  a tiny cohort into the large bottom. Substantial cohorts retain normal costs.
+- Keep the compaction claim/geometry freeze while settling its packed routing
+  expansion with the existing parallel, byte-bounded drain, then refresh the
+  selected logical value. No TRLMap implementation, resource budget, FPR,
+  allocator, worker, or production geometry changes.
+Evidence: required-bottom-policy-v1 under the continuation artifact root.
+Old binary deterministically deepens/rewrites 131072 bottom keys for1536 newer
+keys; fixed real-DB test passes. Governor boundary13->14 now expands once,
+drains8 parent tasks and publishes while old retirement remains pinned.
+Full young/read/write/reopen/crash suite, policy, governor freeze, reachable
+incoming, staging progress, migration concurrency PASS. One standalone link
+failed because its existing rinne_halloc wrapper flag was missing; corrected
+command passes. Relative to qualified combined core ONLY database.cpp.o changed.
+Fixed binary SHA256 0b18b90cb9f8184c1c6ab4e67cf60197f5fbb70893f94dd97d379c0ab68af786.
+Representative validation still pending; do not claim a measured speedup yet.
+Changes remain uncommitted; no new commit/push authorization.
+
+Local active root utilization-5b-v1; service
+axiom-ycsb-eval-static-utilization5b-v1-20261109.service,
+controller971118/ticks461316075, worker971430; launch05:39:19Z,
+invocation779d1b0d1cd1466ba9ad7da23f52eff6. Full3.75TB raw NVMe2 discard and
+empty2TiB pool verified; calibration then fresh5B load,30m M0,one final bounded
+reopen. Same canonical configuration. Captures process/per-thread CPU,schedstat,
+system per-CPU counters,pressure,device counters each second. One20s99Hz CPU
+profile after600s of M0 with preceding5s zero merge I/O (or1500s fallback),
+mark profile interval and check actual merge overlap. DB retained for diagnosis;
+fully reset before next independent lifecycle. Logs/artifacts on NVMe1.
+
+Remote Rocks15B M0 remains worker997563/controller996396; ends~07:25UTC,
+collector790544. Continue40-50s commentary including current AND peak RSS.
+New memtable-budget-15b-v2 bundles STAGED AND VERIFIED with fixed binary.
+2x manifest11e2323ea18d379c36600b95b3feb8a1c7f9cd4a69265010172c4a11ab14be6f;
+4x manifest10dd2a5cee4f874820c7d62926ccef65bfd6eecdc9fbb9a8b5059a768f3309bd.
+Local queue service axiom-memtable15b-queue-v2-20261109.service active,
+PID975593/ticks461340639, invocationdfbbd449fed2427e9633dbc407ea6388.
+It waits for Rocks PASS/inactive and hash-verified archive collection, also
+archives/copies native Rocks LOG*/OPTIONS-* before storage retirement. Then
+launches15B fresh2x/3h M0,collects verified evidence,then15B fresh4x/3h M0.
+Remote roots /home/ubuntu/axiom-production-memtable15b-v2-20261109/{2x,4x};
+existing md0 UUID/stripe preserved, full array discard between lifecycles.
+Only authorized pipeline/per-shard budgets change. No additional1x inserted.
+v1 stale bundles were NEVER staged or launched. No machine power actions.
+Queue22h limit applies to orchestration, each remote workload7h; hosts remain on.
+
+Existing evidence: mixed-merge-scale-analysis-v1/nonmerge-findings.json shows
+15B intervals with NO actual merge:454079ops/s;SCAN1.372ms consumes64.99% of
+client time (10% of ops),READ119us,UPDATE5.97us,RMW125us. Physical per-device
+read IOPS~260K/257K,4.6KB mean,~1.19/1.18GB/s,~125/123us service,~32 average
+outstanding per drive. Busy98.5% is NOT proof hardware maximum. Whole-run scan
+43.47pages includes33.22cached pages; do not equate that with device reads.
+5B old resource counters have some negative device deltas: do not use those
+aggregates until excluding invalid/reset/overflow intervals.
+Historical local measured process CPU (exclude5s endpoints):A5B16.17/32 logical
+CPUs=50.53%;old E21.82=68.19%;optional-fix E22.87=71.46%. This is PROCESS CPU,
+not proof remaining host capacity was idle or throughput can double; kernel
+worker/IRQ accounting, SMT, scheduling and I/O dependencies require new profile.
+See historical-cpu-findings.json for source windows and limitations.
+
+Next: monitor both runs; finish local profile and attribute waits to actual
+execution dependencies before optimizing. Confirm required merge behavior at
+representative scale. Preserve/collect remote Rocks then2x/4x through tracked
+queue. Parent tasks remain open; a completed preparation/test is not completion.
+
+2026-11-09T05:18Z: REQUIRED-BOTTOM BUG CONFIRMED; USER REQUESTS FIX AND NON-MERGE ANALYSIS.
+
+Full 5B/15B merge accounting in /mnt/nvme1/axiom-production-continuation-20261104/mixed-merge-scale-analysis-v1.
+15B489 real merges; two whole-bottom jobs consume3030.49s=28.06% and9.127TB=83.58% of10.921TB mergepayload. Outsideboth451892ops/s matches5B453215full/447135first3h. Required secondjob bucket50 at4297.177..5858.027s rewrites15B for157205206newerentries(1.048%),223522ops/s. Optionalpolicyguard DOES NOT FIX required c.fold=false path. Earlier answer examinedonlyoptional andmissedthisjob; correctedtouser. Currentobjective /mnt/nvme1/axiom-production-continuation-20261104/required-bottom-policy-v1/decision.json. No engine edits yet. Reproduceprogress failure thenfix preservingconfiguration, routingmemory/FPR, sustainedwriteprogress. Alsoanalyze nonmerge452K limit fromexistingcounters then targetedprofile ifneeded.
+
+memtable-budget-15b-v1:2x/4x bundles qualified, manifests45f6a5b232bf9cdcf64bf2333fb05e656ee79185720f18e9ac5471849a399b62 /3e8237e028bfad3ec26697bc39ee4e0178d02c8ca331066c4f7124eae8bdf309; queue.pyandcollectors preparedbutNOTSTAGEDORLAUNCHED. Needreplacewithcorrectedqualifiedbinarybeforeexecution. Existingbinaryd9194...includesoldoptionalfixanddescriptorfixonly. Do notlaunchstalebundles. RemoteRocks worker997563/controller996396/collector790544 unchanged; M0ends~07:25UTC; continue40-50s updatesinclcurrent/peakRSS andarchivecollection. No hostpoweractions.
+
+FPRsidequestion: Rocks10bits/key~1%perfilter. LivelevelsL3..L7 plus1-3L0=>absent-keyestimate6-8%; present-keyrough2-4%heuristic, hitlocationstatsNOTLOGGED. Notmeasuredrates.
+
+2026-11-09T04:52Z: USER AUTHORIZED15B AXIOM MEMTABLE2xTHEN4x; PREPARINGQUEUE.
+
+Latest explicitrequest:largerworkload withlargermemtablebudget,2xfirstthen4x.
+Interpretation statedtouser:15BAxiomM0,3hmeasured each,freshload/fullrawarray
+resetbetweenruns,aftercurrentRocks15Bfinishesandverifiedevidencepreserved.
+Authorizedbudgetoverride ONLY:608MiB→1216MiB→2432MiB;preferredper-shard
+11960320→23920640→47841280 bytes. Bothscale together: AdaptiveSetBytes uses
+shards*max_memtable_size underphysicalbudget, so changingonlypipeline would
+leavepreferredsetunchanged. Keep32adaptive shards,16load96run,4immutables,
+allocator/cache-sharing64KiBfloor/FPR/WAL/geometry/rollingOFF unchanged.
+Use same existingremoteRAID0UUID/members512KiBstripe,6TiBlogicalrawpool.
+No storageactions whileRocksactive. No additional1xrun inserted before2x/4x.
+Retained1x15Bwasoldpolicy/recoveredagedDB; do notclaimpurebudgetattribution
+versusold1x. Bothnewbudgetsusesamefixedbinaryandfreshprotocol.
+
+Newroot /mnt/nvme1/axiom-production-continuation-20261104/memtable-budget-15b-v1
+containsauthorization.json,build.py,source,build-statusPASS04:49:32UTC.
+Combinedcanonicalcore+policy+descriptorfix built; changedarchive membersONLY
+storage_io.cpp.o anddatabase.cpp.o. Youngfullintegration+storagehandle testsPASS.
+BinarySHA d9194b1326da90d960f83fe9cdd99c31f129059a819dce42afed2148b36b100f
+CoreSHA 349403465a6740dc2873cdad8260524a28ca3e2653ae5808bab78dee5115de4f
+No enginecode/configdefaults edited. Trialplanswilloverridepropertiesexplicitly.
+NEXT: preparesealed2x/4xbundlesusingremote-raid15b-v4NativeStages/run_raid15;
+newbudget_lifecycle wrappervalidatesonlyauthorizedconfigdiffs andresets existing
+array (oldraidcreateassumesunassembledmembers,doNOTreuseunchanged). Require
+predecessorPASS/inactive/exactidentity/archivehash+collectedack beforeunmount/
+fullarraydiscard/6TiBformat. CurrentRocksXFSon/mnt/rocks15b;2xwilltransition
+backtoestablishedAxiomrawon/dev/md0,4xresetsrawagain. Preservearraymetadata.
+Preparequeuewatcherandcollectors; qualifyconfigurationguards, thenstage/launch
+waitingqueuewithoutinterferingwithcurrentRocks. QueueNOTYETcreated/launched.
+
+Rocksworker997563/controller996396/collector790544 unchanged,3hM0active,
+~554Mops at04:49:32=383429/s;RSS28.78GiB/peak28.99GiB. Continue40-50s
+updatesinclRSS. Currentphaseends~07:25UTC thenchecks/archive;hostsSTAYON.
+Previouspolicyfixcomplete/accepted/archived;15Bbalancedmergeresearchanswered.
+ParentnewbudgetexperimentsANDremoteRocksremainopen; do notstopatpreparation.
+
+2026-11-09T04:38Z: USER ASKED WHETHER REMOTE15B AXIOM HAD SAME PREMATURE MERGE.
+
+Read-only saved evidence answers: ONE optional whole-bottom merge, bucket49,
+nearstart of completed3hM0. Inputs buckets40/41/50; bottom50 resident2.425B.
+Sourcepayloadpages261138020 and204669959 (1.069621TB and0.838328TB),
+bottom89825537pages. Sumexactlymatches1111267032/2pricedpages.
+Smaller78.37%oflarger; existingfanout2 newbalancebound50% PASSES. Thus this
+is NOT the tiny-sibling loophole fixedtoday; newguardwouldstillallowgeometry.
+Inputwork2.275875TB;estimatedread+write4.551750TB. ActualmergeCOMPLETED.
+Total1469.64s=24m29.64=13.60777%of10800.005917smeasurement.
+Fulljobstartinferred41.181999s fromretireendpoint1510.821999s minusloggedtotal.
+Nearestlogicalsamples41.000136→1511.000137s:367085449ops/1470.000001s
+=249718ops/s. Afterwards1511→10800s:413792ops/s; full391366ops/s.
+Producer-onlyinterval47.524456→1510.821999s also preserved separately.
+Cannotinfer counterfactualskip-mergegain: laterthroughputincludesconsolidation
+benefit. No rerun or furtherpolicychange authorized/inferred by this question.
+Evidence premature-merge-assessment.json and indexinremote-raid15b-recovery-v1;
+smallpersistentcopy in /home/ubuntu/axiom-tiny-merge-policy-v1-results.20261109/
+remote-15b-merge-assessment.json (existingacceptedpolicyarchiveunchanged).
+
+RemoteRocks continues3hM0:279200759ops/730s=382467/s at04:37:36UTC;
+RSS28.699GiB/peak28.862GiB. Same worker997563/controller996396/collector790544.
+Nextmonitor40-50s inclRSS/currentpeak, finish~07:25UTC thenchecks/archive.
+Policyfixcomplete/accepted/archiveverified; no localbenchmarkactive; no host
+shutdown; no further tuning/audit inserted. Parentremoteproductionwork remains.
+
+2026-11-09T04:29Z: TINY-SIBLING POLICY FIX ACCEPTED; EVIDENCE DURABLY ARCHIVED.
+
+Parent policy outcome achieved: optional singleton-bottom admission requires
+aggregate mass AND independent source-sibling balance, using existing fanout.
+Planner and final locked claim share rule; bottom resident excluded from source
+maximum. Young growth/required writes/balanced optional work preserved. Four
+code/test files plus docs/young_run_scan_policy_2026-09-19.md changed; UNCOMMITTED.
+Source HEAD76e04f1, branchfix/rinne-pin-window-20261104. No push/commit requested
+for this fix; do not inspect remote URL. Existing checkpoint changes preserved.
+
+Directed old policy and real-DB regressions reproduce failure; patched versions,
+full young-run/reader/continued-write/reopen/crash and rolling suites PASS.
+Measured canonical core changes ONLY database.cpp.o; other objects including
+pre-descriptor-fix storage_io.o unchanged, to isolate policy. Actual current
+source has independent previously-qualified descriptor fix, not part of this
+measured binary. Exact established configuration preserved.
+
+Fresh5B E200M full lifecycle PASS, USER unit inactive/MainPID0/exit0.
+Load1593.97s/3136820ops/s; E1173.95s/170365ops/s versus147017 (+15.88%).
+Peak7926668KiB=7.559GiB versus7853672 (+0.929%); user explicitly accepted.
+Cleanup3.12803s vs2.44041; reopen58.549s vs57.543; total native+reopen2830.424s
+vs3059.274 (-7.48%). No optionalbottomadmissions (old2logs=1actualwholebottom).
+Small merges stillexecute; no uncommitted/orphanfiles onreopen (old776.612GB).
+Measured workload reads3.585TB vs4.266TB(-15.95%), writes0.535TB vs1.321TB
+(-59.54%), CPU26683s vs29562s(-9.74%); sample boundary offsets0s.
+Scan p99 3182.59us vs4599.81; p99.99 20873.22 vs18857.98 (notallmetricswin).
+Pages/scan+0.82%. SegpeakBPE9.76977 vs10.3661; segworst10.7328 at821Mentries
+vs10.3661 at4.99B. Both993completeproductionrouteprofiles,0reportedlimit
+violations; aggregatepeak360619152B vs362762457B. Fixed8MiB bound belongs ONLY
+smallfixtures; analyzer corrected to production per-job entry-derivedlimits.
+Final candidate reservations0. Endallocated797.001GB vs1621.493GB;
+peakallocated1155.821GB vs1621.771GB. No broad capacity-headroom fix claimed.
+Full3.75TBNVMe2postdiscard+empty2TiBpoolPASS04:23:25UTC; root:disk0660restored.
+
+Artifact root tiny-merge-policy-v1 has decisionACCEPTED, acceptancePASS,
+comparisonACCEPTED, source snapshots/patch/docs/tests/build commands.
+Trial tiny-merge-policy-e5b-v1 retains sealedbundle/manifest/run/checks.
+Archive266795067B SHA256
+ a049ae03c1f3ef4b51a6f4503c715d9284abdf4ab336d6b5ab1e3dddadd40a52
+Persistentcopy /home/ubuntu/axiom-tiny-merge-policy-v1-results.20261109/
+ tiny-merge-policy-v1-final-evidence.tar.gz
+Hashverified+fsync04:28:42UTC, receipt+acceptance alongside; NVMe1source retained.
+Finalizer alreadyexecuted; do notrerun (assertsexistingarchive). Excludesfixtures
+andmutablemonitorfiles. Docs reviewed andgitdiffcheckPASS; no additionaltests
+or tuning campaign needed. Canonicalchart remainssealedcanonicalbaseline.
+
+REMOTE STILL ACTIVE:15Bloadcomplete15212.4s=986038inserts/s; then3hM0started
+approximately04:25:23UTC, expected finishmeasurement07:25UTC thenchecks/archive.
+Same worker997563/start14065471/controller996396/start14054261/boot/manifest.
+At04:28:43UTC74,453,397ops/195.000268s=381812ops/s, recent387258/s;
+RSS28.591GiB/peak28.862GiB. Loadreceiptrocks-mixed-15b-remote-v1/load-complete.json.
+Use rocks-mixed-15b-remote-v1/poll.py directly now localpolicyiscomplete.
+Collector userunitPID790544/sameinvocation continues; remote workload-only
+12:09:58UTC limit and collector14:09:58UTC unchanged. NEVERstop/shutdownhost.
+Nextcontinue remote3hmeasurement/checks/durablearchive, report40-50s never>60,
+include currentANDpeakRocksRSS eachupdate. Parentremote/productiongoalsremainopen.
+No unrelatedoptimization/build/rerun inserted. Policyparentcomplete; monitorremote.
+
+2026-11-09T04:12Z: POLICY E MEASUREMENT PAST HALFWAY; CONTINUE TO FULL ACCEPTANCE.
+
+At04:11:55UTC local106,027,943/200M in660s=160648ops/s cumulative,
+189662/s recent; peakVmHWM7,926,668KiB=7.559GiB unchanged through measurement.
+Native920285/start460565689 and controller919935/start460555574 unchanged.
+Half-workload receipt tiny-merge-policy-e5b-v1/runs/E/half-workload-progress.json.
+Full outcome still pending. No further code/config changes or local heavy work.
+Nextfinish200M/checks/reopen/post-reset, analyze-trial.py, inspect merge lineage,
+routing/latency/I/O/cleanup/RSS, then durable evidence and final review. Do not
+claim policy accepted merely from midpoint rates or fixture PASS.
+RemoteRocks14,318,390,269/15B,994195inserts/s; current27.781GiB/peak27.854GiB.
+User requires current AND peak remote RSS in EACH progress update. Remote15B
+Axiom comparison given:loadpeak21.29GiB/postload21.04GiB;3hM0peak25.16GiB.
+Remote run/collector unchanged; finishload then3hM0/checks/archive;host stays on.
+Keep40-50s updates,never>60. Last controller/collector identities above remain.
+
+2026-11-09T04:01Z: POLICY E LOAD COMPLETE; 200M MEASUREMENT ACTIVE.
+
+5B load1593.97s=3,136,820inserts/s, versus canonicalE1638.02s=3,052,470/s.
+Single-run difference2.76%; policy changes optional scan admission, no load-speed
+claim. Active E measurement began04:00:49UTC;984197ops in30s at04:01:21poll.
+Native920285/start460565689, controller919935/start460555574, same unit/manifest.
+First optional scan folds are upper-tier work, bottom-fold0; full outcome pending.
+No config changes. Load receipt tiny-merge-policy-e5b-v1/runs/E/load-complete.json.
+Nextcomplete200M/checks/reopen/post-reset, run tiny-merge-policy-v1/analyze-trial.py
+and assess throughput/latency/I/O/cleanup/memory/lineage versus retainedcanonicalE.
+If candidate fails continue policyfix. No new benchmarks/builds during measurement.
+User additionally requests remote Rocks RSS in EVERY update: report current+peak.
+Remote13,734,965,584/15B,997673/s; RSS26.686GiB/peak26.735GiB at04:01:21UTC.
+Remote worker/controller/collector unchanged. Load then3hM0/checks/archive; no
+machine shutdown. Preserve40-50s update cadence. Parent goals remain open.
+
+2026-11-09T03:45Z: POLICY E TRIAL HALF LOADED; USER REINFORCED NEW-DATA AMORTIZATION.
+
+User: avoid colossal rewrites that address only tiny amounts of the newest
+entries at a level. The giant old source cannot provide its own justification;
+small arrivals should grow the small sibling. Existing policy-fix scope retained.
+At03:45:44UTC local2,504,489,405/5B in680s=3,683,073/s;
+recent4,761,395/s; VmHWM4,470,716KiB. Native920285/start460565689,
+controller919935/start460555574, same unit/manifest/boot from03:32 checkpoint.
+Half-load receipt tiny-merge-policy-e5b-v1/runs/E/half-load-progress.json.
+Pre-run physical3.75TBdiscard+empty2TiBpool PASS03:32:42UTC; exact config guard
+passed before DB open, load began03:34:15UTC. No configuration changes.
+Nextfinishload,200ME/checks/reopen/finalreset,compare canonicalE. Comparison
+script tiny-merge-policy-v1/analyze-trial.py prepared, runs only after PASS.
+Policy docs updated; source/tests remain uncommitted. No heavy local builds.
+
+Remote Rocks12,867,645,282/15B,1,002,778/s cumulative; RSS26,167,472KiB,
+peak26,301,232KiB atsamepoll. Worker997563/controller996396 unchanged.
+Collector userunit activePID790544/sameinvocation verified03:44UTC.
+Remote RSS answer at03:45UTC:24.99GiB current/25.02GiB peak at12.83B.
+Finishload then3hM0/checks/archive,host stays on. Keep40-50s updates.
+Parent policy/production goals remain open; passing fixtures is not completion.
+
+2026-11-09T03:32Z: TINY-SIBLING POLICY FIX IMPLEMENTED; REPRESENTATIVE E TRIAL STARTED.
+
+User explicitly authorized FIX THE POLICY at 03:18UTC. Parent outcome: prevent
+microscopic siblings authorizing giant optional bottom rewrites, preserve young
+run growth/required writes/balanced scan work, and verify full E performance,
+cleanup/recovery and memory without changing validated configuration.
+Shared ScanBottomFoldAmortized now requires aggregate mass AND existing fanout-
+derived sibling balance; planner and locked claim use source-only largest size.
+Changed include/scan_fold_planner.h, src/database.cpp and two focused tests.
+Old pure planner and real database regressions FAIL as expected; patched versions
+PASS. Full young-run suite and rolling sizing/distance/sibling/crash suites PASS.
+No commits, allocator/settings changes, sanitizer campaign or unrelated reruns.
+
+Artifacts: /mnt/nvme1/axiom-production-continuation-20261104/tiny-merge-policy-v1.
+Candidate canonical YCSB build replaces ONLY database.cpp.o in retained core;
+all harness and other engine objects unchanged, including canonical storage_io.o.
+Thus benchmark isolates policy, not the complete latest-main descriptor fix.
+Binary SHA b729e9e22f88add0996a32a7d1efc71925e8ccf02616108ab2e3bad45fa3add6.
+Core SHA a4c5c6adf751c8f3f938b579294d529cca484df0b687e419362241afed07db40.
+Build PASS at 03:27:52; YCSB link PASS; source snapshot and commands retained.
+
+Active trial: tiny-merge-policy-e5b-v1, fresh 5B E / 200M ops, canonical resource
+configuration and environment, same pre/post calibration/checks/reopen lifecycle.
+USER unit axiom-ycsb-eval-static-tiny-merge-policy-e5b-v1-20261109.service
+Controller 919935 / start ticks460555574, start03:32:34UTC,
+invocation d71dbd3710f34dfaa859657d4c93c39a,
+boot76719836-41fb-42f6-85ec-126b4e77e315,
+manifest26b6b707319469bf7da55fd4436ed0959076801a382d7b17397eaaf825baa292.
+Workload-only3h bound; NO machine shutdown. Canonical full template retained for
+configuration validation, selected_arms exactly E; no other arms execute.
+Full physical NVMe2 reset before lifecycle and after all checks; artifacts NVMe1.
+Baseline canonical-5b-v3/runs/E:147017ops/s,1360.39s,peak7853672KiB,
+cleanup2.44041s; includes giant optional fold and 776.6GB orphan cleanup on reopen.
+Next monitor via tiny-merge-policy-e5b-v1/poll.py, evaluate full resource/I/O/merge
+behavior, continue implementation if candidate insufficient. Do not claim done
+from passing fixtures or benchmark alone. No heavy local builds during run.
+
+Remote Rocks15B still LOAD:12,129,158,840/15B at03:32:34UTC,
+1,007,238/s cumulative,953023/s recent. Same worker997563/controller996396,
+manifest/boot/deadlines unchanged; collector remains tracked. Finish load then
+3hM0/checks/hash archive; host stays on. Keep40-50s updates, maximum60s.
+Local canonical A-F/chart/archive complete; previous historical proposal-only
+status superseded by explicit authorization and above implementation.
+
+2026-11-09T03:17Z: REMOTE ROCKS15B THREE-QUARTERS LOADED.
+
+At03:17:40UTC:11,283,403,911/15B loaded in11147.000418s;
+1,012,237 inserts/s cumulative,947,860/s recent. VmHWM23,211,604KiB
+=22.136GiB,free5,597,544,767,488B,noerrors. Receipt
+rocks-mixed-15b-remote-v1/three-quarter-load-progress.json. Same worker997563/
+start14065471,controller996396/start14054261,manifest/unit/boot/deadlines.
+Localcollector userunit activePID790544/sameinvocation verified03:14UTC.
+Nextfinishremote15Bload then3hM0/checks/hashverifiedarchive. Hoststayson.
+LocalcanonicalA-F complete/PASS/chartvisuallyreviewed/durablearchiveverified;
+rawNVMe2 cleared. Historicaltinymergequestion answered/proposal recorded,
+noimplementation. Keep40-50s updates usingcombinedpoll.py. Parentremainsopen.
+
+2026-11-09T02:55Z: REMOTE ROCKS15B LOAD PASSED10B; LOCAL CANONICAL CLOSED.
+
+Remote at02:55:19UTC:10,001,505,601/15B loaded in9807.00043s,
+1,019,833 inserts/s cumulative,933,167/s recent; VmHWM20,680,744KiB
+=19.722GiB,free5,794,107,871,232B,noerrors. Receipt
+rocks-mixed-15b-remote-v1/ten-billion-load-progress.json.
+Worker997563/start14065471/controller996396/start14054261 unchanged.
+Nextfinishload then3hM0/finalchecks/hashverifiedarchive. Workload-only
+12:09:58UTC and collector14:09:58UTC deadlines unchanged. HOSTSTAYSON.
+No localbenchmarkactive: A-FPASS/chartreviewed/222MBarchiveverifiedonrootEBS,
+rawNVMe2fullydiscarded/empty2TiBpool afterF. See02:49checkpoint.
+Historicaltinymergequestion answered and proposal saved; no enginechanges.
+Keepcombinedpoll.py and40-50s userupdates; parent remainsopen.
+
+2026-11-09T02:49Z: LOCAL CANONICAL5B A-F COMPLETE, CHART REVIEWED, EVIDENCE ON EBS.
+
+All6armsPASS including validation/reopen/storagechecks. USER unit
+axiom-ycsb-eval-static-canonical-5b-v3-20261108.service inactive/MainPID0/exit0.
+FinalF:5Bload1586.59s=3,151,420/s;1Blogicaloperations1245.0s=803,210/s;
+peakRSS8,122,268KiB=7.746GiB;cleanup4.31002s,zeroerrors.
+A-F fullrates:1,522,190 /898,412 /782,546 /1,153,000 /147,017 /803,210ops/s.
+Finalphysical3.75TBNVMe2discard+empty2TiBpoolPASS02:48:04.928828UTC;
+runs/F/raw-reset-post-run.json and catalogshow0allocated/rootonly. DBretired.
+ChartPNG visuallycheckedPASS; PNG/SVG/PDF andcomparisonCSVJSONnotes in charts/.
+Deliveredlinks to user; historicalcompetitors/configdifferences andsingletrials
+labeled, Efullslowdownincluded. No performancefix inferred from overallPASS.
+
+Canonicalarchive222,312,331B,SHA256
+ d33b029b8c4eee2f90d71d5ca34eac4a4fcc884d1728ceb0746b2a3f63389507
+verified persistentcopy
+/home/ubuntu/axiom-canonical-5b-v3-results.20261109/canonical-5b-v3-final-evidence.tar.gz
+onrootEBS /dev/nvme0n1p1. OriginalNVMe1evidenceretained. Receipt and completed-
+campaign.json in campaignroot andpersistentdirectory. Archive includessealed
+bundle, allrunlogs/checks, charts, Ehistoricalexcerpts/analysis/proposal; excludes
+plottingvenv and separateoldtransactionarchive. No active localbenchmark.
+
+RemoteRocks15Bstillloading:9,626,506,539 in9416s=1,022,356/s at02:48:50UTC.
+Worker997563/controller996396, sameidentity/manifest/deadlines. Nextcontinue
+15Bload then3hM0/checks/hashverifiedarchive. Hoststayson; no machinepoweraction.
+Keepcombinedpoll.py and40-50s progressupdates. Parent remote/production goals
+remainopen. Latestuser historicaltinymergequestion answered: admissiongap plus
+I/Ointerference, sourcebalance/progress/regressionproposal recorded; notimplemented.
+No sourcechange/build/newtest/tuning inserted. Headroomoptimization remainsopen.
+
+2026-11-09T02:33Z: PRIOR TINY-RUN REQUIREMENT FOUND; ADMISSION GAP CONFIRMED.
+
+Latest user requested prior Codex/Claude conversations, pastfixes, prevention.
+Found direct Codex user+assistant exchanges Sept19/Sept24/Oct22;52 targeted
+messages saved canonical-5b-v3/runs/E/prior-conversation-excerpts.json.
+Historical cases/fixes/code/testgap/proposal in runs/E/tiny-merge-history.json.
+Sept19 EXACT same pattern1.863B+35.4M versus3.109B bottom; user explicitly
+wanted tiny second run to grow while giant stayeduntouched. Codex promised it.
+Sept11preterminal free-slot growth; Sept19stableyoung replacement; Sept24
+rolling mass/cascade protection; Oct22geometric free-slot refinement retained
+small-sibling path. Optional scan work remained separatelyeligible.
+Current singleton optional bottom guard only measurescombinedsourcepages;
+2.182B giant already satisfies mass vs2.818Bbottom, despite9.24Myoung sibling.
+Existing optional-bottom test hasbalanced-ish bottom/2+bottom/4 sources, misses
+this skewed case. Earlier 'only I/O interference' explanation corrected: also
+an admissiongap relative to userrequirement. Rolling-onlyguards do notallapply
+to currentvalidated rollingOFF; no configdrift. Singletonyounggrowth stillexists.
+Proposed separate sourcebalance gate derivedexistingfanout, sharedplanner/
+claim/dependencychecks, boundedyounggrowth/requiredwrites, realforegroundscan
+protection, directedgeometry/regression+representative verification. Research/
+proposalonly; no engineedits/build/settings/rerun. Currentbenchmarkscontinue.
+
+At02:33:07UTC F~421,764,397/1B logicalops in530s=795,782/s; heartbeat totals
+enginecalls. Native867912/start459986886. RemoteRocks8,702,459,222/15B in8471s
+=1,027,324/s, sameidentities/noerrors. NextfinishF/checks/finalreset/chart/
+visualreview/durablearchive; remote15Bload+3hM0/checks/archive,hoststayson.
+Keep40-50s updates. Parentobjectives remainopen.
+
+2026-11-09T02:25Z: F LOAD COMPLETE; FINAL CANONICAL MEASUREMENT ACTIVE.
+
+F loaded5B in1586.59s=3,151,420 inserts/s. Receipt runs/F/load-complete.json.
+Measured1B logical operations began02:24:13UTC (50%read/50%clientRMW).
+At40s READ=31,187,000 (~779,675 logicalops/s), UPDATE=15,595,372;
+heartbeat46,782,372 counts ENGINE CALLS, not logicaloperations. At most96
+in-flightRMWs can have completed read but not update. Final summary exact.
+Native867912/start459986886, controller674114 unchanged. A-EPASS.
+Next F checks/final fullreset/chart, visualreview and durable evidencearchive.
+Local artifacts~2GB uncompressed; rootEBS~863MBfree. Compress ontoNVMe1 only
+AFTER canonical completes, then check size/free before durable rootcopy.
+Do not write archive into sealedbundle or fillroot. No extra benchmark/build.
+
+RemoteRocks8,224,730,899/15B in7986s=1,029,894/s, noerrors, sameidentities.
+Continue15Bload+3hM0/checks/hashverifiedarchive; hostmuststayon. Deadlinesunchanged.
+Eguard explanation completed, severe scaninterference unresolved; nofix/tuning
+requested by the explanation questions. Parent objectives remainopen.
+Continue40-50s updates with combinedpoll.py.
+
+2026-11-09T02:21Z: EXISTING SMALL-MERGE GUARD VERIFIED; FOREGROUND INTERFERENCE OPEN.
+
+User challenged whether extensive prior tiny-merge protections were lost. They
+remain: ScanBottomFoldAmortized dates to140b00f (2026-09-22), preterminal growth
+policy todbbaa7a (2026-09-12). Planner and claim-lock recheck both enforce
+incoming pages >= ceil(bottom pages/2). E's combined incoming mass was
+2,191,648,606 records:2,182,409,485 older +9,239,121 newest, against bottom
+2,817,605,504. Thus guard intentionally allows this substantial consolidation;
+the 9.24M arrival was only the last trigger. No evidence guard removed, config
+drift, or repeated full rewrites for only9.24M inputs. E environment has
+PRETERMINAL_FOLD=1, SCAN_MERGE_ADMISSION=1, IO_SCHED_MODE=pressure,
+SCAN_IO_SCHED=0, all unchanged validated profile. Legacy optional mode unchanged.
+Existing runtime I/O controls nevertheless failed to protect foreground scans
+from this permitted optional work. Admission explanation is not a performance
+fix or proof the behavior is acceptable. Evidence updated in E analysis JSON.
+No engine/settings changes or extra runs authorized by these explanation questions.
+
+At02:20:17UTC F loaded4,354,225,703/5B in1340s=3,249,422/s cumulative;
+remoteRocks7,948,620,379/15B in7706s=1,031,485/s. Same tracked identities.
+Remote collector userunit active,PID790544,invocation20c6c474abbd43cd84a13e41cc02cc61.
+Next: finish F/checks/finalreset/chart/visualreview and durable evidence copy;
+continue remote15Bload+3hM0/checks/hashverifiedarchive with host stayingon.
+Monitor every40-50seconds; parent objectives remainopen. No tuning inserted.
+
+2026-11-09T02:11Z: E OPTIONAL MERGE ADMISSION EXPLAINED; F PAST HALF LOAD.
+
+Latest user asks whether unnecessary merges caused E's end slowdown. Saved
+runs/E/end-slowdown-analysis.json now has admission_followup with exact facts:
+9.239M output enabled optional bottom consolidation, combining existing~2.19B
+upper cohort with2.8176B bottom; totalbound5.009B. Estimatedread/write1.51985TB,
+removedscan sources2, estimatedfuture relief839.275MB/s (~1811s byte-payback,
+not measured wall-timebreak-even). Legacy admission requires positive relief
+and ranks relief/work but no minimum payback horizon; ordinary geometric batch
+bypasses repeated-rewrite funding. No emergency flush/backlog at admission.
+Tier5/6 policy messages are one candidate reconsidered afterfrontdeepening,
+not duplicate whole-database jobs. Onlyonebucket-50 producer start.
+
+Shutdown arrived with1activecompaction,120/128partitionsloggedcomplete,
+4,696,187,180records inthosepartitions, no whole-merge terminalcommit event.
+Reopen skipped11157uncommittedfiles and reclaimed22318orphanfiles totaling
+776,612,169,743bytes. ReopenPASS. Thus this finite run paid cost/interference
+without retaining completedconsolidation benefit; not proof suchmergecould
+never benefitcontinuousoperation. Explained to user plainly. No configchange,
+newrun orenginefix authorized by explanation request. Headroomdecision links
+this evidence; streaming durable progress/reclamation remains futurework.
+
+F load2,918,593,413/5B in800s=3,648,242/s at02:11:08UTC; native867912/
+start459986886,controller674114. Half-loadreceipt runs/F/half-load-progress.json.
+RemoteRocks7,401,044,745/15B in7156.000413s=1,034,243/s,noerrors. Same identities,
+config and deadlines. Continue F/checks/finalreset/chart/visualinspection and
+remote15Bload+3hmeasure/checks/hashverifiedarchive. No machinepoweractions.
+Combinedpoll.py and40-50s updates; parent remainsopen.
+
+2026-11-09T02:04Z: USER ASKED ABOUT E END SLOWDOWN; COMPACTION CONFIRMED.
+
+Read-only saved evidence answers latest "wtf happened to local E there at the end?"
+and "was it compaction?": bottom outputbucket-50 producers began01:48:09.253911UTC,
+resident2,817,605,504records/outputbound5,009,254,110. All96clients+status thread
+remained present through01:49:00; initial collapse was not client drain. Device
+traffic before(01:46:30-01:47:50):3.100GB/sread,0.00404GB/swrite; during
+(01:48:20-01:49:40):3.322GB/sread,3.029GB/swrite. ForegroundCPU~24.09->6.09cores;
+route~5.43/mergepart~4.55cores during. TotalCPUfell24.20->16.92cores, so do not
+claim simple all-core CPU saturation. Compaction pressure/waits rose. Later
+clients completed:91left01:50,61left01:52,32left01:53 (excludingstatus thread).
+Saved canonical-5b-v3/runs/E/end-slowdown-analysis.json. E full147,017ops/s includes
+all slowdown; this report request does not authorize settings changes or a rerun.
+No extra experiment/profile/enginechange performed. Continue requested campaigns.
+
+F load now1,542,143,398/5B in380s=4,058,272/s at02:04:14UTC. Native867912/
+start459986886, controller674114 unchanged; load began01:57:47UTC. A-EPASS.
+Remote Rocks6,986,682,532/15B in6741.000422s=1,036,446/s,noerrors; same tracked
+identities/deadlines. Finish F/checks/chart and remote15Bload+3hmeasure/checks/archive.
+Combined poll.py,40-50s updates; host must stayon. Parent remainsopen.
+
+2026-11-09T01:56Z: CANONICAL A-E PASS; F PREPARING AFTER FULL DEVICE RESET.
+
+E finalsummary PASS:5Bload1638.02s=3,052,470inserts/s;200M measuredoperations
+1360.39s=147,017ops/s. PeakRSS7,853,672KiB=7.49GiB,cleanup2.44041s,
+zeroerrors,validation/reopen/diskchecksPASS. Packet canonical-5b-v3/runs/E/summary.json.
+The full average includes a slower final portion; do not replace147,017/s with
+its~190-215K/s middle intervals or infer a cause without evidence.
+F full3,750,000,000,000-byte NVMe2discard and empty2TiBpool PASS01:56:14.747737UTC.
+F calibration-before active. Controller674114/start458564439, originalsealed
+binary/config unchanged. Read F native identity once load starts. Finish fresh
+F5Bload then1Blogicaloperations (50%read/50%clientRMW), checks/finalreset,
+chart and visualreview. F heartbeat totals count ENGINECALLS; READ count is an
+approximate logical progress counter (one read per logical op, in-flight RMWs
+may not have completed their update). Use final summary for exact logical rate.
+
+Remote Rocks6,513,416,413/15B loaded in6271.000418s=1,038,657/s cumulative,
+994,491/s recent at01:56:23UTC,noerrors. Native997563/start14065471,
+controller996396/start14054261 unchanged. Continue 15Bload then3hmixedworkload,
+checks/hashverifiedarchive. Host stayson; workload-onlydeadline12:09:58UTC,
+collectordeadline14:09:58UTC. Combinedpoll.py and40-50second updates.
+Parent objectives remainopen; no additional experiments/tuning inserted.
+
+2026-11-09T01:32Z: E MEASURED WORKLOAD ACTIVE; REMOTE ROCKS15B LOAD PAST5B.
+
+Canonical E loaded5B in1638.02s=3,052,470inserts/s; loadreceipt runs/E/load-complete.json.
+E200M95scan/5insert began01:30:31UTC, native829607/start459659490. At01:32:18UTC:
+4,987,206ops/100s=49,872/s,53,811/s recent,provisional. A-DPASS. ContinueE thenF
+and allchecks/resets, finalchart/visualreview. Do not rerun earlier arms or alter
+settings. User already knows E starts slowly; do not repeat that explanation.
+Monitor-only poll.py now recognizes the Run threads header when an initial D/E
+heartbeat happens to contain only INSERT; engine/bundle/config unchanged.
+
+Remote Rocks5,054,577,705/15B loaded in4825.000424s=1,047,581/s,1,018,506/s
+recent,noerrors. VmHWM10,963,076KiB=10.46GiBsofar; runner uses actual kernelVmHWM,
+not only sampledRSS. Receipt rocks-mixed-15b-remote-v1/five-billion-load-progress.json.
+Native997563/start14065471/controller996396/start14054261 unchanged. Continue
+15Bload then3hM0, finalchecks/hashverifiedarchive. Host stayson; workload-only
+12:09:58UTC deadline and14:09:58UTC collector deadline unchanged. Combinedpoll.py
+and40-50s updates. Parent and follow-ups remain open; no tuning/extraexperiments.
+
+2026-11-09T01:15Z: E LOAD PAST HALFWAY; REMOTE ROCKS PAST4B.
+
+Canonical A-D PASS. E2,569,625,423/5B loaded in720s=3,568,924/s at01:15:15UTC.
+Native829607/start459659490, identity verified; controller674114 unchanged.
+Load began01:03:13UTC after fullNVMe2reset PASS01:01:40UTC. E half-load
+receipt runs/E/half-load-progress.json. Continue E200M thenF1B and allchecks,
+fullresets and finalchart/visualreview. Same sealed binary/configuration.
+
+Remote Rocks4,014,050,133/15B loaded in3800.000412s=1,056,329/s cumulative,
+1,012,519/s recent,noerrors. Native997563/start14065471, controller996396
+unchanged. Quarter-load receipt rocks-mixed-15b-remote-v1/quarter-load-progress.json.
+Continue load then3hmixedrun, checks/archive. Host stayson. Workloaddeadline
+12:09:58UTC, collectordeadline14:09:58UTC. No tuning or additional runs inserted.
+Combined poll.py and40-50s updates; parent tasks and remaining follow-ups open.
+
+2026-11-09T01:02Z: CANONICAL A/B/C/D PASS; E STARTING FROM CLEARED NVMe2.
+
+D final summary PASS:5Bload1608.47s=3,108,550/s;1Bmeasured95/5read/insert
+operations867.3s=1,153,000ops/s. PeakRSS7,994,188KiB=7.624GiB,
+cleanup4.55747s,zeroerrors,validation/reopen/finaldiskchecksPASS.
+Packet canonical-5b-v3/runs/D/summary.json. D native791464 exited normally.
+E full physical3,750,000,000,000-byte NVMe2discard and empty2TiBpool PASS
+2026-11-09T01:01:40.758845UTC, serialAWS648C7147E0B6DA632. E calibration-before
+active; read new native identity once load starts. Controller674114/
+start458564439 and originalsealedbinary/config unchanged. Finish freshE5Bload,
+E200M95scan/5insert, checks, fullreset, F5Bload/F1B, checks/finalreset, then
+chart and visual review. A-D complete does not finish canonical campaign.
+
+Remote Rocks15B at01:01:58UTC:3,192,688,028records loaded in3005.000425s,
+1,062,458/s cumulative,1,047,366/s recent,noerrors. Native997563/start14065471,
+controller996396/start14054261, same tracked unit/manifest. Collector userunit
+verifiedactive2026-11-09T00:49:06UTC, same invocation
+20c6c474abbd43cd84a13e41cc02cc61 and PID790544. Continue load then3hmixedrun,
+finalchecks and hashverifiedarchive; machine must stayon. Workload-onlydeadline
+12:09:58UTC, collection14:09:58UTC. Combinedcanonical-5b-v3/poll.py remains
+monitor. Keep40-50second updates; avoid long analysis gaps.
+
+Parent objectives remain open. No builds or additional experiments inserted.
+Headroom read-only source-lifetime candidate is recorded, implementation pending;
+CPUshortlist complete read-only; PGcheckpoint tuning concern remains unapproved.
+
+2026-11-09T00:45Z: LOCAL D5B LOAD COMPLETE; D1B MEASURED WORKLOAD STARTED.
+
+D loaded5,000,000,000records in1608.47s (26m48.47s),3,108,550inserts/s reported.
+D measured95%READ/5%INSERT latest-distribution workload began00:44:13UTC,
+96clients,1Blogicaloperations. First30s34,881,862ops=1,162,729/s, provisional.
+Native791464/start459380470, controller674114/start458564439 unchanged.
+Load receipt canonical-5b-v3/runs/D/load-complete.json. A/B/C remainPASS.
+Continue D checks, E200M, F1B and all full physical NVMe2 resets; finalchart
+and visualinspection remain outstanding. No source/configuration changes.
+
+Remote Rocks at00:44:51UTC:2,122,002,174/15B loaded in1980.000415s,
+1,071,718inserts/s cumulative,1,040,548/s recent, no errors. Worker997563/
+start14065471,controller996396/start14054261, same tracked unit/manifest.
+Continue fresh15B load then3h fixed-keyspace mixed run and bounded finalchecks,
+archivehash verification. Host stays on; no machine power actions. Workload-only
+deadline12:09:58UTC, collector14:09:58UTC. User latest "lmfao rocks is so slow
+on load" was answered with provisional1.11M/s vs completedAxiom15B3.83M/s.
+No changes or new experiments authorized by that comment.
+
+Both campaigns and parent objectives remain active. Continue combinedpoll.py
+and40-50s updates. Headroom source-lifetime finding saved in precedingentry;
+CPUshortlist complete read-only; PGcheckpoint tuning concern still unapproved.
+
+2026-11-09T00:30Z: LOCAL D LOAD PAST HALFWAY; REMOTE ROCKS PAST FIRST BILLION.
+
+Canonical v3 A/B/C PASS. D2,675,562,651/5B loaded in730s at00:29:44UTC,
+3,665,154/s cumulative,4,601,210/s recent. Native791464/start459380470,
+identity verified, controller674114 unchanged. D reset PASS00:15:10UTC;
+load began00:17:25UTC. Half-load receipt runs/D/half-load-progress.json.
+Continue D1B, E200M, F1B, checks/full resets, then chart and visual inspection.
+
+Remote Rocks15B load1,162,042,977 in1070.000422s=1,086,021/s cumulative,
+1,073,512/s recent, no errors. Native997563/start14065471, controller996396/
+start14054261. First-billion receipt rocks-mixed-15b-remote-v1/
+one-billion-load-progress.json; load-started.json records native identity.
+Same unit/binary/config/12h workload deadline as preceding entry. Collector is
+USER unit axiom-production-evidence-rocks15b-v1-20261109.service, PID790544,
+invocation20c6c474abbd43cd84a13e41cc02cc61. Use systemctl --user for its status.
+Continue load then3h fixed-keyspace mixed run, bounded checks and verified archive;
+leave host on. Latest user joked about slow Rocks load; answered that current
+~1.11M/s vs Axiom completed15B3.83M/s is provisional, not final Rocks throughput.
+
+Read-only headroom follow-up found a concrete source-lifetime candidate from
+existing traces/code. All489 mixed-run merges logged streaming plans and no
+fragment commits. Streaming sets inline_route_transfer, which excludes the
+progressive physical source-prefix retirement branch. Input payload retires
+at the terminal output/route transition; replacement payload accumulates first.
+Evidence storage-headroom-v1/streaming-input-lifetime.json. This identifies a
+large retained lifetime, not an exact attribution of the4.9487TB storage peak;
+only settled storage stats were logged. Next decision is the minimal durable
+recovery/route-publication witness for earlier physical prefix retirement.
+Do not flip existing branches or weaken truncated-hash, reader, recovery or
+TRL memory invariants. No engine changes, builds or new experiments made.
+Keep active campaign order; this remains later optimization work.
+
+Parent objectives remain open. Keep combined poll.py and40-50s user updates.
+
+2026-11-09T00:16Z: REMOTE ROCKS15B LAUNCHED; LOCAL A/B/C PASS, D STARTING.
+
+Latest user: "Ok great, now we should use the remote machine to run a 15b rocks run".
+Remote root /home/ubuntu/axiom-production-rocks15b-v1-20261109; local evidence
+/mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-15b-remote-v1.
+Unit axiom-ycsb-eval-static-rocks-mixed-15b-v1-20261109.service, started
+2026-11-09T00:09:58Z, controller996396/start14054261, worker997563.
+Boot f45bbe5a-3592-468b-b813-279ec2654660, invocation
+c89ae3b7c516403aaa8118b14b737689, manifestSHA
+bf35febb6d74233e6b0d14880575d86dffa328c504d5b8e1b27384c64da0a9f2.
+Existing qualified Rocks binary20824b717f798670bd3af31dbde20170b7ea786ce99e4053df00f33a1f56a534.
+Fresh15B load then3h fixed-keyspace M0 (50read/30update/10scan/10clientRMW),
+16load/96run, jemalloc,64KiB data-block cache with resident index/filtermetadata,
+all engine/allocator/compaction properties identical to qualified Rocks5B.
+Configuration diff and 10k correctness fixture PASS. No tuning changes.
+Dependency libsnappy1v5=1.2.2-2 installed (same as local;0upgrades,no restart).
+
+Prior remote Axiom final reopen208.6141s and disk checks PASS; collector verified
+78,861,061-byte archive SHA0ecf70e94384528f9bd5eb3a7d4fa640e75f57a87bb3f6eb031e0b9272179394
+at00:00:11UTC, COLLECTED_HOST_RETAINED. Final result4,226,753,064logicalops/
+10800.005917s=391,365.8100/s, peakVmHWM26,377,840KiB=25.15587GiB.
+See remote-raid15b-recovery-v1/completed-campaign.json. Its database retired only
+after evidence collection for the user's new remote Rocks run.
+
+Remote existing RAID0 /dev/md0 retained with same UUID
+2690a67a:47036ad6:1a8e181d:d077f445,512KiBchunk,7,499,729,076,224bytes,
+NVMe serials AWS12824C91589404083 / AWSA6DB90CDF490F1E86. Full array discard
+and empty XFS reset PASS00:10:18UTC; /mnt/rocks15b/database holds database only.
+Logs/reports on root filesystem. Evidence qualification-and-storage.json.
+No pending shutdown found; no machine power action authorized or scheduled.
+Workload service12h deadline2026-11-09T12:09:58UTC, collection14:09:58UTC.
+Collector axiom-production-evidence-rocks15b-v1-20261109.service is active,
+with final archive hash verification/ack and host retention. Runtime limits stop
+workload only. Latest00:15:32UTC:245,038,761/15B loaded,1,113,810/s cumulative,
+1,104,074/s recent,no errors. Compare recorded profiles only: Rocks asynchronous
+WAL vs Axiom5ms cadence, XFS vs raw, fresh vs previously updated Axiom database,
+uncapped measured memory. Not a fully tuned engine maximum-throughput claim.
+
+Local canonical v3 A/B/C PASS. C5Bload1585.72s=3,153,140/s; C500Mreads638.94s=
+782,546/s; peakRSS7,861,588KiB,cleanup4.20945s,zeroerrors,reopen/diskchecksPASS.
+D full physical3.75TB NVMe2 discard and empty2TiBpool PASS00:15:10UTC, same
+serialAWS648C7147E0B6DA632. Controller674114/start458564439, originalsealed
+binary/config unchanged. D calibration-before; record new nativePID when ready.
+Finish D1B, E200M, F1B, checks and full resets, then chart and visual inspection.
+
+Combined canonical-5b-v3/poll.py now polls new remote Rocks and local canonical.
+Keep40-50s user updates. No local builds/extra experiments during campaign.
+Storage headroom optimization remains open. CPU shortlist read-only complete;
+PG checkpoint concern quantified but no tuning configuration approval granted.
+Parent objectives remain open; a completed arm does not finish them.
+
+2026-11-08T23:55Z: REMOTE15B THREE-HOUR MEASUREMENT COMPLETE; FINAL REOPEN RUNNING.
+
+Patched recovery-v1 native904768 completed4,226,753,064 logical operations in
+10800.005917s =391,365.8100ops/s. Logicalcounts:READ2,113,352,377;
+UPDATE1,268,052,294;SCAN422,691,891;RMW422,656,502. Enginecalls4,649,409,566
+are distinct from logicaloperations. Complete event valid=true,errorempty,
+call_counts_match=true. Cleanup8.57157s. Native mixed-process kernel VmHWM
+26,377,840KiB=25.15587GiB,firstpeak sample21:17:58.938324UTC,maxswap0.
+This comes from status strings in mixed-15b-resources.jsonl, not only controller
+sampled RSS (which misses brief peaks). Includes that process's reopen+run+cleanup.
+
+Settledallocated2,427,257,356,288B,peakallocated4,948,718,780,416B,
+logical2,418,069,431,786B,retiredpinned0,files69,263. Preserve these for requested
+storage-headroom follow-up; peak/final alone is not proof of required capacity.
+Localreceipt remote-raid15b-recovery-v1/measurement-complete.json. Remote full
+summary results/mixed-15b-summary.json has exact latency and operation counters.
+
+Final-reopen nowRUNNING,worker991080/start13958640,controller901840 unchanged.
+Do not markcampaignPASS until finalreopen/diskchecks and collector archivehash
+verification complete. Collector-status.json andcollection-ready.json will record
+localverifiedarchive/ack. Host/database remain on/preserved; no machine action.
+Canonical local C load continues, A/BPASS. Continuecombinedpoll.py and40-50s
+updates; finishC/D/E/F/chart. Parent remainsopen; sidequestion findings retained.
+
+2026-11-08T23:47Z: C LOAD PAST HALFWAY; REMOTE MEASUREMENT ENDS SHORTLY.
+
+Canonical v3 A/B are PASS. C has loaded2,676,773,113/5B in720s at23:47:05UTC,
+3,717,740 inserts/s cumulative,3,540,601/s recent. Native753961/start459130448,
+identity verified; controller674114/start458564439. C full NVMe2 reset PASS
+23:33:30UTC. Same sealed binary/configuration. Snapshot savedruns/C/
+half-load-progress.json. ContinueC500Mreads thenD1B/E200M/F1B, allchecks and
+full physical resets between arms, final chart and visual review. No builds.
+
+Remote patched15B:4,041,759,273ops/10388.000138s,389,080/s cumulative,
+458,742/srecent,noerrors. Measurement ends23:53:52.179507UTC (~7min left),
+thenboundedreopen/disk checks and verifiedarchive. Controller901840/native904768,
+identities retained in prior entries. Collector unit remains responsible for
+local archive hash verification and acknowledgement; do not markPASS before
+final gates. Host must stayon. Combinedcanonical-5b-v3/poll.py and40-50supdates.
+
+Latest user question about competitor underperformance answered with concrete
+PGcheckpoint evidence and published references in competitor-performance-context-v1.
+No tuning configuration changes authorized or made. CPU specialization analysis
+complete read-only. Storage headroom/Rocks15B follow-ups and parent remainopen.
+
+2026-11-08T23:34Z: CANONICAL A AND B PASS; C PREPARING FROM CLEAN NVMe2.
+
+B completed 5B load in1621.7s (3,083,180/s), then1B measured95/5read/update
+operations in1113.07s (898,412 ops/s). Peak RSS7,958,120KiB (7.589GiB),
+cleanup4.30002s, zero reported errors. Reopen PASS60.5472s and final disk checks
+PASS. Final packet canonical-5b-v3/runs/B/summary.json. A remainsPASS at
+1,522,190 ops/s. Controller completed_arms=[A,B]; parent campaign not complete.
+
+C full physical NVMe2 reset PASS23:33:30UTC:3.75TBdiscard, same2TiBpool,
+serialAWS648C7147E0B6DA632, empty start verified. C calibration-before active.
+Controller674114/start458564439, same unit/manifest/sealed binary/configuration.
+Read new C native identity once load starts. Continue fresh5B C500Mreads,
+D1B, E200M, F1B and all checks/full resets, then comparison chart and visual
+review. No extra experiments or builds during canonical campaign.
+
+Remote at23:33:40UTC:3,672,949,540 mixed ops in9588.000135s,383,078/s
+cumulative,461,564/srecent, noerrors. Measured run ends23:53:52UTC, thenbounded
+reopen/disk checks and hash-verified archive. Host stays on. Combinedmonitor
+canonical-5b-v3/poll.py; keep40-50second updates. Competitor tuning question
+answered and findings saved: PostgreSQL excessive checkpointing requires
+explicit configuration approval before changes; no tune/rerun authorized yet.
+CPU shortlist read-only complete, storageheadroom and Rocks15B follow-ups open.
+
+2026-11-08T23:12Z: B 5B LOAD COMPLETE; MEASURED B STARTED.
+
+B loaded exactly 5,000,000,000 records in 1621.7 seconds (27m1.7s), reported
+3,083,180 inserts/s. B1B measured workload began about 23:11:52 UTC: 95% reads,
+5% updates, Zipfian, 96 clients. Native715170/start458829278, controller674114/
+start458564439, sealed config/binary unchanged. Load receipt saved under
+canonical-5b-v3/runs/B/load-complete.json. A is PASS; B and later arms remain
+open. Continue all requested gates, full NVMe2 reset between arms, final chart.
+
+Remote at 23:12:03 UTC: 3,110,908,238 ops in 8287.00024 seconds, 375,396/s
+cumulative, 411,469/s recent, no errors. Measurement ends23:53:52, then bounded
+checks and verified archive. Continue combined poll.py with40-50s updates.
+
+User's competitor-performance question was answered with published sources and
+local evidence: PostgreSQL's1GiB WAL allowance caused7473 measured checkpoints
+at mean1.445s intervals. Concrete tuning concern; benefit of correction remains
+unmeasured. Current2.569x ratio is profile-specific, not fully tuned PG ceiling.
+No configuration changes authorized by that question or made. See preceding
+entry and competitor-performance-context-v1/findings.json. CPU shortlist also
+complete read-only. Parent benchmark objective and follow-ups remain open.
+
+2026-11-08T23:05Z: USER ASKED WHETHER COMPETITORS ARE UNDERPERFORMING.
+
+Read-only review of saved PostgreSQL settings/logs found a concrete concern:
+max_wal_size=1 GiB, checkpoint_timeout=300s, but 7,473 WAL-triggered checkpoints
+and frequent-checkpoint warnings occurred DURING the measured three hours.
+Mean start interval 1.445s, median 1.322s. Measurement clock mapping from saved
+monotonic/UTC sample has 1-second wall-clock resolution. Evidence saved at
+competitor-performance-context-v1/postgres-checkpoint-evidence.json.
+PostgreSQL documentation confirms frequent checkpoints increase dirty-page and
+full-page WAL traffic; throughput penalty is NOT yet measured. No tuning changes
+made. This is a report request, not authorization to alter validated settings.
+
+Our PG result is 19,803.35 business commits/s, including 536,290.05 new orders/min.
+Published EDB Postgres 17.2 HammerDB result: 987,472 NOPM on 32 vCPU/256 GB,
+1000 warehouses, 64 GB shared_buffers, 1 TB max_wal_size, autovacuum OFF,
+synchronous_commit ON. Our custom workload has 1922 warehouses, 96 clients,
+12.33 GiB whole-service cap, 1 GiB shared_buffers and autovacuum ON. Units match
+after conversion but workload/configuration do not; no numerical expected TPS
+or cross-paper Axiom ranking can be inferred. Ratio 2.569x remains the observed
+recorded-profile result; do not label it a comparison to fully tuned PostgreSQL.
+Prepared server-side functions over local Unix sockets are already used.
+
+Rocks historical canonical and recent mixed profiles use 64 KiB data-block cache,
+direct reads, and resident index/filter metadata. Official flash benchmarks use
+6 GiB cache and different scale/hardware/db_bench. Preserve profile-specific
+labels; no evidence of maximum throughput. No concrete Splinter misconfiguration
+established. Full sources and conclusions: competitor-performance-context-v1/
+findings.json. PostgreSQL checkpoint sizing is the first concrete tuning item if
+user authorizes that work; prepare a bounded config proposal before approval.
+
+Active canonical v3: A PASS, B load 3,581,497,178 / 5B at 23:04:12 UTC,
+3.087M inserts/s cumulative, 4.411M recent; PID715170/start458829278. Remote
+patched 15B: 2,911,956,000 ops /7817s, 372,516/s cumulative, 451,991/s recent,
+no errors. End 23:53:52 UTC then checks/archive. Continue monitoring A-F/chart
+and remote; side question does not cancel them. Parent objective remains open.
+
+2026-11-08T22:57Z: B LOAD PAST HALFWAY; REMOTE 15B PAST TWO HOURS.
+
+Canonical v3 A is PASS. B loaded 2,651,923,651 / 5B records in 730 seconds at
+22:57:02 UTC (3,632,772/s cumulative, 3,345,340/s recent). B native PID 715170,
+start ticks 458829278, identity verified. Controller 674114/start 458564439.
+B full physical NVMe2 reset PASS 22:43:18; established binary/config unchanged.
+Evidence: canonical-5b-v3/runs/B/half-load-progress.json. Continue load, B1B
+operations, checks, then C/D/E/F and chart; no extra experiments inserted.
+
+Remote recovery-v1 has passed two measured hours. Latest 2,715,861,557 operations
+in 7387.000136 seconds, 367,654/s cumulative, 485,700/s recent, no errors.
+Two-hour progress receipt saved remote-raid15b-recovery-v1/two-hour-progress.json;
+not a final result. Measurement ends 23:53:52 UTC, then bounded checks and hash-
+verified archive. Combined canonical-5b-v3/poll.py remains the monitor. Keep
+40-50 second progress updates. CPU shortlist is complete as read-only analysis;
+storage headroom and eventual Rocks15B requests remain open. Parent open.
+
+2026-11-08T22:44Z: CANONICAL A PASS; B STARTED FROM FULLY CLEARED NVMe2.
+
+A completed 5B load in 1601.76 seconds (3,121,570 inserts/s), then 1B measured
+operations in 656.949 seconds (1,522,190 ops/s). Peak process RSS 8,213,872 KiB
+(7.833 GiB); cleanup 4.50142 seconds. No read/decode/database errors. Reopen
+process succeeded in 60.4969 seconds; final disk checks complete. Controller
+completed_arms now [A]; final packet canonical-5b-v3/runs/A/summary.json.
+
+B pre-run reset PASS at 22:43:18 UTC: full 3,750,000,000,000-byte physical discard
+on NVMe2 serial AWS648C7147E0B6DA632, same 2 TiB logical pool, empty catalog
+verified. B is in calibration-before; no configuration or binary changes.
+Controller remains 674114/start ticks 458564439, same v3 unit/manifest. Verify
+B's new native identity from its packet once load begins. Continue A-F campaign
+and final chart without inserting CPU experiments. CPU shortlist saved above.
+
+Remote patched 15B continues: 2,329,388,219 operations / 6567.000135 seconds at
+22:43:22 UTC, 354,711/s cumulative, 466,172/s recent, no errors. Measurement ends
+23:53:52 UTC followed by bounded checks and verified archive. Continue combined
+poll.py and 40-50 second updates. No machine shutdown authorized; parent open.
+
+2026-11-08T22:38Z: CPU/ALLOCATOR SPECIALIZATION SHORTLIST RECORDED.
+
+The user explicitly requested thinking about replacements while current runs
+continue. Read-only source analysis and saved 1B E profiles identified:
+1. Scan priority_queue pop/push: 5.02% push + 1.07% adjustment leaf samples.
+   Candidate: replace-root with one repair and initial heapify, preserving all
+   source/key lifetimes, deferred coverage, snapshots, reverse and resume paths.
+2. Fresh scan cursor/heap vectors: 6,706 + 2,960 allocator-stack samples out of
+   254,266 (3.80%). Reuse separately leased, bounded control storage; existing
+   page/tail and point-batch reuse already exists. No unbounded retention.
+3. Relational touched-table std::map: compact ID/generation pairs could remove
+   tree nodes; this remains structurally motivated and unmeasured.
+
+Full decision/evidence: cpu-specialization-followup/findings.json. These are
+historical sample footprints, not promised speedups or current 5B/15B profiles.
+Many saved stacks contain unknown frames. Significant allocator cost belongs
+to YCSB result decoding; shared harness changes remain out of scope. Compaction
+already has a custom merge tournament, but its 64-source bound cannot simply
+be imposed on scans. No engine edits, builds, new profiles or benchmark changes.
+
+Local canonical v3 A and remote patched 15B remain active; exact identities and
+phase boundaries are retained below and in their status files. Continue combined
+canonical-5b-v3/poll.py with 40-50 second updates. Complete A-F/chart and remote
+3h/checks/archive. Storage headroom remains next optimization; eventual Rocks
+15B request remains pending appropriate placement/budget decision. Parent open.
+
+2026-11-08T22:30Z: CANONICAL A 5B LOAD COMPLETE; MEASURED A STARTED.
+
+Current canonical-5b-v3/runs/A completed exactly5,000,000,000 INSERTs in1601.76s
+(26m41.76s),3,121,570/s. A1B measured workload began22:29:16UTC,96clients,
+50/50read/updateZipfian. Samecontroller674114/native674532 and sealedbinary/config.
+FullAworkload/reopen/calibration gates stillopen; do not markarm/campaignPASSyet.
+Evidence runs/A/load-complete.json and load-reference-comparison.json.
+
+User asked ifloadactuallybetter; answered currentcompletedload6.822%faster than
+historical same-recordedprofile WALON reference2,922,210/s/1711.04s, saving109.28s.
+Historicaldifferentcode/lifecycle caveats retained; not causalproof foronepatch.
+User acknowledged positively; no stop/redirection/settingschange. ContinueAthen
+B/C/D/E/F, fullrawresetbeforeeachindependentarm, chartafterallPASS. Remotepatched
+15Bstillrunning,at22:29:25 1,959,568,720ops/5727.000139s,342,163/s cumulative,
+303,340/s recent,noerrors. End23:53:52UTCthenboundedchecks/archive. Combinedmonitor
+canonical-5b-v3/poll.py; keep40-50supdates. Storageheadroomoptimization withCPU
+specializationlens and eventualRocks15B remainrequested follow-ups. Parentopen.
+
+2026-11-08T22:27Z: USER ASKED ROUTING HIGH-WATER AND LOAD COMPARISON.
+
+Current15B mixed sampled high-waters verified directly on remote22:18:05:
+SEGPEAK route22,322,132,629B=20.7891GiB,11.8136b/e excludingfences;
+pairedall-in26,076,483,077B=24.2856GiB,13.8006b/e. SEGWORST11.8205b/e,
+pairedall-in13.8090b/e,route22,317,290,223B. Accounting removes temporaryduplicate
+routes (peak7,249,110;worst17,134,913). Samplerconfigured1000ms,pagemap-scan;
+worst-ratiofloor1.5Bentries. These are sampled maxima, not exactcontinuousmaxima.
+Completed15Bload SEGPEAK/SEGWORST both10.7133b/e exfences,route18.7079GiB;
+all-in11.5847b/e,20.2295GiB. Fullfields storedremote-raid15b-recovery-v1/
+routing-high-water-answer.json. Do NOT confuse standaloneCLI src/main.cpp
+SEG_TRACE with productionYCSB's existing routing sampler; production DOES emit
+axiom-routing-segpeak-live/segworst-live. No new instrumentation enabled.
+
+User asked whether current5Bload worsened; then acknowledged explanation.
+Savedfast4.32402M/s5BA reference is pipeline-4x-rssmatch-a-v37/a5b under
+/mnt/nvme1/axiom-pressure-service.20261020: WALOFF,2,550,136,832Bpipeline,
+rollingbottomON, differentprofile. CurrentWALON,637,534,208Bpipeline,
+rollingbottomOFF, establishedprofilepreserved. Prior same-recordedprofile
+/ycsb-durability-final/a5b completed5Bload1711.04s=2,922,210/s; laterworkload
+wasstopped, so do NOTlabelwholeoldcampaignPASS. Effectiveconfig,environment,
+workloadpropertiesSHA matchcurrent. Only newexpectedconfigguard andpaths,
+equivalent0.5vs.5 inargv differ. Historicalcodeandrawresetlifecycle differ,
+so not a controlledattributionofanysinglecodechange.
+
+Milestonesinterpolatedfrom10slogs: old1B291.89s/2B605.32s/3B879.29s/4B1359.88s;
+current1B257.14s/2B565.58s/3B849.64s/4B1261.46s. Currentahead atsamecounts,
+fullcomparisonawaitsloadcompletion. Evidencecanonical-5b-v3/
+load-reference-comparison.json. No rerun/profile/configchange inserted.
+
+At22:26:55 canonicalAloaded4,495,364,617/5B in1460s=3.079M/s, recent1.551M/s;
+native674532/controller674114 unchanged. Remote15B1,927,152,860ops/5577.000218s=
+345,554/s cumulative,206,965/s recent, noerrors. Continuecombinedpoll.py,
+40-50s updates, actual Aloadcompletion/workload+all6arms/chart; remote3hends
+23:53:52UTC thenfinalchecks/archive. Nextstorageheadroom/CPUcriterion and eventual
+Rocks15B preserved. Parentopen, no machinepoweraction authorized.
+
+2026-11-08T22:15Z: CANONICAL A LOAD PASSED HALFWAY; COMBINED MONITOR READY.
+
+Active canonicalv3 controller674114/startticks458564439; armA native674532,
+startticks458575608, identity verified. RawresetPASS22:01:01: all3.75TB discarded,
+emptycatalogverified, same2TiBpool. DiskcheckPASS; loadstarted22:02:34UTC.
+At22:14:34,2,590,872,864inserts/710s=3,649,117/s, recent3,744,035/s,
+RSS4,140,692KiB. No engine errors. Half-loadsnapshot runs/A/half-load-progress.json.
+Read-only combined monitor NOW:
+python3 /mnt/nvme1/axiom-production-continuation-20261104/canonical-5b-v3/poll.py
+It reads existing logs and process identities; writes only monitor-latest/history
+outside the sealed bundle. Reports localphase/count/rates/RSS and remoteprogress.
+F heartbeat counter is enginecalls, explicitlylabeled; don'tpresent aslogicalops.
+
+Remote recoveryv1 native904768/controller901840 stillRUNNING,1,763,433,942ops/
+4837.000316s=364,572/s cumulative,171,163/s recent atsamepoll. No errors. Current
+slowerinterval remains part of requested3hmeasurement; no tuning/profiling/restart.
+End23:53:52UTC plusboundedreopen/calibration/verifiedarchive. Continue40-50supdates.
+PGv2 completePASS+archive+populationcomparison, priorentrycontainsdetails.
+Next work remains storageheadroom, CPU-specializationlens, eventualRocks15B;
+keep activecanonicalA-F/chart andremote campaignorder. Parentnotcomplete.
+
+2026-11-08T22:01Z: POSTGRES V2 PASS; CANONICAL A-F V3 ACTIVE.
+
+PGv2 completed3h measurement:213,878,168commits/10800.101080223s=
+19,803.34872899/s,1,351,054expected conflicts. Updated/reconnected/server-restarted
+validation allPASS, finaldiskcheckPASS, serviceinactive/exit0. Cap13,241,659,392B
+matched earlier Axiom whole-service peak; Axiom uncapped. Axiom50,879.453119/s,
+ratio2.5692348206. PGv2 vs6GiBv1 rate1.03390349. No universal/equally-capped claim.
+Comparison: postgres-transaction-3h-v2/comparison.json. Verified evidence archive
+postgres-transaction-3h-v2-final-evidence.tar.gz,118,821,348B,138verifiedfiles,
+SHA6fab574cc17c5cf962e0b97188f99b1b1739055601c96c7b713611344c8cb032.
+
+User asked final rows: derived from committed totals including warmup.
+Axiom4,324,244,512base rows;4,644,821,819rows+logicalsecondaryindexentries.
+PGv2 2,251,542,727base rows;2,411,045,902rows+logicalsecondaryindexentries.
+Both initially941,901,142base rows/999,561,142entries. Formula base+12*orders+
+payments-deliveries; logicalsecondaryindex adds initial57,660,000+neworders.
+Saved postgres-transaction-3h-v2/final-population-comparison.json outside sealed
+finalarchive; no fullscan or DB mutation to answer. These are not PGphysical
+index-tuple counts; no double-counting physical row versions or primary indexes.
+
+Canonicalv2 controller667311 failed21:57:47 while preparingchartdependencies:
+python3.14-venv/ensurepip missing. BEFORE rawreset/native execution; noarmsstarted.
+Oldevidence preserved. Installed only python3.14-venv,pip/setuptools wheels;
+0upgrades. No machine action/restart. Created newcanonical-5b-v3 bundle, scripts/
+binary/settings identical; onlyartifactpaths/unit/namespace identities rebound.
+Sixcounts/order/configuration comparison passed. Preinstalled matplotlib in v3
+isolatedplottingenv; Agg import+renderPASS beforelaunch. Noenginebuild.
+
+ACTIVE canonicalunitaxiom-ycsb-eval-static-canonical-5b-v3-20261108.service;
+controller674114/startticks458564439,invocation23f59bdeae9c4cbab63bde2215b3ed94,
+started22:00:42Z,sameboot76719836-41fb-42f6-85ec-126b4e77e315.
+Manifest4511350c3a083469b4a3a16f3e304ae9bf6b5db7fca4b08a0e6d1e49f53f1d44.
+Limits unchanged: NOFILE1048576,TasksMax283993,memory/swap/runtimeinfinity.
+Root/mnt/nvme1/axiom-production-continuation-20261104/canonical-5b-v3.
+At22:00:53 phasepre-run-reset armA, fullphysicalNVMe2clear inprogress;
+previouslocalAxiomtransactionevidence archivedfirst. OrderA/B/C/D/E/F fresh5B,
+ops1B/1B/500M/1B/200M/1B unchanged, sealedoriginalbinary9e117793... unchanged.
+No old stop request appliesv3. Need monitoractual load/run+all6PASS, thenchart.
+
+Remotepatched15B stillRUNNING22:00:53:1,519,530,416ops/4017.000147s=
+378,275/s cumulative,432,755/s recent; noerrors. First-hourprogress retained in
+remote-raid15b-recovery-v1/one-hour-mixed-progress.json. Measureend23:53:52UTC,
+thenboundedreopen/calibration/archive. Parentopen. Continue40-50supdates.
+Nextoptimization: storage-headroom-v1; consider specializedimplementations per
+cpu-specialization-followup. EventualRocks15B remainsrequested, no launch/budget
+orstorage deviation silentlyauthorized. No machine shutdown everauthorized.
+
+2026-11-08T21:54Z: USER REQUESTS SPECIALIZATION AS AN OPTIMIZATION LENS.
+
+Consider custom implementations when general-purpose standard-library contracts
+or layouts cause measured CPU cost: allocation/pointer chasing, strings, copies,
+search/merge/encoding and repeated per-record bookkeeping. Recorded in
+cpu-specialization-followup/request.json under the production artifact root,
+linked from storage-headroom-v1/decision.json. Apply to next headroom investigation
+and subsequent CPU work; no blanket rewrite, unmeasured performance claim, or
+configuration change. Representative end-to-end improvement and unchanged
+correctness/recovery/read concurrency/TRLMap memory bounds remain required.
+The blog/implementer-agent reference does not explicitly request subagents.
+Current remote15B, localPG->canonicalA-F/chart order remains unchanged; monitoring
+continues with40-50s updates. At21:52:50 remote1,292,815,094ops/3537.002190s,
+365,512/s cumulative,484,931/s recent, no errors. PG211,289,998commits,
+19,823.96/s cumulative, noerrors/OOM; measuredend~21:55UTC.
+
+2026-11-08T21:51Z: NEXT OPTIMIZATION OBJECTIVE IS LOWER STORAGE HEADROOM.
+
+User: next investigate/reduce the apparent ~2x capacity requirement at large
+scale. Request and decision record: storage-headroom-v1/decision.json under
+/mnt/nvme1/axiom-production-continuation-20261104. Preserve current running and
+queued campaigns, including canonical A-F/chart; no new optimization benchmark
+inserted ahead. Eventual Rocks15B remains requested separately.
+
+Next evidence-driven action: attribute peak allocated bytes to live data,
+retained compaction inputs, unpublished output, scratch, reader pins, failed work
+and allocation overhead, then reduce avoidable overlap with recovery/read lifetime
+invariants and TRLMap steady/transient memory bounds intact. No allocator, workers,
+cache, FPR, compaction geometry or storage configuration changes authorized.
+Acceptance requires representative reduction in peak/required free space with
+correctness/recovery and throughput/RSS/cleanup checks; do not declare completion
+from a label, a rejected experiment, or a lower peak that merely moves the cost.
+
+Saved15B load allocated2,386,212,945,920B, peak2,742,728,785,920B. Recovery summary
+allocated2,395,942,682,624B, peak4,587,898,535,936B. Small source check established
+Volume high-water starts at0 and Load/SetUsed counts recovered named extents;
+therefore recovery peak includes preexisting files and is not a persisted historic
+peak. This does not yet identify which files explain excess or prove2x minimum.
+No extra benchmark or profiler started. Keep40-50s progress updates and monitor
+PG finalmeasurement/checks (~21:55UTC), automatic canonical handoff, and remote
+patched15B measurement (ends23:53:52UTC) with finalchecks/archive.
+
+2026-11-08T21:39Z: HANDLE FIX COMMITTED TO MAIN; ROCKS15B FOLLOW-UP RECORDED.
+
+User explicitly requested commit. Commit 76e04f10afebe5b6a3a32ed7ea1daf0bf83c3678
+is now on main (/home/ubuntu/axiom-cpp) and the working branch. Exactly three files:
+src/storage_io.cpp, tests/test_storage_handles.cpp, CMakeLists.txt. Targeted remote
+tests passed; full 3h mixed qualification still active. No push performed; no Git
+remote URL inspected. Receipt: raw-handle-capacity-v1/main-commit.json.
+
+Latest user question: RAM after the completed 15B load. Last load-process sample
+at 19:55:44.161007UTC (during cleanup) had RSS22,061,032KiB=21.0390GiB,
+VmHWM22,319,556KiB=21.2856GiB, zero swap. This is process-wide memory, not just
+TRLMap routing. Evidence: remote-raid15b-v4/load-memory-answer.json and original
+live-evidence/load-15b-resources.jsonl. Do not substitute virtual address size.
+
+User requested eventual several-hour RocksDB mixed testing at 15B. Recorded in
+rocks-mixed-15b-followup/request.json under the production artifact root. Proposed
+3h M0 measurement, same qualified Rocks5B allocator/workers/settings. Not launched
+or scheduled. Preserve current remote Axiom and local PG -> canonical A-F order.
+Placement/capacity and workload budget need concrete planning after these runs;
+remote RAID filesystem would require explicit storage deviation approval. Existing
+remote workload deadline01:48:48.134584UTCNov9 remains unchanged; no machine stop.
+
+Recovery evidence: patched binary reopened existing15B after real EMFILE failure,
+all10k sampled reads passed and mixed traffic resumed. Failed process attempted
+cleanup, so this establishes unclean-error recovery, not forced-crash/power-loss
+or proof of every acknowledged update. No explicit WAL replay count was found.
+
+At21:38:52, remote controller901840/native904768:939,584,714logicalops/2696.000144s,
+348,511/s cumulative,426,729/s recent, no errors; measurement ends23:53:52UTC.
+PGv2:196,056,845commits/9821.138270s,19,962.74/s cumulative; no errors/OOM.
+Canonical5Bv2 controller667311 verified WAITING at21:39:07, no completed arms.
+Keep polling and reporting every40-50s, complete PG checks/archive and automatic
+canonical handoff, remote3h/checks/archive, then canonicalA-F/chart. Parent open.
+
+2026-11-08T21:24Z: PATCHED REMOTE PASSES PRIOR FAILURE TIME; MIXED TRAFFIC IMPROVES.
+
+Recovery run controller901840/native904768 remains RUNNING with no errors.
+527,531,324 logical ops/1806.000137s=292,099/s; recent487,510/s. Past both the
+prior failed run's383.9M operation count and1776-second last progress. This is
+still provisional, not a full3h PASS. The measurement ends23:53:52.179507UTC.
+Last few intervals ran418k,486k,497k,490k,509k,488k/s; whole-run mean includes
+the earlier slower interval. CurrentRSS21,154,440KiB. No changes during measurement.
+
+User asked load rate: completed15B load3,829,720inserts/s,3916.73s plus10.6991s
+cleanup, PASS. Asked Rocks5B mixed: confirmed savedsummary340,088.029ops/s over
+7200.003508s,2,448,635,002ops,peakRSS10,920,640KiB,96clients,M0,PASS.
+
+User asked why current remote looked slow. Read-only telemetry at21:16:58 showed
+scans10% of logicalops but73.73% of summed client operation time; mean scan2.786ms,
+read161.88us,update5.58us,RMW166.20us. Mean scan length50.493rows. Earlier5B Axiom
+sample1326s showed mean scan1.489ms/read220.01us; different scale,DB age/storage;
+not an isolated matched causal comparison. Live10s CPU26.76/32cores; hostidle2.96%,
+iowait12.20%; MD3.306GiB/sread,1.272GiB/swrite,557kreadIOPS. Active compaction.
+Later compaction read/write counters dropped to0 in successive existing samples
+while rate increased to~486-509k/s. Evidence supports compaction interference;
+does not isolate extra scan I/O vs merge CPU or establish a permanent steady rate.
+Saved remote results/observations/slowdown-observation-2116.json and
+compaction-rate-transition-2121.json (included in final archive), local first
+observation and30min snapshot. Do not restart profiling/tuning experiments ahead
+of current requested runs. Latest side questions do not cancel monitoring.
+
+PGv2 at21:24:178,599,374commits/8929.955629s=20,000.03/s; noerrors/OOM. Expected
+measurementend~21:55UTC. Canonical5Bv2 still queued with original sealed binary;
+no change to counts/order/configuration. Complete PG checks/archive/comparison,
+then canonical A-F + chart automatically; monitor both. Parent not complete.
+
+2026-11-08T20:54Z: PATCHED 15B THREE-HOUR MEASUREMENT ACTIVE.
+
+Remote recovery-reopen PASS: all10,000 reads,197.303976s, zero read failures.
+Final allocated2,395,942,682,624B; recovery reclaimed failed compaction storage,
+peak allocated4,587,898,535,936B. This is recovery from the failed v4 lifecycle.
+Tail calibration passed; patched mixed native opened the preserved fixed15B DB.
+run_epoch1794171232179507: measurement20:53:52.179507Z ->23:53:52.179507Z.
+First26s:10,035,805logicalops,385,990/s; provisional and not comparable to an
+entire previous run. New measurement excludes the failed old29.6-minute sample.
+Controller901840 and its limits/identities unchanged; then final bounded reopen,
+tail calibration, archive and collection. Keep monitoring; do not call fix fully
+representative-validated until this campaign succeeds. Local PG at20:54:27 had
+143,519,526commits/7154.587806s=20,059.79/s, no errors/OOM. Canonicalv2 stillWAITING.
+
+2026-11-08T20:46Z: HANDLE CEILING FIX QUALIFIED; REMOTE RECOVERY RUN ACTIVE.
+
+Confirmed the exact 65,536-handle failure in a 64MiB fixture on the idle remote.
+Old code fails the new >65,536-handle regression; candidate passes 131,073 live
+handles, concurrent growth/read, ordinary open/sync, dup offsets, unlink pins,
+slot reuse and invalid descriptors. Existing storage_pool and storage_append_sync
+also PASS, including reopen/crash-publication coverage. Same g++15.2/O3 build;
+verified only storage_io.cpp.o differs in the qualified core archive.
+Patch: src/storage_io.cpp keeps the old inline first block and lazily adds stable
+blocks when full, bounded by representable virtual descriptor IDs. Lookup/close
+remain lock-free; namespace/storage format, TRLMap and engine settings unchanged.
+Added tests/test_storage_handles.cpp and CMake test. No commits yet. No local
+build or fixture run during PostgreSQL. Artifacts: raw-handle-capacity-v1.
+Candidate core b9a7954336c55efa086e15030aa936d155f9bd0e2f6a8d8d928ece2fd398c32f;
+native ad15681e2d2978227a6c7373f0661000005f9ec9f9013915610a6c4dd8ad0d15.
+
+Replacement remote root /home/ubuntu/axiom-production-raid15b-recovery-v1-20261108;
+unit axiom-ycsb-eval-static-production-raid15b-recovery-v1-20261108.service;
+controller 901840/startticks12828347, invocation9e92b3ddcda242128cd7804a4ca466f0,
+started20:45:39.176222Z, same boot f45bbe5a-3592-468b-b813-279ec2654660.
+Manifest SHA657ab52cd72938b92f9160b10bc8ae7ef069d568fde08887df90712f90915e2c.
+This recovers the SAME v4 database lifecycle and namespace; NO reset/reload.
+Controller pins prior failure/archive, exact RAID UUID/members, same command,
+environment/resources and effective configuration before opening storage.
+Sequence: bounded recovery reopen10k reads -> tail-only calibration -> fresh
+10800s fixed15B M0 measurement -> bounded final reopen -> tail calibration ->
+archive. Original workload deadline01:48:48.134584UTCNov9 remains unchanged.
+Old v4 measurement remains FAILED, not combined with the new measurement.
+Do not claim recovery or performance PASS until this run establishes it.
+
+Local root remote-raid15b-recovery-v1 has launch/monitor; collector unit
+axiom-production-evidence-raid15b-recovery-v1-20261108.service is armed through
+02:48:48UTCNov9. Parent PG poll now reads the recovery monitor (old v4 evidence
+is preserved). Machines stay on; no machine power action ever authorized.
+PGv2 at20:45:55:133,336,278commits/6643.480140s=20,070.25/s, no errors/OOM.
+Canonical5Bv2 still waits behind PG with its original sealed qualified binary;
+no A-F execution or reset yet. Do not change that queue while validating the fix.
+Next: monitor recovery and PG, then full15B measurement and PG->canonical handoff.
+Parent objectives remain open; maintain40-50s updates, no>60s gaps.
+
+2026-11-08T20:35Z: REMOTE 15B MIXED RUN FAILED WITH EMFILE; DATABASE PRESERVED.
+
+Remote v4 native 883819 exited 1 at 20:30:55Z; controller 740921 is failed and
+inactive. Last progress: 383,930,577 logical operations / 1776.000256 seconds,
+216,177 ops/s. This is an incomplete FAILED measurement, not a three-hour PASS.
+Load 15B and bounded load-reopen passed before this failure. First terminal
+symptom: WAL-sync prepare EMFILE, then terminal storage failure. Current source
+and shipped binary both have a fixed 65,536-slot virtual descriptor table in
+src/storage_io.cpp; shipped symbol size 0x80000. OS LimitNOFILE was 524288;
+last recorded native FDSize was 128. Internal table exhaustion is the leading
+cause; small reproduction is being prepared on the now-idle remote machine.
+No engine patch, configuration change, database reset or replacement run yet.
+
+Collector finished COLLECTED_HOST_RETAINED / FAILED at 20:31:37Z. Local archive
+remote-raid15b-v4/production-evidence.tar.gz is 80,894,105 bytes, verified SHA256
+151fc076a2682168dee383ade75f295b7d8ea792de66d2e72c57fd6a555076d2.
+Raw /dev/md0 database is preserved, permissions root:disk 0660. Host stays on.
+Small fixture sources and receipts: raw-handle-capacity-v1; remote counterpart
+/home/ubuntu/axiom-raw-handle-capacity-v1. Remote initially lacked a compiler;
+installing the same g++15.2.0-16ubuntu1 version as local. No local build during PG.
+
+PGv2 remains healthy: at 20:35Z, 120,330,826 measured commits / 5989.348115s,
+20,090.8/s, no OOM events/kills or errors. Canonical5Bv2 remains WAITING behind
+PGv2; do not interrupt or change its sealed configuration. Next: reproduce the
+internal handle exhaustion and choose the smallest correction, while continuing
+40-50 second PG progress updates. Parent objectives remain open: remote three-hour
+15B mixed run, PG final comparison, canonical fresh5B A-F and chart.
+
+2026-11-08T20:02Z: REMOTE THREE-HOUR MIXED MEASUREMENT AT15B NOW ACTIVE.
+
+Load-reopen passedall10000READs in161.082935s; noerrors. Mixednative thenopened
+same15Bdataset; recorded run_epoch1794168072686992. Measurementstart
+2026-11-08T20:01:12.686992+00:00, expectedend2026-11-08T23:01:12.686992+00:00,
+thenboundedfinalreopen,taildiskcalibration,archivecopy/hashverify. Fixed15B,
+M0 50%read/30%update/10%scan/10%clientreadthenupdate,zeroINSERT. Firstsample
+7057902logicalops/26.000262s~271455/s; provisional. No comparator conclusions.
+Mixedrunsunderunchangedremotev4controller740921; unit
+axiom-ycsb-eval-static-production-raid15b-v4-20261108.service. Getcurrentnative
+identityfromresults/status.json; oldloadnative741795 andverification882336 exited.
+Schedulepreservedremote-raid15b-v4/mixed-15b-schedule.json. Localmonitor derives
+ops_s fromtimedlogicalcount/elapsed, since nativeprogressdoesnotcontainthatfield;
+reporting-onlychange, noengine/runtimeconfigurationchange.
+
+PGv2 at20:01:43:80884111commits/3990.936849s=20266.948/s, noerrors/OOMkills.
+Localcanonical5Bv2 queue667311 stillWAITING untilPGv2 PASS/exit/archive; then
+allfresh5B A–F andchart automatically. Keep40–50supdates/no>60sgaps whilemonitoring;
+latestuserexplicitlysaidcontinue monitoring. Parent remainsopen.
+
+2026-11-08T19:57Z: REMOTE FRESH15B LOAD PASS; REOPEN CHECK ACTIVE.
+
+Remote RAID15Bv4 remains under controller740921/startticks12127243,
+invocationcecbcd75fbfa43d18697d144815eaa76, unchanged7hworkload-only deadline
+01:48:48UTCNov9. Exact15B successfulINSERTs, nativeexit0 and effectiveconfig
+validated. Load3916.73s=3829720inserts/s; cleanup10.6991s; nativewhole3927.738s.
+Allocated2386212945920B, peak2742728785920B, rawpool6597069766656B;68824files.
+Local verified keyspace proofremote-raid15b-v4/load-15b-pass.json; source log SHA
+9eb096af3cfd388b2a70bed57de3d4f29e2dacf99131492fe3ece2fa5e8e12d4.
+Bounded load-reopen phase started~19:55:48, newnative882336/startticks12530225;
+at19:56:32 stillRUNNING. Three-hour M0 measurement has NOT started yet.
+User explicitlyaskedcontinue monitoring; maintain40–50supdates, max60s.
+Observedload dips near9.6B,11.94B,14.34B recovered to4–5M/s; sampledarray
+I/O duringdips~2.8–3.0GiB/sreads+3.2–3.4GiB/swrites withactivecompaction.
+Noenginechanges/configchanges/extraexperiments. Read-only localremote monitor
+now reads last2MiB fornativeheartbeat because dense traces sometimes displaced
+it from the controller's262KiBtail; this changed only reporting, notbenchmark.
+
+PGv2 at19:56:32:74827920measuredcommits/3679.871s=20334.386/s, noerrors/OOMkills;
+expectedmeasurementend21:55:11UTC plusfinalchecks. Canonical5Bv2 controller667311
+stillWAITING behindexactPGv2; noA–F armstarted. Preserve automaticsequential
+A/B/C/D/E/F fresh5B, counts1B/1B/500M/1B/200M/1B, fullNVMe2resetbetweenarms,
+thencharts. Parentremainsopen: remote3h15Bmixed+finalcheck/archive,
+PG3hcomparison/archive, localA–F+chart. No machinepoweractioneverauthorized.
+
+2026-11-08T19:00Z: CANONICAL QUEUE REPLACEMENT; ACTIVE BENCHMARKS CONTINUE.
+
+Active canonical queue is now canonical-5b-v2, not v1. A read-only check of the
+completed PostgreSQLv1 service showed systemd clears InvocationID after successful
+exit. Corrected the successor guard to require live PID/invocation while active,
+and sealed predecessor launch+boot+controllerPID/startticks plus PASS/inactive/
+MainPID0/exit0 after completion. V1 was stillWAITING, noDB/reset/benchmark started;
+exactguard stoppedonly667091 using canonical-5b-v1/replacement-request.json.
+NoPostgreSQL orremote process interruption. Allsixrequestedcounts/configs remain.
+Replacementunitaxiom-ycsb-eval-static-canonical-5b-v2-20261108.service,
+controller667311/startticks457477632,invocation6180690c52d2443eb7ecf260f66fde57,
+started18:59:34Z. WAITING on unchangedPGv2, then automaticarchive/A–F/chart.
+Bundle/results/chart root/mnt/nvme1/axiom-production-continuation-20261104/canonical-5b-v2.
+V1trackedstop appliesonlytheoldidlequeue; no stopauthorization forv2.
+
+PGv2 measuredphase started~18:55:11UTC, expectedend21:55:11plusfinalchecks.
+At18:59:34:5580040commits/262.174s=21283.75/s,cumulative,noerrors/OOMkills.
+Remote15Bv4native741795/startticks12136456 active;2519784684loadinserts/550s
+=4581426.7/s atsamepoll. Controller740921/invocationcecbcd75fbfa43d18697d144815eaa76
+unchanged. Continuepollingpostgres-transaction-3h-v2/poll.py,checknewcanonicalv2
+status,completeallthreecampaigns andreviewexportedcharts. Parentnotcomplete.
+
+2026-11-08T18:53Z: REMOTE RAID15B LOADING; LOCAL CANONICAL5B A–F QUEUED.
+
+Latest user requested local canonical5B A–F with prior operation counts for an
+Axiom/RocksDB/SplinterDB chart. Implemented tracked serialized successor under
+/mnt/nvme1/axiom-production-continuation-20261104/canonical-5b-v1. Unit
+axiom-ycsb-eval-static-canonical-5b-v1-20261108.service, controller667091,
+startticks457435519; launch.json pins invocation/boot. WAITING for exact PGv2
+controller664747/invocation80afd9b52b0a41ddafdc1de39d330a6f to PASS and exit0.
+It finalizes/archive-verifies PG, acquires established local benchmark lock,
+preserves completed Axiom transaction evidence, then fresh5B each A/B/C/D/E/F.
+Counts A/B/D/F1B,C500M,E200M. Same current binary9e117793.../engine7c577beb...
+and environment as qualified remote production; raw localNVMe2/2TiB,608MiB
+pipeline,64KiBcache floor,FPR.05,WAL5ms,16load/96run,glibc16arenas preserved.
+Entire physicalNVMe2 discard before every arm; logs/results elsewhere; bounded
+10000-read reopen, before/after calibration in tail outside pool. No blanket
+sanitizers/rebuilds/full scans. Only after last arm creates charts PNG/SVG/PDF
+and CSV in canonical-5b-v1/charts. Historical complete 12 competitor packets
+preserved under bundle/comparators. All5B andsamecounts/96clients; Splinter20
+loadclients/6GiBunifiedcache vsAxiom/Rocks16. Distinct storage/durability settings
+remain explicit. Qualification rejects resource drift,count/order changes and
+bad native accounting/errors. Do not run another heavy local task ahead of it.
+
+PostgreSQL v2 load PASS999561142entries/2021.717026s=494411.992entries/s.
+Warmup started about18:45:11; 600s warmup then10800s measurement. At18:52:33
+warmup442.089s,8471569commits,19162.6/s; noerrors/OOMkills. Explicit cap unchanged
+13241659392B. Full load/schedule receipts saved results/load-complete.json and
+measurement-schedule.json. Finalizer will be invoked by canonical successor.
+
+Old remote5B controller206512 was guarded-stopped18:41 at29771682138mixedops,
+453214.8/s. Intentional USER_REDIRECTED interruption, not full timedstagePASS.
+113667237-byte oldarchive copied and SHAverified
+ e132e40a4d5eed4eedf51b617e0f67864ffa83694b2933120c192ccdc56c374e
+under remote-raid15b-v1/previous-5b-evidence.tar.gz before storage destruction.
+Both3.75TBNVMes fully discarded. RAID0/dev/md0 created,physical7499729076224B,
+512KiBstripe,UUID2690a67a:47036ad6:1a8e181d:d077f445;raw6TiBpool formattedempty.
+V1 failed before native load because fio missing; installed fio3.41. V2 failed
+calibration report; V3 retainedrawJSON isolated non-root cache-invalidation
+warning precedingJSON. V4 runs samefio shapes withsudo (requiredblockflush)
+and stores rawJSON/stderr, resolving setup. All v1–v3 have zero native records;
+V4 verified same emptycatalog and archived reset proof before continuing initial
+lifecycle. Noengine/settings changes or machine power actions.
+
+ACTIVE remote root/home/ubuntu/axiom-production-raid15b-v4-20261108;
+unitaxiom-ycsb-eval-static-production-raid15b-v4-20261108.service;
+controller740921/ticks12127243,invocationcecbcd75fbfa43d18697d144815eaa76,
+started18:48:48.134584Z. Oldstopbinding NEVER applies to this replacement.
+At18:52:33 fresh15B load642802100inserts/130s=4944631.5/s,recent4687874/s.
+New7h workloadcap until01:48:48UTC Nov9 only; neverhostshutdown. Full10800sM0
+followsload+boundedreopen. Localcollector unitaxiom-production-evidence-raid15b-v4-20261108.service
+armed with8hcollectiondeadline; finalarchivecopy/hashack,hostretained.
+Olderfailedsetupcollectors preservearchives separately.
+
+Continue40–50supdates with postgres-transaction-3h-v2/poll.py (now routed tov4)
+and check canonical-5b-v1/status.json. Parent tasks remain open through full
+PostgreSQLcomparison,remote15Bmixedcompletion andalllocalA–F+chart.
+
+2026-11-08T18:41Z: REMOTE 15B RAID0 AUTHORIZED; LOCAL CANONICAL A–F RERUN ADDED.
+
+Latest user authorized remote RAID0/15B after feasibility discussion, superseding
+18:24 pending authorization and earlier 8B proposal. Prepared remote-raid15b-v1
+under /mnt/nvme1/axiom-production-continuation-20261104: two identity-checked
+3.75TB scratch NVMes, 6TiB raw MD pool, fresh15B then10800s M0. Other engine
+settings unchanged. Seven-hour workload limit; never any host power action.
+New run is distinct storage configuration. Preserve and locally hash-verify old
+5B archive before full physical discard. Exact old run stop binding recorded
+18:33:46Z in remote-raid15b-v1/authorization.json: controller206512, unit
+axiom-ycsb-eval-static-production-mixed-v1-20261108.service, ticks5501725,
+invocatione72697466d704d55b81a96de33972729. No stop/reset yet at this checkpoint.
+
+User additionally requested canonical local5B YCSB A–F with historical operation
+counts: A/B/D/F1B, C500M, E200M, each fresh5B. Queue behind active PostgreSQL v2;
+serialize all heavy local work under /mnt/nvme1/.axiom-benchmark.lock. Fully reset
+rawNVMe2 between arms, preserve artifacts onNVMe1. Keep current validated engine
+configuration. Prepare chart against saved Rocks/Splinter with durability and
+workload provenance; do not silently make incompatible historical data matched.
+No other local heavy experiment or build ahead of requested A–F.
+
+PostgreSQL v2 remains RUNNING, controller664747/native665003, same invocation
+80afd9b52b0a41ddafdc1de39d330a6f, cap13241659392B. At18:40:27 load891169396
+entries /1770.047s,503472/s cumulative,417396/s recent,noerrors/OOMkills.
+Finishload,warmup,3hmeasure,validation,finalize.py. Oldremote5B stillRUNNING
+at29738407111mixedops,453191/s; replace only through the bound guard.
+Next: transport sealed15B bundle, guarded oldstop/archiveverify, RAIDlaunch;
+prepare tracked canonical localqueue and continue monitoring both.
+
+2026-11-08T18:24Z: REMOTE RAID0 FEASIBILITY ANSWERED; NO STORAGE CHANGE AUTHORIZED YET.
+
+User asked whether the remote two NVMes could be combined as striped RAID0.
+Read-only checks confirmed both /dev/nvme1n1 (AWS12824C91589404083) and
+/dev/nvme2n1 (AWSA6DB90CDF490F1E86) are 3,750,000,000,000 bytes. NVMe1 has no
+partitions, mounts, detected filesystem signature, holders or open users;
+NVMe2 remains owned by the active Axiom 5B run. mdadm is installed; no existing
+MD arrays. Logs/artifacts reside on the separate EBS root /dev/nvme0n1p1.
+A raw RAID0 block device would offer approximately 7.5 TB before metadata.
+A proposed 6 TiB raw Axiom pool would pass the existing conservative 10B space
+estimate of 3.768 TB. Core raw I/O accepts generic block devices; benchmark
+lifecycle guards still require an explicit member-aware update and qualification
+before RAID execution. Preserve other engine settings and label it as a new
+storage configuration, not directly equivalent to prior single-device results.
+Creation would replace the existing aged 5B database and require a fresh load;
+logs must be preserved. RAID0 has no redundancy. No device, pool, run, timer or
+configuration was changed. This feasibility question alone is not approval to
+create the array. Original 19:50:03 UTC campaign deadline remains unextended.
+Details: remote-raid0-feasibility-20261108.json. Earlier 8B objective still open.
+
+Local PostgreSQL v2 continues under the authorized 13,241,659,392-byte cap.
+Native 665003/start ticks 457185833; PostgreSQL server 664992/start ticks
+457185822. Runtime PostgreSQL 18.6 settings/durability/cgroup verified PASS in
+postgres-transaction-3h-v2/runtime-validation.json. At 18:24:21 UTC load progress
+478,561,036 entries / 800.0224s = 598,185 entries/s, worker commits may remain
+pending. Same controller 664747/invocation 80afd9b52b0a41ddafdc1de39d330a6f.
+No errors/OOM kills. Remote at same poll 29,299,466,438 mixed operations,
+453,201.336/s cumulative, 478,229/s recent, fixed 5B records and no errors.
+Continue both with v2/poll.py and 40–50-second updates. Finish PostgreSQL load,
+warmup, three measured hours, verification and v2/finalize.py; monitor remote
+through completion unless the user explicitly authorizes a replacement plan.
+
+2026-11-08T18:10Z: USER-AUTHORIZED POSTGRESQL RERUN AT AXIOM PEAK MEMORY CAP LAUNCHED.
+
+Latest user direction: "ok so then we should run postgres with that cap too".
+This explicitly authorizes changing only PostgreSQL whole-service memory.max
+from 6,442,450,944 to 13,241,659,392 bytes (12.332256317 GiB), exactly matching
+the completed Axiom three-hour lifecycle cgroup peak. Axiom process peak was
+12.043 GiB and average measurement service memory 6.393 GiB; whole-service peak
+is the cap basis. No other allocator/buffer/worker/durability/storage/mix settings
+change. This authorization does not approve remote pool resizing or an 8B reset.
+
+New artifact: /mnt/nvme1/axiom-production-continuation-20261104/postgres-transaction-3h-v2
+Unit: axiom-ycsb-eval-postgres-production-3h-v2-20261108.service
+Launched 18:09:23.809754 UTC; controller 664747 / start ticks 457176539;
+invocation 80afd9b52b0a41ddafdc1de39d330a6f; local boot
+76719836-41fb-42f6-85ec-126b4e77e315. RuntimeMaxSec 21600 limits the workload
+service only; no host power/shutdown action. Exact cgroup cap verified before
+DB creation: memory.max 13241659392, memory.high max, memory.swap.max 0.
+At 18:09:34 it was in calibration-before; native load follows automatically.
+
+Same qualified binary SHA256
+5eca6939f81159d8083135d0ab80ba24e5555b1ff6f3de993007c436f54b6658;
+no rebuild or repeated correctness/sanitizer run. Prior passed fixture receipt
+and binary hashes were verified and reused. Fresh native --check-config PASS;
+normalizing only run paths/unit and the authorized cap exactly reproduces v1.
+Configuration diff recorded in configuration-diff.json; plan/source/dependencies
+sealed. Fresh initial 999,561,142 table/index entries; 16 loaders, 96 clients,
+600s warmup, full 10800s measured five-business-operation mix. PostgreSQL keeps
+1 GiB shared buffers, 128 MiB maintenance workspace, native workers and durable
+commits. Independent new database is required to match the initial population.
+
+Completed v1 PostgreSQL database payload was retired under standing database-only
+cleanup authorization, with exact inactive unit, no benchmark processes,
+NVMe1 identity, verified evidence archive and matching logical file inventory.
+1,832 files / 599,507,521,536 currently allocated bytes removed; file count and
+logical bytes match final evidence (allocated blocks had declined since finish,
+both measurements recorded without attributing a cause). Logs, profiles and
+extra native config metadata retained; raw NVMe2 untouched. Receipt:
+postgres-transaction-3h-v1-database-retirement.json. Free NVMe1 subsequently 1.70 TB.
+
+Next: use postgres-transaction-3h-v2/poll.py every 40–50 seconds and report both
+local/remote progress. Finish load, warmup, full three hours, bounded validation,
+reconnect, actual PostgreSQL server restart, verification and final disk check.
+Then execute v2/finalize.py after PASS/inactive exit 0. It is prepared (syntax
+checked) to compare v2 against Axiom and the archived 6 GiB PostgreSQL result,
+and archive/hash-verify evidence. Axiom remains an uncapped reference whose
+observed peak matches this allowance, not a second identically capped run.
+
+Remote same 5B mixed run remains active: at 18:09:34, 28,900,219,054 operations /
+63770.000808 seconds = 453,194.585/s, recent 452,977/s, no errors. Original
+19:50:03 UTC workload deadline and evidence collector unchanged. Pending 8B
+storage decision remains unapproved; do not silently change it. Parent objective
+remains open. Do not stop at launch or insert another optimization/rerun campaign.
+
+2026-11-08T18:05Z: POSTGRESQL THREE-HOUR COMPARISON COMPLETE, ARCHIVED AND VERIFIED.
+
+User asked "How goes it"; this is a status request, not approval for the pending
+remote 8B storage configuration change. Both running-job statuses were checked.
+PostgreSQL finished PASS at 12:58:01 UTC; exact tracked service inactive, PID 0,
+exit status 0. Full measurement: 206,864,710 successful commits / 10800.09993565
+seconds = 19,153.962577 commits/s, 1,321,615 expected conflicts, no OOM events or
+kills. Business checks, bounded reconnect checks, actual PostgreSQL server
+restart verification and final disk check passed. No engine/settings changes.
+Server shutdown 0.3645s, restart 0.1144s, verification PASS, final shutdown 0.1139s.
+No machine action performed. Database retained on NVMe1; free space 1.104 TB.
+
+Prepared finalize.py executed successfully. Completed local Axiom baseline:
+549,498,549 commits / 10800.008948832s = 50,879.453119/s. Axiom/PostgreSQL
+throughput ratio 2.656340844. Same initial 999,561,142 table/index entries,
+96 clients, five-operation business mix, 600s warmup and three-hour measurement.
+Limits retained: PostgreSQL 6 GiB whole-service cap versus uncapped Axiom;
+buffered NVMe1 XFS versus direct raw NVMe2; different final row counts due to
+throughput. This is not an equal-memory or universal performance result.
+Report: postgres-transaction-3h-v1/comparison.json. Evidence archive:
+postgres-transaction-3h-v1-final-evidence.tar.gz, 117,442,052 bytes, 158 file hashes
+verified; SHA256 2d6d68e07b4e07a24e6df61383205d5610af58d05bd29a62f787a1624a5b6310.
+Receipt: postgres-transaction-3h-v1-final-evidence-receipt.json. Database payload
+excluded; source, profiles, native logs, resources and comparison preserved.
+No rerun or additional test is needed for this completed requested comparison.
+
+Remote at 18:04:18 UTC remains at fixed 5B records: 28,755,535,225 mixed logical
+KV operations / 63450.000141 seconds = 453,199.924 ops/s; recent 455,814/s,
+no reported errors. Same controller 206512/native 208220 and original deadline
+19:50:03 UTC. Evidence collector still active PID 632175, invocation
+00195e42f3ab400797ff43165772230a. No remote stop/reset/pool change was performed.
+
+Remote 8B request remains unresolved, pending explicit approval to change the
+2 TiB pool. Existing conservative gate estimates 3.099 TB required for 8B.
+Proposed 3 TiB pool passes that gate but current tooling only formats, so the
+proposal requires a fresh 8B load and replacement of the aged 5B database.
+See remote-8b-capacity-decision-20261108.json and previous checkpoint for evidence.
+The latest status question grants no such approval. Do not silently substitute
+5B continuation as completion of 8B. If approval arrives, refresh the remaining
+campaign time before launch; the original deadline has not been extended.
+Otherwise monitor existing remote run through its bounded reopen and evidence
+archive at completion. Parent production evaluation remains open. Never shut
+down, power off, stop the instance or schedule those actions.
+
+2026-11-08T12:06Z: NEW USER REQUEST TO GROW REMOTE AXIOM TO 8B; CAPACITY DECISION REQUIRED.
+
+User asked whether remote reached 10B, was told it remains at 5B because of the
+recorded compaction-space gate, then directed: "ok pump it to 8b then".
+Reused the recorded 5B growth storage measurements and unchanged capacity_decision:
+8B projected live bytes 1,337,724,606,874; conservative source/output/overhead
+requirement 3,099,102,229,300 bytes versus current usable 2,198,753,771,520.
+This rejects 8B under the current gate; it is a conservative projection, not
+proof that actual 8B occupancy must reach that amount. The physical NVMe is
+3,750,000,000,000 bytes. A 3 TiB pool (3,298,534,883,328 bytes) would pass this
+recorded gate, but changing the established 2 TiB storage configuration requires
+explicit user approval. Existing tools/storage_admin.cpp and storage_io API
+provide formatting only, no supported in-place expansion. Proposed reviewable
+option: fresh 8B load into a 3 TiB raw NVMe2 pool, preserve all logs/evidence,
+retain other engine settings and original campaign deadline, then mixed traffic.
+This would replace the aged 5B DB. No size edit, reset, stop or new run performed.
+Decision record: continuation artifact remote-8b-capacity-decision-20261108.json.
+Do not silently drop the 8B request or substitute more 5B testing as completion.
+
+Both existing runs remain active. At 12:05:42 UTC, PostgreSQL 151,166,759 measured
+commits / 7806.987068328s = 19,363.009/s; no unexpected errors/OOM kills;
+measurement still ends 12:55:34 UTC followed by validation/restart/disk checks.
+Remote mixed 18,949,603,230 operations / 41937.000139s = 451,858.816/s,
+latest 471,862/s, no errors. Current remote unit/controller 206512 and all prior
+identities unchanged; no current stop request has been issued. Monitoring and
+local PostgreSQL finalization remain authorized and unfinished. No machine
+shutdown action is authorized. Parent production evaluation remains open.
+
+2026-11-08T11:56Z: POSTGRESQL TWO MEASURED HOURS COMPLETE, ONE REMAINS.
+
+At 11:55:41 UTC, same PostgreSQL unit/controller 653327 and invocation
+1662a0b718eb4345aa8530c12b270ead: 139,814,128 successful measured commits /
+7206.838186931 seconds = 19,400.204 commits/s; latest interval 20,189/s,
+896,600 expected conflicts, no reported unexpected errors or OOM events/kills.
+Free NVMe1 1,207,225,663,488 bytes. Snapshot saved in
+postgres-transaction-3h-v1/results/two-hour-measurement-progress.json.
+Do not stop at two hours: finish the requested 10,800 seconds at approximately
+12:55:34 UTC, then bounded validation, reconnect, actual PostgreSQL server
+restart, verification, test-server stop and final disk check. Run finalize.py
+only after PASS and inactive exit 0, verify the comparison/archive, and report
+against the completed local Axiom three-hour transaction run. No settings changed.
+
+Remote Axiom same controller 206512/native 208220 remains RUNNING at fixed 5B:
+18,679,041,180 logical mixed KV operations / 41337.000253 seconds =
+451,872.198 ops/s; latest interval 482,465/s, no reported errors. Original
+workload deadline 19:50:03 UTC and active evidence collector remain unchanged.
+Eleven-hour milestone saved in mixed-resume-v1/eleven-hour-mixed-progress.json.
+No machine shutdown is authorized. Continue combined polling and commentary
+every 40–50 seconds. Parent production evaluation remains open.
+
+2026-11-08T11:26Z: POSTGRESQL HALFWAY THROUGH THREE-HOUR MEASUREMENT.
+
+At 11:25:39 UTC, same PostgreSQL unit/controller 653327 and invocation
+1662a0b718eb4345aa8530c12b270ead: 105,255,078 successful measured commits /
+5404.407338526 seconds = 19,475.785 commits/s; latest interval 19,090/s,
+676,048 expected conflicts, no reported unexpected errors or OOM events/kills.
+Free NVMe1 1,267,425,357,824 bytes. Snapshot saved in
+postgres-transaction-3h-v1/results/halfway-measurement-progress.json.
+Continue the remaining 90 minutes to 12:55:34 UTC, then bounded validation,
+reopen, actual PostgreSQL server restart, verification and final disk check.
+Run finalize.py only after PASS and inactive exit 0. No settings changes.
+
+Remote same Axiom mixed run: 17,859,977,221 logical KV operations /
+39536.000176 seconds = 451,739.608 ops/s; latest interval 419,923/s,
+no reported errors. Fixed 5B records. Original deadline 19:50:03 UTC.
+Evidence collector verified active: PID 632175, invocation
+00195e42f3ab400797ff43165772230a; latest copied status 11:25:11 UTC.
+No machine action is authorized. Continue both via the existing combined poll
+and report every 40–50 seconds; parent production evaluation remains open.
+
+2026-11-08T10:56Z: POSTGRESQL FIRST MEASURED HOUR COMPLETE; BOTH RUNS ACTIVE.
+
+PostgreSQL same tracked unit/controller 653327, invocation
+1662a0b718eb4345aa8530c12b270ead. At 10:55:56 UTC: 71,282,780 successful
+measured commits / 3621.012484684 seconds = 19,685.870 commits/s;
+latest interval 18,982/s, 458,616 expected conflicts, no reported unexpected
+errors or OOM events/kills. Whole-service memory remains at the validated 6 GiB
+cap. Free NVMe1 1,323,098,517,504 bytes. Saved provisional snapshot:
+postgres-transaction-3h-v1/results/one-hour-measurement-progress.json.
+Measurement continues to 12:55:34 UTC, followed by bounded validation, reopen,
+actual PostgreSQL server restart, verification and final disk check. No settings
+or engine changes and no host shutdown actions.
+
+Remote Axiom same controller 206512/native 208220 remains RUNNING at fixed 5B:
+17,064,620,370 mixed KV operations / 37746.000144 seconds = 452,090.826 ops/s;
+latest interval 499,051/s, no reported errors. Original deadline 19:50:03 UTC
+and evidence collector remain unchanged. These are KV operations, separate from
+the PostgreSQL and completed local Axiom business-transaction comparison.
+
+Next: continue postgres-transaction-3h-v1/poll.py every 40–50 seconds; after
+PostgreSQL PASS and inactive exit 0 execute its prepared finalize.py, verify
+comparison/archive, and continue remote monitoring through final evidence.
+Do not stop at this milestone or insert another experiment. Parent remains open.
+
+2026-11-08T09:56Z: POSTGRESQL THREE-HOUR MEASUREMENT ACTIVE.
+
+Same tracked PostgreSQL unit/controller653327/native653596/server653585; identities
+and configuration unchanged. Fresh load and600-secondwarmup completed; measurement
+began09:55:34.3427UTC, requestedend12:55:34.3427UTC. At09:55:38Z the first4.136s
+contained96,350commits (provisional23,293/s),664expectedconflicts,noerrors/OOMkills.
+Do not use startupseconds as the finalcomparison. Snapshot saved in
+postgres-transaction-3h-v1/results/measurement-start.json. The controller will
+finish the entire10,800-secondmeasurement, bounded validation, reconnect, actual
+PostgreSQLserverrestart, verification, finalshutdown ofthetestserver anddiskcheck.
+Stopping the testserver is not a machine action; no host shutdown is authorized.
+
+Remote Axiom atsamepoll:15,427,181,586mixedoperations/34136.00014s=451,932.901/s;
+recent495,410/s,noreportederrors, fixed5Brecords. Sameoriginaldeadline19:50:03UTC.
+Continue both via postgres-transaction-3h-v1/poll.py every40–50seconds. After local
+PASS/inactiveexit0, execute its prepared finalize.py and verifycomparison/archive;
+continue remote through finalreopen/evidencecollection. Parent remainsopen.
+
+2026-11-08T09:46Z: POSTGRESQL LOAD PASS; TEN-MINUTE WARMUP ACTIVE.
+
+Same PostgreSQL unit/controller653327/invocation1662a0b718eb4345aa8530c12b270ead.
+Native client 653596 / start ticks 453945312; PostgreSQL server
+653585 / start ticks453945301. All999,561,142loadentries committed in
+2049.369174899seconds =487,740.888entries/s. Post-load checks passed and mixed
+traffic started approximately09:45:34UTC. The600-secondwarmup ends approximately
+09:55:34UTC, then the requested10,800-secondmeasurement runs to12:55:34UTC.
+Native schedule saved in postgres-transaction-3h-v1/results/mixed-schedule.json.
+First27.0056warmupseconds:515,964commits /19,105.8persecond;5,136expectedconflicts.
+Warmup counters are not the measured comparison. Whole-servicecap remains6GiB,
+withzeroOOMevents/kills. EffectivePostgreSQL18.6,fsync/full_page_writes/
+synchronous_commit=on andallrecordedbuffers/workers were verified; runtime receipt
+postgres-transaction-3h-v1/runtime-validation.json. No settings orenginechanges.
+
+Remote Axiom at09:46:02UTC:15,163,290,915mixedoperations/33556.000142seconds=
+451,880.166/s,recent431,583/s,noreportederrors. Fixed5Brecordpopulation;
+nine-hour and15B-operation provisionalmilestones saved. Originaldeadline and
+collector unchanged. LocalAxiomthree-hourcomparison baseline remainsPASS.
+
+Continue both with postgres-transaction-3h-v1/poll.py every40–50seconds; do not
+stopatload/warmup or introduceanotherexperiment. After fullPostgreSQLmeasurement,
+validation,reopen/serverrestart anddiskcheckPASS, run
+/mnt/nvme1/axiom-production-continuation-20261104/postgres-transaction-3h-v1/finalize.py
+It requires the successful inactive service, derives a three-hour comparison with
+transaction-production-3h-v2 using existing resultfiles, and archives/verifies all
+evidence while excludingDBpayload. The helper has only been syntaxchecked sofar;
+any postprocessingerror must be fixed without rerunning the successfulworkload.
+Comparison limits: PostgreSQL6GiBcap versusuncappedAxiom,differentstorage,
+sameinitialpopulation butdifferentfinalgrowth. Parent productionplan remainsopen.
+
+2026-11-08T09:10Z: THREE-HOUR POSTGRESQL TRANSACTION COMPARISON LAUNCHED; REMOTE MONITORING CONTINUES.
+
+New user direction: continue monitoring remote Axiom and perform a several-hour
+PostgreSQL transactional run locally. Chosen measurement is 10,800 seconds to
+match the completed Axiom transactional run; retain the 600-second warmup,
+999,561,142 initial table/index entries (941,901,142 base rows), 1,922 warehouses,
+16 loaders, 96 clients, seed 20261007 and 45/43/4/4/4 business-operation mix.
+PostgreSQL retains its latest validated 6 GiB whole-service cap, no swap, 1 GiB
+shared_buffers, 128 MiB maintenance workspace, native workers, glibc environment
+and fsync/full-page writes/synchronous commits. This is not an equal-cap
+comparison: the completed Axiom three-hour arm was uncapped. PostgreSQL uses
+NVMe1 XFS; the retained local raw NVMe2 Axiom database is untouched.
+
+Artifact root: /mnt/nvme1/axiom-production-continuation-20261104/postgres-transaction-3h-v1
+Unit: axiom-ycsb-eval-postgres-production-3h-v1-20261108.service
+Launched 2026-11-08T09:09:17Z; controller 653327 / start ticks 453935955;
+invocation 1662a0b718eb4345aa8530c12b270ead, local boot
+76719836-41fb-42f6-85ec-126b4e77e315. Six-hour workload-service limit only;
+no machine shutdown/poweroff/instance action. No stop request applies.
+Same qualified common binary as the Axiom three-hour arm, SHA256
+5eca6939f81159d8083135d0ab80ba24e5555b1ff6f3de993007c436f54b6658.
+No rebuild or engine edits. Fresh bounded fixture passed in 6.06 seconds:
+1,000-operation exact business traces across Axiom/PostgreSQL/legacy, all nine
+tables, 2,000 concurrent attempts per engine, rollback and PostgreSQL restart.
+Native full-scale duration/configuration preflight passed. Recorded effective
+cgroup memory.max=6442450944, memory.high=max, memory.swap.max=0 verified.
+Controller source is frozen in the artifact; required disk checks were added
+before/after the lifecycle under the existing benchmark lock. Workload and SQL
+settings are unchanged. Plan, binary, runner, profiles and dependency hashes sealed.
+
+Completed RocksDB v2 database payload was retired under the standing database
+cleanup authorization, after verifying inactive exact unit, no benchmark worker,
+all file inventory sizes and the existing archive hash. Removed 6,523 database
+files / 804,830,814,208 allocated bytes. Logs/results/native metadata remain in
+the verified archive. Free NVMe1 rose to 1,708,867,796,992 bytes. Receipt:
+/mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2-database-retirement.json
+The prior checkpoint's instruction to retain that Rocks database is superseded
+by this space preparation for the newly requested PostgreSQL run.
+
+Remote same Axiom mixed unit/controller206512/worker208220 remains RUNNING at5B:
+at09:10:13Z,14,182,902,513operations/31405.000141s=451,612.879/s;recent480,079/s.
+No errors reported. Original workload deadline19:50:03UTC and evidence collector
+remain unchanged. No power action is authorized.
+
+Next executable action: run
+python3 /mnt/nvme1/axiom-production-continuation-20261104/postgres-transaction-3h-v1/poll.py
+and report both phases/counters/rates every40–50seconds. Finish PostgreSQL load,
+warmup, fullthree-hourmeasurement, bounded validation/reopen, actual server restart
+verification, final diskcheck and evidence archive; compare to
+transaction-production-3h-v2/results without rerunning Axiom. Continue remote
+mixed workload and final evidence collection. Parent production evaluation remains
+open; do not stop after launch/load or substitute tuning, sanitizer reruns or
+another control. Local benchmark lock serializes all heavy local work.
+
+2026-11-08T07:14Z: ROCKSDB 5B TWO-HOUR MIXED RUN COMPLETE AND VERIFIED.
+
+The user's requested local comparison is complete. RocksDB v2 finished PASS at
+07:12:30Z after a fresh 5,000,000,000-record load, the full 7200.003508-second
+mixed measurement, cleanup, the scheduled disk check, and 10,000 successful reads
+after reopening. Exactly 2,448,635,002 logical operations = 340,088.029 ops/s.
+Logical counts: READ 1,224,320,814; UPDATE 734,575,023; SCAN 244,869,269;
+READMODIFYWRITE 244,869,896. Engine calls 2,693,504,898 match logical operations
+plus RMW calls. No failed calls; complete.valid and call_counts_match are true;
+acknowledged last key 4,999,999,999. Measurement inserted no new records.
+Scans returned 12,365,258,308 rows. Cleanup took 5.15395 seconds. Peak RSS,
+including load, was 10,920,640 KiB (10.42 GiB). Load: 8397.589970 seconds,
+595,408.923 inserts/s. Reopen check completed successfully in about two seconds;
+its cleanup was 0.399659 seconds. No full-database scan was added.
+
+Unit axiom-ycsb-eval-rocks-mixed-5b-v2-20261108.service is inactive, MainPID 0,
+exit status 0. Completed controller 637780 / worker 638010; invocation
+b14142d4701f411d85c7c67c2c1634e1. No stop request or machine shutdown occurred.
+Engine/allocator/workers/cache/compaction/storage settings stayed at the recorded
+baseline. Earlier v1 launch failed because our launcher omitted the recorded
+file-descriptor limit; v2 restored 1,048,576 before load. Preserve that failure
+and correction with the successful result; do not relabel v1 as passed.
+
+Artifacts: /mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2
+Final report: /mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2-final-evidence/report.json
+Archive: /mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2-final-evidence.tar.gz
+Archive SHA256: cfec6376804cb0cdae866f506506b2ae99281f1a2569889eecc1c5deb0383c4f
+All 169 evidence-file hashes verified inside the archive. Database payloads
+excluded; native Rocks logs, manifests, options, inventories, successful/failed
+run evidence, fixture/build sources and cleanup receipts preserved. Final receipt:
+/mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2-final-evidence-receipt.json
+
+Axiom's first two-hour observation: 3,184,742,394 logical operations in
+7199.000804 seconds = 442,386.726 ops/s, 1.3008 times RocksDB's completed two-hour
+rate. This is an observed-window comparison, not a final PASS for Axiom's ongoing
+run. Both use 5B records and 50% read / 30% update / 10% scan / 10% client RMW,
+96 callers. Preserve comparison limits: Rocks async WAL/sync=false versus Axiom
+5ms fsync, different NVMe devices/backends, fresh Rocks versus aged Axiom;
+memory measured, not equalized. Do not claim matched durability or attribute
+this difference to an isolated engine change.
+
+Remote Axiom remains RUNNING at fixed 5B records: at 07:13:49Z it had
+11,003,233,841 logical operations / 24424.000909 seconds = 450,509.066 ops/s;
+recent 451,116/s, no reported errors. Same unit
+axiom-ycsb-eval-static-production-mixed-v1-20261108.service, controller 206512,
+worker 208220, invocation e72697466d704d55b81a96de33972729. Original campaign
+workload deadline remains 2026-11-08 19:50:03 UTC, followed by bounded reopen.
+Evidence collector axiom-production-evidence-mixed-v1-20261108.service was
+verified active, PID 632175, exit status 0; it copies progress every five minutes
+and collects/verifies the final archive. No machine power action is authorized.
+
+Parent production evaluation remains open: finish remote mixed workload,
+reopen and evidence collection. Next executable action: monitor remote via
+/mnt/nvme1/axiom-production-continuation-20261104/monitoring-20261107/poll.py
+and mixed-resume-v1/collector-status.json. Do not restart Rocks, tune settings,
+rerun controls, or reset either retained database. Local transaction run remains
+PASS; 10B growth remains blocked by validated 2 TiB capacity, not authorized to
+resize. Earlier main integration remains dd5a91482f9352df1f054b439e35531fe3506945.
+
+2026-11-08T05:11Z: ROCKS5B LOAD COMPLETE; TWO-HOUR MIXED MEASUREMENT RUNNING.
+
+Same v2 unit/controller637780/worker638010, invocationb14142d4701f411d85c7c67c2c1634e1.
+Exactly5,000,000,000 successful load INSERTs/8397.589970s=595,408.923/s; load was
+139.960minutes. Same process transitioned directly into M0:7200000; no close,
+reopen, fullscan or configuration change at the boundary. First35.000967s:
+6,393,351logicalops=182,662/s; allfour operationclasses, no inserts or failedcalls.
+Load peakRSS10,920,640KiB; current10,242,796KiB. Provisional earlymeasurement only.
+Workload should end around07:11UTC, then existing WaitForCompact cleanup,
+postdiskcheck and bounded10000-read reopen. No finalPASS or comparison win yet.
+Artifacts:/mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2; loadcompletion savedresults/load-complete.json.
+
+Remote same mixed unit/controller206512/worker208220 stillRUNNING at5B records:
+7,677,892,021logicalops/17083.000143s=449,446/s; recent435,425/s, nofailures.
+Four-hour and5B-operation snapshots saved as provisional, not finaltestPASS.
+Both stages use50%read/30%update/10%scan/10%clientRMW with96callers. Preserve
+comparisonlimits inplan.json: RocksasyncWAL vsAxiom5msfsync, differentdevices/
+backends, freshRocks vsagedAxiom, RSSmeasurednotmatched. No engine changes.
+
+Next executable action: monitorboth every40–50s with/mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2/poll.py through
+Rocks7200s completion/cleanup/reopen, validate finalcounters and archiveevidence;
+remote continues originaldeadline withitscollector. Do not stop or reset either
+run, altersettings, reruncontrols or shut down anymachine. Parentproductionplan
+remainsopen. LocaltransactionPASS andNVMe1cleanup evidence remainpreserved.
+
+2026-11-08T03:44Z: BOTH TRACKED RUNS CONTINUE; ROCKS HALFWAY LOADED.
+
+Local Rocks v2 controller637780/worker638010:2,506,707,396 of5B fresh load
+records/3211.000398s=780,662 inserts/s cumulative, recent538,067/s. RSS6,059,284KiB,
+peak6,113,028KiB. FreeNVMe1 bytes1,297,902,084,096. No reported failures; actual
+worker1048576 file limit confirmed and previous failed-load boundary passed.
+Two-hour M0 measurement has NOT started; it follows the full5B load automatically.
+Unit axiom-ycsb-eval-rocks-mixed-5b-v2-20261108.service, invocation
+b14142d4701f411d85c7c67c2c1634e1; no stop requests apply. Artifacts/mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2.
+
+Remote mixed controller206512/worker208220:5,306,658,372 logicalops /
+11853.00014s=447,706/s cumulative, recent479,346/s. Fixed5B records, no failures.
+Passed3continuoushours and5Blogicalops; both saved as provisional progress,
+not finaltestPASS. Original campaign deadline and finalboundedreopen unchanged.
+Next executable action: monitorboth using/mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2/poll.py every40–50s;
+finish fullRocksload then7200smeasurement/cleanup/calibration/reopen; retain
+all logs/results. Remote collector stillhandlesarchive. No configuration tuning,
+extra trials, rawNVMe2 reset or machine shutdown. Parent evaluation remains open.
+
+2026-11-08T02:49Z: ROCKS LAUNCH FILE-LIMIT ERROR CORRECTED; REPLACEMENT V2 ACTIVE.
+
+First local Rocks run v1 FAILED before measurement:704,980,411 successful load
+inserts/658.195234s; native Put and cleanup reported Too many open files. Cause:
+new launcher omitted the historical process file limit, inheriting soft1024
+(hard524288), whereas recorded5B Rocks baseline requires1048576. This was a
+launcher error, not a completed5B result or an Axiom change. Service exited1,
+MainPID0 verified before cleanup; all run evidence and native Rocks metadata/logs
+retained in rocks-mixed-5b-v1. Incomplete database payload removed under existing
+authorization. No stop request was issued/carried forward; old service alreadydead.
+
+Replacement: /mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v2
+unitaxiom-ycsb-eval-rocks-mixed-5b-v2-20261108.service, controller637780/ticks451655870,
+invocationb14142d4701f411d85c7c67c2c1634e1, started2026-11-08T02:49:16Z.
+Restored actual process soft/hardRLIMIT_NOFILE1048576 via scoped prlimit for this
+controller; preflight asserts it before calibration/database creation. Recorded
+/proc limits verified1048576/1048576. User manager/systemwide limits unchanged.
+Same exact binary, library, allocator, engine/memory/compaction/cache/storage,
+5B dataset and7200-second mixed schedule. Prior native fixture reused unchanged.
+New6h workload-service cap only; never machine shutdown. Current phase diskcheck,
+then automaticload/M0/cleanup/diskcheck/10000readreopen. Monitor with v2/poll.py.
+Remote Axiom remains running:3,801,201,197ops/8552.000158s=444,481/s at02:49Z.
+Parent tasks remain open. No further diagnostic/optimization cycle is queued.
+
+2026-11-08T02:35Z: LOCAL ROCKSDB 5B LOAD + TWO-HOUR MIXED RUN LAUNCHED.
+
+User explicitly authorized deleting old NVMe1 database payloads, preserving run
+logs/reports, then selected a two-hour measured RocksDB run. Removed old PostgreSQL,
+MyRocks, RocksDB/Axiom payloads, file pools and database-only compressed snapshots;
+retained all surrounding evidence and copied snapshot manifests before unmount.
+Cleanup receipts: /mnt/nvme1/axiom-production-continuation-20261104/nvme1-database-cleanup-20261108. Free space reached1,718,032,498,688B,
+above the unchanged1.5TiB launch floor. Local rawNVMe2 database was not touched.
+
+Run artifacts: /mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v1
+unit axiom-ycsb-eval-rocks-mixed-5b-v1-20261108.service
+controller636469/ticks451572465, invocation4733c985b021409ba5a8be3ce8232c04,
+started2026-11-08T02:35:22Z, boot76719836-41fb-42f6-85ec-126b4e77e315.
+Current phase calibration-before; automatic fresh5B load -> M0:7200000 -> cleanup
+-> disk check -> bounded10000-read reopen. Six-hour service limit only; no machine
+shutdown, poweroff or instance action. Do not apply any older stop request here.
+
+Same current common mixed driver as remote Axiom:50%read/30%update/10%scan/10%
+client read-then-update, zero inserts, Zipfian, uint64be hashed keys,120B values,
+scans1..100,16loaders/96callers. Qualified Rocks engine library unchanged SHA
+c68ea1f7cd2a41fe49d460c0b284ace837f24c8c049bda6ad61f2e2e7b00f8d3;
+qualified frozen Rocks adapter rebuilt against current common headers. Native
+binary20824b717f798670bd3af31dbde20170b7ea786ce99e4053df00f33a1f56a534.
+O3/jemalloc, meta_direct_microcache64KiB, direct I/O, established compaction and
+WAL-on/sync=false settings preserved onNVMe1XFS/AWS22D22BE5C29CCA82A. Small10k
+fresh-load/M0/reopen fixture PASS; runtime config exactly matches recorded5B
+Rocks WAL-on baseline. Fixture is not representative performance evidence.
+
+Comparison limits: Rocks async WAL has no Axiom5ms fsync cadence; different devices
+and storage backends; RSS not equalized; fresh Rocks vs aged Axiom. Do not claim
+matched durability or completed performance before final results.
+Remote mixed unit/controller206512/worker208220 continues independently at5B;
+3,419,434,784ops/7712.000142s=443,391/s as of02:35Z; no failures reported.
+Monitor both every40–50s with /mnt/nvme1/axiom-production-continuation-20261104/rocks-mixed-5b-v1/poll.py. Parent production test and evaluation
+remain open. Current remote mixed final deadline unchanged; no10B capacity change.
+
+2026-11-08T00:45Z: FUTURE SHORT LOCAL ROCKSDB COMPARISON REQUESTED; CONTINUE REMOTE MONITORING.
+
+User wants a limited-duration local RocksDB comparison at5B using the current
+mixed traffic, eventually; no immediate benchmark launch was requested. Record
+as a pending follow-up, not a running or automatically scheduled service.
+Match logical50% read/30% update/10% scan/10% client RMW, zero inserts, Zipfian,
+hashed uint64be keys,120B values, scans1..100 uniform and96 workload callers.
+Preserve the established RocksDB engine/resource/storage configuration. Reuse
+qualified artifacts and disclose any durability/memory/storage differences;
+historical WAL-off Rocks results are not a matched durability comparison with
+the current WAL-on Axiom run. Do not change settings implicitly. Separate the
+5B database preparation time from the short measured workload duration; no
+second day-long workload. Duration remains to be selected when preparing it.
+No build/run/raw reset/remote interruption is part of this backlog entry.
+
+Remote mixed-final-5b remains active under controller206512/worker208220:
+352,389,629 logicalops/1121.00022s,314,352.863/s cumulative; recent481,077/s.
+No reported failures. Continue40–50s progress updates and automatic collection.
+
 2026-11-08T00:26Z: LOCAL THREE-HOUR TRANSACTION TEST PASS; REMOTE RESUMED WITH MIXED TRAFFIC AT5B.
 
 Local final evidence: /mnt/nvme1/axiom-production-continuation-20261104/transaction-production-3h-v2/results.

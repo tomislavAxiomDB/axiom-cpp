@@ -23,6 +23,7 @@
 #include "rinne_rt.h"  // Rinne pool allocator C API for per-chunk entries buffers
 #include "mmap_large_allocator.h"
 #include "axiom/slice.h"
+#include "absl/container/inlined_vector.h"
 
 // Compile-time chunk granularity: 2^N slots per chunk (bitmap bits) and per lock region.
 // Override at build time, e.g. -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11 for 2048 slots/chunk.
@@ -362,6 +363,11 @@ public:
     TRLMap& operator=(TRLMap&&) = delete;
 
     std::vector<uint16_t> Get(const uint8_t* key, size_t keyLen);
+    // Match the point resolver's inline lease storage, with dynamic growth for
+    // larger results. This is temporary storage, not a candidate limit or a
+    // change to the packed map. No per-thread capacity survives a lookup.
+    using ReadCandidates = absl::InlinedVector<uint16_t, 8>;
+    void GetInto(const uint8_t* key, size_t keyLen, ReadCandidates& result);
     void GetBatch(const Slice* keys, size_t count, std::vector<uint16_t>* results);
     // Same lookup from a precomputed hash (diagnostics: lets the harness
     // probe bit-flipped hashes to detect mis-addressed entries).
@@ -376,6 +382,8 @@ public:
     // onlyLevel == kAllLevels reproduces the eager all-levels behaviour exactly.
     static constexpr uint32_t kAllLevels = 0xFFFFFFFFu;
     std::vector<uint16_t> GetByHashInLevel(uint64_t hash, uint32_t onlyLevel);
+    void GetByHashInto(uint64_t hash, ReadCandidates& result,
+                       uint32_t onlyLevel = kAllLevels);
     uint32_t LevelCount() const;
 
     // ── SAMPLED DUPLICATION OBSERVER ────────────────────────────────────────
@@ -1583,15 +1591,11 @@ private:
         size_t num_chunks = 0;
         uint64_t bit_space_size = 0;
     };
-    std::vector<uint16_t> GetByHashInLayout(const Layout& layout, uint64_t hash, uint32_t only_level) {
-        std::vector<uint16_t> result;
-        GetByHashInLayoutInto(layout, hash, only_level, result);
-        return result;
-    }
     // Replaces `result` with the routes; reuses its capacity, so a batch
     // caller that keeps its vectors allocates nothing under a chunk lock.
+    template<class Candidates>
     void GetByHashInLayoutInto(const Layout& layout, uint64_t hash, uint32_t only_level,
-                               std::vector<uint16_t>& result);
+                               Candidates& result);
     struct FlushBatchSectionStats {
         uint64_t dense_chunks = 0;
         uint64_t dense_records = 0;
@@ -2290,11 +2294,12 @@ private:
         uint16_t output_value, uint8_t* retained_actions,
         bool refresh_stable, bool skip_output_level,
         PublishedChunkLockStats* lock_stats);
-    // Stable-bottom width epochs install newcomers, regenerate one retained
-    // witness, and retire every same-level contributor in one atomic chunk
+    // Same-level relocation and stable-bottom width epochs install newcomers,
+    // retire source contributors, and (for width epochs) regenerate a retained
+    // witness in one atomic chunk
     // replacement. Returns the logical source contributors consumed from the
     // destination physical level (main table plus an optional exact delta).
-    uint64_t FusePublishedStableDestinationWidthFrozen(
+    uint64_t FusePublishedDestinationWidthFrozen(
         const uint64_t* hashes, uint8_t* masks, size_t n,
         size_t mask_bytes, const std::vector<uint16_t>& values,
         uint16_t output_value, uint8_t* retained_actions,

@@ -4,6 +4,114 @@ Parent objective: improve 5B B/D interference and E scan fan-out while preservin
 TRLMap structure, FPR, durability, read concurrency, and memory bounds. Authorized
 after checkpoint `b20a5f6`; no push requested. CPU/uncapped-FD baseline is committed.
 
+## November 9: required bottom work and routing preparation
+
+The full 15B merge log exposed a separate required path: a 157,205,206-entry
+penultimate cohort caused a rewrite of the 15B bottom. That job moved 4.576 TB
+of merge payload over 1,560.85 seconds. The optional admission guard does not
+govern this path.
+
+Two obstacles prevented local progress. First, the newest resident was allowed
+to grow only while it remained smaller than its older sibling. Age determines
+which resident can absorb newer input without changing recency; relative size
+does not. Second, routing preparation released the merge claim after publishing
+a packed geometry expansion. The governor could complete that expansion and
+shrink it back to fit the old population before the incoming records arrived.
+The 15B log contains 250 repeated 26-to-27 expansions and 74 repeated 27-to-28
+expansions before the required bottom rewrite.
+
+Required progress now uses the existing penultimate cohort's geometric share
+as its accumulation boundary. Below that boundary, it absorbs feeders into the
+newest resident even when the optional repeated-rewrite estimate declines the
+job. Once the cohort is substantial, the normal cost comparison applies. This
+preserves an executable write-progress path; merely refusing the bottom job
+would leave a full feeder and could stall writers. It does not promise zero
+rewrite amplification: required local growth can still rewrite its selected
+young resident.
+
+The claim also remains owned through its packed geometry preparation. Its
+migration hold is released, the existing parallel and byte-bounded drain settles
+the expansion, and the selected-value refresh then proceeds. The claim's
+geometry freeze prevents shrink-back. No scheduler, metadata, or reader lock
+spans settlement, and no logical routing value or resource allowance is added.
+The older sibling's precision, source retirement and durable publication order
+remain unchanged.
+
+The old binary fails a real-database regression with 1,536 penultimate entries
+against 131,072 bottom entries. The fixed test also enables the governor in the
+small fixture, verifies a 13-to-14 routing expansion, and proves replacement
+publication while old retirement is pinned. It checks unchanged older/bottom
+SSTs, reads, scans, continued writes, reopen and routing bounds. The full young
+suite and relevant policy/migration/concurrency tests pass. A substantial-cohort
+fixture retains required bottom progress and noncanonical-generation cleanup.
+
+The corrected core changes only `database.cpp.o` relative to the previously
+qualified combined optional-policy/descriptor build. Production settings and
+the TRLMap implementation are unchanged. Representative validation is active:
+local fresh 5B mixed-workload profiling and the requested remote 15B 2x then 4x
+memtable trials. No performance improvement is claimed before those results.
+Artifacts: `/mnt/nvme1/axiom-production-continuation-20261104/required-bottom-policy-v1`.
+
+## November 9: source balance for optional bottom work
+
+The aggregate penultimate-to-bottom guard below was insufficient. In the latest
+5B E run, a 2.182B-record source already exceeded half the 2.818B-record bottom;
+a second source of only 9.24M records therefore permitted a whole-bottom rewrite.
+The giant source supplied the apparent accumulation even though the small sibling
+had barely grown. This violated the original giant-plus-young acceptance case.
+
+Optional singleton-bottom admission now requires both the existing aggregate
+bound and the existing sibling-batch bound: the smaller source siblings must
+total at least `ceil(largest_source_pages / source_fanout)`. With two source slots,
+the smaller sibling must reach half the larger one. Both tests use physical
+payload pages. The bottom resident counts toward total rewrite cost, but never
+toward source sibling mass. The topology planner and the final locked claim use
+the same predicate. No new configuration, per-key state, or execution barrier is
+introduced; young-run growth and required capacity progress remain separate.
+
+Regression coverage includes the September B/D and November E geometries,
+balanced sources with the same total mass, rounding/overflow boundaries, and a
+real database whose old source alone passes the aggregate guard. The latter
+checks unchanged giant SSTs, subsequent young-run growth, full values/scans,
+reopen, and bounded routing scratch. The new planner and database regressions
+fail on the old engine and pass with the change; existing young-run and rolling
+progress/crash suites pass.
+
+Representative 5B E / 200M operations passed on November 9 at 04:23 UTC:
+`/mnt/nvme1/axiom-production-continuation-20261104/tiny-merge-policy-e5b-v1`.
+It used the canonical profile, full physical NVMe2 discard before and after the
+lifecycle, and the unchanged harness. To isolate the policy, the measured core
+replaced only `database.cpp.o`; other objects remained canonical, including the
+storage implementation preceding the separately qualified descriptor fix.
+
+| Metric | Canonical E | Policy fix |
+|---|---:|---:|
+| Full workload ops/s | 147,017 | 170,365 (+15.88%) |
+| Workload seconds | 1,360.39 | 1,173.95 |
+| Peak process RSS, KiB | 7,853,672 | 7,926,668 (+0.93%, user accepted) |
+| Workload device reads, TB | 4.2656 | 3.5850 (-15.95%) |
+| Workload device writes, TB | 1.3214 | 0.5347 (-59.54%) |
+| Workload CPU seconds | 29,561.94 | 26,683.17 (-9.74%) |
+| Scan p99, microseconds | 4,599.81 | 3,182.59 |
+| Cleanup seconds | 2.44041 | 3.12803 |
+| Reopen process seconds | 57.543 | 58.549 |
+| Load + workload + cleanup + reopen seconds | 3,059.274 | 2,830.424 |
+| Orphan bytes reclaimed on reopen | 776,612,169,743 | 0 |
+
+There were zero optional bottom admissions, while upper/young-run consolidation
+continued. The old run's two bottom-admission log lines described one actual
+whole-bottom merge; it was unfinished at shutdown. The candidate had no
+uncommitted files on reopen. Both runs had 993 complete route profiles and zero
+violations of their reported, entry-derived transient limits. Aggregate route
+reservations are not subject to the small fixture's fixed 8 MiB bound.
+
+This is one trial per version. Physical routing segpeak BPE excluding fences
+was 9.76977 versus 10.3661; segworst was 10.7328 at 821M entries versus 10.3661
+at 4.99B entries. Scan pages/op rose 0.82%, and scan p99.99 rose from 18,857.98
+to 20,873.22 microseconds; the result is not a claim that every metric improved.
+The full comparison, sampled resource boundaries, commands, source snapshot,
+test results and limitations are in the sibling `tiny-merge-policy-v1` directory.
+
 ## Decision record
 
 Observed B/D whole-bottom folds consume ~732/734 GB and ~319/323 seconds. Their

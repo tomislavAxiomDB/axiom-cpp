@@ -414,6 +414,39 @@ void L0CompetesAndInvalidTopology() {
     Require(axiom::PlanScanFolds(levels, 0).empty(), "single run claimed fan-out relief");
 }
 
+void BottomSourceBalanceCannotBorrowGiantMass() {
+    // Record counts stand in for proportional payload pages. Both observed
+    // giant sources alone pass the old aggregate-to-bottom test.
+    struct Geometry { uint64_t bottom, older, young; };
+    for (const auto geometry : {
+             Geometry{2817605504, 2182409485, 9239121}, // November E.
+             Geometry{3109000000, 1863000000, 35400000}, // September B.
+             Geometry{3109000000, 1861000000, 48000000}}) {
+        for (const auto mode : {axiom::OptionalCompactionMode::kLegacy,
+                                axiom::OptionalCompactionMode::kPaced}) {
+            Fixture pressure(mode);
+            pressure.Step(100000, 0, 8);
+            pressure.Step(100000, 0, 8);
+            std::vector<axiom::ScanFoldLevel> levels(4);
+            auto& source = levels[2];
+            source.pages = geometry.older + geometry.young;
+            source.youngest_pages = geometry.young;
+            source.largest_pages = geometry.older;
+            source.runs = source.fanout = 2;
+            source.complete = source.bottom_fold_legal = true;
+            levels[3] = {geometry.bottom, geometry.bottom, 1, true};
+            Require(axiom::PlanScanFolds(levels, 2, true, &pressure.policy).empty(),
+                    "tiny sibling borrowed giant source mass to rewrite bottom");
+            // Same total data and scan pressure, now genuinely accumulated
+            // siblings. The fix must not ban large, useful scan merges.
+            source.youngest_pages = source.pages / 2;
+            source.largest_pages = source.pages - source.youngest_pages;
+            Require(axiom::PlanScanFolds(levels, 2, true, &pressure.policy).size() == 1,
+                    "balanced sources with identical total mass lost bottom progress");
+        }
+    }
+}
+
 void BottomCompetesWithFullCost() {
     Fixture f, points;
     f.Step(1000, 0, 8); f.Step(1000, 0, 8);
@@ -422,6 +455,8 @@ void BottomCompetesWithFullCost() {
     levels[1] = {2000, 1000, 2, true, true, false};
     levels[2] = {4000, 1000, 4, true, true, false};
     levels[3] = {6000, 2500, 2, true, false, false, true};
+    levels[3].largest_pages = 3500;
+    levels[3].fanout = 2;
     levels[4] = {10000, 10000, 1, true, false, false};
     auto plans = axiom::PlanScanFolds(levels, 2);
     Require(plans.size() == 3 && plans.back().source_tier == 3 &&
@@ -442,6 +477,7 @@ void BottomCompetesWithFullCost() {
     Require(BestTier(f.policy, plans) == 3, "geometry boundary reset bottom-fold pressure");
 
     levels[3].pages = 4999;
+    levels[3].largest_pages = 2500;
     Require(axiom::PlanScanFolds(levels, 2).empty(), "tiny penultimate mass triggered a whole-bottom rewrite");
     levels[3].pages = 5000;
     Require(axiom::PlanScanFolds(levels, 2).size() == 1, "geometric mass boundary was rounded incorrectly");
@@ -460,11 +496,19 @@ void BottomCompetesWithFullCost() {
     levels[4].pages = UINT64_MAX;
     levels[3].pages = UINT64_MAX;
     Require(axiom::PlanScanFolds(levels, 2).empty(), "bottom total cost overflow became cheap");
-    Require(!axiom::ScanBottomFoldAmortized(0, 1) &&
-                !axiom::ScanBottomFoldAmortized(1, 0) &&
-                !axiom::ScanBottomFoldAmortized(UINT64_MAX, UINT64_MAX / 2) &&
-                axiom::ScanBottomFoldAmortized(UINT64_MAX, UINT64_MAX / 2 + 1),
+    Require(!axiom::ScanBottomFoldAmortized(0, 2, 1, 2) &&
+                !axiom::ScanBottomFoldAmortized(1, 0, 1, 2) &&
+                !axiom::ScanBottomFoldAmortized(UINT64_MAX, UINT64_MAX / 2, UINT64_MAX / 4, 2) &&
+                axiom::ScanBottomFoldAmortized(UINT64_MAX, UINT64_MAX / 2 + 1, UINT64_MAX / 4 + 1, 2),
             "bottom mass bound overflowed or rounded down");
+    Require(!axiom::ScanBottomFoldAmortized(100, 59, 40, 2) &&
+                axiom::ScanBottomFoldAmortized(100, 60, 40, 2) &&
+                !axiom::ScanBottomFoldAmortized(100, 61, 41, 2) &&
+                axiom::ScanBottomFoldAmortized(100, 62, 41, 2) &&
+                !axiom::ScanBottomFoldAmortized(100, 60, 0, 2) &&
+                !axiom::ScanBottomFoldAmortized(100, 60, 60, 2) &&
+                !axiom::ScanBottomFoldAmortized(100, 60, 40, 0),
+            "source sibling batch boundary, rounding, or missing geometry admitted bottom work");
 }
 void RollingBottomDoesNotRewriteResidents() {
     std::vector<axiom::ScanFoldLevel> levels(4);
@@ -918,6 +962,7 @@ int main() {
     MixedTrafficAndNecessaryScanPayload();
     WholeTopologyAndResidentCost();
     L0CompetesAndInvalidTopology();
+    BottomSourceBalanceCannotBorrowGiantMass();
     BottomCompetesWithFullCost();
     RollingBottomDoesNotRewriteResidents();
     RollingOversizedOptionalPricesResident();

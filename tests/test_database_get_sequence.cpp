@@ -37,7 +37,7 @@ struct DatabaseSequenceReadTestPeer {
                 bool unresolved = false;
                 entered.set_value();
                 db.ResolveReadLeases(*view, reinterpret_cast<const uint8_t*>("a"), 1,
-                                    candidates, leases, unresolved);
+                                    candidates.data(), candidates.size(), leases, unresolved);
                 return !unresolved && leases.size() == 1 && leases.front()->bucket_number == physical;
             });
             started.wait();

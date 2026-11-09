@@ -50,11 +50,8 @@ struct DatabaseSnapshotTestPeer {
     };
     struct HeldTarget {
         std::shared_ptr<const BucketMetadata> metadata;
-        std::shared_ptr<Database::FdCache> cache;
-        Database::FdCache::Key key{};
-        Database::FdCache::Ent* entry = nullptr;
+        int descriptor = -1;
         off_t offset = 0;
-        ~HeldTarget() { if (entry) cache->Release(key, entry); }
     };
     static std::unique_ptr<HeldTarget> Target(Database& db, const std::string& key) {
         auto out = std::make_unique<HeldTarget>();
@@ -69,12 +66,10 @@ struct DatabaseSnapshotTestPeer {
         if (page == SIZE_MAX) throw std::runtime_error("target has no real candidate page");
         const auto& md = *out->metadata;
         const size_t sst = page / BucketMetadata::PAGES_PER_SSTABLE;
-        const uint64_t id = md.sstable_ids.empty() ? static_cast<uint64_t>(sst) :
-            md.sstable_ids[std::min(sst, md.sstable_ids.size() - 1)];
-        out->cache = db.fd_cache_; out->key = {md.fd_cache_incarnation, id};
-        out->entry = out->cache->Acquire(out->key, md.bucket_number,
-            md.get_sstable_path(page, db.config_.data_directory).c_str());
-        if (!out->entry) throw std::runtime_error("target fd acquisition failed");
+        const size_t position = md.sstable_ids.empty() ? sst :
+            std::min(sst, md.sstable_ids.size() - 1);
+        out->descriptor = md.physical_view ? md.physical_view->ReadHandle(position) : -1;
+        if (out->descriptor < 0) throw std::runtime_error("target has no published descriptor");
         out->offset = static_cast<off_t>(md.get_page_offset_in_sstable(page) * 4096);
         return out;
     }
@@ -278,7 +273,7 @@ void FlushWhileScanHeld(const std::string& path, bool ranges, bool reverse,
     Require(budget_before.immutable_sets == 0 && budget_before.live_reservations == 2 &&
             complete_before == 1 && physical_before == 1 && Peer::NoMemoryReaders(db),
             "initial scan fixture ownership differs");
-    ReadGate held(physical->entry->fd, physical->offset); Arm arm(held);
+    ReadGate held(physical->descriptor, physical->offset); Arm arm(held);
     std::unique_ptr<SortHold> sort;
     std::future<ScanResult> reader;
     std::future<void> flusher;

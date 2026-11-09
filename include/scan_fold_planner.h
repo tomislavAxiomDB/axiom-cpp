@@ -65,23 +65,27 @@ inline bool ScanFoldHasEnoughInputs(size_t incoming_runs, bool grows_resident,
         static_cast<size_t>(grows_resident);
 }
 
-// A scan-funded bottom rewrite must consume a geometrically substantial
-// cohort, not merely the arrival that occupied a second ID. At the existing
-// two-run penultimate fanout, incoming >= bottom/2 bounds read+write work by
-// six times incoming bytes. Every repeated rewrite must accumulate that mass
-// again; no credits, elapsed-time horizon, history reset or new tuning knob.
-inline bool ScanBottomFoldAmortized(uint64_t bottom_pages, uint64_t incoming_pages) {
-    return bottom_pages != 0 && incoming_pages != 0 &&
-        incoming_pages >= bottom_pages / 2u + bottom_pages % 2u;
-}
-
-// Coalesce substantial siblings without promoting into the bottom. The
+// Coalesce substantial siblings. The
 // smaller siblings must form a geometric batch relative to the largest one;
 // a newly arrived tiny run is still grown independently by the existing path.
 // Traffic pressure and full rewrite cost remain separate admission tests.
 inline bool ScanSiblingBatchAmortized(uint64_t pages, uint64_t largest, uint32_t fanout) {
     return fanout >= 2 && largest != 0 && pages > largest &&
         pages - largest >= largest / fanout + (largest % fanout != 0);
+}
+
+// Bottom work needs BOTH a substantial incoming cohort relative to the
+// bottom and substantial smaller siblings relative to its largest source.
+// Otherwise an old giant source can satisfy the first condition by itself,
+// and a microscopic second arrival authorizes rewriting the entire database.
+// Use the same existing fanout-derived batch rule as sibling coalescence;
+// young-run growth remains available while that batch accumulates. Required
+// capacity progress is a separate decision, not an optional scan exception.
+inline bool ScanBottomFoldAmortized(uint64_t bottom_pages, uint64_t incoming_pages,
+                                   uint64_t largest_source_pages, uint32_t fanout) {
+    return bottom_pages != 0 &&
+        incoming_pages >= bottom_pages / 2u + bottom_pages % 2u &&
+        ScanSiblingBatchAmortized(incoming_pages, largest_source_pages, fanout);
 }
 
 inline std::vector<ScanFoldPlan> PlanSiblingScanFolds(
@@ -147,7 +151,8 @@ inline std::vector<ScanFoldPlan> PlanScanFolds(
             if (!ScanFoldHasEnoughInputs(source.runs, false, minimum_runs) ||
                 !source.bottom_fold_legal || source.runs != 2 ||
                 !destination.complete || destination.runs != 1 ||
-                !ScanBottomFoldAmortized(destination.pages, source.pages) ||
+                !ScanBottomFoldAmortized(destination.pages, source.pages,
+                                         source.largest_pages, source.fanout) ||
                 destination.pages > UINT64_MAX - inputs) continue;
             inputs += destination.pages;
             if (inputs > UINT64_MAX / 2) continue;

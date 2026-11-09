@@ -27,7 +27,7 @@ namespace axiom {
 // streaming-seal publication helper, using real flushed SSTs. No timing hooks,
 // fake readers, or changes to the tiering engine.
 struct ScanCoverageTestPeer {
-    static bool CachedPageAvoidsDescriptorWait(Database& db) {
+    static bool PageAvoidsDescriptorWait(Database& db, bool warm_cache) {
         std::shared_ptr<const BucketMetadata> metadata;
         {
             std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
@@ -36,9 +36,15 @@ struct ScanCoverageTestPeer {
         }
         if (metadata->sstable_ids.empty()) return false;
         alignas(4096) std::array<uint8_t, 4096> expected{}, actual{};
-        Database::ScanPageRead warm{metadata.get(), 0, 1, expected.data()};
-        db.ReadScanPages(&warm, 1);
-        if (warm.result != static_cast<ssize_t>(expected.size())) return false;
+        if (!metadata->physical_view || axiom::storage::pread(
+                metadata->physical_view->ReadHandle(0), expected.data(), expected.size(), 0) !=
+                static_cast<ssize_t>(expected.size())) return false;
+        if (warm_cache) {
+            Database::ScanPageRead warm{metadata.get(), 0, 1, actual.data()};
+            db.ReadScanPages(&warm, 1);
+            if (warm.result != static_cast<ssize_t>(expected.size()) || actual != expected) return false;
+            actual.fill(0);
+        }
         const Database::FdCache::Key key{metadata->fd_cache_incarnation,
                                         metadata->sstable_ids.front()};
         auto& shard = db.fd_cache_->shards[Database::FdCache::ShardOf(key)];
@@ -56,7 +62,7 @@ struct ScanCoverageTestPeer {
                                  std::future_status::ready;
         held.unlock(); // Always drain the failed baseline before destroying DB.
         const auto bytes = read.get();
-        if (!independent) std::cerr << "cached scan waited on descriptor shard\n";
+        if (!independent) std::cerr << "scan waited on descriptor shard, cache=" << warm_cache << '\n';
         return independent && bytes == static_cast<ssize_t>(expected.size()) && actual == expected;
     }
 
@@ -425,21 +431,21 @@ axiom::DatabaseConfig Config(const std::string& dir, bool aligned,
     return c;
 }
 
-bool CheckCachedScanDescriptor() {
+bool CheckScanDescriptor(bool warm_cache) {
     const auto dir = std::filesystem::temp_directory_path() /
         ("axiom-cached-scan-descriptor-" + std::to_string(::getpid()));
     struct Cleanup {
         std::filesystem::path path;
         ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
     } cleanup{dir};
-    auto config = Config(dir.string(), true, 4096);
+    auto config = Config(dir.string(), true, warm_cache ? 4096 : 0);
     axiom::Database db(config);
     Model model;
     for (uint32_t i = 0; i < 128; ++i) {
         if (!Put(db, model, i, 0, 128)) return false;
     }
     db.ForceFlush();
-    const bool passed = axiom::ScanCoverageTestPeer::CachedPageAvoidsDescriptorWait(db);
+    const bool passed = axiom::ScanCoverageTestPeer::PageAvoidsDescriptorWait(db, warm_cache);
     db.Shutdown();
     return passed;
 }
@@ -1095,7 +1101,7 @@ int main(int argc, char** argv) {
     ::setenv("AXIOM_WAL_SFR", "0", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
     if (argc == 2 && std::string(argv[1]) == "--check-cached-scan-descriptor")
-        return CheckCachedScanDescriptor() ? 0 : 1;
+        return CheckScanDescriptor(false) && CheckScanDescriptor(true) ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-small-cache") {
         // Exercise real cache-backed reads through flush/merge/reopen with
         // tiny budgets, including values spanning multiple physical pages.

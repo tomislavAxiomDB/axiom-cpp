@@ -1,0 +1,27 @@
+{
+  "state": "CONTROL_VALID",
+  "changes": "Same qualified engine/settings; authorized RAID0 storage change only",
+  "measured_operations": 1290948086,
+  "measured_seconds": 1800.006098,
+  "measured_ops_s": 717190.9514275434,
+  "relative_to_single_device_throughput_pct": 32.91819523331312,
+  "peak_rss_kib": 7816220,
+  "load": {
+    "returncode": 0,
+    "elapsed_seconds": 1231.5918376138434,
+    "user_seconds": 25242.098824,
+    "system_seconds": 3086.678781,
+    "peak_rss_kib": 7868556
+  },
+  "final_reopen": {
+    "returncode": 0,
+    "elapsed_seconds": 55.558644571341574,
+    "user_seconds": 881.344918,
+    "system_seconds": 67.340272,
+    "peak_rss_kib": 7082988
+  },
+  "new_cpu_candidate": "NOT_TESTED_IN_THIS_RUN",
+  "cpu_report": "/mnt/axiom-artifacts/cpu-repair-20261109/5b-raid1x-v1/analysis/cpu-per-operation.json",
+  "profile_reports": "/mnt/axiom-artifacts/cpu-repair-20261109/5b-raid1x-v1/analysis/cpu-symbols",
+  "parent_objective": "OPEN; pending candidate gates and representative improvement"
+}

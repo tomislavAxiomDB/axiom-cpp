@@ -6,6 +6,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <array>
+#include <cerrno>
 #include <unistd.h>
 
 namespace {
@@ -95,6 +97,51 @@ void ExceptionalRetirement(const std::string& directory) {
             stats->obsolete_bytes == 0 && stats->reclaimed_sstables == 4,
             "immediate retirement retry failed or charged twice");
 }
+
+void OpenedViews(const std::string& directory) {
+    fs::create_directories(directory);
+    auto stats = std::make_shared<axiom::PhysicalFileStats>();
+    auto files = std::make_shared<axiom::PhysicalRunFiles>(directory, "bucket-9", 900, stats);
+    const auto path = [&](uint64_t id) { return axiom::SstablePath(directory, "bucket-9", id, 900); };
+    const uint64_t ids[] = {2, 6, 11};
+    for (uint64_t id : ids)
+        io::ofstream(path(id), std::ios::binary).write(std::string(4096, char(id)).data(), 4096);
+    auto whole = files->PinOpened(ids, 3);
+    auto suffix = files->PinOpened(ids + 1, 2);
+    Require(whole->ReadHandle(1) == suffix->ReadHandle(0) &&
+            whole->ReadHandle(2) == suffix->ReadHandle(1), "metadata versions reopened live files");
+    const int first_fd = whole->ReadHandle(0), suffix_fd = suffix->ReadHandle(0);
+    Require(first_fd >= 0 && suffix_fd >= 0 && whole->ReadHandle(3) == -1,
+            "publication did not open exactly its file list");
+    alignas(4096) std::array<uint8_t, 4096> page{};
+    Require(!files->Retire(2) && io::pread(first_fd, page.data(), page.size(), 0) == 4096 &&
+            page.front() == 2, "retirement closed a live reader's handle");
+    whole.reset();
+    struct stat stat_buffer{};
+    errno = 0;
+    Require(io::fstat(first_fd, &stat_buffer) == -1 && errno == EBADF && !fs::exists(path(2)),
+            "last prefix reader did not close and reclaim its file");
+    Require(io::pread(suffix_fd, page.data(), page.size(), 0) == 4096 && page.front() == 6,
+            "prefix reclamation invalidated the suffix descriptor");
+
+    // An open failure after a new file must roll back that file's descriptor
+    // without closing any handle already owned by an older published view.
+    io::ofstream(path(12), std::ios::binary).write(std::string(4096, 'x').data(), 4096);
+    const uint64_t incomplete[] = {6, 12, 13};
+    bool failed = false;
+    try { (void)files->PinOpened(incomplete, 3); }
+    catch (const std::system_error& error) { failed = error.code().value() == ENOENT; }
+    Require(failed && suffix->ReadHandle(0) == suffix_fd &&
+            io::pread(suffix_fd, page.data(), page.size(), 0) == 4096,
+            "failed publication lost an earlier descriptor or hid its error");
+    Require(!files->Retire(12) && !fs::exists(path(12)), "failed view retained an unpublished file");
+    Require(!files->Retire(6) && !files->Retire(11), "cannot retire opened suffix");
+    suffix.reset();
+    errno = 0;
+    Require(io::fstat(suffix_fd, &stat_buffer) == -1 && errno == EBADF &&
+            stats->obsolete_sstables == 0 && stats->reclamation_errors == 0,
+            "opened file retirement leaked descriptors or accounting");
+}
 } // namespace
 
 int main() {
@@ -105,6 +152,7 @@ int main() {
         Check((root / "legacy").string(), 0);
         Check((root / "modern").string(), UINT64_C(0x10000000007));
         ExceptionalRetirement((root / "exceptions").string());
+        OpenedViews((root / "opened").string());
         const auto backing = root / "pool", logical = root / "logical";
         io::CreatePrewrittenFile(backing.string(), 128ull << 20);
         const io::Options options{io::Backend::PrewrittenFile, backing.string()};
@@ -113,7 +161,13 @@ int main() {
             Check((logical / "legacy").string(), 0);
             Check((logical / "modern").string(), 100);
             ExceptionalRetirement((logical / "exceptions").string());
+            OpenedViews((logical / "opened").string());
+            // Unlinked extents remain allocated until their catalog deletion
+            // is durable, even after every descriptor has closed. Check for
+            // leaked reader pins after that existing durability boundary.
             mount.sync();
+            Require(mount.stats().retired_pinned_bytes == 0,
+                    "opened-view failure/retirement leaked raw file handles");
         }
         {
             io::Mount mount(logical.string(), options);

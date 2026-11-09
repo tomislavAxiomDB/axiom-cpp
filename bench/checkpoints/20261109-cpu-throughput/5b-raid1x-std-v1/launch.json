@@ -1,0 +1,9 @@
+{
+  "unit": "axiom-ycsb-eval-static-cpu-repair5b-raid1x-std-v1-20261109.service",
+  "controller_pid": 1324559,
+  "controller_start_ticks": "466725325",
+  "started_utc": "2026-11-09T20:40:51.519360+00:00",
+  "invocation_id": "68facdeebe9947e299558d043dca8059",
+  "manifest_sha256": "50aa07a6f78897ef007cc691b260ba691843581e868d4ffeddc431323609fd42",
+  "machine_shutdown_allowed": false
+}

@@ -13,12 +13,28 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 #include <unistd.h>
+
+namespace {
+thread_local bool track_read_allocations = false;
+thread_local size_t read_allocations = 0;
+}
+void* operator new(std::size_t bytes) {
+    if (track_read_allocations) ++read_allocations;
+    if (void* result = std::malloc(bytes ? bytes : 1)) return result;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 namespace axiom {
 struct DatabaseSnapshotTestPeer {
@@ -47,11 +63,8 @@ struct DatabaseSnapshotTestPeer {
     };
     struct HeldTarget {
         std::shared_ptr<const BucketMetadata> metadata;
-        std::shared_ptr<Database::FdCache> cache;
-        Database::FdCache::Key key{};
-        Database::FdCache::Ent* entry = nullptr;
+        int descriptor = -1;
         off_t offset = 0;
-        ~HeldTarget() { if (entry) cache->Release(key, entry); }
     };
     static std::unique_ptr<HeldTarget> Target(Database& db, const std::string& key) {
         auto out = std::make_unique<HeldTarget>();
@@ -66,12 +79,10 @@ struct DatabaseSnapshotTestPeer {
         if (page == SIZE_MAX) throw std::runtime_error("target has no real candidate page");
         const auto& md = *out->metadata;
         const size_t sst = page / BucketMetadata::PAGES_PER_SSTABLE;
-        const uint64_t id = md.sstable_ids.empty() ? static_cast<uint64_t>(sst) :
-            md.sstable_ids[std::min(sst, md.sstable_ids.size() - 1)];
-        out->cache = db.fd_cache_; out->key = {md.fd_cache_incarnation, id};
-        out->entry = out->cache->Acquire(out->key, md.bucket_number,
-            md.get_sstable_path(page, db.config_.data_directory).c_str());
-        if (!out->entry) throw std::runtime_error("target fd acquisition failed");
+        const size_t position = md.sstable_ids.empty() ? sst :
+            std::min(sst, md.sstable_ids.size() - 1);
+        out->descriptor = md.physical_view ? md.physical_view->ReadHandle(position) : -1;
+        if (out->descriptor < 0) throw std::runtime_error("target has no published descriptor");
         out->offset = static_cast<off_t>(md.get_page_offset_in_sstable(page) * 4096);
         return out;
     }
@@ -186,6 +197,36 @@ axiom::DatabaseConfig Config(const std::string& path) {
     c.l0_max_generations = 4; c.trlmap_bit_space_power = 12; c.trlmap_lookahead_bits = 8;
     c.delayed_write_bytes_per_sec = 0; c.malloc_trim_interval_ms = 0; return c;
 }
+void MemoryReadsReuseCaller(const std::string& path) {
+    axiom::Database db(Config(path));
+    const std::string key = "memory/winner", first(512, 'a'), last(512, 'z');
+    Ok(db.Put({}, key, first));
+    axiom::ReadOptions old{db.GetSnapshot()};
+    Ok(db.Put({}, key, last));
+    std::vector<uint8_t> value;
+    value.reserve(last.size());
+    for (size_t i = 0; i < 10; ++i) Ok(db.Get({}, key, &value));
+    const auto* storage = value.data();
+    read_allocations = 0;
+    bool correct = true;
+    track_read_allocations = true;
+    for (size_t i = 0; i < 1000; ++i) {
+        const auto status = db.Get({}, key, &value);
+        correct = correct && status.ok() && value.data() == storage &&
+            value.size() == last.size() && std::equal(value.begin(), value.end(), last.begin());
+    }
+    track_read_allocations = false;
+    Require(correct && read_allocations == 0,
+            "memory-only Gets copied through temporary allocations or changed caller storage");
+    Ok(db.Get(old, key, &value));
+    Require(Text(value) == first, "winner borrowing changed snapshot history");
+    Ok(db.Delete({}, key));
+    Require(db.Get({}, key, &value).IsNotFound() && value.empty(),
+            "borrowed tombstone returned a value");
+    Ok(db.Get(old, key, &value));
+    Require(Text(value) == first, "deletion changed the retained snapshot");
+    std::cout << "memory-only point reads=1000 allocations=0 caller-storage=reused\n";
+}
 void FlushWhileReadHeld(const std::string& path, bool expect_retained) {
     axiom::Database db(Config(path));
     Peer::Pause pause(db); // Before either tiny flush; all later owners die first.
@@ -201,7 +242,7 @@ void FlushWhileReadHeld(const std::string& path, bool expect_retained) {
     Require(budget_before.immutable_sets == 0 && budget_before.live_reservations == 2 &&
             complete_before == 1 && physical_before == 1 && Peer::NoMemoryReaders(db),
             "fixture initial ownership geometry differs");
-    ReadGate held(physical->entry->fd, physical->offset); Arm arm(held);
+    ReadGate held(physical->descriptor, physical->offset); Arm arm(held);
     std::future<ReadResult> reader = std::async(std::launch::async, [&] {
         struct Lane { Lane() { read_lane = true; } ~Lane() { read_lane = false; } } lane;
         ReadResult out; out.status = db.Get(old, target, &out.value); return out;
@@ -330,12 +371,15 @@ int main(int argc, char** argv) {
         const bool retained = argc == 2 && std::string(argv[1]) == "--expect-retained";
         Require(argc == 1 || retained, "usage: test_point_read_owner_release [--expect-retained]");
         Require(::setenv("AXIOM_URING_READ", "0", 1) == 0, "fixture scalar pread setup failed");
+        if (!retained) MemoryReadsReuseCaller(root + "-memory");
         FlushWhileReadHeld(root + "-progress", retained);
         SnapshotRangeMergeReopen(root + "-semantics");
         std::filesystem::remove_all(root + "-progress"); std::filesystem::remove_all(root + "-semantics");
+        std::filesystem::remove_all(root + "-memory");
         std::cout << (retained ? "point-read-owner-release BASELINE_RETAINED: PASS\n" : "point-read-owner-release: PASS\n");
         return 0;
     } catch (const std::exception& error) {
+        track_read_allocations = false;
         std::cerr << "point-read-owner-release: FAIL: " << error.what() << '\n'; return 1;
     }
 }

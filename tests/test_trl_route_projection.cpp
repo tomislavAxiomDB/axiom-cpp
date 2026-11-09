@@ -4,14 +4,15 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <iostream>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace {
-bool Check(bool wide_level, bool narrowed, size_t records, bool timed) {
-    constexpr uint16_t destination = 80;
+bool Check(bool wide_level, bool narrowed, size_t records, bool timed, bool same_level) {
+    const uint16_t destination = same_level ? 31 : 80;
     // Permuted contributors cross two physical levels. Repeated logical
     // values represent separate physical fragments, not duplicate mask bits.
     const std::vector<uint16_t> inputs{17, 10, 33, 30, 17, 12, 37, 33};
@@ -21,11 +22,12 @@ bool Check(bool wide_level, bool narrowed, size_t records, bool timed) {
         cfg.bitSpacePower = 18;
         cfg.lookaheadBits = 8;
         cfg.valueBits = wide_level ? 4 : 3;
-        cfg.valueMin = li == 0 ? 10 : li == 1 ? 30 : destination;
+        cfg.valueMin = li == 0 ? 10 : li == 1 ? 30 : 80;
         cfg.valueMax = cfg.valueMin + (wide_level ? 15 : 7);
     }
     axiom::TRLMap map(configs);
     map.SetInsertDeltaCap(0);
+    if (narrowed) map.NotifyBucketCreatedCapped(destination, 21);
     std::map<uint16_t, std::vector<uint64_t>> source;
     std::map<uint16_t, uint64_t> remaining;
     std::vector<uint64_t> hashes(records);
@@ -56,6 +58,12 @@ bool Check(bool wide_level, bool narrowed, size_t records, bool timed) {
         map.PutHashBatch(entries.data(), entries.size(), value, std::string());
     }
     uint64_t removed = 0, remove_ns = 0, insert_ns = 0, sort_ns = 0;
+    uint64_t route_cpu_ns = 0, resident_read = 0, result_written = 0, allocated = 0;
+    const auto cpu_now = [] {
+        timespec t{};
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) std::abort();
+        return static_cast<uint64_t>(t.tv_sec) * 1000000000u + t.tv_nsec;
+    };
     const auto begin = std::chrono::steady_clock::now();
     constexpr size_t batch = 4093;  // deliberately splits alias groups
     for (size_t first = 0; first < records; first += batch) {
@@ -69,9 +77,17 @@ bool Check(bool wide_level, bool narrowed, size_t records, bool timed) {
             }
         }
         auto freeze = map.AcquireSweepWidthFreeze();
+        const auto cpu_begin = cpu_now();
         const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
             hashes.data() + first, masks.data() + first, count, 1,
             destination, inputs, -1, true);
+        route_cpu_ns += cpu_now() - cpu_begin;
+        if (same_level && !timed && stats.fused_routes != count) return false;
+        for (const auto* work : {&stats.insert_locks, &stats.remove_locks, &stats.fused_locks}) {
+            resident_read += work->resident_entries_read;
+            result_written += work->result_entries_written;
+            allocated += work->allocated_bytes;
+        }
         if (stats.source_routes != expected || stats.removed_routes != expected ||
             stats.inserted_routes != count || stats.reused_routes != 0)
             return false;
@@ -89,8 +105,10 @@ bool Check(bool wide_level, bool narrowed, size_t records, bool timed) {
     }
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - begin).count();
+    uint64_t query_digest = 14695981039346656037ULL;
     for (uint64_t hash : hashes) {
         const auto found = map.GetByHash(hash);
+        for (uint16_t value : found) { query_digest ^= value; query_digest *= 1099511628211ULL; }
         if (std::find(found.begin(), found.end(), destination) == found.end())
             return false;
     }
@@ -99,6 +117,9 @@ bool Check(bool wide_level, bool narrowed, size_t records, bool timed) {
         return false;
     if (timed)
         std::cout << "route projection wide=" << wide_level << " narrowed=" << narrowed
+                  << " same_level=" << same_level << " route_cpu_ns=" << route_cpu_ns
+                  << " resident_read=" << resident_read << " result_written=" << result_written
+                  << " allocated=" << allocated << " query_digest=" << query_digest
                   << " records=" << records << " removed=" << removed
                   << " elapsed_ns=" << elapsed << " remove_ns=" << remove_ns
                   << " insert_ns=" << insert_ns << " sort_ns=" << sort_ns << '\n';
@@ -108,9 +129,10 @@ bool Check(bool wide_level, bool narrowed, size_t records, bool timed) {
 
 int main(int argc, char** argv) {
     const bool timed = argc == 2 && std::string(argv[1]) == "--benchmark";
+    for (bool same_level : {false, true})
     for (bool wide : {false, true})
         for (bool narrowed : {false, true})
-            if (!Check(wide, narrowed, timed ? 200000 : 8193, timed)) {
+            if (!Check(wide, narrowed, timed ? 200000 : 8193, timed, same_level)) {
                 std::cerr << "route projection mismatch wide=" << wide
                           << " narrowed=" << narrowed << '\n';
                 return 1;

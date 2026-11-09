@@ -1310,7 +1310,7 @@ private:
     bool OwnsSnapshot(const Snapshot& snapshot) const;
     struct PublishedReadMetadata;
     void ResolveReadLeases(const PublishedReadMetadata& view, const uint8_t* key, size_t key_len,
-        const std::vector<uint16_t>& candidates,
+        const uint16_t* candidates, size_t candidate_count,
         absl::InlinedVector<std::shared_ptr<const BucketMetadata>, 8>& leases,
         bool& had_unresolved) const;
 #if AXIOM_MERGE_LOCALIZE_VERIFY
@@ -2278,8 +2278,8 @@ private:
     // fp by tier of the probed run (index clamped; see ReadStats::probe_fp_tier).
     mutable std::array<std::atomic<uint64_t>, 16> stat_probe_fp_tier_{};
     // Scan I/O: one contiguous multi-page read per request, all requests of a
-    // wave issued together (UringRead::PreadBatch). Pins each request's fd for
-    // the duration, charges each to the IoScheduler as kGetRead, and records
+    // wave issued together (UringRead::PreadBatch). Metadata owns every file
+    // through completion; charges each to the IoScheduler as kGetRead, and records
     // verified-prefix byte counts. Corrupt bytes never enter a slab's readable
     // extent or the cache. Record-start validity remains the decoder's bitmap
     // decision. A corrupt speculative suffix does not invalidate its prefix.

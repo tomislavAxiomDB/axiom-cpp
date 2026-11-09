@@ -259,6 +259,67 @@ void PageHeaders() {
                 "malformed page header was accepted");
     }
 }
+void VersionSeekWork() {
+    // Real page headers and the production bitmap traversal, with one reusable
+    // read buffer. Long version groups must not require one read per version
+    // page. Exercise holes, unpublished chunks, and a nonzero first page too.
+    constexpr size_t pages = 1024, first = 17, last = 991;
+    for (bool gaps : {false, true}) {
+        axiom::BucketMetadata metadata;
+        metadata.record_format = axiom::kTypedRecordFormat;
+        metadata.page_format = axiom::kChecksummedPageFormat;
+        metadata.valid_pages_bitmap.assign(pages / 8, 0xff);
+        if (gaps) {
+            for (size_t i = 0; i < pages; ++i)
+                if (i < first || (i > first && i < last && i % 7 == 0))
+                    metadata.valid_pages_bitmap[i / 8] &= static_cast<uint8_t>(~(1u << (i % 8)));
+            axiom::ChunkEntry a, b;
+            a.start_page_index = first; a.end_page_index = 400;
+            b.start_page_index = 420; b.end_page_index = pages;
+            metadata.chunks = {a, b};
+        }
+        std::array<uint8_t, 4096> buffer{};
+        size_t reads = 0, loaded = SIZE_MAX, failed_page = SIZE_MAX;
+        const auto read = [&](size_t page, bool valid) -> const uint8_t* {
+            Require(page < pages && (!valid || (metadata.is_page_valid(page) &&
+                    (metadata.chunks.empty() || metadata.chunk_for_page(page)))),
+                    "version seek read an unpublished or overflow-only entry page");
+            ++reads;
+            if (page == failed_page) return nullptr;
+            buffer.fill(0); loaded = page;
+            axiom::WriteRecordPageHeader(buffer.data(), 2, page > first && page <= last);
+            buffer[2] = 2; // typed internal-key length: one key byte plus tag
+            buffer[3] = page < first ? 'a' : page <= last ? 'm' : 'z';
+            return buffer.data();
+        };
+        const uint8_t key = 'm';
+        for (size_t candidate = first; candidate <= last; ++candidate) {
+            if (!metadata.is_page_valid(candidate) ||
+                (!metadata.chunks.empty() && !metadata.chunk_for_page(candidate))) continue;
+            const size_t original = candidate;
+            size_t result = candidate;
+            reads = 0;
+            Require(axiom::RewindVersionGroup(metadata, &key, 1, result, read) &&
+                    result == first && loaded == first,
+                    "version seek lost the first page or left the wrong buffer loaded");
+            size_t bits = 0;
+            for (size_t distance = original - first + 1; distance; distance >>= 1) ++bits;
+            Require(reads <= 2 * bits + 4, "version seek still walks the whole history");
+        }
+        size_t candidate = last + 1;
+        reads = 0;
+        Require(axiom::RewindVersionGroup(metadata, &key, 1, candidate, read) &&
+                candidate == last + 1 && reads == 1, "ordinary page seek added extra reads");
+        candidate = last;
+        failed_page = last;
+        Require(!axiom::RewindVersionGroup(metadata, &key, 1, candidate, read),
+                "version seek hid a page-read failure");
+        failed_page = first;
+        candidate = last;
+        Require(!axiom::RewindVersionGroup(metadata, &key, 1, candidate, read),
+                "version seek hid a group-boundary read failure");
+    }
+}
 } // namespace
 
 int main() {
@@ -266,6 +327,7 @@ int main() {
         ("axiom-version-groups-" + std::to_string(getpid()));
     try {
         PageHeaders();
+        VersionSeekWork();
         Exercise((root / "unaligned").string(), false, false);
         Exercise((root / "aligned").string(), true, false);
         Exercise((root / "sst-boundary").string(), false, true);

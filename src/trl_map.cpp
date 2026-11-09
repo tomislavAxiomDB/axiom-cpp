@@ -8976,6 +8976,10 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
     return GetByHash(HashKey(key, keyLen));
 }
 
+void TRLMap::GetInto(const uint8_t* key, size_t keyLen, ReadCandidates& result) {
+    GetByHashInto(HashKey(key, keyLen), result);
+}
+
 std::string TRLMap::DebugScanChunkForHash(uint64_t hash) {
     std::ostringstream out;
     RcuReadGuard rcu;
@@ -9055,7 +9059,14 @@ std::vector<uint16_t> TRLMap::GetByHash(uint64_t hash) {
 
 std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel) {
     RcuReadGuard rcu;
-    return GetByHashInLayout(*rcu_dereference(layout_), hash, onlyLevel);
+    std::vector<uint16_t> result;
+    GetByHashInLayoutInto(*rcu_dereference(layout_), hash, onlyLevel, result);
+    return result;
+}
+
+void TRLMap::GetByHashInto(uint64_t hash, ReadCandidates& result, uint32_t onlyLevel) {
+    RcuReadGuard rcu;
+    GetByHashInLayoutInto(*rcu_dereference(layout_), hash, onlyLevel, result);
 }
 
 void TRLMap::GetBatch(const Slice* keys, size_t count, std::vector<uint16_t>* results) {
@@ -9073,8 +9084,9 @@ void TRLMap::GetBatch(const Slice* keys, size_t count, std::vector<uint16_t>* re
     FailInvariant(site, io_retry_owner_);
 }
 
+template<class Candidates>
 void TRLMap::GetByHashInLayoutInto(const Layout& lay, uint64_t hash, uint32_t onlyLevel,
-                                   std::vector<uint16_t>& result) {
+                                   Candidates& result) {
     result.clear();
 
     auto scan_level = [&](uint32_t li) {
@@ -9721,7 +9733,23 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     // output-before-source visibility while eliminating the former second
     // scan/rebuild of every touched bottom chunk.
     const bool append_full_width = refresh_stable;
-    const bool fuse_stable_destination = refresh_stable && reuse_count != 0;
+    bool fuse_destination = refresh_stable && reuse_count != 0;
+    if (!refresh_stable && !has_actions && packed_sources_only && insert_count != 0) {
+        RcuReadGuard rcu;
+        const Layout& layout = *rcu_dereference(layout_);
+        const uint32_t destination = LevelForValue(layout.levels, output_value);
+        // An atomic chunk replacement can publish the new destination and
+        // retire same-level inputs together. Cross-level inputs remain until
+        // every destination chunk in this batch is visible below.
+        // A widening destination already has a fused parent-split/insertion
+        // kernel. Preserve that path; fusing retirement here would first split
+        // the parent separately and then rewrite the resulting child again.
+        if (MigrationForLevel(layout, destination) == nullptr) {
+            for (uint16_t input : input_values)
+                fuse_destination = fuse_destination ||
+                    LevelForValue(layout.levels, input) == destination;
+        }
+    }
     if (insert_count != 0) {
         if (output_value < kTrlMaxValueId)
             value_entries_[output_value].fetch_add(
@@ -9731,13 +9759,13 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     uint64_t fused_removed_routes = 0;
     uint64_t fused_ns = 0;
     PublishedRelocationStats stats;
-    if (fuse_stable_destination) {
+    if (fuse_destination) {
         ObservePublishedInsertionDuplication(
-            hashes, retained_actions.data(), n, insert_count, output_value);
+            hashes, has_actions ? retained_actions.data() : nullptr, n, insert_count, output_value);
         const auto fused_begin = std::chrono::steady_clock::now();
-        fused_removed_routes = FusePublishedStableDestinationWidthFrozen(
+        fused_removed_routes = FusePublishedDestinationWidthFrozen(
             hashes, masks, n, mask_bytes, input_values, output_value,
-            retained_actions.data(), insert_count, &stats.fused_locks);
+            has_actions ? retained_actions.data() : nullptr, insert_count, &stats.fused_locks);
         fused_ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - fused_begin).count());
@@ -9788,7 +9816,7 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
         MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             hashes, masks, n, mask_bytes, input_values, output_value,
             refresh_actions, refresh_stable && reuse_count != 0,
-            fuse_stable_destination, &stats.remove_locks);
+            fuse_destination, &stats.remove_locks);
     if (remaining_removed_routes > UINT64_MAX - fused_removed_routes)
         std::abort();
     const uint64_t removed_routes =
@@ -9805,14 +9833,14 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     stats.reused_routes = static_cast<uint64_t>(reuse_count);
     stats.refreshed_routes =
         refresh_stable ? static_cast<uint64_t>(reuse_count) : 0;
-    stats.fused_routes = fuse_stable_destination
+    stats.fused_routes = fuse_destination
         ? static_cast<uint64_t>(n) : 0;
     stats.removed_routes = removed_routes;
     stats.deferred_routes = deferred_routes;
     stats.sort_ns = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             classified - sort_begin).count());
-    stats.insert_ns = fuse_stable_destination ? 0 : static_cast<uint64_t>(
+    stats.insert_ns = fuse_destination ? 0 : static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             inserted - classified).count());
     stats.fused_ns = fused_ns;
@@ -13697,13 +13725,12 @@ uint8_t TRLMap::PublishedSourceWidth(const LevelState& level, uint16_t value,
     return width;
 }
 
-uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
+uint64_t TRLMap::FusePublishedDestinationWidthFrozen(
     const uint64_t* hashes, uint8_t* masks, size_t n,
     size_t mask_bytes, const std::vector<uint16_t>& values,
     uint16_t output_value, uint8_t* retained_actions,
     size_t insert_count, PublishedChunkLockStats* lock_stats) {
     if (n == 0 || hashes == nullptr || masks == nullptr ||
-        retained_actions == nullptr ||
         mask_bytes < (values.size() + 7u) / 8u ||
         mask_bytes > (values.size() + 8u) / 8u || insert_count > n) {
         LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
@@ -13753,9 +13780,13 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
     const LevelState& st = use_staging
         ? MigrationForLevel(lay, output_level)->staging_levels[output_level]
         : lay.levels[output_level];
+    const bool refresh_stable = st.cfg.RefreshesValue(output_value);
+    const auto action = [&](size_t i) {
+        return retained_actions == nullptr ? uint8_t{0} : retained_actions[i];
+    };
     if (output_value < st.cfg.valueMin || output_value > st.cfg.valueMax ||
-        !st.cfg.RefreshesValue(output_value) ||
-        st.cfg.alt_width > st.cfg.lookaheadBits) {
+        (refresh_stable && (retained_actions == nullptr ||
+                           st.cfg.alt_width > st.cfg.lookaheadBits))) {
         LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
             axiom::DiagnosticPrintf(log,
                          "[trlmap] FATAL fused stable destination lacks width epoch "
@@ -13777,12 +13808,32 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         if (level != output_level) continue;
         sources[vi].width = PublishedSourceWidth(st, values[vi], diagnostics_.context());
         output_inputs.push_back(vi);
-        for (size_t hi = 0; hi < n; ++hi) {
-            if (!contributes(hi, vi)) continue;
-            if (source_counts[vi] == SIZE_MAX || total_sources == UINT64_MAX)
-                std::abort();
-            ++source_counts[vi];
-            ++total_sources;
+    }
+    // Project provenance once instead of rescanning the entire batch once per
+    // same-level input. The ordinary <=64-input case is one packed word.
+    const bool word_projection = values.size() <= 64;
+    uint64_t output_mask = 0;
+    if (word_projection)
+        for (size_t vi : output_inputs) output_mask |= UINT64_C(1) << vi;
+    const auto output_sources = [&](size_t hi) -> uint64_t {
+        if (word_projection)
+            return __builtin_popcountll(detail::LoadPackedRouteWord(
+                masks + hi * mask_bytes, 0, static_cast<unsigned>(values.size())) & output_mask);
+        uint64_t count = 0;
+        for (size_t vi : output_inputs) count += contributes(hi, vi);
+        return count;
+    };
+    for (size_t hi = 0; hi < n; ++hi) {
+        for (size_t byte = 0; byte < mask_bytes; ++byte) {
+            uint8_t pending = masks[hi * mask_bytes + byte];
+            while (pending != 0) {
+                const size_t vi = byte * 8u + __builtin_ctz(static_cast<unsigned>(pending));
+                pending &= static_cast<uint8_t>(pending - 1u);
+                if (vi >= sources.size()) std::abort();
+                if (sources[vi].level != output_level) continue;
+                ++source_counts[vi];
+                ++total_sources;
+            }
         }
     }
 
@@ -13807,6 +13858,9 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
     const uint8_t la_bits = st.cfg.lookaheadBits;
     const uint8_t value_bits = st.cfg.valueBits;
     const uint8_t old_width = st.cfg.alt_width;
+    const uint8_t insert_width = std::min<uint8_t>(
+        st.value_widths[static_cast<size_t>(output_value - st.cfg.valueMin)], la_bits);
+    const bool exact_result = !refresh_stable && retained_actions == nullptr && all_sources_in_main;
     const uint32_t bpe = st.bitsPerEntry;
     const detail::PackedRouteRunCopyLayout run_copy_layout(bpe);
     const uint64_t route_base = st.baseSlot;
@@ -13837,12 +13891,14 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         uint32_t ignored_slot = 0;
         route(hashes[group_begin], &group_chunk, &ignored_slot, nullptr);
         size_t group_end = group_begin + 1;
-        size_t group_inserts = retained_actions[group_begin] == 0 ? 1 : 0;
+        size_t group_inserts = action(group_begin) == 0 ? 1 : 0;
+        uint64_t group_sources = output_sources(group_begin);
         while (group_end < n) {
             uint64_t next_chunk = 0;
             route(hashes[group_end], &next_chunk, &ignored_slot, nullptr);
             if (next_chunk != group_chunk) break;
-            group_inserts += retained_actions[group_end] == 0;
+            group_inserts += action(group_end) == 0;
+            group_sources += output_sources(group_end);
             ++group_end;
         }
 
@@ -13895,7 +13951,10 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             });
             std::abort();
         }
-        const size_t new_heap = HeapAllocationSize(upper_count, bpe);
+        if (exact_result && group_sources > old_count) std::abort();
+        const uint32_t allocation_count = exact_result
+            ? upper_count - static_cast<uint32_t>(group_sources) : upper_count;
+        const size_t new_heap = HeapAllocationSize(allocation_count, bpe);
         const uint64_t new_handle = TrlEntriesAlloc(new_heap);
         if (new_handle == 0) {
             unlock_chunk();
@@ -13922,6 +13981,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         size_t request_pos = group_begin;
 
         auto emit = [&](uint64_t lookahead, uint64_t entry_value) {
+            if (dst_entry >= allocation_count) std::abort();
             const size_t bit = static_cast<size_t>(dst_entry) * bpe;
             const uint64_t packed =
                 ((lookahead & la_mask) << 1) |
@@ -13968,12 +14028,14 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         auto copy_old_runs = [&](uint32_t run_count, uint32_t slot_bit) {
             if (run_count == 0) return;
             const uint32_t run_begin = src_entry;
+            if (dst_entry > allocation_count) std::abort();
+            const uint32_t room = allocation_count - dst_entry;
             uint32_t completed = 0;
             if (run_copy_layout.supported()) {
                 const auto span = detail::CopyPackedRouteRuns(
                     dst, static_cast<size_t>(dst_entry) * bpe,
                     src, static_cast<size_t>(src_entry) * bpe,
-                    old_count - src_entry, run_count, run_copy_layout);
+                    std::min(old_count - src_entry, room), run_count, run_copy_layout);
                 src_entry += span.entries;
                 completed = span.runends;
             } else {
@@ -13994,6 +14056,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                 std::abort();
             }
             const uint32_t interval_count = src_entry - run_begin;
+            if (interval_count > room) std::abort();
             if (!run_copy_layout.supported())
                 CopyBitsAcross(
                     dst, static_cast<size_t>(dst_entry) * bpe,
@@ -14026,7 +14089,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             bool mutate_old = false;
             for (size_t hi = request_begin;
                  hi < request_end && !mutate_old; ++hi) {
-                if (retained_actions[hi] == 1) {
+                if (action(hi) == 1) {
                     mutate_old = true;
                     break;
                 }
@@ -14039,6 +14102,18 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             }
 
             const uint32_t run_output_begin = dst_entry;
+            if (!refresh_stable) {
+                // Preserve ordinary insertion's exact newest-first packed
+                // order; survivor routes follow these prepended newcomers.
+                for (size_t hi = request_end; hi > request_begin; --hi) {
+                    const size_t index = hi - 1;
+                    if (action(index) != 0) continue;
+                    uint64_t request_chunk = 0, request_la = 0;
+                    uint32_t request_slot = 0;
+                    route(hashes[index], &request_chunk, &request_slot, &request_la);
+                    emit(insert_width == 0 ? 0 : request_la >> (la_bits - insert_width), output_local);
+                }
+            }
             if (occupied && !mutate_old) {
                 copy_old_runs(1, slot_bit);
             } else if (occupied) {
@@ -14066,10 +14141,10 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                     ++src_entry;
 
                     bool refresh = false;
-                    if (entry_value == output_value) {
+                    if (refresh_stable && entry_value == output_value) {
                         for (size_t hi = request_begin;
                              hi < request_end; ++hi) {
-                            if (retained_actions[hi] != 1) continue;
+                            if (action(hi) != 1) continue;
                             uint64_t request_chunk = 0;
                             uint32_t request_slot = 0;
                             uint64_t request_la = 0;
@@ -14123,8 +14198,8 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             }
 
             bool appended = false;
-            for (size_t hi = request_begin; hi < request_end; ++hi) {
-                if (retained_actions[hi] != 0) continue;
+            for (size_t hi = request_begin; refresh_stable && hi < request_end; ++hi) {
+                if (action(hi) != 0) continue;
                 if (!appended && dst_entry != run_output_begin) {
                     PackBits(dst,
                              static_cast<size_t>(dst_entry - 1) * bpe,
@@ -14138,7 +14213,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                 appended = true;
             }
             for (size_t hi = request_begin; hi < request_end; ++hi) {
-                if (retained_actions[hi] != 2) continue;
+                if (action(hi) != 2) continue;
                 if (!appended && dst_entry != run_output_begin) {
                     PackBits(dst,
                              static_cast<size_t>(dst_entry - 1) * bpe,
@@ -14169,6 +14244,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         // unchanged bitmap/runend correspondence.
         if (src_entry < old_count) {
             const uint32_t tail_count = old_count - src_entry;
+            if (dst_entry > allocation_count || tail_count > allocation_count - dst_entry) std::abort();
             CopyBitsAcross(
                 dst, static_cast<size_t>(dst_entry) * bpe,
                 src, static_cast<size_t>(src_entry) * bpe,
@@ -14208,7 +14284,8 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         TrlChunkSetEntriesCapacity(chunk, new_heap);
         TrlStoreElementCount(chunk, dst_entry);
         if (old_handle != 0) TrlEntriesFree(old_handle);
-        if (drops != 0) MaybeShrinkChunkEntries(chunk, bpe, true);
+        if (exact_result && (drops != group_sources || dst_entry != allocation_count)) std::abort();
+        if (drops != 0 && !exact_result) MaybeShrinkChunkEntries(chunk, bpe, true);
         if (lock_stats != nullptr) {
             lock_stats->resident_entries_read += old_count;
             lock_stats->result_entries_written += dst_entry;
@@ -14253,13 +14330,13 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         std::abort();
     }
     for (size_t hi = 0; hi < n; ++hi) {
-        if (retained_actions[hi] != 0 && retained_actions[hi] != 3) {
+        if (action(hi) != 0 && action(hi) != 3) {
             LogDiagnostic(axiom::LogLevel::Error, "routing", [&](std::ostream& log) {
                 axiom::DiagnosticPrintf(log,
                              "[trlmap] FATAL unconsumed fused refresh hash=%llu "
                              "state=%u\n",
                              static_cast<unsigned long long>(hashes[hi]),
-                             static_cast<unsigned>(retained_actions[hi]));
+                             static_cast<unsigned>(action(hi)));
             });
             std::abort();
         }

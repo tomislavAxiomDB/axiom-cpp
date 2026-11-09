@@ -1,0 +1,1 @@
+{"state": "RUNNING", "phase": "mixed-5b", "worker_pid": 1364196, "error": null, "progress": {"operations": 835765243, "elapsed_seconds": 1093.00032, "ops_s": 764652.3314833064}, "utc": "2026-11-09T21:19:59.944678+00:00", "VmHWM": 7905936, "VmRSS": 6811536}

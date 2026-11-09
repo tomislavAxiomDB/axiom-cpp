@@ -66,6 +66,13 @@ struct ShutdownTestPeer {
         BucketMetadata md = *native.bucket_metadata_.at(id);
         native.PublishBucketMetadataLocked(id, std::move(md));
     }
+    static void PublishMissingFile(DB& db, uint16_t id) {
+        auto& native = Native(db);
+        Database::MetadataWriteGuard guard(native);
+        BucketMetadata md = *native.bucket_metadata_.at(id);
+        md.sstable_ids.push_back(md.sstable_ids.back() + 1);
+        native.PublishBucketMetadataLocked(id, std::move(md));
+    }
     static bool CompleteSources(DB& db) { return Native(db).L0GenerationReadyOnDisk(); }
     static int Error(DB& db) { return Native(db).shutdown_io_.error(); }
     static bool Terminal(DB& db) {
@@ -299,6 +306,28 @@ void Ingest(const fs::path& root) {
     Finish(db, drain, options, path, held, model, prior, produced);
     Ok(other->Close());
 }
+void OpenFailure(const fs::path& path) {
+    const auto options = background_fixture::Options();
+    std::unique_ptr<DB> db;
+    Ok(DB::Open(options, path.string(), &db));
+    Peer::Pause(*db, true); Drain drain{*db}; Model model;
+    Add(*db, 0, model, true);
+    auto held = Peer::Capture(*db);
+    Require(held.size() == 1, "open-failure fixture did not create one run");
+    const auto prior = DataFiles(path);
+    bool refused = false;
+    try { Peer::PublishMissingFile(*db, held.begin()->first); }
+    catch (const IoShutdownError&) { refused = true; }
+    Require(refused && Peer::Error(*db) == ENOENT && Peer::SamePublished(*db, held),
+            "file-open failure escaped its owner or changed published metadata");
+    const auto closed = db->Close();
+    const auto expected = Status::FromError(std::error_code(ENOENT, std::system_category()));
+    Require(closed.code() == expected.code() && closed.message() == expected.message(),
+            "file-open failure lost its exact error at Close");
+    drain.active = false;
+    held.clear(); db.reset(); Preserved(prior);
+    Ok(DB::Open(options, path.string(), &db)); Check(*db, model); Ok(db->Close());
+}
 }
 int main(int argc, char** argv) {
     char pattern[] = "/tmp/axiom-metadata-incarnation-XXXXXX";
@@ -306,10 +335,11 @@ int main(int argc, char** argv) {
     try {
         Require(argc <= 2, "unexpected fixture arguments");
         const std::string mode = argc == 2 ? argv[1] : "all";
-        Require(mode == "all" || mode == "--flush" || mode == "--compaction" || mode == "--ingest", "unknown fixture mode");
+        Require(mode == "all" || mode == "--flush" || mode == "--compaction" || mode == "--ingest" || mode == "--open-failure", "unknown fixture mode");
         if (mode == "all" || mode == "--flush") Flush(fs::path(directory) / "flush");
         if (mode == "all" || mode == "--compaction") Compaction(fs::path(directory) / "compaction");
         if (mode == "all" || mode == "--ingest") Ingest(fs::path(directory) / "ingest");
+        if (mode == "all" || mode == "--open-failure") OpenFailure(fs::path(directory) / "open-failure");
         fs::remove_all(directory);
         std::cout << "PASS metadata incarnation exhaustion ownership and recovery mode=" << mode << '\n'; return 0;
     } catch (const std::exception& error) {

@@ -25,6 +25,7 @@
 #include "merge_accumulator.h"
 #include "merge_operator_registry.h"
 #include "version_group_seek.h"
+#include "scan_merge_heap.h"
 #include "compaction_executor.h"
 #include "compaction_route_pipeline.h"
 #include "uring_read.h"
@@ -669,7 +670,8 @@ struct MemCursor {
         group_begin = pos;
     }
     void ReverseStart() { reverse = true; group_end = count; PreviousGroup(); }
-    bool Advance(ScanWorkspace& ws, uint64_t& tail_candidates) {
+    bool Advance(ScanWorkspace& ws, uint64_t& tail_candidates,
+                 const MemSpan* resolved_key = nullptr) {
         if (reverse && tail_slot == SIZE_MAX) {
             if (++pos < group_end) return true;
             if (group_begin == 0) return false;
@@ -677,7 +679,35 @@ struct MemCursor {
             PreviousGroup();
             return true;
         }
-        if (++pos < count) return true;
+        ++pos;
+        if (resolved_key && !reverse && pos < count) {
+            const auto same = [&](size_t index) {
+                const auto* record = RecordAt(static_cast<uint32_t>(index));
+                return record->key_len() == resolved_key->len &&
+                    (resolved_key->len == 0 ||
+                     std::memcmp(record->key, resolved_key->data, resolved_key->len) == 0);
+            };
+            // The global merge already resolved this key. Its remaining
+            // versions in this captured sorted view cannot affect the result.
+            // Gallop only when the next entry is another version, then search
+            // the bracket: long hot-key histories cost logarithmic work, and
+            // the ordinary one-record-per-key path stays constant work.
+            if (same(pos)) {
+                size_t low = pos, high = pos + 1, step = 1;
+                while (high < count && same(high)) {
+                    low = high;
+                    const size_t remaining = static_cast<size_t>(count) - high;
+                    step = step > remaining / 2 ? remaining : step * 2;
+                    high += step;
+                }
+                while (low + 1 < high) {
+                    const size_t middle = low + (high - low) / 2;
+                    if (same(middle)) low = middle; else high = middle;
+                }
+                pos = static_cast<uint32_t>(high);
+            }
+        }
+        if (pos < count) return true;
         if (tail_slot == SIZE_MAX) return false;
         auto& tail = ws.tails[tail_slot];
         const auto previous = tail.back();
@@ -693,6 +723,12 @@ struct MemCursor {
                 memtable->Sequence(*memtable->RecordAtIndex(i)) >= read_before) continue;
             const auto entry = memtable->EntryFor(i);
             if (!TailWithinEnd(entry) || !less(previous, entry)) continue;
+            if (resolved_key && !reverse) {
+                const auto* record = memtable->RecordAtIndex(i);
+                if (record->key_len() == resolved_key->len &&
+                    (resolved_key->len == 0 ||
+                     std::memcmp(record->key, resolved_key->data, resolved_key->len) == 0)) continue;
+            }
             ++tail_candidates;
             if (tail.size() < tail_capacity) {
                 tail.push_back(entry);
@@ -731,13 +767,24 @@ struct HeapEntry {
 struct HeapLater {
     bool reverse = false;
     bool operator()(const HeapEntry& a, const HeapEntry& b) const {
-        if (MemSpanLess(b.key, a.key)) return !reverse;
-        if (MemSpanLess(a.key, b.key)) return reverse;
+        const int order = detail::CompareKeyBytes(a.key.data, a.key.len,
+                                                  b.key.data, b.key.len);
+        if (order != 0) return reverse ? order < 0 : order > 0;
         // Coverage is inclusive. Emit real records at the boundary before
         // activating a source that can contribute only strictly after it.
         if (a.deferred != b.deferred) return a.deferred;
         return a.recency < b.recency;
     }
+};
+
+// Retain capacity only for cursor metadata, never record data or captured
+// owners. Nested scans and persistent iterators lease separate instances.
+struct ScanCursorScratch {
+    std::vector<RunCursor> runs;
+    std::vector<MemCursor> mem;
+    std::vector<HeapEntry> heap;
+    std::vector<std::shared_ptr<const Memtable::OrderIndexState>> states;
+    std::vector<std::shared_ptr<const MemtableSet::MergedOrderIndex>> merged;
 };
 
 }  // namespace
@@ -797,12 +844,13 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
         if (preparation.failure) std::rethrow_exception(preparation.failure);
         return;
     }
-    struct Pin {
-        FdCache::Key key;
-        FdCache::Ent* ent = nullptr;
-    };
-    absl::InlinedVector<Pin, 16> pins(n);
-    absl::InlinedVector<UringRead::Request, 16> reqs(n);
+    absl::InlinedVector<uint64_t, 16> sstable_ids(n);
+    // Prepare only requests that will reach the device. Cached and invalid
+    // groups keep their result directly in reads; there is no second full
+    // request array to initialize, compact, and copy back after completion.
+    absl::InlinedVector<UringRead::Request, 16> issue;
+    absl::InlinedVector<size_t, 16> issue_index;
+    size_t wave_bytes = 0;
     // Pages at the front of each group served from the page cache; the device
     // read, if any, covers only the remaining suffix (still one contiguous I/O).
     absl::InlinedVector<size_t, 16> prefix(n, 0);
@@ -814,12 +862,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             md.sstable_ids.empty()
                 ? static_cast<uint64_t>(sst_index)
                 : md.sstable_ids[std::min(sst_index, md.sstable_ids.size() - 1)];
-        pins[i].key = FdCache::Key{md.fd_cache_incarnation, fd_sst_id};
-        reqs[i].buf = r.buf;
-        reqs[i].len = r.pages * kPageBytes;
-        reqs[i].off = static_cast<off_t>(
-            md.get_page_offset_in_sstable(r.first_page) * kPageBytes);
-        reqs[i].result = -1;
+        sstable_ids[i] = fd_sst_id;
         r.result = -1;
         r.corrupt = false;
         // Page cache: serve the leading resident pages of the group from
@@ -841,27 +884,31 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
             }
             if (hit > 0) scan_stat_cache_pages_.fetch_add(hit, std::memory_order_relaxed);
             if (hit == r.pages) {
-                reqs[i].result = static_cast<ssize_t>(r.pages * kPageBytes);
-                continue; // Request's default fd=-1 leaves no device work.
+                r.result = static_cast<ssize_t>(r.pages * kPageBytes);
+                continue;
             }
             cached = hit;
         }
-        pins[i].ent = fd_cache_->Acquire(
-            pins[i].key, md.bucket_number,
-            md.get_sstable_path(r.first_page, config_.data_directory).c_str());
-        // Leased immutable files cannot legitimately disappear. Preserve
-        // environmental open failures as I/O errors, but a missing required
-        // file is corruption, matching the scalar ReadBucketPage contract.
-        if (!pins[i].ent && errno == ENOENT) r.corrupt = true;
-        reqs[i].fd = pins[i].ent ? pins[i].ent->fd : -1;
-        // Preserve the existing open-failure contract. A partial prefix is
-        // credited only after its remaining suffix has a valid descriptor.
-        if (pins[i].ent && cached > 0) {
-            prefix[i] = cached;
-            reqs[i].buf = r.buf + cached * kPageBytes;
-            reqs[i].off += static_cast<off_t>(cached * kPageBytes);
-            reqs[i].len = (r.pages - cached) * kPageBytes;
+        const size_t file_position = md.sstable_ids.empty() ? sst_index
+            : std::min(sst_index, md.sstable_ids.size() - 1);
+        // The already-held metadata owns this descriptor until every submitted
+        // read drains, including failures. No second per-wave/page lease.
+        const int read_fd = md.physical_view ? md.physical_view->ReadHandle(file_position) : -1;
+        if (read_fd < 0) {
+            r.corrupt = true;
+            continue;
         }
+        UringRead::Request request;
+        request.fd = read_fd;
+        request.buf = r.buf + cached * kPageBytes;
+        request.len = (r.pages - cached) * kPageBytes;
+        request.off = static_cast<off_t>(
+            (md.get_page_offset_in_sstable(r.first_page) + cached) * kPageBytes);
+        request.result = -1;
+        prefix[i] = cached;
+        issue.push_back(request);
+        issue_index.push_back(i);
+        wave_bytes += request.len;
     }
     // ONE SCHEDULED OPERATION PER WAVE. The scheduler's contract is that the
     // submitting thread claims capacity immediately before its operation; the
@@ -873,16 +920,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
     // charges the wave's total bytes, so the throughput the depth controller
     // measures is still the bytes the device moved; only the inflight unit
     // becomes "one submission" rather than "one read".
-    absl::InlinedVector<UringRead::Request, 16> issue;
-    absl::InlinedVector<size_t, 16> issue_index;
-    size_t wave_bytes = 0;
     bool completion_integrity_failure = false;
-    for (size_t i = 0; i < n; ++i) {
-        if (reqs[i].fd < 0) continue;
-        issue.push_back(reqs[i]);
-        issue_index.push_back(i);
-        wave_bytes += reqs[i].len;
-    }
     if (!issue.empty()) {
         // SCAN WAVES BYPASS SCHEDULER ADMISSION BY DEFAULT; AXIOM_SCAN_IO_SCHED=1
         // restores it for an A/B on one binary. Per-class accounting is kept
@@ -945,7 +983,6 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
                        static_cast<uint32_t>(transfers), shutdown_io_.max_transfer_bytes());
             issue_wave();
             for (size_t k = 0; k < issue.size(); ++k) {
-                reqs[issue_index[k]].result = issue[k].result;
                 if (issue[k].result > 0) moved += issue[k].result;
             }
             io.Settle(moved);
@@ -957,7 +994,6 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
 #endif
             issue_wave();
             for (size_t k2 = 0; k2 < issue.size(); ++k2) {
-                reqs[issue_index[k2]].result = issue[k2].result;
                 if (issue[k2].result > 0) moved += issue[k2].result;
             }
 #if AXIOM_INSTRUMENT
@@ -983,11 +1019,9 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
                                              std::memory_order_relaxed);
     }
     if (completion_integrity_failure) {
-        // Every accepted read has drained. Release all descriptor pins before
-        // throwing; cached prefixes and speculative pages cannot hide an
-        // unidentified completion or turn this wave into partial success.
+        // Every accepted read has drained before metadata owners can unwind.
+        // Cached prefixes cannot hide an unidentified completion.
         for (size_t i = 0; i < n; ++i) {
-            if (pins[i].ent) fd_cache_->Release(pins[i].key, pins[i].ent);
             reads[i].result = -1;
             reads[i].corrupt = true;
         }
@@ -997,49 +1031,48 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n,
     // Fully cached/failed-open waves have no submitted group to run this work.
     Preparation::Run(&preparation);
     scan_stat_waves_.fetch_add(1, std::memory_order_relaxed);
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t issued = 0; issued < issue.size(); ++issued) {
+        const size_t i = issue_index[issued];
         ScanPageRead& r = reads[i];
-        r.result = reqs[i].result;
-        if (pins[i].ent) {
-            const bool issued = reqs[i].fd >= 0;
-            fd_cache_->Release(pins[i].key, pins[i].ent);
-            if (issued && r.result < 0) fd_cache_->DropFile(pins[i].key);
-            // Populate the cache with pages the device just returned (full
-            // cache hits set fd = -1 and are skipped here; a partial hit
-            // inserts only the suffix that was read).
-            if (issued && r.result >= 0) {
-                const BucketMetadata& md = *r.metadata;
-                const uint64_t off0 =
-                    md.get_page_offset_in_sstable(r.first_page) + prefix[i];
-                // A nonnegative short read (including zero or a whole-page
-                // prefix) cannot fulfill this metadata-advertised extent.
-                // Negative transport results retain their I/O classification.
-                r.corrupt |= static_cast<size_t>(r.result) < reqs[i].len;
-                const size_t got = static_cast<size_t>(r.result) / kPageBytes;
-                size_t verified = 0;
-                for (size_t p = 0; p < got; ++p) {
-                    const uint8_t* page = r.buf + (prefix[i] + p) * kPageBytes;
-                    if (!VerifyRecordPage(page, md.page_format)) {
-                        r.corrupt = true;
-                        break;
-                    }
-                    ++verified;
-                    const PageCache::Key k{md.fd_cache_incarnation, pins[i].key.sstable_id, off0 + p};
-                    if (page_cache_) page_cache_->Insert(k, page);
+        r.result = issue[issued].result;
+        // Populate the cache with pages the device just returned (full
+        // cache hits were never queued here; a partial hit
+        // inserts only the suffix that was read).
+        if (r.result >= 0) {
+            const BucketMetadata& md = *r.metadata;
+            const uint64_t off0 =
+                md.get_page_offset_in_sstable(r.first_page) + prefix[i];
+            // A nonnegative short read (including zero or a whole-page
+            // prefix) cannot fulfill this metadata-advertised extent.
+            // Negative transport results retain their I/O classification.
+            r.corrupt |= static_cast<size_t>(r.result) < issue[issued].len;
+            const size_t got = static_cast<size_t>(r.result) / kPageBytes;
+            size_t verified = 0;
+            for (size_t p = 0; p < got; ++p) {
+                const uint8_t* page = r.buf + (prefix[i] + p) * kPageBytes;
+                if (!VerifyRecordPage(page, md.page_format)) {
+                    r.corrupt = true;
+                    break;
                 }
-                r.corrupt |= static_cast<size_t>(r.result) % kPageBytes != 0;
-                // A speculative suffix must not invalidate complete records
-                // in already verified pages. Expose only the verified prefix;
-                // reaching the bad page rereads it and reports corruption.
-                if (r.corrupt) r.result = static_cast<ssize_t>(verified * kPageBytes);
+                ++verified;
+                const PageCache::Key k{md.fd_cache_incarnation, sstable_ids[i], off0 + p};
+                if (page_cache_) page_cache_->Insert(k, page);
             }
-            // A cached prefix is valid data whether or not the suffix read
-            // succeeded: report prefix + suffix pages.
-            if (prefix[i] > 0) {
-                const ssize_t suffix = r.result > 0 ? r.result : 0;
-                r.result = static_cast<ssize_t>(prefix[i] * kPageBytes) + suffix;
-            }
+            r.corrupt |= static_cast<size_t>(r.result) % kPageBytes != 0;
+            // A speculative suffix must not invalidate complete records
+            // in already verified pages. Expose only the verified prefix;
+            // reaching the bad page rereads it and reports corruption.
+            if (r.corrupt) r.result = static_cast<ssize_t>(verified * kPageBytes);
         }
+        // A cached prefix is valid data whether or not the suffix read
+        // succeeded: report prefix + suffix pages.
+        if (prefix[i] > 0) {
+            const ssize_t suffix = r.result > 0 ? r.result : 0;
+            r.result = static_cast<ssize_t>(prefix[i] * kPageBytes) + suffix;
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const ScanPageRead& r = reads[i];
         if (r.result > 0) {
             stat_scan_page_reads_.fetch_add(
                 static_cast<uint64_t>(r.result) / kPageBytes,
@@ -1110,11 +1143,22 @@ public:
         : db_(db), ws(*workspace_), start_vec(key, key + key_len),
           start_len(key_len), read_before(snapshot_before), options(read_options),
           prefix(key_prefix), reverse(backward), exclusive_start(exclusive),
-          unbounded_start(unbounded), persistent_(persistent), heap(HeapLater{backward}) {
+          unbounded_start(unbounded), persistent_(persistent),
+          runs(cursor_workspace_->runs), keep_states(cursor_workspace_->states),
+          keep_merged(cursor_workspace_->merged), mem(cursor_workspace_->mem),
+          heap(cursor_workspace_->heap, HeapLater{backward}) {
         start = MemSpan{StartKey(), static_cast<uint32_t>(start_len)};
         start_prefix = Memtable::KeyPrefix(StartKey(), static_cast<uint32_t>(start_len));
     }
-    ~ScanSession() { ReleaseSets(); ReleaseRunLeases(); }
+    ~ScanSession() {
+        heap.clear();
+        mem.clear();
+        keep_states.clear();
+        keep_merged.clear();
+        ReleaseSets();
+        ReleaseRunLeases();
+        runs.clear();
+    }
     ScanSession(const ScanSession&) = delete;
     ScanSession& operator=(const ScanSession&) = delete;
 
@@ -1168,6 +1212,7 @@ private:
 
     Database& db_;
     WorkspaceLease workspace_;
+    ThreadScratch<ScanCursorScratch> cursor_workspace_;
     ScanWorkspace& ws;
     // The request. A persistent session outlives the caller's key buffer.
     std::vector<uint8_t> start_vec;
@@ -1188,13 +1233,13 @@ private:
     absl::InlinedVector<MemtableSet*, 8> reader_sets;
     bool sets_registered_ = false;
     uint64_t set_retirements_ = 0;
-    std::vector<RunCursor> runs;
+    std::vector<RunCursor>& runs;
     bool runs_leased_ = false;
     absl::InlinedVector<RangeTombstoneImage::Ptr, 8> range_images;
     uint64_t deferred_runs = 0;
-    std::vector<std::shared_ptr<const Memtable::OrderIndexState>> keep_states;
-    std::vector<std::shared_ptr<const MemtableSet::MergedOrderIndex>> keep_merged;
-    std::vector<MemCursor> mem;
+    std::vector<std::shared_ptr<const Memtable::OrderIndexState>>& keep_states;
+    std::vector<std::shared_ptr<const MemtableSet::MergedOrderIndex>>& keep_merged;
+    std::vector<MemCursor>& mem;
     uint64_t tail_records = 0;
     uint64_t tail_candidates = 0;
     uint64_t builds_before = 0;
@@ -1203,7 +1248,7 @@ private:
     absl::InlinedVector<std::pair<uint32_t, int>, 16> wave_targets;  // (cursor, slab)
     std::vector<uint8_t> range_seek_key;
     // Merge state, carried across calls.
-    std::priority_queue<HeapEntry, std::vector<HeapEntry>, HeapLater> heap;
+    detail::ScanMergeHeap<HeapEntry, HeapLater> heap;
     bool failed = false;
     Status merge_status;
     std::shared_ptr<const MergeOperator> merge_operator;
@@ -1840,24 +1885,25 @@ bool Database::ScanSession::Open(std::error_code& error) {
     // ── 6. Prime the heap: first record >= start from every cursor. ──
     for (uint32_t i = 0; i < mem.size(); ++i) {
         const MemtableSlot* r = mem[i].Record();
-        heap.push(HeapEntry{MemSpan{r->key, r->key_len()},
+        heap.append(HeapEntry{MemSpan{r->key, r->key_len()},
                             mem[i].Sequence(*r), i, true});
     }
     for (uint32_t i = 0; i < runs.size(); ++i) {
         RunCursor& c = runs[i];
         if (c.deferred) {
-            heap.push(HeapEntry{c.deferred_through, c.recency, i, false, true});
+            heap.append(HeapEntry{c.deferred_through, c.recency, i, false, true});
             continue;
         }
         while (AdvanceSource(c)) {
             if (reverse ? (unbounded_start || !MemSpanLess(start, c.key)) :
                           (start_len == 0 || !MemSpanLess(c.key, start))) {
-                heap.push(HeapEntry{c.key, c.sequence, i, false});
+                heap.append(HeapEntry{c.key, c.sequence, i, false});
                 break;
             }
         }
         if (c.failed) { failed = true; break; }
     }
+    heap.heapify();
     return true;
 }
 
@@ -1966,9 +2012,13 @@ void Database::ScanSession::Merge() {
         if (memory) ++mem_items; else ++disk_items;
     };
     const auto advance = [&](const HeapEntry& top) {
+        // Only a completed value/deletion authorizes dropping the rest of a
+        // key. Invisible versions and unresolved merge operands still need
+        // their older versions. Captured views/leases remain held throughout.
+        const bool resolved = !reverse && !operands && is_duplicate(top.key);
         if (top.memtable) {
             MemCursor& c = mem[top.cursor];
-            if (c.Advance(ws, tail_candidates)) {
+            if (c.Advance(ws, tail_candidates, resolved ? &top.key : nullptr)) {
                 const MemtableSlot* r = c.Record();
                 heap.push(HeapEntry{MemSpan{r->key, r->key_len()},
                                     c.Sequence(*r),
@@ -1976,12 +2026,29 @@ void Database::ScanSession::Merge() {
             }
         } else {
             RunCursor& c = runs[top.cursor];
-            // The emitted copy is complete; the page may now change.
-            if (AdvanceSource(c)) {
-                heap.push(HeapEntry{c.key, c.sequence, top.cursor, false});
-            } else if (c.failed) {
-                failed = true;
+            if (resolved && c.metadata->has_multi_versions) {
+                // Fences select the rightmost record-start page at or below
+                // this key. We already resolved its visible value, so jump
+                // over intervening history without rewinding to its beginning.
+                // Copy the key before a slab refill can invalidate top.key.
+                range_seek_key.clear();
+                if (top.key.len != 0)
+                    range_seek_key.assign(top.key.data, top.key.data + top.key.len);
+                const size_t last = c.metadata->find_candidate_page(range_seek_key);
+                if (last != SIZE_MAX && last > c.cur_page) {
+                    c.key_ref = {}; c.value_ref = {}; c.key = {}; c.value = {};
+                    c.scratch.clear(); c.page = nullptr; c.cur_page = SIZE_MAX;
+                    c.offset = c.page_end; c.next_page = last;
+                    c.entry_chunk = nullptr; c.rewind_group = false;
+                }
             }
+            // The emitted copy is complete; the page may now change.
+            while (AdvanceSource(c)) {
+                if (resolved && is_duplicate(c.key)) continue;
+                heap.push(HeapEntry{c.key, c.sequence, top.cursor, false});
+                break;
+            }
+            if (c.failed) failed = true;
         }
     };
     // Settle the head the previous call left when its result filled.
@@ -2664,7 +2731,7 @@ Status Database::MultiGet(const ReadOptions& options, size_t count,
                 absl::InlinedVector<std::shared_ptr<const BucketMetadata>, 8> leases;
                 if (trlmap_authoritative_ && config_.trlmap_routed_reads)
                     ResolveReadLeases(*view, reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
-                        batch_keys[i].size(), routes[r], leases, unresolved);
+                        batch_keys[i].size(), routes[r].data(), routes[r].size(), leases, unresolved);
                 else {
                     for (const auto& entry : view->buckets) leases.push_back(entry.second);
                     std::sort(leases.begin(), leases.end(), [](const auto& x, const auto& y) {

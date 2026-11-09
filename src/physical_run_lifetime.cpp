@@ -3,8 +3,10 @@
 #include "storage_io.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <filesystem>
+#include <fcntl.h>
 #include <stdexcept>
 
 namespace axiom {
@@ -42,6 +44,9 @@ PhysicalRunFiles::~PhysicalRunFiles() {
     } catch (...) {
         stats_->reclamation_errors.fetch_add(1, std::memory_order_relaxed);
     }
+    for (const auto& file : read_handles_)
+        if (storage::close(file.second.handle) != 0)
+            stats_->reclamation_errors.fetch_add(1, std::memory_order_relaxed);
 }
 std::string PhysicalRunFiles::Path(uint64_t sstable) const {
     return SstablePath(std::string(directory_.data(), directory_.size()),
@@ -51,6 +56,46 @@ std::shared_ptr<PhysicalRunView> PhysicalRunFiles::Pin(uint64_t first, uint64_t 
     return std::allocate_shared<PhysicalRunView>(
         TrackedHeapAllocator<PhysicalRunView, TrackedHeapTag::kPhysicalFiles>{},
         shared_from_this(), first, last);
+}
+std::shared_ptr<PhysicalRunView> PhysicalRunFiles::PinOpened(const uint64_t* ids, size_t count) {
+    if (count == 0) return {};
+    const auto bounds = ids ? std::minmax_element(ids, ids + count)
+                            : std::pair<const uint64_t*, const uint64_t*>{};
+    auto view = Pin(ids ? *bounds.first : 0, ids ? *bounds.second : count - 1);
+    view->read_handles_.resize(count);
+    // Register ownership per metadata image, never per page read. If this
+    // open or any later publication step throws, destruction of the view
+    // releases its exact files without disturbing older images' handles.
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (size_t i = 0; i < count; ++i) {
+        const uint64_t id = ids ? ids[i] : i;
+        auto found = read_handles_.find(id);
+        if (found == read_handles_.end()) {
+            const auto path = Path(id);
+            int fd;
+            do { fd = storage::open(path.c_str(), O_RDONLY | O_DIRECT); }
+            while (fd < 0 && errno == EINTR);
+            if (fd < 0)
+                throw std::system_error(errno ? errno : EIO, std::system_category(),
+                                        "open published SSTable: " + path);
+            try {
+                found = read_handles_.emplace(id, ReadFile{fd, 0}).first;
+            } catch (...) {
+                storage::close(fd);
+                throw;
+            }
+        }
+        view->read_handles_[i] = {id, found->second.handle};
+        ++found->second.views;
+    }
+    return view;
+}
+void PhysicalRunFiles::CloseReadHandleLocked(uint64_t sstable) noexcept {
+    const auto found = read_handles_.find(sstable);
+    if (found == read_handles_.end()) return;
+    if (storage::close(found->second.handle) != 0)
+        stats_->reclamation_errors.fetch_add(1, std::memory_order_relaxed);
+    read_handles_.erase(found);
 }
 void PhysicalRunFiles::Attach(PhysicalRunView* view) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -62,6 +107,11 @@ void PhysicalRunFiles::Attach(PhysicalRunView* view) {
 }
 void PhysicalRunFiles::Detach(PhysicalRunView* view) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& file : view->read_handles_) {
+        if (file.handle < 0) continue; // unfinished failed-publication slot
+        const auto found = read_handles_.find(file.id);
+        if (--found->second.views == 0) CloseReadHandleLocked(file.id);
+    }
     if (view->previous_) view->previous_->next_ = view->next_;
     else views_ = view->next_;
     if (view->next_) view->next_->previous_ = view->previous_;
@@ -128,6 +178,9 @@ bool PhysicalRunFiles::Pinned(uint64_t sstable) const {
 }
 std::error_code PhysicalRunFiles::UnlinkLocked(uint64_t sstable, uint64_t bytes) {
     if (before_unlink_) before_unlink_(sstable);
+    // Pinned metadata views prevent reaching this boundary. Close before
+    // unlink so the raw pool can reclaim the file's blocks immediately.
+    CloseReadHandleLocked(sstable);
     std::error_code error;
     const std::string path = Path(sstable);
     storage::fs::remove(path, error);

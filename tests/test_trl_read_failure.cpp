@@ -125,7 +125,7 @@ void Insert(axiom::TRLMap& map) {
     const auto values = map.GetByHash(hash);
     Require(values == std::vector<uint16_t>{1}, "healthy fixture route differs");
 }
-void Failure(Access::Damage damage, bool standalone) {
+void Failure(Access::Damage damage, bool standalone, bool inline_result) {
     axiom::IoRetryContext owner, unrelated;
     unrelated.SetAbortOnInvariantViolation(true);
     axiom::TRLMap map(Layout(), 1, "", false, 0, 0, 0, {}, standalone ? nullptr : &owner);
@@ -137,7 +137,14 @@ void Failure(Access::Damage damage, bool standalone) {
         // A different current owner must never override the map's explicit
         // owner, including a standalone map whose owner is deliberately null.
         axiom::IoRetryScope ambient(&unrelated);
-        try { (void)map.GetByHashInLevel(saved.Query(), 0); }
+        try {
+            if (inline_result) {
+                axiom::TRLMap::ReadCandidates values;
+                map.GetByHashInto(saved.Query(), values, 0);
+            } else {
+                (void)map.GetByHashInLevel(saved.Query(), 0);
+            }
+        }
         catch (const axiom::IoShutdownError& error) { typed = error.code().value() == EILSEQ; }
     }
     const bool unlocked = saved.Unlocked();
@@ -179,7 +186,8 @@ int main() {
     try {
         for (bool standalone : {false, true})
             for (auto damage : {Access::Damage::Empty, Access::Damage::ValueWidth, Access::Damage::MissingRun})
-                Failure(damage, standalone);
+                for (bool inline_result : {false, true})
+                    Failure(damage, standalone, inline_result);
         AllocationFailure();
         std::cout << "PASS routing read terminal ownership, independent owners and allocation unwind\n";
         return 0;

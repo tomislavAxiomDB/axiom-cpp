@@ -1,0 +1,55 @@
+{
+  "method": "Process CPU ticks aligned to measured-phase operation counts; operation counts interpolated between adjacent progress samples. Exclude all profiling windows. Quiet/merge split follows completed compaction phase intervals. Includes foreground and process-owned background threads, excludes kernel work charged outside the process.",
+  "duration_seconds": 1800.006098,
+  "total_operations": 1290948086,
+  "groups": {
+    "measured": {
+      "seconds": 1798.8634222513065,
+      "process_cpu_seconds": 45214.29999999992,
+      "operations": 1290421774.067083,
+      "device_read_bytes": 7096673050624.0,
+      "device_write_bytes": 1372563275776.0,
+      "ops_per_second": 717353.9458888432,
+      "process_cpu_seconds_per_million_operations": 35.0383889272853,
+      "process_cpu_equivalents": 25.134926554576055,
+      "device_read_GB_per_second": 3.9450871938584418,
+      "device_write_GB_per_second": 0.7630169465885381
+    },
+    "unprofiled": {
+      "seconds": 1753.8437704695389,
+      "process_cpu_seconds": 43968.12999999997,
+      "operations": 1263596961.0426824,
+      "device_read_bytes": 6963615453184.0,
+      "device_write_bytes": 1367220412416.0,
+      "ops_per_second": 720472.9305532114,
+      "process_cpu_seconds_per_million_operations": 34.79600802752705,
+      "process_cpu_equivalents": 25.069581875145484,
+      "device_read_GB_per_second": 3.97048789090245,
+      "device_write_GB_per_second": 0.7795565576801449
+    },
+    "merge_active_unprofiled": {
+      "seconds": 1032.7049599094316,
+      "process_cpu_seconds": 25507.519999999975,
+      "operations": 650332336.4884899,
+      "device_read_bytes": 4369974374400.0,
+      "device_write_bytes": 1297396822016.0,
+      "ops_per_second": 629736.8190673976,
+      "process_cpu_seconds_per_million_operations": 39.222284621013046,
+      "process_cpu_equivalents": 24.699716753792863,
+      "device_read_GB_per_second": 4.231580697339972,
+      "device_write_GB_per_second": 1.2563092774627342
+    },
+    "quiet_unprofiled": {
+      "seconds": 721.1388105601072,
+      "process_cpu_seconds": 18460.60999999996,
+      "operations": 613264624.5541924,
+      "device_read_bytes": 2593641078784.0,
+      "device_write_bytes": 69823590400.0,
+      "ops_per_second": 850411.3432445425,
+      "process_cpu_seconds_per_million_operations": 30.102192855848724,
+      "process_cpu_equivalents": 25.599246261148583,
+      "device_read_GB_per_second": 3.5965906158476253,
+      "device_write_GB_per_second": 0.09682406407411097
+    }
+  }
+}
